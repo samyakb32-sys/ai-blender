@@ -1,0 +1,5 @@
+{"version":1,"scene":"bolts","request_id":"build","base_revision":0,"ops":[{"op":"mesh.box","id":"bolt_mesh","size":[0.1,0.1,0.3]},{"op":"material.create","id":"steel","base_color":[0.56,0.57,0.58,1],"metallic":1,"roughness":0.35},{"op":"node.create","id":"bolt_a","mesh":"bolt_mesh","material":"steel"},{"op":"node.create","id":"bolt_b","mesh":"bolt_mesh","material":"steel","translation":[1,0,0]}]}
+{"version":1,"scene":"bolts","base_revision":1,"ops":[{"op":"node.update","id":"bolt_b","translation":[2,0,0]}],"outputs":[{"kind":"inspect","nodes":["bolt_b"]}]}
+{"version":1,"scene":"bolts","ops":[{"op":"node.update","id":"bolt_b","parent":"bolt_a"},{"op":"node.update","id":"bolt_a","parent":"bolt_b"}]}
+{"version":1,"scene":"bolts","ops":[{"op":"history.undo"}]}
+{"version":1,"scene":"bolts","ops":[{"op":"history.redo"}],"outputs":[{"kind":"export","format":"glb","path":"bolts.glb"}]}
