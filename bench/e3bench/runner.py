@@ -94,6 +94,12 @@ def main():
         for case in cases:
             for mode in modes:
                 cell_engines = [e for e in engines.values() if e.supports(case, mode)]
+                for e in engines.values():
+                    if e not in cell_engines:
+                        why = getattr(e, "unsupported_reason", lambda c, m: "case not implemented in this adapter")(case, mode)
+                        entry = (f"{e.name} / {case} / {mode}", why)
+                        na.append(entry)
+                        raw.write(json.dumps({"type": "not_available", "engine": e.name, "case": case, "mode": mode, "why": why}) + "\n")
                 workdirs = {e.name: os.path.join(tmp, f"{case}-{mode}-{e.name}") for e in cell_engines}
                 for d in workdirs.values():
                     os.makedirs(d, exist_ok=True)
@@ -113,7 +119,7 @@ def main():
                         else:
                             t = e.warm(case, wd)
                         checks = {}
-                        if t.error is None and t.glb and os.path.exists(t.glb):
+                        if t.error is None and t.glb:  # checks report a missing output as a failure
                             try:
                                 checks = CASES[case](t.glb, t.steps)
                             except Exception as ex:  # verifier failure counts as a failed trial

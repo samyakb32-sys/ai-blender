@@ -5,7 +5,11 @@
 //! engine3d serve [--out DIR]                          persistent JSON-lines process on stdin/stdout
 //! engine3d schema [--write DIR]                       print or write the JSON Schemas
 //! engine3d replay LOG                                 replay a session log and check its hash
+//! engine3d gpu                                        create the GPU device and print the adapter
 //! ```
+//!
+//! `apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
+//! on the first render, so runs without render outputs never touch the GPU.
 //!
 //! Input may be one JSON object or JSON lines (one request per line).
 //! In `serve` mode a line may also be a control message:
@@ -13,17 +17,20 @@
 //! `{"control":"artifact","id":"art_..","path":"rel/file"}` (write under --out) or without
 //! `path` to get the bytes as base64.
 
+use engine3d_render_wgpu::GpuRenderer;
 use engine3d_runtime::{Config, Runtime};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 const USAGE: &str = "usage:
-  engine3d apply [FILE|-] [--out DIR] [--log FILE]
-  engine3d serve [--out DIR]
+  engine3d apply [FILE|-] [--out DIR] [--log FILE] [--no-gpu]
+  engine3d serve [--out DIR] [--no-gpu]
   engine3d schema [--write DIR]
   engine3d replay LOG
+  engine3d gpu
   engine3d version";
 
 struct Args {
@@ -31,6 +38,7 @@ struct Args {
     out: Option<PathBuf>,
     log: Option<PathBuf>,
     write: Option<PathBuf>,
+    gpu: bool,
 }
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -39,6 +47,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         out: None,
         log: None,
         write: None,
+        gpu: true,
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -51,7 +60,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--out" => a.out = Some(value("--out")?),
             "--log" => a.log = Some(value("--log")?),
             "--write" => a.write = Some(value("--write")?),
-            "--no-gpu" => {}
+            "--no-gpu" => a.gpu = false,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => a.positional.push(arg.clone()),
         }
@@ -59,11 +68,16 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-fn runtime(out: Option<PathBuf>) -> Runtime {
-    Runtime::new(Config {
+fn runtime(out: Option<PathBuf>, gpu: bool) -> Runtime {
+    let rt = Runtime::new(Config {
         output_root: out,
         ..Config::default()
-    })
+    });
+    if gpu {
+        rt.with_renderer(Arc::new(GpuRenderer::new()))
+    } else {
+        rt
+    }
 }
 
 fn main() -> ExitCode {
@@ -84,6 +98,7 @@ fn main() -> ExitCode {
         "serve" => cmd_serve(args),
         "schema" => cmd_schema(args),
         "replay" => cmd_replay(args),
+        "gpu" => cmd_gpu(),
         "version" | "--version" => {
             println!(
                 "engine3d {} (protocol {})",
@@ -127,7 +142,7 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
     } else {
         std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?
     };
-    let rt = runtime(args.out.or_else(|| std::env::current_dir().ok()));
+    let rt = runtime(args.out.or_else(|| std::env::current_dir().ok()), args.gpu);
     let mut all_ok = true;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -151,7 +166,7 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
 }
 
 fn cmd_serve(args: Args) -> Result<bool, String> {
-    let rt = runtime(args.out);
+    let rt = runtime(args.out, args.gpu);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -244,7 +259,7 @@ fn cmd_schema(args: Args) -> Result<bool, String> {
 fn cmd_replay(args: Args) -> Result<bool, String> {
     let path = args.positional.first().ok_or("replay needs a log file")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let rt = runtime(None);
+    let rt = runtime(None, args.gpu);
     match rt.replay(&text) {
         Ok((hash, recorded)) => {
             let ok = hash == recorded;
@@ -253,6 +268,21 @@ fn cmd_replay(args: Args) -> Result<bool, String> {
                 json!({"ok": ok, "scene_hash": hash, "recorded_hash": recorded})
             );
             Ok(ok)
+        }
+        Err(e) => {
+            println!("{}", json!({"ok": false, "error": e}));
+            Ok(false)
+        }
+    }
+}
+
+fn cmd_gpu() -> Result<bool, String> {
+    match GpuRenderer::new().init() {
+        Ok(a) => {
+            let v = json!({"ok": true, "adapter": a.name, "backend": a.backend,
+                           "device_type": a.device_type, "driver": a.driver});
+            println!("{v}");
+            Ok(true)
         }
         Err(e) => {
             println!("{}", json!({"ok": false, "error": e}));

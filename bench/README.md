@@ -38,10 +38,18 @@ Missing engines are reported as N/A, never as numbers.
   watertight after welding. `edit100` also checks all 100 reported step bounds.
 - Ratios are baseline median / candidate median.
 
-Cases implemented so far: `box_glb`, `edit100`. The render cases (`views4`, `studio24`,
-`feedback`, `skin120`) and `plate20` land with stages 2–5.
+Cases implemented so far: `box_glb`, `edit100`, `views4` (candidate only). `views4`
+renders four 512 x 512 PNGs instead of the design's one tiled 1024 x 1024 image (same
+pixel count), and Sculta is N/A for it because its renderer does different work (unlit
+orthographic CPU rasterization). The other render cases (`studio24`, `feedback`,
+`skin120`) and `plate20` land with stages 3–5.
+
+An adapter can decline a case with a reason (`unsupported_reason`); the runner lists it
+under N/A and writes a `not_available` record to the raw JSONL.
 
 ## Results
 
 - [Stage 1](results/stage1/summary.md): `box_glb`, `edit100` against Sculta `bdf8553`
   (raw trials in `results/stage1/trials.jsonl`).
+- [Stage 2](results/stage2/summary.md): the same plus `views4`, rendered on Mesa
+  lavapipe (CPU software Vulkan; no GPU on the build machine).

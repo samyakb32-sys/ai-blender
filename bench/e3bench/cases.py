@@ -7,6 +7,8 @@ volume 1e-4. A trial that fails a check is excluded from speed ratios.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from . import verify
@@ -64,7 +66,58 @@ def check_edit100(glb: str, steps) -> dict:
     return {"final_bounds": final_ok, "world_geometry": world_ok, "step_bounds": steps_ok}
 
 
+# views4: the box_glb box seen from four perspective cameras, 512 x 512 each. The design
+# asks for one tiled 1024 x 1024 PNG; the engine does not tile yet, so it renders four
+# images with the same total pixel count (recorded as a deviation in bench/README.md).
+VIEWS4_SIZE = 512
+VIEWS4_CAMERAS = {
+    "front": {"eye": [0, 0, 6], "target": [0, 0, 0]},
+    "top": {"eye": [0, 6, 0], "target": [0, 0, 0], "up": [0, 0, -1]},
+    "right": {"eye": [6, 0, 0], "target": [0, 0, 0]},
+    "iso": {"eye": [3.5, 3.5, 3.5], "target": [0, 0, 0]},
+}
+VIEWS4_FOV = 30.0
+
+
+def png_size(path: str) -> tuple[int, int] | None:
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def check_views4(prefix: str, images) -> dict:
+    """`images`: list of (path, objects) per camera, as the adapter collected them."""
+    out = {"dimensions": False, "silhouette": False, "projection": False}
+    if not images or len(images) != len(VIEWS4_CAMERAS):
+        return out
+    out["dimensions"] = all(os.path.exists(p) and png_size(p) == (VIEWS4_SIZE, VIEWS4_SIZE) for p, _ in images)
+    sil, proj = True, True
+    half_tan = np.tan(np.radians(VIEWS4_FOV / 2))
+    for (path, objects), cam in zip(images, VIEWS4_CAMERAS):
+        box = [o for o in objects if o["node"] == "box_node"]
+        if len(box) != 1:
+            return out
+        b = box[0]
+        x0, y0, x1, y1 = b["projected_bounds"]
+        # Silhouette: the box is on screen, uncut, and fills most of its projected bounds.
+        sil &= (not b["clipped"]) and b["visible_pixels"] >= 0.5 * (x1 - x0) * (y1 - y0)
+        # Projection: the axis-aligned cameras look straight at the box centre, so its
+        # bounds are centred (not so for iso: perspective of a non-cube along a diagonal).
+        c = VIEWS4_SIZE / 2
+        if cam != "iso":
+            proj &= abs((x0 + x1) / 2 - c) < 1e-3 and abs((y0 + y1) / 2 - c) < 1e-3
+        if cam == "front":
+            # Front face (2 x 1 at z = 0.35) seen from 5.65 m: exact pinhole width in pixels.
+            want = 2.0 / (2 * 5.65 * half_tan) * VIEWS4_SIZE
+            proj &= abs((x1 - x0) - want) < 0.01
+    out["silhouette"], out["projection"] = bool(sil), bool(proj)
+    return out
+
+
 CASES = {
     "box_glb": check_box_glb,
     "edit100": check_edit100,
+    "views4": check_views4,
 }

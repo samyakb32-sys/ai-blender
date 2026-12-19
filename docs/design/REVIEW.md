@@ -60,8 +60,10 @@ with documented defaults, and measure tokens in the agent suite before adding an
 4. **`base_revision` is optional.** Omitted means "apply to whatever is current" (needed for simple CLI use).
    When given and stale, the response is `REVISION_CONFLICT` with the current revision.
 5. **Outputs only run after a successful commit.** If the ops fail, no output runs. Output errors never roll back.
-6. **Exposure is unspecified.** `lux` needs an exposure model to produce an image. Stage 2/3 will use a physical
-   camera exposure (EV100) with a `studio` preset default, exposed as a render-output field.
+6. **Exposure is unspecified.** `lux` needs an exposure model to produce an image. Stage 2 uses automatic
+   exposure: the strongest light maps to a fixed brightness, so `lux` only sets ratios between lights. Stage 3
+   replaces this with a physical camera exposure (EV100) with a `studio` preset default, exposed as a
+   render-output field.
 7. **Artifacts.** The JSON-lines process keeps artifacts in a bounded in-memory store and returns IDs plus
    optional file paths under a configured output root; inline base64 only when `inline: true` (small previews).
    File writes are restricted to configured roots, as the design requires.
@@ -69,15 +71,30 @@ with documented defaults, and measure tokens in the agent suite before adding an
    `Arc`-shared values (copy-on-write). Internal handles come in only if profiling shows lookups matter.
 9. **Undo memory.** Each revision is a cheap clone of maps of `Arc`s (O(entries), no geometry copies). For very
    large scenes (>100k nodes) this becomes the bottleneck; persistent maps are the planned fix.
-10. **Rotation span check.** `track.set` rejects consecutive quaternion keys whose dot product is negative unless the
-    caller asked for it; this catches the classic "rotates the wrong way" sign error with a clear hint.
+10. **Rotation sign continuity.** `track.set` flips quaternion key signs so consecutive keys have a non-negative dot
+    product (always the short way round), and warns when two keys are 180° apart, where the direction is
+    ambiguous. Euler tracks are split into spans of 90° or less first, so a full turn works as written. (The
+    first plan was to reject negative dot products; normalising is friendlier and loses nothing.)
 11. **World bounds are exact**: computed from transformed vertices, not by transforming the local box, so the
     benchmark's 1e-5 m bounds check is meaningful under rotation.
+12. **Object IDs are per render, dense and ordered.** IDs `1..N` go to the effectively visible mesh nodes in scene
+    order (depth-first from the roots), so the same scene always gets the same IDs, but hiding a node renumbers
+    those after it. The response maps IDs to node names for every view, so agents never need to cache them.
+13. **Pass encodings.** `object_id` is 16-bit greyscale (so at most 65,535 drawn nodes per render, an
+    `INVALID_VALUE` error beyond that); `depth` is 16-bit greyscale distance along the view axis in millimetres
+    (65.5 m range). Both are lossless PNG so agents and tests can read exact values. A float EXR depth can come
+    later if 1 mm steps or the range prove limiting.
+14. **`projected_bounds` come from the node's exact world bounding box**, projected through the camera. They are
+    a cheap framing signal, not a pixel-exact silhouette box; `visible_pixels` (from the ID pass) is the
+    occlusion-aware measure.
+15. **Render presets are accepted but not yet distinct.** `preset` (default `studio`) is passed through unchecked;
+    stage 2 has one look. Presets get meaning with the stage 3 lighting work.
 
 ## C. Risks to watch
 
 - **Software GPU in CI.** Headless servers often have no GPU. Tests run on Mesa lavapipe (`mesa-vulkan-drivers`);
-  numbers from lavapipe are not representative of GPU speed and will be labelled as such.
+  numbers from lavapipe are not representative of GPU speed and are labelled as such. So far every render
+  number in this repository is from lavapipe; nothing has been measured on a hardware GPU.
 - **Tiny-preview latency.** GPU readback can lose to Sculta's ~3 ms CPU preview for small images. The design already
   says to keep the device warm; we will measure, not assume.
 - **Blender baseline.** Blender is not installed in the build machine. Blender cells stay N/A until an adapter runs

@@ -4,7 +4,8 @@ A headless 3D engine that AI agents drive through JSON commands. One persistent 
 covers modelling, materials, lights, cameras, animation and export. Every edit is
 transactional, deterministic and undoable, and returns structured results.
 
-Rust core. GPU rendering (wgpu), Python (PyO3) and MCP front ends arrive in later stages.
+Rust core with headless GPU rendering (wgpu). Python (PyO3) and MCP front ends arrive in
+later stages.
 
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md) (ChatGPT), reviewed in
   [`docs/design/REVIEW.md`](docs/design/REVIEW.md) (open decisions are in section A).
@@ -16,8 +17,8 @@ Rust core. GPU rendering (wgpu), Python (PyO3) and MCP front ends arrive in late
 | Stage | Deliverable | State |
 |---|---|---|
 | 1 | Scene graph, box, transforms, inspect, JSON-lines, transaction history | **Done**: exit test in `crates/runtime/tests/stage1.rs` |
-| 2 | Headless wgpu and camera | Next |
-| 3 | Studio materials, lighting, shadows, ID pass, batch queue | Planned |
+| 2 | Headless wgpu and camera | **Done**: exit test in `crates/render-wgpu/tests/stage2.rs` |
+| 3 | Studio materials, lighting, shadows, ID pass, batch queue | Next (object-ID and depth passes landed early in stage 2) |
 | 4 | Cylinder, bevel, patterns, selectors, booleans, static interchange | Planned |
 | 5 | Keyframes, rigid rigs, skins, animated GLB | Keyframes and animated GLB export done early; rigs and skins planned |
 | 6 | PyO3, MCP, Blender bridge | Planned |
@@ -40,9 +41,41 @@ Run as a persistent process (one request per stdin line, one response per stdout
 target/release/engine3d serve --out out/
 ```
 
-Other commands: `engine3d schema --write schemas` regenerates the JSON Schemas, and
+Other commands: `engine3d schema --write schemas` regenerates the JSON Schemas,
 `engine3d replay session.log` rebuilds a session from its log and checks the scene hash
-(`apply --log session.log` writes one).
+(`apply --log session.log` writes one), and `engine3d gpu` creates the GPU device and
+prints which adapter it found.
+
+`apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
+on the first render, so requests without a render output never touch the GPU.
+
+## Rendering
+
+A `render` output draws the committed revision offscreen and returns PNGs, one per
+camera × frame × pass, in that order:
+
+```json
+{"kind":"render","cameras":["front","iso"],"frames":[0,30],"size":[512,512],
+ "passes":["color","object_id","depth"],"path":"shots/turn"}
+```
+
+| Pass | Format | Content |
+|---|---|---|
+| `color` | 8-bit sRGB RGB | Up to 4 directional lights, sky/ground ambient with Fresnel reflection, Blinn-Phong specular, ACES tone mapping |
+| `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
+| `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
+
+The first image of each view also lists every drawn node with its `object_id`,
+`visible_pixels` (counted from the ID pass, so occlusion counts), `projected_bounds` in
+pixels and `clipped` (crosses an image edge or the near plane). Off-screen nodes are
+listed too, with 0 pixels, so an agent can see where a missing object went. With `path`
+the files are written as `{path}_{camera}_f{frame:04}_{pass}.png` under `--out`; with
+`"inline": true` the bytes come back as base64. Identical scenes give byte-identical
+PNGs on the same machine.
+
+Stage 2 limits, all planned for stage 3: no shadows, no textures (texture slots are
+stored with a warning), no anti-aliasing, and exposure is automatic (the strongest light
+sets the brightness, so `lux` only sets the ratio between lights).
 
 ## Protocol in one example
 
@@ -84,6 +117,7 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation) |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |
+| `crates/render-wgpu` | Headless wgpu renderer: lazy device, mesh cache by content hash, instanced draws, color/ID/depth readback, PNG |
 | `crates/cli` | `engine3d` binary |
 | `bench/` | Benchmark harness, verifier, results |
 
@@ -108,15 +142,27 @@ both engines passed independent verification. Full table and method:
 | `edit100` | cold process | 46.19 ms | 9.35 ms | 4.9x |
 | `edit100` | warm session | 48.26 ms | 11.68 ms | 4.1x |
 
+Stage 2 repeated these with the renderer linked in: same ratios (4.9x and 4.2x on
+`edit100`, about 1.0x on `box_glb`). It also added `views4`, four lit 512 x 512 views of a
+box, rendered with Mesa lavapipe (software Vulkan on the CPU; the machine has no GPU):
+**62.6 ms** median from a cold process, including GPU device creation, and **13.1 ms**
+in a warm session. These have no ratio: Sculta's renderer is unlit orthographic
+CPU rasterization, which is different work. See
+[`bench/results/stage2/summary.md`](bench/results/stage2/summary.md).
+
 Headless Blender has not been measured yet (not installed on the build machine).
 There are no claims against Blender until it is.
 
 ## Requirements and licences
 
-- Rust 1.85+ (developed on 1.97). No GPU is needed for stage 1.
-- Stage 2+ rendering uses wgpu: any Vulkan, Metal or DX12 adapter, or Mesa lavapipe
-  (`mesa-vulkan-drivers`) for CPU-only machines and CI.
-- Dependencies today: serde, serde_json, schemars, glam, blake3, base64 and their
-  transitive crates. All are permissive (MIT, Apache-2.0, CC0, Unlicense, Unicode-3.0).
+- Rust 1.85+ (developed on 1.97).
+- Rendering needs a Vulkan, Metal or DX12 adapter. On machines without a GPU (and in CI)
+  Mesa lavapipe works: `apt install mesa-vulkan-drivers`. Without any adapter, render
+  outputs fail with `GPU_UNAVAILABLE` and everything else still works. The render tests
+  print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
+  wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
+- Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
+  bytemuck and their transitive crates. All are permissive: MIT, Apache-2.0, Zlib, ISC,
+  BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with `cargo metadata`).
   No GPL code: Sculta is only run as an external process by the benchmark harness.
 - This project's own licence is not chosen yet (REVIEW.md, decision A1).

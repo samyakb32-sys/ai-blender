@@ -6,6 +6,7 @@ members = [
     "crates/scene",
     "crates/formats",
     "crates/runtime",
+    "crates/render-wgpu",
     "crates/cli",
 ]
 
@@ -22,6 +23,7 @@ engine3d-geometry = { path = "crates/geometry" }
 engine3d-scene = { path = "crates/scene" }
 engine3d-formats = { path = "crates/formats" }
 engine3d-runtime = { path = "crates/runtime" }
+engine3d-render-wgpu = { path = "crates/render-wgpu" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 schemars = "1"

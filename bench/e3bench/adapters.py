@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import cases
 from .cases import GRID, SPACING, STEP, STEPS, grid_position
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,7 +130,12 @@ class Candidate:
         return (Path(self.bin).exists(), f"build it: cargo build --release -p engine3d-cli ({self.bin})")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100")
+        return case in ("box_glb", "edit100", "views4")
+
+    @staticmethod
+    def out_name(case: str, n: int | None = None) -> str:
+        suffix = "" if n is None else f"_{n}"
+        return f"views{suffix}" if case == "views4" else f"out{suffix}.glb"
 
     def requests(self, case: str, scene: str, out: str) -> list[dict]:
         if case == "box_glb":
@@ -147,13 +153,27 @@ class Candidate:
                              "outputs": [{"kind": "inspect", "nodes": ["c0"]}]})
             reqs.append({"version": 1, "scene": scene, "outputs": [{"kind": "export", "format": "glb", "path": out}]})
             return reqs
+        if case == "views4":
+            ops = [
+                {"op": "mesh.box", "id": "box", "size": [2, 1, 0.7]},
+                {"op": "node.create", "id": "box_node", "mesh": "box"},
+                {"op": "light.directional", "id": "key", "direction": [-1, -2, -1], "lux": 10000},
+            ]
+            for cid, cam in cases.VIEWS4_CAMERAS.items():
+                ops.append({"op": "camera.look_at", "id": cid, "vertical_fov_deg": cases.VIEWS4_FOV, **cam})
+            return [{"version": 1, "scene": scene, "ops": ops, "outputs": [{
+                "kind": "render", "cameras": list(cases.VIEWS4_CAMERAS), "size": [cases.VIEWS4_SIZE] * 2,
+                "passes": ["color"], "path": out}]}]
         raise KeyError(case)
 
     @staticmethod
-    def collect(case, responses) -> tuple[list | None, str | None]:
+    def collect(case, responses, workdir="") -> tuple[list | None, str | None]:
         for r in responses:
             if not r.get("ok") or not all(o.get("ok") for o in r.get("outputs", [])):
                 return None, json.dumps(r.get("error") or [o.get("error") for o in r.get("outputs", [])])[:500]
+        if case == "views4":
+            arts = responses[0]["outputs"][0]["artifacts"]
+            return [(os.path.join(workdir, a["path"]), a.get("objects") or []) for a in arts], None
         if case != "edit100":
             return None, None
         steps = []
@@ -163,11 +183,11 @@ class Candidate:
         return steps, None
 
     def cold(self, case, workdir):
-        out = "out.glb"
+        out = self.out_name(case)
         payload = "\n".join(json.dumps(r) for r in self.requests(case, "bench", out)).encode()
         wall, stdout, stderr, code, rss = run_cold([self.bin, "apply", "-", "--out", workdir], payload, workdir)
         responses = [json.loads(l) for l in stdout.decode().splitlines() if l.strip()]
-        steps, err = self.collect(case, responses)
+        steps, err = self.collect(case, responses, workdir)
         if code != 0 and not err:
             err = stderr.decode()[-500:]
         return Trial(wall, os.path.join(workdir, out), steps, rss, err)
@@ -177,13 +197,13 @@ class Candidate:
 
     def warm(self, case, workdir):
         self.n += 1
-        out = f"out_{self.n}.glb"
+        out = self.out_name(case, self.n)
         reqs = self.requests(case, f"bench{self.n}", out)  # fresh scene = reset logical state
         t0 = time.perf_counter()
         responses = [self.proc.call(r) for r in reqs]
         wall = (time.perf_counter() - t0) * 1e3
         self.proc.call({"control": "close", "scene": f"bench{self.n}"})  # reset, outside the timer
-        steps, err = self.collect(case, responses)
+        steps, err = self.collect(case, responses, workdir)
         return Trial(wall, os.path.join(workdir, out), steps, None, err)
 
     def warm_stop(self):
@@ -215,6 +235,13 @@ class Sculta:
 
     def supports(self, case, mode):
         return case in ("box_glb", "edit100")
+
+    @staticmethod
+    def unsupported_reason(case, mode):
+        if case == "views4":
+            return ("not equal work: Sculta's renderer is an unlit orthographic CPU silhouette "
+                    "rasterizer, the candidate renders lit perspective views on the GPU")
+        return "case not implemented in this adapter"
 
     def calls(self, case, out) -> list[dict]:
         def call(i, name, args):

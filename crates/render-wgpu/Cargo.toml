@@ -1,0 +1,25 @@
+[package]
+name = "engine3d-render-wgpu"
+description = "Headless wgpu renderer: offscreen color, object-ID and depth passes, PNG readback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine3d-protocol.workspace = true
+engine3d-geometry.workspace = true
+engine3d-scene.workspace = true
+engine3d-runtime.workspace = true
+glam.workspace = true
+wgpu = { version = "31", default-features = false, features = ["vulkan", "metal", "dx12", "wgsl", "std"] }
+pollster = "1"
+png = "0.18"
+bytemuck = { version = "1", features = ["derive"] }
+
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
