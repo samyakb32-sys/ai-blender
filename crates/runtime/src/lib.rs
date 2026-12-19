@@ -1,0 +1,777 @@
+//! Runtime: sessions, transactions, history, idempotent requests, outputs and artifacts.
+//!
+//! One [`Runtime`] hosts many named sessions (scenes). Writes to a session are
+//! serialised by its mutex; each committed batch publishes a new immutable
+//! `Arc<Scene>` revision that outputs (inspect, export, render) read from.
+//!
+//! Rendering is pluggable through [`RenderBackend`] so model-only use never
+//! initialises a GPU.
+
+use base64::Engine as _;
+use engine3d_protocol::{
+    self as p, ArtifactRef, ErrorCode, ErrorInfo, Op, OutputRequest, OutputResult, Request,
+    Response,
+};
+use engine3d_scene::{apply_op, Changes, Kind, Scene};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+pub mod artifacts;
+pub use artifacts::{Artifact, ArtifactStore};
+
+/// Engine build identifier written into replay logs.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Runtime limits and file-system roots.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Directory that `path` fields in outputs resolve under. `None` disables file writes.
+    pub output_root: Option<PathBuf>,
+    /// Directory that texture and import paths resolve under.
+    pub asset_root: Option<PathBuf>,
+    /// Undo entries kept per session.
+    pub max_history: usize,
+    /// Request IDs remembered per session for idempotent retries.
+    pub max_request_ids: usize,
+    /// Bytes of artifacts kept in memory (oldest evicted first).
+    pub max_artifact_bytes: usize,
+    /// Largest render size per side.
+    pub max_render_size: u32,
+    /// Most images one render output may produce.
+    pub max_images_per_request: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            output_root: None,
+            asset_root: None,
+            max_history: 256,
+            max_request_ids: 1024,
+            max_artifact_bytes: 512 << 20,
+            max_render_size: 8192,
+            max_images_per_request: 1024,
+        }
+    }
+}
+
+/// A render job after validation.
+#[derive(Debug, Clone)]
+pub struct RenderJob {
+    pub cameras: Vec<String>,
+    pub frames: Vec<i64>,
+    pub size: [u32; 2],
+    pub preset: String,
+    pub passes: Vec<String>,
+}
+
+/// One rendered image.
+#[derive(Debug, Clone)]
+pub struct RenderedImage {
+    pub camera: String,
+    pub frame: i64,
+    pub pass: String,
+    pub png: Vec<u8>,
+    pub objects: Vec<p::VisibleObject>,
+}
+
+/// GPU (or other) renderer plugged into the runtime.
+pub trait RenderBackend: Send + Sync {
+    /// Render every camera x frame x pass. Images must come back in that order.
+    fn render(&self, scene: &Scene, job: &RenderJob) -> Result<Vec<RenderedImage>, ErrorInfo>;
+}
+
+/// One committed history entry.
+struct HistoryEntry {
+    /// State before the edit.
+    before: Arc<Scene>,
+}
+
+/// One scene's live state.
+pub struct Session {
+    name: String,
+    scene: Arc<Scene>,
+    /// Cached `scene.state_hash()`, updated whenever `scene` changes.
+    hash: String,
+    revision: u64,
+    undo: VecDeque<HistoryEntry>,
+    redo: Vec<Arc<Scene>>,
+    request_ids: HashMap<String, (blake3::Hash, Response)>,
+    request_order: VecDeque<String>,
+    /// Canonical JSON of every committed request, in order.
+    log: Vec<String>,
+}
+
+impl Session {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            scene: Arc::new(Scene::default()),
+            hash: Scene::default().state_hash(),
+            revision: 0,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            request_ids: HashMap::new(),
+            request_order: VecDeque::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Replace the current scene and refresh the cached hash; returns the previous scene.
+    fn set_scene(&mut self, scene: Arc<Scene>) -> Arc<Scene> {
+        self.hash = scene.state_hash();
+        std::mem::replace(&mut self.scene, scene)
+    }
+
+    pub fn scene_hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The current immutable revision. Readers can hold it while writers continue.
+    pub fn snapshot(&self) -> Arc<Scene> {
+        Arc::clone(&self.scene)
+    }
+
+    /// Replay log: a header line followed by one canonical request per line.
+    pub fn log_jsonl(&self) -> String {
+        let header = serde_json::json!({
+            "engine3d_log": 1,
+            "protocol_version": p::PROTOCOL_VERSION,
+            "engine_version": ENGINE_VERSION,
+            "scene": self.name,
+            "revision": self.revision,
+            "scene_hash": self.hash,
+        });
+        let mut out = header.to_string();
+        out.push('\n');
+        for line in &self.log {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+pub struct Runtime {
+    config: Config,
+    sessions: Mutex<BTreeMap<String, Arc<Mutex<Session>>>>,
+    artifacts: Mutex<ArtifactStore>,
+    renderer: Option<Arc<dyn RenderBackend>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Runtime {
+    pub fn new(config: Config) -> Self {
+        let max = config.max_artifact_bytes;
+        Self {
+            config,
+            sessions: Mutex::new(BTreeMap::new()),
+            artifacts: Mutex::new(ArtifactStore::new(max)),
+            renderer: None,
+        }
+    }
+
+    pub fn with_renderer(mut self, r: Arc<dyn RenderBackend>) -> Self {
+        self.renderer = Some(r);
+        self
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn session(&self, name: &str) -> Arc<Mutex<Session>> {
+        Arc::clone(
+            lock(&self.sessions)
+                .entry(name.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(Session::new(name)))),
+        )
+    }
+
+    pub fn session_names(&self) -> Vec<String> {
+        lock(&self.sessions).keys().cloned().collect()
+    }
+
+    pub fn artifact(&self, id: &str) -> Option<Artifact> {
+        lock(&self.artifacts).get(id)
+    }
+
+    /// Apply a request given as JSON text. Never panics on bad input: malformed requests
+    /// produce `ok: false` responses with a structured error.
+    pub fn apply_json(&self, text: &str) -> Response {
+        let start = Instant::now();
+        let value: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                return self.early_error(
+                    "default",
+                    None,
+                    ErrorInfo::new(ErrorCode::InvalidJson, e.to_string()),
+                    start,
+                );
+            }
+        };
+        self.apply_value(value)
+    }
+
+    /// Apply a request given as a parsed JSON value.
+    pub fn apply_value(&self, value: Value) -> Response {
+        let start = Instant::now();
+        let scene = value
+            .get("scene")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned();
+        let rid = value
+            .get("request_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        match parse_request(value) {
+            Ok(req) => self.apply(req),
+            Err(e) => self.early_error(&scene, rid, e, start),
+        }
+    }
+
+    fn early_error(
+        &self,
+        scene: &str,
+        request_id: Option<String>,
+        error: ErrorInfo,
+        start: Instant,
+    ) -> Response {
+        let (revision, scene_hash) = match lock(&self.sessions).get(scene) {
+            Some(s) => {
+                let s = lock(s);
+                (s.revision, s.hash.clone())
+            }
+            None => (0, Scene::default().state_hash()),
+        };
+        Response {
+            ok: false,
+            scene: scene.to_owned(),
+            revision,
+            request_id,
+            scene_hash,
+            created: vec![],
+            updated: vec![],
+            deleted: vec![],
+            outputs: vec![],
+            warnings: vec![],
+            error: Some(error),
+            elapsed_ms: start.elapsed().as_secs_f64() * 1e3,
+        }
+    }
+
+    /// Apply a typed request.
+    pub fn apply(&self, req: Request) -> Response {
+        let start = Instant::now();
+        let session = self.session(&req.scene);
+        let mut s = lock(&session);
+        let canonical = serde_json::to_string(&req).unwrap_or_default();
+        let payload_hash = blake3::hash(canonical.as_bytes());
+
+        // Idempotent retries are checked before the base revision.
+        if let Some(rid) = &req.request_id {
+            if let Some((h, resp)) = s.request_ids.get(rid) {
+                if *h == payload_hash {
+                    return resp.clone();
+                }
+                let mut e = ErrorInfo::new(
+                    ErrorCode::RequestIdReused,
+                    format!("request_id '{rid}' was already used with a different payload"),
+                );
+                e.hint = Some("Use a new request_id for a different request.".into());
+                return finish(&s, &req, Changes::default(), vec![], Err(e), start);
+            }
+        }
+
+        let resp = self.apply_locked(&mut s, &req, &canonical, start);
+        if let Some(rid) = &req.request_id {
+            s.request_ids
+                .insert(rid.clone(), (payload_hash, resp.clone()));
+            s.request_order.push_back(rid.clone());
+            while s.request_order.len() > self.config.max_request_ids {
+                if let Some(old) = s.request_order.pop_front() {
+                    s.request_ids.remove(&old);
+                }
+            }
+        }
+        resp
+    }
+
+    fn apply_locked(
+        &self,
+        s: &mut Session,
+        req: &Request,
+        canonical: &str,
+        start: Instant,
+    ) -> Response {
+        if req.version != p::PROTOCOL_VERSION {
+            let e = ErrorInfo::new(
+                ErrorCode::UnsupportedVersion,
+                format!(
+                    "protocol version {} is not supported; use {}",
+                    req.version,
+                    p::PROTOCOL_VERSION
+                ),
+            )
+            .with_path("/version");
+            return finish(s, req, Changes::default(), vec![], Err(e), start);
+        }
+        if let Some(base) = req.base_revision {
+            if base != s.revision {
+                let mut e = ErrorInfo::new(
+                    ErrorCode::RevisionConflict,
+                    format!(
+                        "request is based on revision {base} but the scene is at revision {}",
+                        s.revision
+                    ),
+                )
+                .with_path("/base_revision")
+                .with_hint("Inspect the current state and resubmit against the current revision.");
+                e.current_revision = Some(s.revision);
+                return finish(s, req, Changes::default(), vec![], Err(e), start);
+            }
+        }
+
+        // Edits.
+        let mut changes = Changes::default();
+        let has_history = req.ops.iter().any(Op::is_history);
+        if has_history {
+            if req.ops.len() != 1 {
+                let idx = req.ops.iter().position(Op::is_history).unwrap_or(0);
+                let mut e = ErrorInfo::new(
+                    ErrorCode::HistoryNotAlone,
+                    "history.undo and history.redo must be the only op in their request",
+                )
+                .with_path(format!("/ops/{idx}"));
+                e.op_index = Some(idx);
+                return finish(s, req, changes, vec![], Err(e), start);
+            }
+            let result = match &req.ops[0] {
+                Op::HistoryUndo(_) => undo(s),
+                _ => redo(s),
+            };
+            match result {
+                Ok(ch) => {
+                    changes = ch;
+                    s.revision += 1;
+                    s.log.push(canonical.to_owned());
+                }
+                Err(e) => return finish(s, req, changes, vec![], Err(e), start),
+            }
+        } else if !req.ops.is_empty() {
+            let mut staged = (*s.scene).clone();
+            for (i, op) in req.ops.iter().enumerate() {
+                if let Err(e) = apply_op(&mut staged, op, i, &mut changes) {
+                    return finish(s, req, Changes::default(), vec![], Err(e), start);
+                }
+            }
+            let before = s.set_scene(Arc::new(staged));
+            s.undo.push_back(HistoryEntry { before });
+            while s.undo.len() > self.config.max_history {
+                s.undo.pop_front();
+            }
+            s.redo.clear();
+            s.revision += 1;
+            s.log.push(canonical.to_owned());
+        }
+
+        // Outputs run against the committed snapshot and fail independently.
+        let snapshot = s.snapshot();
+        let hash = s.hash.clone();
+        let outputs = req
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| self.run_output(&snapshot, s.revision, &hash, i, o))
+            .collect();
+        finish(s, req, changes, outputs, Ok(()), start)
+    }
+
+    fn run_output(
+        &self,
+        scene: &Arc<Scene>,
+        revision: u64,
+        hash: &str,
+        index: usize,
+        out: &OutputRequest,
+    ) -> OutputResult {
+        let mut result = OutputResult {
+            ok: true,
+            kind: out.kind().to_owned(),
+            inspect: None,
+            artifacts: vec![],
+            error: None,
+            warnings: vec![],
+        };
+        let r = match out {
+            OutputRequest::Inspect(req) => {
+                engine3d_scene::inspect(scene, revision, hash, req).map(|rep| {
+                    result.inspect = Some(rep);
+                })
+            }
+            OutputRequest::Export(req) => self.export(scene, req, &mut result),
+            OutputRequest::Render(req) => self.render(scene, req, &mut result),
+        };
+        if let Err(mut e) = r {
+            e.path = Some(format!(
+                "/outputs/{index}{}",
+                e.path.take().unwrap_or_default()
+            ));
+            result.ok = false;
+            result.error = Some(e);
+        }
+        result
+    }
+
+    fn export(
+        &self,
+        scene: &Scene,
+        req: &p::ExportRequest,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        let p::ExportFormat::Glb = req.format;
+        let out = engine3d_formats::export_glb(
+            scene,
+            engine3d_formats::GlbOptions {
+                animation: req.animation.unwrap_or(true),
+            },
+        );
+        result.warnings.extend(out.warnings);
+        let art = self.store(
+            out.bytes,
+            "model/gltf-binary",
+            req.path.as_deref(),
+            req.inline,
+        )?;
+        result.artifacts.push(art);
+        Ok(())
+    }
+
+    fn render(
+        &self,
+        scene: &Scene,
+        req: &p::RenderRequest,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        let mut cameras: Vec<String> = req.cameras.clone().unwrap_or_default();
+        if let Some(c) = &req.camera {
+            cameras.insert(0, c.clone());
+        }
+        if cameras.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                "render needs `camera` or `cameras`",
+            )
+            .with_path("/camera"));
+        }
+        for (i, c) in cameras.iter().enumerate() {
+            if !scene.cameras.contains_key(c) {
+                let mut e =
+                    ErrorInfo::new(ErrorCode::UnknownCamera, format!("no camera named '{c}'"))
+                        .with_path(format!("/cameras/{i}"))
+                        .with_id(c)
+                        .with_hint("Create it with camera.look_at first.");
+                e.candidates = engine3d_scene::ops::suggest(c, scene.ids_of(Kind::Camera));
+                return Err(e);
+            }
+        }
+        let size = req.size.unwrap_or([512, 512]);
+        let max = self.config.max_render_size;
+        if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!("size must be 1..{max} per side"),
+            )
+            .with_path("/size"));
+        }
+        let frames = req.frames.clone().unwrap_or_else(|| vec![0]);
+        let passes = req
+            .passes
+            .clone()
+            .unwrap_or_else(|| vec!["color".to_owned()]);
+        for (i, pass) in passes.iter().enumerate() {
+            if !matches!(pass.as_str(), "color" | "object_id" | "depth") {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidValue,
+                    format!("unknown pass '{pass}'"),
+                )
+                .with_path(format!("/passes/{i}"))
+                .with_hint("Passes are color, object_id and depth."));
+            }
+        }
+        let count = cameras.len() * frames.len() * passes.len();
+        if count == 0 || count > self.config.max_images_per_request {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!(
+                    "a render may produce 1..{} images, this one asks for {count}",
+                    self.config.max_images_per_request
+                ),
+            ));
+        }
+        let Some(renderer) = &self.renderer else {
+            return Err(ErrorInfo::new(ErrorCode::GpuUnavailable, "this runtime has no renderer")
+                .with_hint("Start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
+        };
+        let job = RenderJob {
+            cameras,
+            frames,
+            size,
+            preset: req.preset.clone().unwrap_or_else(|| "studio".to_owned()),
+            passes,
+        };
+        let images = renderer.render(scene, &job)?;
+        for img in images {
+            let path = req.path.as_ref().map(|prefix| {
+                format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)
+            });
+            let mut art = self.store(img.png, "image/png", path.as_deref(), req.inline)?;
+            art.camera = Some(img.camera);
+            art.frame = Some(img.frame);
+            art.pass = Some(img.pass);
+            art.objects = img.objects;
+            result.artifacts.push(art);
+        }
+        Ok(())
+    }
+
+    /// Keep bytes in the artifact store and optionally write them under the output root.
+    fn store(
+        &self,
+        bytes: Vec<u8>,
+        mime: &str,
+        path: Option<&str>,
+        inline: bool,
+    ) -> Result<ArtifactRef, ErrorInfo> {
+        let written = match path {
+            Some(rel) => {
+                let full = self.resolve_output(rel)?;
+                if let Some(dir) = full.parent() {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| ErrorInfo::new(ErrorCode::Io, e.to_string()))?;
+                }
+                std::fs::write(&full, &bytes).map_err(|e| {
+                    ErrorInfo::new(ErrorCode::Io, format!("{}: {e}", full.display()))
+                })?;
+                Some(full.display().to_string())
+            }
+            None => None,
+        };
+        let data_base64 = inline.then(|| base64::engine::general_purpose::STANDARD.encode(&bytes));
+        let len = bytes.len();
+        let id = lock(&self.artifacts).insert(bytes, mime);
+        Ok(ArtifactRef {
+            id,
+            mime: mime.to_owned(),
+            bytes: len,
+            path: written,
+            data_base64,
+            camera: None,
+            frame: None,
+            pass: None,
+            objects: vec![],
+        })
+    }
+
+    /// Resolve a relative output path, refusing anything that escapes the output root.
+    pub fn resolve_output(&self, rel: &str) -> Result<PathBuf, ErrorInfo> {
+        let Some(root) = &self.config.output_root else {
+            return Err(ErrorInfo::new(ErrorCode::PathNotAllowed, "file output is disabled (no output root configured)")
+                .with_hint("Omit `path` to keep the artifact in memory, or start the process with --out <dir>."));
+        };
+        resolve_under(root, rel)
+    }
+
+    /// Rebuild a session from a replay log produced by [`Session::log_jsonl`].
+    /// Returns the replayed session's final scene hash and the hash recorded in the log header.
+    pub fn replay(&self, log: &str) -> Result<(String, String), ErrorInfo> {
+        let mut lines = log.lines().filter(|l| !l.trim().is_empty());
+        let header: Value = lines
+            .next()
+            .and_then(|l| serde_json::from_str(l).ok())
+            .ok_or_else(|| ErrorInfo::new(ErrorCode::InvalidRequest, "replay log has no header"))?;
+        let recorded = header["scene_hash"].as_str().unwrap_or_default().to_owned();
+        let scene = header["scene"].as_str().unwrap_or("default").to_owned();
+        for (i, line) in lines.enumerate() {
+            let resp = self.apply_json(line);
+            if !resp.ok {
+                let mut e = resp
+                    .error
+                    .unwrap_or_else(|| ErrorInfo::new(ErrorCode::Internal, "replay failed"));
+                e.message = format!("log line {}: {}", i + 2, e.message);
+                return Err(e);
+            }
+        }
+        let session = self.session(&scene);
+        let hash = lock(&session).hash.clone();
+        Ok((hash, recorded))
+    }
+}
+
+/// Join `rel` under `root`, rejecting absolute paths and `..` components.
+pub fn resolve_under(root: &Path, rel: &str) -> Result<PathBuf, ErrorInfo> {
+    let rel_path = Path::new(rel);
+    let ok = !rel.is_empty()
+        && rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !ok {
+        return Err(ErrorInfo::new(
+            ErrorCode::PathNotAllowed,
+            format!("path '{rel}' must be relative and stay inside the output root"),
+        )
+        .with_path("/path"));
+    }
+    Ok(root.join(rel_path))
+}
+
+fn undo(s: &mut Session) -> Result<Changes, ErrorInfo> {
+    let entry = s.undo.pop_back().ok_or_else(|| {
+        ErrorInfo::new(ErrorCode::NothingToUndo, "there is no edit to undo").with_path("/ops/0")
+    })?;
+    let after = s.set_scene(entry.before);
+    let ch = diff(&after, &s.scene);
+    s.redo.push(after);
+    Ok(ch)
+}
+
+fn redo(s: &mut Session) -> Result<Changes, ErrorInfo> {
+    let next = s.redo.pop().ok_or_else(|| {
+        ErrorInfo::new(ErrorCode::NothingToRedo, "there is no undone edit to redo")
+            .with_path("/ops/0")
+    })?;
+    let before = s.set_scene(next);
+    let ch = diff(&before, &s.scene);
+    s.undo.push_back(HistoryEntry { before });
+    Ok(ch)
+}
+
+/// IDs created, updated and deleted going from `a` to `b`.
+fn diff(a: &Scene, b: &Scene) -> Changes {
+    let mut ch = Changes::default();
+    fn cmp<V>(
+        ch: &mut Changes,
+        a: &BTreeMap<String, V>,
+        b: &BTreeMap<String, V>,
+        same: impl Fn(&V, &V) -> bool,
+    ) {
+        for (k, va) in a {
+            match b.get(k) {
+                None => ch.deleted.push(k.clone()),
+                Some(vb) if !same(va, vb) => {
+                    ch.updated.insert(k.clone());
+                }
+                _ => {}
+            }
+        }
+        for k in b.keys() {
+            if !a.contains_key(k) {
+                ch.created.push(k.clone());
+            }
+        }
+    }
+    cmp(&mut ch, &a.meshes, &b.meshes, |x, y| x.hash == y.hash);
+    cmp(&mut ch, &a.materials, &b.materials, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    cmp(&mut ch, &a.nodes, &b.nodes, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    cmp(&mut ch, &a.lights, &b.lights, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    cmp(&mut ch, &a.cameras, &b.cameras, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    for (key, t) in a.tracks.iter().chain(b.tracks.iter()) {
+        let same = matches!((a.tracks.get(key), b.tracks.get(key)), (Some(x), Some(y)) if Arc::ptr_eq(x, y) || x == y);
+        if !same && b.nodes.contains_key(&key.0) && a.nodes.contains_key(&key.0) {
+            ch.updated.insert(key.0.clone());
+        }
+        let _ = t;
+    }
+    ch
+}
+
+fn finish(
+    s: &Session,
+    req: &Request,
+    changes: Changes,
+    outputs: Vec<OutputResult>,
+    result: Result<(), ErrorInfo>,
+    start: Instant,
+) -> Response {
+    let (created, updated, deleted, warnings) = changes.finish();
+    let error = result.err();
+    Response {
+        ok: error.is_none(),
+        scene: s.name.clone(),
+        revision: s.revision,
+        request_id: req.request_id.clone(),
+        scene_hash: s.hash.clone(),
+        created,
+        updated,
+        deleted,
+        outputs,
+        warnings,
+        error,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1e3,
+    }
+}
+
+/// Parse a request, attributing errors to the exact op or output that failed.
+fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
+    if !value.is_object() {
+        return Err(ErrorInfo::new(
+            ErrorCode::InvalidRequest,
+            "a request must be a JSON object",
+        ));
+    }
+    if let Some(v) = value.get("version") {
+        if v.as_u64() != Some(u64::from(p::PROTOCOL_VERSION)) {
+            return Err(ErrorInfo::new(
+                ErrorCode::UnsupportedVersion,
+                format!(
+                    "protocol version {v} is not supported; use {}",
+                    p::PROTOCOL_VERSION
+                ),
+            )
+            .with_path("/version"));
+        }
+    }
+    for (field, is_op) in [("ops", true), ("outputs", false)] {
+        if let Some(Value::Array(items)) = value.get(field) {
+            for (i, item) in items.iter().enumerate() {
+                let r = if is_op {
+                    serde_json::from_value::<Op>(item.clone()).map(|_| ())
+                } else {
+                    serde_json::from_value::<OutputRequest>(item.clone()).map(|_| ())
+                };
+                if let Err(e) = r {
+                    let mut err = ErrorInfo::new(ErrorCode::InvalidOp, e.to_string())
+                        .with_path(format!("/{field}/{i}"));
+                    if is_op {
+                        err.op_index = Some(i);
+                        err.hint =
+                            Some("See schemas/request.v1.json for the fields of each op.".into());
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+    serde_json::from_value(value)
+        .map_err(|e| ErrorInfo::new(ErrorCode::InvalidRequest, e.to_string()))
+}

@@ -1,0 +1,743 @@
+//! Versioned JSON contracts shared by the CLI, Python and MCP front ends.
+//!
+//! A [`Request`] carries a batch of [`Op`]s, applied atomically, and a list of
+//! [`OutputRequest`]s that run against the committed revision. Every type here
+//! derives `JsonSchema`; `schemas/request.v1.json` and `schemas/response.v1.json`
+//! are generated from them and checked for drift by a test.
+//!
+//! Conventions (see `docs/design/DESIGN.md` section 3): metres, right-handed Y-up,
+//! XYZW quaternions, cameras look down local -Z, 30 fps, colours in linear RGB.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The only protocol version this build accepts.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub type Vec3 = [f64; 3];
+pub type Quat = [f64; 4];
+pub type Color4 = [f64; 4];
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+/// One transaction: ops are applied in order against private staged state and
+/// published as a single new revision. Any op error discards the whole batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Protocol version; must be 1.
+    pub version: u32,
+    /// Scene (session) name. Sessions are created on first use.
+    #[serde(default = "default_scene")]
+    pub scene: String,
+    /// Optional idempotency key. Repeating an ID with an identical payload returns the
+    /// recorded response; reusing it with a different payload is an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// If set, the request fails with `REVISION_CONFLICT` unless it equals the current revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<u64>,
+    #[serde(default)]
+    pub ops: Vec<Op>,
+    #[serde(default)]
+    pub outputs: Vec<OutputRequest>,
+}
+
+fn default_scene() -> String {
+    "default".to_owned()
+}
+
+/// A scene edit. The `op` field selects the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op")]
+pub enum Op {
+    #[serde(rename = "mesh.box")]
+    MeshBox(MeshBox),
+    #[serde(rename = "material.create")]
+    MaterialCreate(MaterialCreate),
+    #[serde(rename = "material.update")]
+    MaterialUpdate(MaterialUpdate),
+    #[serde(rename = "node.create")]
+    NodeCreate(NodeCreate),
+    #[serde(rename = "node.update")]
+    NodeUpdate(NodeUpdate),
+    #[serde(rename = "node.delete")]
+    NodeDelete(NodeDelete),
+    #[serde(rename = "node.make_unique")]
+    NodeMakeUnique(NodeMakeUnique),
+    #[serde(rename = "light.directional")]
+    LightDirectional(LightDirectional),
+    #[serde(rename = "camera.look_at")]
+    CameraLookAt(CameraLookAt),
+    #[serde(rename = "track.set")]
+    TrackSet(TrackSet),
+    #[serde(rename = "track.delete")]
+    TrackDelete(TrackDelete),
+    /// Restore the state before the last committed edit, as a new revision. Must be the only op.
+    #[serde(rename = "history.undo")]
+    HistoryUndo(HistoryStep),
+    /// Re-apply the last undone edit, as a new revision. Must be the only op.
+    #[serde(rename = "history.redo")]
+    HistoryRedo(HistoryStep),
+}
+
+impl Op {
+    /// The wire name of the op, e.g. `"mesh.box"`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::MeshBox(_) => "mesh.box",
+            Op::MaterialCreate(_) => "material.create",
+            Op::MaterialUpdate(_) => "material.update",
+            Op::NodeCreate(_) => "node.create",
+            Op::NodeUpdate(_) => "node.update",
+            Op::NodeDelete(_) => "node.delete",
+            Op::NodeMakeUnique(_) => "node.make_unique",
+            Op::LightDirectional(_) => "light.directional",
+            Op::CameraLookAt(_) => "camera.look_at",
+            Op::TrackSet(_) => "track.set",
+            Op::TrackDelete(_) => "track.delete",
+            Op::HistoryUndo(_) => "history.undo",
+            Op::HistoryRedo(_) => "history.redo",
+        }
+    }
+
+    pub fn is_history(&self) -> bool {
+        matches!(self, Op::HistoryUndo(_) | Op::HistoryRedo(_))
+    }
+}
+
+/// Axis-aligned box mesh centred on its local origin. Faces are tagged
+/// `top`, `bottom`, `left` (-X), `right` (+X), `front` (+Z) and `back` (-Z).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshBox {
+    pub id: String,
+    /// Full extents in metres along X, Y and Z. Default `[1,1,1]`.
+    #[serde(default = "one3")]
+    pub size: Vec3,
+}
+
+fn one3() -> Vec3 {
+    [1.0; 3]
+}
+
+/// Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the
+/// configured asset root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialCreate {
+    pub id: String,
+    /// Linear RGBA. Default `[0.8,0.8,0.8,1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color: Option<Color4>,
+    /// 0..1, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<f64>,
+    /// 0..1, default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    /// Linear RGB emission, default black.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_texture: Option<String>,
+    /// If set, fragments with alpha below this are discarded (glTF `MASK`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_sided: Option<bool>,
+}
+
+/// Change some fields of an existing material. Omitted fields keep their value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialUpdate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color: Option<Color4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_cutoff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_sided: Option<bool>,
+}
+
+/// A node in the transform hierarchy, optionally drawing a mesh with a material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeCreate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Local translation, default `[0,0,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<Vec3>,
+    /// Local rotation as XYZW quaternion (normalised on input), default identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Quat>,
+    /// Local rotation as XYZ Euler degrees (applied X, then Y, then Z). Alternative to `rotation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    /// Local scale, default `[1,1,1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+}
+
+/// Value that may be explicitly cleared with JSON `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Nullable<T> {
+    Set(T),
+    Clear(()),
+}
+
+/// Distinguishes an omitted field (`None`, via `default`) from an explicit `null`.
+fn nullable<'de, D, T>(de: D) -> Result<Option<Nullable<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(match Option::<T>::deserialize(de)? {
+        Some(v) => Nullable::Set(v),
+        None => Nullable::Clear(()),
+    }))
+}
+
+/// Change an existing node. Omitted fields are unchanged; `parent`, `mesh` and
+/// `material` accept `null` to clear them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeUpdate {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub mesh: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub material: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub parent: Option<Nullable<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Quat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+}
+
+/// Delete a node. A node with children needs `recursive: true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDelete {
+    pub id: String,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+/// Give a node its own copy of its shared mesh (and material, if `material` is given),
+/// so later edits to the copy do not affect other nodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeMakeUnique {
+    pub id: String,
+    /// ID for the copied mesh.
+    pub mesh: String,
+    /// Optional ID for a copied material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+}
+
+/// Directional (sun) light. Shines along `direction`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightDirectional {
+    pub id: String,
+    /// World-space direction the light travels, default `[-1,-2,-1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Illuminance in lux, default 10000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lux: Option<f64>,
+    /// Linear RGB tint, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
+    /// Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
+/// Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraLookAt {
+    pub id: String,
+    pub eye: Vec3,
+    pub target: Vec3,
+    /// Default `[0,1,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+    /// Default 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fov_deg: Option<f64>,
+    /// Default 0.05 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<f64>,
+    /// Default 1000 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<f64>,
+}
+
+/// Animated node property.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackPath {
+    Translation,
+    /// Keys are XYZW quaternions.
+    Rotation,
+    /// Keys are XYZ Euler degrees; stored as a quaternion rotation track, with extra keys
+    /// inserted so no span turns more than 90 degrees (a full turn keeps its direction).
+    RotationEulerDeg,
+    Scale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    Step,
+    Linear,
+    /// Shortest-path quaternion interpolation (rotation only).
+    Slerp,
+}
+
+/// Create or replace a keyframe track. Keys are `[frame, value]` pairs with integer
+/// frames at the scene frame rate (30 fps by default).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSet {
+    pub node: String,
+    pub path: TrackPath,
+    /// Default `linear` (translation/scale) or `slerp` (rotation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<Interpolation>,
+    pub keys: Vec<(i64, Vec<f64>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackDelete {
+    pub node: String,
+    pub path: TrackPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryStep {}
+
+// ---------------------------------------------------------------------------
+// Outputs
+// ---------------------------------------------------------------------------
+
+/// Work to run against the committed revision. Outputs fail independently and never
+/// roll back the edit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OutputRequest {
+    Inspect(InspectRequest),
+    Render(RenderRequest),
+    Export(ExportRequest),
+}
+
+impl OutputRequest {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            OutputRequest::Inspect(_) => "inspect",
+            OutputRequest::Render(_) => "render",
+            OutputRequest::Export(_) => "export",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectRequest {
+    /// Nodes to report; default all nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+    /// Evaluate animation at this frame; default: rest pose (no tracks applied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderRequest {
+    /// One camera ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    /// Several camera IDs; each produces its own image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cameras: Option<Vec<String>>,
+    /// Frames to render, default `[0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<i64>>,
+    /// Width and height in pixels, default `[512,512]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// Lighting preset, default `studio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// `color`, `object_id`, `depth`. Default `["color"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes: Option<Vec<String>>,
+    /// Include the PNG bytes as base64 in the response (small previews only).
+    #[serde(default)]
+    pub inline: bool,
+    /// Optional file name prefix under the output root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Glb,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRequest {
+    pub format: ExportFormat,
+    /// Include keyframe tracks as glTF animations. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<bool>,
+    /// File path relative to the output root. Without it the artifact is kept in memory only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Include the bytes as base64 in the response.
+    #[serde(default)]
+    pub inline: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Response {
+    pub ok: bool,
+    pub scene: String,
+    /// Current revision after this request.
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Hash of the authoring state (excludes the revision number).
+    pub scene_hash: String,
+    #[serde(default)]
+    pub created: Vec<String>,
+    #[serde(default)]
+    pub updated: Vec<String>,
+    #[serde(default)]
+    pub deleted: Vec<String>,
+    #[serde(default)]
+    pub outputs: Vec<OutputResult>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorInfo>,
+    /// Server-side wall time for this request in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+/// Structured error. `code` is stable and machine-readable; `hint` says how to fix it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorInfo {
+    pub code: ErrorCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_index: Option<usize>,
+    /// JSON pointer into the request, e.g. `/ops/2/mesh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Close matches for an unknown ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
+    /// For `REVISION_CONFLICT`: the revision the request must be based on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    InvalidJson,
+    InvalidRequest,
+    UnsupportedVersion,
+    InvalidOp,
+    DuplicateId,
+    UnknownId,
+    UnknownMesh,
+    UnknownMaterial,
+    UnknownNode,
+    UnknownCamera,
+    WrongKind,
+    ParentCycle,
+    HasChildren,
+    InvalidValue,
+    InvalidDimension,
+    RevisionConflict,
+    RequestIdReused,
+    NothingToUndo,
+    NothingToRedo,
+    HistoryNotAlone,
+    PathNotAllowed,
+    GpuUnavailable,
+    NotImplemented,
+    Io,
+    Internal,
+}
+
+impl ErrorInfo {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            op_index: None,
+            path: None,
+            id: None,
+            hint: None,
+            candidates: Vec::new(),
+            current_revision: None,
+        }
+    }
+
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+/// Result of one output. Exactly one of the payload fields is set when `ok`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputResult {
+    pub ok: bool,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect: Option<InspectReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// A produced file (image, export). `id` is content-addressed and immutable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactRef {
+    pub id: String,
+    pub mime: String,
+    pub bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Base64 contents when `inline` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// For renders: camera, frame and pass that produced the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<String>,
+    /// For renders: per-object visibility statistics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<VisibleObject>,
+}
+
+/// What a render shows of one node: how many pixels, where, and whether it is clipped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VisibleObject {
+    pub node: String,
+    /// Value of this node in the `object_id` pass.
+    pub object_id: u32,
+    pub visible_pixels: u64,
+    /// Projected world bounds in pixels `[xmin, ymin, xmax, ymax]`, may extend past the image.
+    pub projected_bounds: [f64; 4],
+    /// True if the projected bounds cross an image edge or the near plane.
+    pub clipped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InspectReport {
+    pub revision: u64,
+    pub scene_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    pub counts: SceneCounts,
+    pub nodes: Vec<NodeReport>,
+    /// World bounds of all visible mesh nodes reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_bounds: Option<Bounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SceneCounts {
+    pub nodes: usize,
+    pub meshes: usize,
+    pub materials: usize,
+    pub lights: usize,
+    pub cameras: usize,
+    pub tracks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeReport {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    pub visible: bool,
+    pub world_translation: Vec3,
+    pub world_rotation: Quat,
+    pub world_scale: Vec3,
+    /// Exact world-space bounds of the node's own mesh (not its children).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_bounds: Option<Bounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<Topology>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Topology {
+    pub vertices: usize,
+    pub faces: usize,
+    pub triangles: usize,
+    /// Edges used by exactly two faces in opposite directions everywhere.
+    pub closed_manifold: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------
+
+/// JSON Schema of [`Request`], as committed in `schemas/request.v1.json`.
+pub fn request_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Request)).unwrap_or_default()
+}
+
+/// JSON Schema of [`Response`], as committed in `schemas/response.v1.json`.
+pub fn response_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Response)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turntable_fixture_parses() {
+        let text = include_str!("../../../docs/design/turntable.json");
+        let req: Request = serde_json::from_str(text).expect("fixture parses");
+        assert_eq!(req.ops.len(), 8);
+        assert_eq!(req.outputs.len(), 3);
+        assert!(matches!(req.ops[7], Op::TrackSet(_)));
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let bad = r#"{"op":"mesh.box","id":"a","sise":[1,1,1]}"#;
+        assert!(serde_json::from_str::<Op>(bad).is_err());
+    }
+
+    #[test]
+    fn nullable_parent_parses() {
+        let u: NodeUpdate = serde_json::from_str(r#"{"id":"a","parent":null}"#).unwrap();
+        assert_eq!(u.parent, Some(Nullable::Clear(())));
+        let u: NodeUpdate = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+        assert_eq!(u.parent, None);
+    }
+
+    /// Fails when the protocol types change without regenerating `schemas/`.
+    /// Regenerate with `cargo run -p engine3d-cli -- schema --write schemas`.
+    #[test]
+    fn committed_schemas_match() {
+        for (file, schema) in [
+            ("request.v1.json", request_schema()),
+            ("response.v1.json", response_schema()),
+        ] {
+            let path = format!("{}/../../schemas/{file}", env!("CARGO_MANIFEST_DIR"));
+            let committed = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!("missing {path}; run `engine3d schema --write schemas`")
+            });
+            let committed: serde_json::Value = serde_json::from_str(&committed).unwrap();
+            assert_eq!(
+                committed, schema,
+                "{file} is stale; run `engine3d schema --write schemas`"
+            );
+        }
+    }
+}

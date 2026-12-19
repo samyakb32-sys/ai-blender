@@ -1,0 +1,564 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "description": "A produced file (image, export). `id` is content-addressed and immutable.",
+      "properties": {
+        "bytes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "camera": {
+          "description": "For renders: camera, frame and pass that produced the image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_base64": {
+          "description": "Base64 contents when `inline` was requested.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frame": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "objects": {
+          "description": "For renders: per-object visibility statistics.",
+          "items": {
+            "$ref": "#/$defs/VisibleObject"
+          },
+          "type": "array"
+        },
+        "pass": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "mime",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "Bounds": {
+      "properties": {
+        "max": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "min": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "INVALID_JSON",
+        "INVALID_REQUEST",
+        "UNSUPPORTED_VERSION",
+        "INVALID_OP",
+        "DUPLICATE_ID",
+        "UNKNOWN_ID",
+        "UNKNOWN_MESH",
+        "UNKNOWN_MATERIAL",
+        "UNKNOWN_NODE",
+        "UNKNOWN_CAMERA",
+        "WRONG_KIND",
+        "PARENT_CYCLE",
+        "HAS_CHILDREN",
+        "INVALID_VALUE",
+        "INVALID_DIMENSION",
+        "REVISION_CONFLICT",
+        "REQUEST_ID_REUSED",
+        "NOTHING_TO_UNDO",
+        "NOTHING_TO_REDO",
+        "HISTORY_NOT_ALONE",
+        "PATH_NOT_ALLOWED",
+        "GPU_UNAVAILABLE",
+        "NOT_IMPLEMENTED",
+        "IO",
+        "INTERNAL"
+      ],
+      "type": "string"
+    },
+    "ErrorInfo": {
+      "description": "Structured error. `code` is stable and machine-readable; `hint` says how to fix it.",
+      "properties": {
+        "candidates": {
+          "description": "Close matches for an unknown ID.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "current_revision": {
+          "description": "For `REVISION_CONFLICT`: the revision the request must be based on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "op_index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "JSON pointer into the request, e.g. `/ops/2/mesh`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "InspectReport": {
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/SceneCounts"
+        },
+        "frame": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeReport"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scene_hash": {
+          "type": "string"
+        },
+        "world_bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "World bounds of all visible mesh nodes reported."
+        }
+      },
+      "required": [
+        "revision",
+        "scene_hash",
+        "counts",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "NodeReport": {
+      "properties": {
+        "children": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "material": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mesh": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topology": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Topology"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "world_bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exact world-space bounds of the node's own mesh (not its children)."
+        },
+        "world_rotation": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "world_scale": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "world_translation": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "visible",
+        "world_translation",
+        "world_rotation",
+        "world_scale"
+      ],
+      "type": "object"
+    },
+    "OutputResult": {
+      "description": "Result of one output. Exactly one of the payload fields is set when `ok`.",
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inspect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InspectReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SceneCounts": {
+      "properties": {
+        "cameras": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lights": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "materials": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "meshes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tracks": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nodes",
+        "meshes",
+        "materials",
+        "lights",
+        "cameras",
+        "tracks"
+      ],
+      "type": "object"
+    },
+    "Topology": {
+      "properties": {
+        "closed_manifold": {
+          "description": "Edges used by exactly two faces in opposite directions everywhere.",
+          "type": "boolean"
+        },
+        "faces": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triangles": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vertices": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "vertices",
+        "faces",
+        "triangles",
+        "closed_manifold"
+      ],
+      "type": "object"
+    },
+    "VisibleObject": {
+      "description": "What a render shows of one node: how many pixels, where, and whether it is clipped.",
+      "properties": {
+        "clipped": {
+          "description": "True if the projected bounds cross an image edge or the near plane.",
+          "type": "boolean"
+        },
+        "node": {
+          "type": "string"
+        },
+        "object_id": {
+          "description": "Value of this node in the `object_id` pass.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projected_bounds": {
+          "description": "Projected world bounds in pixels `[xmin, ymin, xmax, ymax]`, may extend past the image.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "visible_pixels": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "node",
+        "object_id",
+        "visible_pixels",
+        "projected_bounds",
+        "clipped"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "created": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "deleted": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "elapsed_ms": {
+      "description": "Server-side wall time for this request in milliseconds.",
+      "format": "double",
+      "type": "number"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "outputs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OutputResult"
+      },
+      "type": "array"
+    },
+    "request_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "revision": {
+      "description": "Current revision after this request.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "scene": {
+      "type": "string"
+    },
+    "scene_hash": {
+      "description": "Hash of the authoring state (excludes the revision number).",
+      "type": "string"
+    },
+    "updated": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "scene",
+    "revision",
+    "scene_hash",
+    "elapsed_ms"
+  ],
+  "title": "Response",
+  "type": "object"
+}

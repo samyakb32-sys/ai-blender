@@ -1,0 +1,361 @@
+"""One adapter per engine. Each runs a case in a fresh process (cold) or in a process
+kept alive between samples (warm), writes a GLB into `workdir` and returns timings.
+
+Timing is wall-clock in the harness, from just before the request is sent (or the
+process is launched, in cold mode) until the response that confirms the GLB is written
+has been read. Peak RSS: cold from os.wait4 of the child; warm from /proc VmHWM at the
+end of the run (it covers the whole warm session).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .cases import GRID, SPACING, STEP, STEPS, grid_position
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class Trial:
+    wall_ms: float
+    glb: str | None
+    steps: list | None = None
+    peak_rss_kb: int | None = None
+    error: str | None = None
+    spans: dict = field(default_factory=dict)
+
+
+def childstat_bin() -> str | None:
+    """Compile bench/e3bench/childstat.c once (needs a C compiler); None if unavailable."""
+    src = Path(__file__).with_name("childstat.c")
+    exe = ROOT / "target/e3bench-childstat"
+    if exe.exists() and exe.stat().st_mtime >= src.stat().st_mtime:
+        return str(exe)
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        return None
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([cc, "-O2", "-o", str(exe), str(src)], capture_output=True)
+    return str(exe) if r.returncode == 0 else None
+
+
+def run_cold(cmd: list[str], stdin: bytes, cwd: str) -> tuple[float, bytes, bytes, int, int | None]:
+    """Launch a fresh process, feed stdin and read stdout to EOF.
+
+    With the childstat wrapper, wall time and peak RSS are the engine process's own
+    (exec to exit). Without it, wall time includes Python's spawn overhead and RSS is
+    not reported.
+    """
+    wrapper = childstat_bin()
+    full = [wrapper, *cmd] if wrapper else cmd
+    with tempfile.TemporaryFile() as errf:
+        t0 = time.perf_counter()
+        p = subprocess.Popen(full, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=cwd)
+        writer = threading.Thread(target=lambda: (p.stdin.write(stdin), p.stdin.close()))
+        writer.start()
+        out = p.stdout.read()
+        code = p.wait()
+        wall = (time.perf_counter() - t0) * 1e3
+        writer.join()
+        errf.seek(0)
+        err = errf.read()
+    rss = None
+    m = re.search(rb"E3STAT (\d+) (\d+) (\d+)\s*$", err)
+    if m:
+        wall, rss, code = int(m.group(1)) / 1e6, int(m.group(2)), int(m.group(3))
+        err = err[: m.start()]
+    return wall, out, err, code, rss
+
+
+def vm_hwm_kb(pid: int) -> int | None:
+    try:
+        for line in open(f"/proc/{pid}/status"):
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1])
+    except OSError:
+        return None
+    return None
+
+
+class LineProcess:
+    """A child process spoken to with one JSON object per line."""
+
+    def __init__(self, cmd: list[str], cwd: str):
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, text=True, bufsize=1)
+
+    def call(self, obj) -> dict:
+        self.p.stdin.write(json.dumps(obj) + "\n")
+        self.p.stdin.flush()
+        line = self.p.stdout.readline()
+        if not line:
+            raise RuntimeError("engine process exited")
+        return json.loads(line)
+
+    def peak_rss(self):
+        return vm_hwm_kb(self.p.pid)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        except Exception:
+            self.p.kill()
+
+
+# ---------------------------------------------------------------------------
+# Candidate (this engine)
+# ---------------------------------------------------------------------------
+
+
+class Candidate:
+    name = "candidate"
+
+    def __init__(self):
+        self.bin = os.environ.get("ENGINE3D_BIN", str(ROOT / "target/release/engine3d"))
+        self.proc = None
+        self.n = 0
+
+    def available(self):
+        return (Path(self.bin).exists(), f"build it: cargo build --release -p engine3d-cli ({self.bin})")
+
+    def supports(self, case, mode):
+        return case in ("box_glb", "edit100")
+
+    def requests(self, case: str, scene: str, out: str) -> list[dict]:
+        if case == "box_glb":
+            return [{"version": 1, "scene": scene, "ops": [
+                {"op": "mesh.box", "id": "box", "size": [2, 1, 0.7]},
+                {"op": "node.create", "id": "box_node", "mesh": "box"},
+            ], "outputs": [{"kind": "export", "format": "glb", "path": out}]}]
+        if case == "edit100":
+            ops = [{"op": "mesh.box", "id": "cube", "size": [1, 1, 1]}]
+            ops += [{"op": "node.create", "id": f"c{i}", "mesh": "cube", "translation": list(grid_position(i))} for i in range(GRID * GRID)]
+            reqs = [{"version": 1, "scene": scene, "ops": ops}]
+            for k in range(STEPS):
+                reqs.append({"version": 1, "scene": scene,
+                             "ops": [{"op": "node.update", "id": "c0", "translation": [0, STEP * (k + 1), 0]}],
+                             "outputs": [{"kind": "inspect", "nodes": ["c0"]}]})
+            reqs.append({"version": 1, "scene": scene, "outputs": [{"kind": "export", "format": "glb", "path": out}]})
+            return reqs
+        raise KeyError(case)
+
+    @staticmethod
+    def collect(case, responses) -> tuple[list | None, str | None]:
+        for r in responses:
+            if not r.get("ok") or not all(o.get("ok") for o in r.get("outputs", [])):
+                return None, json.dumps(r.get("error") or [o.get("error") for o in r.get("outputs", [])])[:500]
+        if case != "edit100":
+            return None, None
+        steps = []
+        for r in responses[1:-1]:
+            b = r["outputs"][0]["inspect"]["nodes"][0]["world_bounds"]
+            steps.append((b["min"], b["max"]))
+        return steps, None
+
+    def cold(self, case, workdir):
+        out = "out.glb"
+        payload = "\n".join(json.dumps(r) for r in self.requests(case, "bench", out)).encode()
+        wall, stdout, stderr, code, rss = run_cold([self.bin, "apply", "-", "--out", workdir], payload, workdir)
+        responses = [json.loads(l) for l in stdout.decode().splitlines() if l.strip()]
+        steps, err = self.collect(case, responses)
+        if code != 0 and not err:
+            err = stderr.decode()[-500:]
+        return Trial(wall, os.path.join(workdir, out), steps, rss, err)
+
+    def warm_start(self, workdir):
+        self.proc = LineProcess([self.bin, "serve", "--out", workdir], workdir)
+
+    def warm(self, case, workdir):
+        self.n += 1
+        out = f"out_{self.n}.glb"
+        reqs = self.requests(case, f"bench{self.n}", out)  # fresh scene = reset logical state
+        t0 = time.perf_counter()
+        responses = [self.proc.call(r) for r in reqs]
+        wall = (time.perf_counter() - t0) * 1e3
+        steps, err = self.collect(case, responses)
+        return Trial(wall, os.path.join(workdir, out), steps, None, err)
+
+    def warm_stop(self):
+        rss = self.proc.peak_rss() if self.proc else None
+        if self.proc:
+            self.proc.close()
+        self.proc = None
+        return rss
+
+
+# ---------------------------------------------------------------------------
+# Sculta (external, GPL-3.0; driven only as a separate process)
+# ---------------------------------------------------------------------------
+
+
+class Sculta:
+    """Sculta is Z-up; its GLB export converts to glTF Y-up, so box(sx, sz, sy) and
+    vertical moves along its Z produce the same glTF geometry as the case asks for."""
+
+    name = "sculta"
+
+    def __init__(self):
+        self.mcp = os.environ.get("SCULTA_MCP_BIN", shutil.which("sculta-mcp") or "")
+        self.proc = None
+        self.n = 0
+
+    def available(self):
+        return (bool(self.mcp) and Path(self.mcp).exists(), "set SCULTA_MCP_BIN to a built sculta-mcp binary")
+
+    def supports(self, case, mode):
+        return case in ("box_glb", "edit100")
+
+    def calls(self, case, out) -> list[dict]:
+        def call(i, name, args):
+            return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+
+        if case == "box_glb":
+            return [call(1, "eval", {"code": "box1 = box(2, 0.7, 1)", "out": [out]})]
+        if case == "edit100":
+            # glTF (x, y, z) = Sculta (x, -z, y): grid on Sculta's XY plane, lift along Z.
+            lines = [f"c{i} = box(1, 1, 1, at=({SPACING * (i % GRID)}, {-SPACING * (i // GRID)}, 0))" for i in range(GRID * GRID)]
+            calls = [call(1, "eval", {"code": "\n".join(lines)})]
+            for k in range(STEPS):
+                calls.append(call(2 + k, "eval", {"code": f"c0 = c0 | move(0, 0, {STEP})", "part": "c0"}))
+            calls.append(call(2 + STEPS, "export", {"path": out, "scene": True}))
+            return calls
+        raise KeyError(case)
+
+    @staticmethod
+    def init_msgs():
+        return [
+            {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "e3bench", "version": "0"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+
+    @staticmethod
+    def step_bounds(resp) -> tuple | None:
+        """Parse c0's bounds from an eval response (text, 2 decimals) into glTF-space (min, max)."""
+        res = resp.get("result", {})
+        if res.get("isError"):
+            return None
+        for item in res.get("content", []):
+            m = re.search(r"^- c0: .*?bbox=\[([^\]]+)\]\.\.\[([^\]]+)\]", item.get("text", ""), re.M)
+            if m:
+                x0, y0, z0 = (float(v) for v in m.group(1).split(","))
+                x1, y1, z1 = (float(v) for v in m.group(2).split(","))
+                return ([x0, z0, -y1], [x1, z1, -y0])
+        return None
+
+    def run_calls(self, proc, calls):
+        responses = [proc.call(c) for c in calls]
+        errors = [r for r in responses if "error" in r or r.get("result", {}).get("isError")]
+        return responses, (json.dumps(errors[0])[:500] if errors else None)
+
+    def cold(self, case, workdir):
+        out = os.path.join(workdir, "out.glb")
+        msgs = self.init_msgs() + self.calls(case, out)
+        payload = "\n".join(json.dumps(m) for m in msgs).encode() + b"\n"
+        wall, stdout, stderr, code, rss = run_cold([self.mcp], payload, workdir)
+        responses = [json.loads(l) for l in stdout.decode().splitlines() if l.strip()]
+        responses = [r for r in responses if r.get("id", 0) != 0]
+        errors = [r for r in responses if "error" in r or r.get("result", {}).get("isError")]
+        steps = self.collect_steps(case, responses)
+        return Trial(wall, out, steps, rss, json.dumps(errors[0])[:500] if errors else None)
+
+    def collect_steps(self, case, responses):
+        if case != "edit100":
+            return None
+        steps = [self.step_bounds(r) for r in responses[1:-1]]
+        return None if any(s is None for s in steps) else steps
+
+    def warm_start(self, workdir):
+        self.proc = LineProcess([self.mcp], workdir)
+        self.proc.p.stdin.write(json.dumps(self.init_msgs()[0]) + "\n")
+        self.proc.p.stdin.flush()
+        self.proc.p.stdout.readline()
+        self.proc.p.stdin.write(json.dumps(self.init_msgs()[1]) + "\n")
+        self.proc.p.stdin.flush()
+
+    def warm(self, case, workdir):
+        self.n += 1
+        out = os.path.join(workdir, f"out_{self.n}.glb")
+        reset = {"jsonrpc": "2.0", "id": 9999, "method": "tools/call", "params": {"name": "tx", "arguments": {"action": "reset"}}}
+        self.proc.call(reset)  # reset logical state outside the timer
+        t0 = time.perf_counter()
+        responses, err = self.run_calls(self.proc, self.calls(case, out))
+        wall = (time.perf_counter() - t0) * 1e3
+        return Trial(wall, out, self.collect_steps(case, responses), None, err)
+
+    def warm_stop(self):
+        rss = self.proc.peak_rss() if self.proc else None
+        if self.proc:
+            self.proc.close()
+        self.proc = None
+        return rss
+
+
+# ---------------------------------------------------------------------------
+# Blender (headless). Not available on the build machine: reported as N/A.
+# ---------------------------------------------------------------------------
+
+
+class Blender:
+    name = "blender_background"
+
+    def __init__(self):
+        self.bin = os.environ.get("BLENDER_BIN", shutil.which("blender") or "")
+        self.worker = str(ROOT / "bench/e3bench/blender_worker.py")
+        self.proc = None
+        self.n = 0
+
+    def available(self):
+        return (bool(self.bin) and Path(self.bin).exists(), "Blender not installed; set BLENDER_BIN to run this baseline")
+
+    def supports(self, case, mode):
+        return case in ("box_glb", "edit100")
+
+    def cmd(self):
+        return [self.bin, "-b", "--factory-startup", "-noaudio", "--python", self.worker, "--"]
+
+    def cold(self, case, workdir):
+        out = os.path.join(workdir, "out.glb")
+        payload = (json.dumps({"case": case, "out": out}) + "\n").encode()
+        wall, stdout, stderr, code, rss = run_cold(self.cmd(), payload, workdir)
+        resp = next((json.loads(l[6:]) for l in stdout.decode().splitlines() if l.startswith("E3BENCH")), {"ok": False, "error": stderr.decode()[-500:]})
+        return Trial(wall, out, resp.get("steps"), rss, None if resp.get("ok") else str(resp.get("error")))
+
+    def warm_start(self, workdir):
+        self.proc = subprocess.Popen(self.cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=workdir, text=True, bufsize=1)
+
+    def warm(self, case, workdir):
+        self.n += 1
+        out = os.path.join(workdir, f"out_{self.n}.glb")
+        t0 = time.perf_counter()
+        self.proc.stdin.write(json.dumps({"case": case, "out": out}) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                return Trial(0, None, None, None, "blender exited")
+            if line.startswith("E3BENCH"):
+                break
+        wall = (time.perf_counter() - t0) * 1e3
+        resp = json.loads(line[7:])
+        return Trial(wall, out, resp.get("steps"), None, None if resp.get("ok") else str(resp.get("error")))
+
+    def warm_stop(self):
+        rss = vm_hwm_kb(self.proc.pid) if self.proc else None
+        if self.proc:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=30)
+        self.proc = None
+        return rss
+
+
+ADAPTERS = {a.name: a for a in (Candidate, Sculta, Blender)}

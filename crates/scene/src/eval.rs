@@ -1,0 +1,226 @@
+//! Evaluation: sample tracks at a time and compute world transforms and bounds without
+//! mutating the authoring scene.
+
+use crate::model::{Scene, Track, Trs};
+use engine3d_geometry::Aabb;
+use engine3d_protocol::{self as p, Interpolation, TrackPath};
+use glam::{DMat4, DQuat, DVec3};
+use std::collections::BTreeMap;
+
+/// Sample a track at `ticks` (may be fractional). Holds the first/last value outside the keys.
+pub fn sample(track: &Track, ticks: f64) -> Vec<f64> {
+    let keys = &track.keys;
+    let i = keys.partition_point(|(t, _)| (*t as f64) <= ticks);
+    if i == 0 {
+        return keys[0].1.clone();
+    }
+    if i == keys.len() {
+        return keys[keys.len() - 1].1.clone();
+    }
+    let (t0, v0) = &keys[i - 1];
+    let (t1, v1) = &keys[i];
+    let u = (ticks - *t0 as f64) / (*t1 - *t0) as f64;
+    match track.interpolation {
+        Interpolation::Step => v0.clone(),
+        Interpolation::Linear => v0.iter().zip(v1).map(|(a, b)| a + (b - a) * u).collect(),
+        Interpolation::Slerp => {
+            let a = DQuat::from_slice(v0);
+            let b = DQuat::from_slice(v1);
+            a.slerp(b, u).normalize().to_array().to_vec()
+        }
+    }
+}
+
+/// Local transform of a node at `ticks`, with its tracks applied.
+fn local_at(scene: &Scene, id: &str, rest: Trs, ticks: Option<f64>) -> Trs {
+    let mut trs = rest;
+    let Some(t) = ticks else { return trs };
+    if scene.tracks.is_empty() {
+        return trs;
+    }
+    for path in [
+        TrackPath::Translation,
+        TrackPath::Rotation,
+        TrackPath::Scale,
+    ] {
+        if let Some(track) = scene.tracks.get(&(id.to_owned(), path)) {
+            let v = sample(track, t);
+            match path {
+                TrackPath::Translation => trs.translation = [v[0], v[1], v[2]],
+                TrackPath::Rotation => trs.rotation = [v[0], v[1], v[2], v[3]],
+                _ => trs.scale = [v[0], v[1], v[2]],
+            }
+        }
+    }
+    trs
+}
+
+/// Evaluated pose of the scene at one time (or the rest pose).
+#[derive(Debug, Clone)]
+pub struct Pose {
+    pub local: BTreeMap<String, Trs>,
+    pub world: BTreeMap<String, DMat4>,
+}
+
+impl Pose {
+    /// Evaluate every node at `frame` (fractional frames allowed), or the rest pose if `None`.
+    pub fn evaluate(scene: &Scene, frame: Option<f64>) -> Pose {
+        let ids = scene.nodes_in_order();
+        Self::evaluate_nodes(scene, frame, &ids)
+    }
+
+    /// Evaluate only `ids` and their ancestors. Cost is proportional to the nodes asked
+    /// for and their depth, not to the scene size.
+    pub fn evaluate_nodes(scene: &Scene, frame: Option<f64>, ids: &[&str]) -> Pose {
+        let ticks = frame.map(Scene::frame_to_ticks);
+        let mut pose = Pose {
+            local: BTreeMap::new(),
+            world: BTreeMap::new(),
+        };
+        let mut chain: Vec<&str> = Vec::new();
+        for &id in ids {
+            // Walk up to the first ancestor already evaluated, then compute downwards.
+            chain.clear();
+            let mut cur = Some(id);
+            while let Some(c) = cur {
+                if pose.world.contains_key(c) || !scene.nodes.contains_key(c) {
+                    break;
+                }
+                chain.push(c);
+                cur = scene.nodes[c].parent.as_deref();
+            }
+            for &c in chain.iter().rev() {
+                let node = &scene.nodes[c];
+                let trs = local_at(scene, c, node.local, ticks);
+                let parent_world = node
+                    .parent
+                    .as_ref()
+                    .and_then(|p| pose.world.get(p).copied())
+                    .unwrap_or(DMat4::IDENTITY);
+                pose.world.insert(c.to_owned(), parent_world * trs.matrix());
+                pose.local.insert(c.to_owned(), trs);
+            }
+        }
+        pose
+    }
+
+    /// Exact world bounds of one node's own mesh.
+    pub fn node_bounds(&self, scene: &Scene, id: &str) -> Option<Aabb> {
+        let node = scene.nodes.get(id)?;
+        let mesh = scene.meshes.get(node.mesh.as_ref()?)?;
+        Some(mesh.mesh.transformed_bounds(self.world.get(id)?))
+    }
+
+    /// Union of world bounds of all effectively visible mesh nodes.
+    pub fn scene_bounds(&self, scene: &Scene) -> Aabb {
+        let mut b = Aabb::EMPTY;
+        for id in scene.nodes.keys() {
+            if scene.effectively_visible(id) {
+                if let Some(nb) = self.node_bounds(scene, id) {
+                    b = b.union(&nb);
+                }
+            }
+        }
+        b
+    }
+}
+
+pub fn to_bounds(b: &Aabb) -> Option<p::Bounds> {
+    (!b.is_empty()).then(|| p::Bounds {
+        min: b.min.to_array(),
+        max: b.max.to_array(),
+    })
+}
+
+/// Build the `inspect` output. Unknown node IDs are reported as an error by the caller.
+pub fn inspect(
+    scene: &Scene,
+    revision: u64,
+    hash: &str,
+    req: &p::InspectRequest,
+) -> Result<p::InspectReport, p::ErrorInfo> {
+    if let Some(ids) = &req.nodes {
+        for (i, id) in ids.iter().enumerate() {
+            if !scene.nodes.contains_key(id) {
+                let mut e =
+                    p::ErrorInfo::new(p::ErrorCode::UnknownNode, format!("no node named '{id}'"))
+                        .with_path(format!("/nodes/{i}"))
+                        .with_id(id);
+                e.candidates = crate::ops::suggest(id, scene.ids_of(crate::model::Kind::Node));
+                return Err(e);
+            }
+        }
+    }
+    let ids: Vec<&str> = match &req.nodes {
+        Some(ids) => ids.iter().map(String::as_str).collect(),
+        None => scene.nodes_in_order(),
+    };
+    let pose = Pose::evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids);
+    let mut total = Aabb::EMPTY;
+    let mut nodes = Vec::with_capacity(ids.len());
+    for id in ids {
+        let node = &scene.nodes[id];
+        let world = pose.world[id];
+        let (s, r, t) = world.to_scale_rotation_translation();
+        let bounds = pose.node_bounds(scene, id);
+        let visible = scene.effectively_visible(id);
+        if let (Some(b), true) = (bounds, visible) {
+            total = total.union(&b);
+        }
+        let topology = node
+            .mesh
+            .as_ref()
+            .and_then(|m| scene.meshes.get(m))
+            .map(|m| p::Topology {
+                vertices: m.topology.vertices,
+                faces: m.topology.faces,
+                triangles: m.topology.triangles,
+                closed_manifold: m.topology.closed_manifold,
+            });
+        nodes.push(p::NodeReport {
+            id: id.to_owned(),
+            parent: node.parent.clone(),
+            children: node.children.clone(),
+            mesh: node.mesh.clone(),
+            material: node.material.clone(),
+            visible,
+            world_translation: clean3(t),
+            world_rotation: clean4(r.to_array()),
+            world_scale: clean3(s),
+            world_bounds: bounds.as_ref().and_then(to_bounds),
+            topology,
+        });
+    }
+    Ok(p::InspectReport {
+        revision,
+        scene_hash: hash.to_owned(),
+        frame: req.frame,
+        counts: p::SceneCounts {
+            nodes: scene.nodes.len(),
+            meshes: scene.meshes.len(),
+            materials: scene.materials.len(),
+            lights: scene.lights.len(),
+            cameras: scene.cameras.len(),
+            tracks: scene.tracks.len(),
+        },
+        nodes,
+        world_bounds: to_bounds(&total),
+    })
+}
+
+/// Round away float noise below 1e-12 so reports stay readable (`0` instead of `1e-17`).
+fn clean(v: f64) -> f64 {
+    if v.abs() < 1e-12 {
+        0.0
+    } else {
+        v
+    }
+}
+
+fn clean3(v: DVec3) -> [f64; 3] {
+    v.to_array().map(clean)
+}
+
+fn clean4(v: [f64; 4]) -> [f64; 4] {
+    v.map(clean)
+}

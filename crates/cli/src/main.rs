@@ -1,0 +1,258 @@
+//! `engine3d` command-line front end.
+//!
+//! ```text
+//! engine3d apply [FILE|-] [--out DIR] [--log FILE]   apply request(s), print one response per request
+//! engine3d serve [--out DIR]                          persistent JSON-lines process on stdin/stdout
+//! engine3d schema [--write DIR]                       print or write the JSON Schemas
+//! engine3d replay LOG                                 replay a session log and check its hash
+//! ```
+//!
+//! Input may be one JSON object or JSON lines (one request per line).
+//! In `serve` mode a line may also be a control message:
+//! `{"control":"ping"}`, `{"control":"log","scene":"s"}`,
+//! `{"control":"artifact","id":"art_..","path":"rel/file"}` (write under --out) or without
+//! `path` to get the bytes as base64.
+
+use engine3d_runtime::{Config, Runtime};
+use serde_json::{json, Value};
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  engine3d apply [FILE|-] [--out DIR] [--log FILE]
+  engine3d serve [--out DIR]
+  engine3d schema [--write DIR]
+  engine3d replay LOG
+  engine3d version";
+
+struct Args {
+    positional: Vec<String>,
+    out: Option<PathBuf>,
+    log: Option<PathBuf>,
+    write: Option<PathBuf>,
+}
+
+fn parse_args(raw: &[String]) -> Result<Args, String> {
+    let mut a = Args {
+        positional: vec![],
+        out: None,
+        log: None,
+        write: None,
+    };
+    let mut it = raw.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .map(PathBuf::from)
+                .ok_or(format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--out" => a.out = Some(value("--out")?),
+            "--log" => a.log = Some(value("--log")?),
+            "--write" => a.write = Some(value("--write")?),
+            "--no-gpu" => {}
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
+            _ => a.positional.push(arg.clone()),
+        }
+    }
+    Ok(a)
+}
+
+fn runtime(out: Option<PathBuf>) -> Runtime {
+    Runtime::new(Config {
+        output_root: out,
+        ..Config::default()
+    })
+}
+
+fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let Some((cmd, rest)) = raw.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let args = match parse_args(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = match cmd.as_str() {
+        "apply" => cmd_apply(args),
+        "serve" => cmd_serve(args),
+        "schema" => cmd_schema(args),
+        "replay" => cmd_replay(args),
+        "version" | "--version" => {
+            println!(
+                "engine3d {} (protocol {})",
+                engine3d_runtime::ENGINE_VERSION,
+                engine3d_protocol::PROTOCOL_VERSION
+            );
+            Ok(true)
+        }
+        _ => Err(USAGE.to_owned()),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Split input into requests: a single JSON document, or one per non-empty line.
+fn requests(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if serde_json::from_str::<Value>(trimmed).is_ok() {
+        return vec![trimmed.to_owned()];
+    }
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn cmd_apply(args: Args) -> Result<bool, String> {
+    let src = args.positional.first().map(String::as_str).unwrap_or("-");
+    let text = if src == "-" {
+        let mut s = String::new();
+        std::io::stdin()
+            .read_to_string(&mut s)
+            .map_err(|e| e.to_string())?;
+        s
+    } else {
+        std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?
+    };
+    let rt = runtime(args.out.or_else(|| std::env::current_dir().ok()));
+    let mut all_ok = true;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut last_scene = None;
+    for req in requests(&text) {
+        let resp = rt.apply_json(&req);
+        all_ok &= resp.ok && resp.outputs.iter().all(|o| o.ok);
+        last_scene = Some(resp.scene.clone());
+        writeln!(out, "{}", serde_json::to_string(&resp).unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+    }
+    if let (Some(path), Some(scene)) = (args.log, last_scene) {
+        let log = rt
+            .session(&scene)
+            .lock()
+            .map_err(|e| e.to_string())?
+            .log_jsonl();
+        std::fs::write(&path, log).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(all_ok)
+}
+
+fn cmd_serve(args: Args) -> Result<bool, String> {
+    let rt = runtime(args.out);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(v) if v.get("control").is_some() => control(&rt, &v),
+            Ok(v) => serde_json::to_value(rt.apply_value(v)).unwrap_or_default(),
+            Err(_) => serde_json::to_value(rt.apply_json(&line)).unwrap_or_default(),
+        };
+        writeln!(out, "{reply}").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+fn control(rt: &Runtime, v: &Value) -> Value {
+    use base64::Engine as _;
+    let err =
+        |code: &str, msg: String| json!({"ok": false, "error": {"code": code, "message": msg}});
+    match v["control"].as_str().unwrap_or_default() {
+        "ping" => {
+            json!({"ok": true, "engine": engine3d_runtime::ENGINE_VERSION, "scenes": rt.session_names()})
+        }
+        "log" => {
+            let scene = v["scene"].as_str().unwrap_or("default");
+            let log = rt
+                .session(scene)
+                .lock()
+                .map(|s| s.log_jsonl())
+                .unwrap_or_default();
+            json!({"ok": true, "scene": scene, "log": log})
+        }
+        "artifact" => {
+            let id = v["id"].as_str().unwrap_or_default();
+            let Some(a) = rt.artifact(id) else {
+                return err(
+                    "UNKNOWN_ID",
+                    format!("no artifact '{id}' (it may have been evicted)"),
+                );
+            };
+            match v["path"].as_str() {
+                Some(rel) => match rt.resolve_output(rel) {
+                    Ok(full) => match std::fs::write(&full, a.bytes.as_slice()) {
+                        Ok(()) => {
+                            json!({"ok": true, "id": id, "path": full.display().to_string(), "bytes": a.bytes.len()})
+                        }
+                        Err(e) => err("IO", e.to_string()),
+                    },
+                    Err(e) => err("PATH_NOT_ALLOWED", e.message),
+                },
+                None => json!({"ok": true, "id": id, "mime": a.mime, "bytes": a.bytes.len(),
+                    "data_base64": base64::engine::general_purpose::STANDARD.encode(a.bytes.as_slice())}),
+            }
+        }
+        other => err(
+            "INVALID_REQUEST",
+            format!("unknown control '{other}' (ping, log, artifact)"),
+        ),
+    }
+}
+
+fn cmd_schema(args: Args) -> Result<bool, String> {
+    let req = engine3d_protocol::request_schema();
+    let resp = engine3d_protocol::response_schema();
+    match args.write {
+        Some(dir) => {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            for (name, s) in [("request.v1.json", req), ("response.v1.json", resp)] {
+                let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())? + "\n";
+                std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+            }
+        }
+        None => println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"request": req, "response": resp}))
+                .unwrap_or_default()
+        ),
+    }
+    Ok(true)
+}
+
+fn cmd_replay(args: Args) -> Result<bool, String> {
+    let path = args.positional.first().ok_or("replay needs a log file")?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let rt = runtime(None);
+    match rt.replay(&text) {
+        Ok((hash, recorded)) => {
+            let ok = hash == recorded;
+            println!(
+                "{}",
+                json!({"ok": ok, "scene_hash": hash, "recorded_hash": recorded})
+            );
+            Ok(ok)
+        }
+        Err(e) => {
+            println!("{}", json!({"ok": false, "error": e}));
+            Ok(false)
+        }
+    }
+}

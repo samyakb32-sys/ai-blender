@@ -1,0 +1,15 @@
+[package]
+name = "engine3d-protocol"
+description = "Versioned JSON request/response contracts for the engine (serde + JSON Schema)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+
+[lints]
+workspace = true

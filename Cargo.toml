@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/geometry",
+    "crates/scene",
+    "crates/formats",
+    "crates/runtime",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+# Licence not chosen yet: see docs/design/REVIEW.md, decision A1.
+
+[workspace.dependencies]
+engine3d-protocol = { path = "crates/protocol" }
+engine3d-geometry = { path = "crates/geometry" }
+engine3d-scene = { path = "crates/scene" }
+engine3d-formats = { path = "crates/formats" }
+engine3d-runtime = { path = "crates/runtime" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+schemars = "1"
+glam = "0.30"
+blake3 = "1"
+thiserror = "2"
+base64 = "0.22"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# ErrorInfo is the structured wire error; it is only built on the cold failure path.
+result_large_err = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

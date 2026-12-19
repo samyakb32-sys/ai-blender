@@ -1,0 +1,17 @@
+[package]
+name = "engine3d-formats"
+description = "Interchange formats: glTF 2.0 binary (GLB) export, including animation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine3d-geometry.workspace = true
+engine3d-scene.workspace = true
+engine3d-protocol.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

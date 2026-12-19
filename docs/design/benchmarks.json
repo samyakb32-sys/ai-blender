@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "status": "planned",
+  "engines": ["candidate","sculta","blender_background"],
+  "modes": ["cold_process","warm_session"],
+  "warmups": 5,
+  "samples": 30,
+  "seed": 42,
+  "cases": [
+    {"id":"box_glb","task":"Export a centered 2 x 1 x 0.7 m box to GLB","checks":["bounds","volume","watertight"]},
+    {"id":"plate20","task":"Subtract a centered 5 x 4 grid of vertical 32-sided through-holes, radius 0.03 m, pitch 0.15 m, from a 1 x 0.8 x 0.05 m plate and export GLB","checks":["genus_20","volume","watertight","surface_distance"]},
+    {"id":"edit100","task":"Build a 10 x 10 grid of unit cubes at 2 m spacing. Move cube 0 by +0.01 m vertically per step for 100 steps, requesting its bounds each time. Export the final GLB.","checks":["final_bounds","world_geometry","step_bounds"]},
+    {"id":"views4","task":"Render a shared neutral mesh fixture at front, top, right and isometric views into one 1024 x 1024 PNG with four equal tiles","checks":["projection","silhouette","dimensions"]},
+    {"id":"studio24","task":"Render 24 equally spaced azimuths of a shared textured asset at 1024 x 1024, fixed HDR environment, directional shadow and matched exposure, to PNGs","checks":["camera","texture","shadow","dimensions"]},
+    {"id":"skin120","task":"Render frames 0 through 119 of a shared two-joint skinned GLB at 512 x 512 to PNGs","checks":["joint_pose","deformed_landmarks","frame_count"]},
+    {"id":"feedback","task":"In one session change one material roughness, request a 512 x 512 color PNG, repeat 20 times alternating 0.2 and 0.8","checks":["image_changes","unchanged_geometry","revision_order"]}
+  ]
+}

@@ -1,0 +1,969 @@
+{
+  "$defs": {
+    "ExportFormat": {
+      "enum": [
+        "glb"
+      ],
+      "type": "string"
+    },
+    "Interpolation": {
+      "oneOf": [
+        {
+          "enum": [
+            "step",
+            "linear"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "slerp",
+          "description": "Shortest-path quaternion interpolation (rotation only).",
+          "type": "string"
+        }
+      ]
+    },
+    "Nullable": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Value that may be explicitly cleared with JSON `null`."
+    },
+    "Op": {
+      "description": "A scene edit. The `op` field selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Axis-aligned box mesh centred on its local origin. Faces are tagged\n`top`, `bottom`, `left` (-X), `right` (+X), `front` (+Z) and `back` (-Z).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.box",
+              "type": "string"
+            },
+            "size": {
+              "default": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "description": "Full extents in metres along X, Y and Z. Default `[1,1,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the\nconfigured asset root.",
+          "properties": {
+            "alpha_cutoff": {
+              "description": "If set, fragments with alpha below this are discarded (glTF `MASK`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "base_color": {
+              "description": "Linear RGBA. Default `[0.8,0.8,0.8,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "base_color_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "double_sided": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "emissive": {
+              "description": "Linear RGB emission, default black.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "emissive_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "metallic": {
+              "description": "0..1, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metallic_roughness_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "normal_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "occlusion_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "material.create",
+              "type": "string"
+            },
+            "roughness": {
+              "description": "0..1, default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "roughness_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change some fields of an existing material. Omitted fields keep their value.",
+          "properties": {
+            "alpha_cutoff": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "base_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "double_sided": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "emissive": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "metallic": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "material.update",
+              "type": "string"
+            },
+            "roughness": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A node in the transform hierarchy, optionally drawing a mesh with a material.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mesh": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "node.create",
+              "type": "string"
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rotation": {
+              "description": "Local rotation as XYZW quaternion (normalised on input), default identity.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "description": "Local rotation as XYZ Euler degrees (applied X, then Y, then Z). Alternative to `rotation`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "scale": {
+              "description": "Local scale, default `[1,1,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "translation": {
+              "description": "Local translation, default `[0,0,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "visible": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change an existing node. Omitted fields are unchanged; `parent`, `mesh` and\n`material` accept `null` to clear them.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mesh": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "const": "node.update",
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rotation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "scale": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "translation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "visible": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete a node. A node with children needs `recursive: true`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.delete",
+              "type": "string"
+            },
+            "recursive": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Give a node its own copy of its shared mesh (and material, if `material` is given),\nso later edits to the copy do not affect other nodes.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "description": "Optional ID for a copied material.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mesh": {
+              "description": "ID for the copied mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "node.make_unique",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "mesh"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Directional (sun) light. Shines along `direction`.",
+          "properties": {
+            "color": {
+              "description": "Linear RGB tint, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "World-space direction the light travels, default `[-1,-2,-1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lux": {
+              "description": "Illuminance in lux, default 10000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.directional",
+              "type": "string"
+            },
+            "shadows": {
+              "description": "Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.",
+          "properties": {
+            "eye": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "far": {
+              "description": "Default 1000 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "near": {
+              "description": "Default 0.05 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "camera.look_at",
+              "type": "string"
+            },
+            "target": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "up": {
+              "description": "Default `[0,1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "vertical_fov_deg": {
+              "description": "Default 40.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "eye",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create or replace a keyframe track. Keys are `[frame, value]` pairs with integer\nframes at the scene frame rate (30 fps by default).",
+          "properties": {
+            "interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Interpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `linear` (translation/scale) or `slerp` (rotation)."
+            },
+            "keys": {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "track.set",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/TrackPath"
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "path",
+            "keys"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "track.delete",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/TrackPath"
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Restore the state before the last committed edit, as a new revision. Must be the only op.",
+          "properties": {
+            "op": {
+              "const": "history.undo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Re-apply the last undone edit, as a new revision. Must be the only op.",
+          "properties": {
+            "op": {
+              "const": "history.redo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OutputRequest": {
+      "description": "Work to run against the committed revision. Outputs fail independently and never\nroll back the edit.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "frame": {
+              "description": "Evaluate animation at this frame; default: rest pose (no tracks applied).",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "inspect",
+              "type": "string"
+            },
+            "nodes": {
+              "description": "Nodes to report; default all nodes.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "camera": {
+              "description": "One camera ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cameras": {
+              "description": "Several camera IDs; each produces its own image.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "frames": {
+              "description": "Frames to render, default `[0]`.",
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "inline": {
+              "default": false,
+              "description": "Include the PNG bytes as base64 in the response (small previews only).",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "render",
+              "type": "string"
+            },
+            "passes": {
+              "description": "`color`, `object_id`, `depth`. Default `[\"color\"]`.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Optional file name prefix under the output root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preset": {
+              "description": "Lighting preset, default `studio`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Width and height in pixels, default `[512,512]`.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "animation": {
+              "description": "Include keyframe tracks as glTF animations. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "format": {
+              "$ref": "#/$defs/ExportFormat"
+            },
+            "inline": {
+              "default": false,
+              "description": "Include the bytes as base64 in the response.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "export",
+              "type": "string"
+            },
+            "path": {
+              "description": "File path relative to the output root. Without it the artifact is kept in memory only.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "format"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TrackPath": {
+      "description": "Animated node property.",
+      "oneOf": [
+        {
+          "enum": [
+            "translation",
+            "scale"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rotation",
+          "description": "Keys are XYZW quaternions.",
+          "type": "string"
+        },
+        {
+          "const": "rotation_euler_deg",
+          "description": "Keys are XYZ Euler degrees; stored as a quaternion rotation track, with extra keys\ninserted so no span turns more than 90 degrees (a full turn keeps its direction).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One transaction: ops are applied in order against private staged state and\npublished as a single new revision. Any op error discards the whole batch.",
+  "properties": {
+    "base_revision": {
+      "description": "If set, the request fails with `REVISION_CONFLICT` unless it equals the current revision.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ops": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Op"
+      },
+      "type": "array"
+    },
+    "outputs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OutputRequest"
+      },
+      "type": "array"
+    },
+    "request_id": {
+      "description": "Optional idempotency key. Repeating an ID with an identical payload returns the\nrecorded response; reusing it with a different payload is an error.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scene": {
+      "default": "default",
+      "description": "Scene (session) name. Sessions are created on first use.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Protocol version; must be 1.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "Request",
+  "type": "object"
+}

@@ -1,0 +1,299 @@
+//! Scene data model: resources (meshes, materials), the transform hierarchy (nodes),
+//! lights, cameras and keyframe tracks. All maps are ordered so iteration, hashing and
+//! export are deterministic. Values are `Arc`-shared so cloning a scene for a new
+//! revision copies no geometry.
+
+use engine3d_geometry::{Aabb, Mesh, TopologyInfo};
+use engine3d_protocol::{Interpolation, TrackPath};
+use glam::{DMat4, DQuat, DVec3};
+use serde::{Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Ticks per frame for track keys. Integer frames map to multiples of this; inserted
+/// keys (e.g. when splitting Euler spans) may fall between frames.
+pub const TICKS_PER_FRAME: i64 = 960;
+
+/// An immutable mesh resource plus cached derived facts.
+#[derive(Debug, Clone)]
+pub struct MeshAsset {
+    pub mesh: Arc<Mesh>,
+    /// BLAKE3 of the canonical mesh encoding; used in the scene hash and caches.
+    pub hash: String,
+    pub local_bounds: Aabb,
+    pub topology: TopologyInfo,
+}
+
+impl MeshAsset {
+    pub fn new(mesh: Mesh) -> Self {
+        let bytes = serde_json::to_vec(&mesh).unwrap_or_default();
+        let hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
+        let local_bounds = mesh.local_bounds();
+        let topology = mesh.topology();
+        Self {
+            mesh: Arc::new(mesh),
+            hash,
+            local_bounds,
+            topology,
+        }
+    }
+}
+
+impl Serialize for MeshAsset {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hash)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Material {
+    pub base_color: [f64; 4],
+    pub metallic: f64,
+    pub roughness: f64,
+    pub emissive: [f64; 3],
+    pub textures: BTreeMap<String, String>,
+    pub alpha_cutoff: Option<f64>,
+    pub double_sided: bool,
+}
+
+impl Default for Material {
+    /// Neutral rough dielectric, also used for nodes without a material.
+    fn default() -> Self {
+        Self {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            textures: BTreeMap::new(),
+            alpha_cutoff: None,
+            double_sided: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Trs {
+    pub translation: [f64; 3],
+    /// XYZW, unit length.
+    pub rotation: [f64; 4],
+    pub scale: [f64; 3],
+}
+
+impl Default for Trs {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+impl Trs {
+    pub fn matrix(&self) -> DMat4 {
+        DMat4::from_scale_rotation_translation(
+            DVec3::from_array(self.scale),
+            DQuat::from_array(self.rotation),
+            DVec3::from_array(self.translation),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Node {
+    pub parent: Option<String>,
+    /// Child IDs in insertion order.
+    pub children: Vec<String>,
+    pub mesh: Option<String>,
+    pub material: Option<String>,
+    pub local: Trs,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Light {
+    Directional {
+        /// Unit direction the light travels.
+        direction: [f64; 3],
+        lux: f64,
+        color: [f64; 3],
+        shadows: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Camera {
+    pub eye: [f64; 3],
+    pub target: [f64; 3],
+    pub up: [f64; 3],
+    pub vertical_fov_deg: f64,
+    pub near: f64,
+    pub far: f64,
+}
+
+impl Camera {
+    /// World-to-view matrix (right-handed, camera looks down -Z).
+    pub fn view(&self) -> DMat4 {
+        DMat4::look_at_rh(
+            DVec3::from_array(self.eye),
+            DVec3::from_array(self.target),
+            DVec3::from_array(self.up),
+        )
+    }
+
+    /// View-to-clip matrix with depth in 0..1 (wgpu convention).
+    pub fn projection(&self, aspect: f64) -> DMat4 {
+        DMat4::perspective_rh(
+            self.vertical_fov_deg.to_radians(),
+            aspect,
+            self.near,
+            self.far,
+        )
+    }
+}
+
+/// A keyframe track. Rotation tracks store XYZW quaternions with signs made continuous
+/// (consecutive keys have a non-negative dot product).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Track {
+    pub interpolation: Interpolation,
+    /// `(tick, value)` sorted by tick, unique ticks.
+    pub keys: Vec<(i64, Vec<f64>)>,
+}
+
+/// The full authoring state of one scene at one revision.
+#[derive(Debug, Clone, Serialize)]
+pub struct Scene {
+    /// Frame rate as numerator/denominator, default 30/1.
+    pub fps: (u32, u32),
+    pub meshes: BTreeMap<String, MeshAsset>,
+    pub materials: BTreeMap<String, Arc<Material>>,
+    pub nodes: BTreeMap<String, Arc<Node>>,
+    /// Root node IDs in insertion order.
+    pub roots: Vec<String>,
+    pub lights: BTreeMap<String, Arc<Light>>,
+    pub cameras: BTreeMap<String, Arc<Camera>>,
+    /// Keyed by `(node, path)`; path is never `RotationEulerDeg` (converted on input).
+    #[serde(serialize_with = "ser_tracks")]
+    pub tracks: BTreeMap<(String, TrackPath), Arc<Track>>,
+}
+
+fn ser_tracks<S: Serializer>(
+    tracks: &BTreeMap<(String, TrackPath), Arc<Track>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = s.serialize_seq(Some(tracks.len()))?;
+    for ((node, path), t) in tracks {
+        seq.serialize_element(&(node, path, t))?;
+    }
+    seq.end()
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            fps: (30, 1),
+            meshes: BTreeMap::new(),
+            materials: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            roots: Vec::new(),
+            lights: BTreeMap::new(),
+            cameras: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+        }
+    }
+}
+
+/// What kind of object an ID names. IDs share one namespace across kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mesh,
+    Material,
+    Node,
+    Light,
+    Camera,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Mesh => "mesh",
+            Kind::Material => "material",
+            Kind::Node => "node",
+            Kind::Light => "light",
+            Kind::Camera => "camera",
+        }
+    }
+}
+
+impl Scene {
+    pub fn kind_of(&self, id: &str) -> Option<Kind> {
+        if self.nodes.contains_key(id) {
+            Some(Kind::Node)
+        } else if self.meshes.contains_key(id) {
+            Some(Kind::Mesh)
+        } else if self.materials.contains_key(id) {
+            Some(Kind::Material)
+        } else if self.lights.contains_key(id) {
+            Some(Kind::Light)
+        } else if self.cameras.contains_key(id) {
+            Some(Kind::Camera)
+        } else {
+            None
+        }
+    }
+
+    pub fn ids_of(&self, kind: Kind) -> Vec<&str> {
+        match kind {
+            Kind::Mesh => self.meshes.keys().map(String::as_str).collect(),
+            Kind::Material => self.materials.keys().map(String::as_str).collect(),
+            Kind::Node => self.nodes.keys().map(String::as_str).collect(),
+            Kind::Light => self.lights.keys().map(String::as_str).collect(),
+            Kind::Camera => self.cameras.keys().map(String::as_str).collect(),
+        }
+    }
+
+    /// BLAKE3 hash (128-bit hex) of the canonical JSON of the authoring state.
+    /// Independent of the revision number and of how the state was reached.
+    pub fn state_hash(&self) -> String {
+        let bytes = serde_json::to_vec(self).unwrap_or_default();
+        blake3::hash(&bytes).to_hex()[..32].to_owned()
+    }
+
+    /// Node IDs in depth-first hierarchy order (parents before children).
+    pub fn nodes_in_order(&self) -> Vec<&str> {
+        let mut out = Vec::with_capacity(self.nodes.len());
+        let mut stack: Vec<&str> = self.roots.iter().rev().map(String::as_str).collect();
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            if let Some(n) = self.nodes.get(id) {
+                stack.extend(n.children.iter().rev().map(String::as_str));
+            }
+        }
+        out
+    }
+
+    /// True if the node and all its ancestors are visible.
+    pub fn effectively_visible(&self, id: &str) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            match self.nodes.get(c) {
+                Some(n) if n.visible => cur = n.parent.as_deref(),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn frame_to_ticks(frame: f64) -> f64 {
+        frame * TICKS_PER_FRAME as f64
+    }
+
+    /// Seconds for a tick value at the scene frame rate.
+    pub fn ticks_to_seconds(&self, ticks: i64) -> f64 {
+        let (num, den) = self.fps;
+        ticks as f64 / TICKS_PER_FRAME as f64 * den as f64 / num as f64
+    }
+}

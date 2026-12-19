@@ -1,0 +1,890 @@
+//! Applying protocol ops to a staged [`Scene`]. Every op validates its inputs and
+//! returns a structured [`ErrorInfo`] (with a JSON pointer into the request) instead of
+//! partially applying.
+
+use crate::model::{
+    Camera, Kind, Light, Material, MeshAsset, Node, Scene, Track, Trs, TICKS_PER_FRAME,
+};
+use engine3d_geometry::Mesh;
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, Nullable, Op, TrackPath};
+use glam::{DQuat, DVec3};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Maximum caller ID length.
+pub const MAX_ID_LEN: usize = 128;
+/// Maximum keys in one track.
+pub const MAX_TRACK_KEYS: usize = 100_000;
+
+/// IDs touched by a batch, reported in the response.
+#[derive(Debug, Default, Clone)]
+pub struct Changes {
+    pub created: Vec<String>,
+    pub updated: BTreeSet<String>,
+    pub deleted: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Changes {
+    fn create(&mut self, id: &str) {
+        self.created.push(id.to_owned());
+    }
+    fn update(&mut self, id: &str) {
+        self.updated.insert(id.to_owned());
+    }
+
+    /// Final lists: an ID created in this batch is never also "updated"; an ID created
+    /// and deleted in the same batch is not reported at all.
+    pub fn finish(self) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+        let deleted: BTreeSet<&String> = self.deleted.iter().collect();
+        let created: Vec<String> = self
+            .created
+            .iter()
+            .filter(|c| !deleted.contains(c))
+            .cloned()
+            .collect();
+        let created_set: BTreeSet<&String> = self.created.iter().collect();
+        let updated = self
+            .updated
+            .iter()
+            .filter(|u| !created_set.contains(u) && !deleted.contains(u))
+            .cloned()
+            .collect();
+        let deleted_out = self
+            .deleted
+            .iter()
+            .filter(|d| !created_set.contains(d))
+            .cloned()
+            .collect();
+        (created, updated, deleted_out, self.warnings)
+    }
+}
+
+/// Context for error paths: the op index within the request.
+struct Ctx {
+    index: usize,
+}
+
+impl Ctx {
+    fn err(&self, code: ErrorCode, field: &str, msg: impl Into<String>) -> ErrorInfo {
+        let mut e = ErrorInfo::new(code, msg).with_path(if field.is_empty() {
+            format!("/ops/{}", self.index)
+        } else {
+            format!("/ops/{}/{field}", self.index)
+        });
+        e.op_index = Some(self.index);
+        e
+    }
+}
+
+/// Apply one non-history op to `scene`. On error the scene may be partially modified;
+/// callers apply batches to a staged clone and discard it on error.
+pub fn apply_op(
+    scene: &mut Scene,
+    op: &Op,
+    index: usize,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let cx = Ctx { index };
+    match op {
+        Op::MeshBox(o) => {
+            new_id(scene, &cx, &o.id)?;
+            let size = finite3(&cx, "size", o.size)?;
+            if size.iter().any(|&s| s <= 0.0) {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidDimension,
+                        "size",
+                        "box size must be positive on every axis",
+                    )
+                    .with_id(&o.id));
+            }
+            scene
+                .meshes
+                .insert(o.id.clone(), MeshAsset::new(Mesh::cuboid(size)));
+            ch.create(&o.id);
+        }
+        Op::MaterialCreate(o) => {
+            new_id(scene, &cx, &o.id)?;
+            let mut m = Material::default();
+            set_material_fields(
+                &cx,
+                &mut m,
+                o.base_color,
+                o.metallic,
+                o.roughness,
+                o.emissive,
+                o.alpha_cutoff,
+                o.double_sided,
+            )?;
+            for (slot, path) in [
+                ("base_color", &o.base_color_texture),
+                ("normal", &o.normal_texture),
+                ("roughness", &o.roughness_texture),
+                ("metallic_roughness", &o.metallic_roughness_texture),
+                ("occlusion", &o.occlusion_texture),
+                ("emissive", &o.emissive_texture),
+            ] {
+                if let Some(path) = path {
+                    m.textures.insert(slot.to_owned(), path.clone());
+                }
+            }
+            if !m.textures.is_empty() {
+                ch.warnings.push(format!(
+                    "material '{}': textures are stored but not yet loaded or rendered (stage 3)",
+                    o.id
+                ));
+            }
+            scene.materials.insert(o.id.clone(), Arc::new(m));
+            ch.create(&o.id);
+        }
+        Op::MaterialUpdate(o) => {
+            let cur = scene
+                .materials
+                .get(&o.id)
+                .ok_or_else(|| unknown(scene, &cx, "id", &o.id, Kind::Material))?;
+            let mut m = (**cur).clone();
+            set_material_fields(
+                &cx,
+                &mut m,
+                o.base_color,
+                o.metallic,
+                o.roughness,
+                o.emissive,
+                o.alpha_cutoff,
+                o.double_sided,
+            )?;
+            scene.materials.insert(o.id.clone(), Arc::new(m));
+            ch.update(&o.id);
+        }
+        Op::NodeCreate(o) => {
+            new_id(scene, &cx, &o.id)?;
+            if let Some(mesh) = &o.mesh {
+                require(scene, &cx, "mesh", mesh, Kind::Mesh)?;
+            }
+            if let Some(mat) = &o.material {
+                require(scene, &cx, "material", mat, Kind::Material)?;
+            }
+            if let Some(parent) = &o.parent {
+                require(scene, &cx, "parent", parent, Kind::Node)?;
+            }
+            let mut local = Trs::default();
+            set_trs(
+                &cx,
+                &mut local,
+                o.translation,
+                o.rotation,
+                o.rotation_euler_deg,
+                o.scale,
+            )?;
+            let node = Node {
+                parent: o.parent.clone(),
+                children: Vec::new(),
+                mesh: o.mesh.clone(),
+                material: o.material.clone(),
+                local,
+                visible: o.visible.unwrap_or(true),
+            };
+            scene.nodes.insert(o.id.clone(), Arc::new(node));
+            attach(scene, &o.id, o.parent.as_deref());
+            ch.create(&o.id);
+        }
+        Op::NodeUpdate(o) => {
+            let cur = scene
+                .nodes
+                .get(&o.id)
+                .ok_or_else(|| unknown(scene, &cx, "id", &o.id, Kind::Node))?;
+            let mut n = (**cur).clone();
+            match &o.mesh {
+                Some(Nullable::Set(m)) => {
+                    require(scene, &cx, "mesh", m, Kind::Mesh)?;
+                    n.mesh = Some(m.clone());
+                }
+                Some(Nullable::Clear(())) => n.mesh = None,
+                None => {}
+            }
+            match &o.material {
+                Some(Nullable::Set(m)) => {
+                    require(scene, &cx, "material", m, Kind::Material)?;
+                    n.material = Some(m.clone());
+                }
+                Some(Nullable::Clear(())) => n.material = None,
+                None => {}
+            }
+            set_trs(
+                &cx,
+                &mut n.local,
+                o.translation,
+                o.rotation,
+                o.rotation_euler_deg,
+                o.scale,
+            )?;
+            if let Some(v) = o.visible {
+                n.visible = v;
+            }
+            let new_parent = match &o.parent {
+                Some(Nullable::Set(pid)) => {
+                    require(scene, &cx, "parent", pid, Kind::Node)?;
+                    if creates_cycle(scene, &o.id, pid) {
+                        return Err(cx
+                            .err(
+                                ErrorCode::ParentCycle,
+                                "parent",
+                                format!(
+                                    "making '{pid}' the parent of '{}' would create a cycle",
+                                    o.id
+                                ),
+                            )
+                            .with_id(&o.id)
+                            .with_hint(
+                                "A node cannot be parented to itself or to one of its descendants.",
+                            ));
+                    }
+                    Some(Some(pid.clone()))
+                }
+                Some(Nullable::Clear(())) => Some(None),
+                None => None,
+            };
+            let old_parent = n.parent.clone();
+            scene.nodes.insert(o.id.clone(), Arc::new(n));
+            if let Some(np) = new_parent {
+                if np != old_parent {
+                    detach(scene, &o.id, old_parent.as_deref());
+                    if let Some(node) = scene.nodes.get_mut(&o.id) {
+                        Arc::make_mut(node).parent = np.clone();
+                    }
+                    attach(scene, &o.id, np.as_deref());
+                    if let Some(op) = old_parent {
+                        ch.update(&op);
+                    }
+                    if let Some(np) = np {
+                        ch.update(&np);
+                    }
+                }
+            }
+            ch.update(&o.id);
+        }
+        Op::NodeDelete(o) => {
+            let cur = scene
+                .nodes
+                .get(&o.id)
+                .ok_or_else(|| unknown(scene, &cx, "id", &o.id, Kind::Node))?
+                .clone();
+            if !cur.children.is_empty() && !o.recursive {
+                return Err(cx
+                    .err(ErrorCode::HasChildren, "id", format!("node '{}' has {} children", o.id, cur.children.len()))
+                    .with_id(&o.id)
+                    .with_hint("Pass \"recursive\": true to delete the subtree, or reparent the children first."));
+            }
+            detach(scene, &o.id, cur.parent.as_deref());
+            if let Some(p) = &cur.parent {
+                ch.update(p);
+            }
+            let mut stack = vec![o.id.clone()];
+            while let Some(id) = stack.pop() {
+                if let Some(n) = scene.nodes.remove(&id) {
+                    stack.extend(n.children.iter().cloned());
+                }
+                scene.tracks.retain(|(node, _), _| node != &id);
+                ch.deleted.push(id);
+            }
+        }
+        Op::NodeMakeUnique(o) => {
+            let cur = scene
+                .nodes
+                .get(&o.id)
+                .ok_or_else(|| unknown(scene, &cx, "id", &o.id, Kind::Node))?
+                .clone();
+            let Some(src_mesh) = cur.mesh.clone() else {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "id",
+                        format!("node '{}' has no mesh to copy", o.id),
+                    )
+                    .with_id(&o.id));
+            };
+            new_id_at(scene, &cx, "mesh", &o.mesh)?;
+            let asset = scene.meshes[&src_mesh].clone();
+            scene.meshes.insert(o.mesh.clone(), asset);
+            ch.create(&o.mesh);
+            let mut n = (*cur).clone();
+            n.mesh = Some(o.mesh.clone());
+            if let Some(mat_id) = &o.material {
+                if mat_id == &o.mesh {
+                    return Err(cx
+                        .err(
+                            ErrorCode::DuplicateId,
+                            "material",
+                            "mesh and material copies need different IDs",
+                        )
+                        .with_id(mat_id));
+                }
+                new_id_at(scene, &cx, "material", mat_id)?;
+                let src = cur
+                    .material
+                    .as_ref()
+                    .and_then(|m| scene.materials.get(m).cloned())
+                    .unwrap_or_default();
+                scene.materials.insert(mat_id.clone(), src);
+                n.material = Some(mat_id.clone());
+                ch.create(mat_id);
+            }
+            scene.nodes.insert(o.id.clone(), Arc::new(n));
+            ch.update(&o.id);
+        }
+        Op::LightDirectional(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            let dir = finite3(&cx, "direction", o.direction.unwrap_or([-1.0, -2.0, -1.0]))?;
+            let dir = DVec3::from_array(dir);
+            if dir.length() < 1e-12 {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "direction",
+                        "direction must be non-zero",
+                    )
+                    .with_id(&o.id));
+            }
+            let lux = finite(&cx, "lux", o.lux.unwrap_or(10_000.0))?;
+            if lux < 0.0 {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "lux", "lux must be >= 0")
+                    .with_id(&o.id));
+            }
+            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let light = Light::Directional {
+                direction: dir.normalize().to_array(),
+                lux,
+                color,
+                shadows: o.shadows.unwrap_or(true),
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
+        Op::CameraLookAt(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
+            let eye = finite3(&cx, "eye", o.eye)?;
+            let target = finite3(&cx, "target", o.target)?;
+            let up = finite3(&cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?;
+            let fwd = DVec3::from_array(target) - DVec3::from_array(eye);
+            if fwd.length() < 1e-9 {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "target",
+                        "eye and target must differ",
+                    )
+                    .with_id(&o.id));
+            }
+            if fwd.normalize().cross(DVec3::from_array(up)).length() < 1e-6 {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "up", "up is parallel to the view direction")
+                    .with_id(&o.id)
+                    .with_hint("Pick an up vector that is not parallel to target - eye, e.g. [0,0,-1] for a top view."));
+            }
+            let fov = finite(&cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
+            if !(0.1..=179.0).contains(&fov) {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "vertical_fov_deg",
+                        "field of view must be within 0.1..179 degrees",
+                    )
+                    .with_id(&o.id));
+            }
+            let near = finite(&cx, "near", o.near.unwrap_or(0.05))?;
+            let far = finite(&cx, "far", o.far.unwrap_or(1000.0))?;
+            if near <= 0.0 || far <= near {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "near", "need 0 < near < far")
+                    .with_id(&o.id));
+            }
+            let cam = Camera {
+                eye,
+                target,
+                up,
+                vertical_fov_deg: fov,
+                near,
+                far,
+            };
+            scene.cameras.insert(o.id.clone(), Arc::new(cam));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
+        Op::TrackSet(o) => {
+            if !scene.nodes.contains_key(&o.node) {
+                return Err(unknown(scene, &cx, "node", &o.node, Kind::Node));
+            }
+            let (path, track) = build_track(&cx, o, &mut ch.warnings)?;
+            scene.tracks.insert((o.node.clone(), path), Arc::new(track));
+            ch.update(&o.node);
+        }
+        Op::TrackDelete(o) => {
+            let path = if o.path == TrackPath::RotationEulerDeg {
+                TrackPath::Rotation
+            } else {
+                o.path
+            };
+            if scene.tracks.remove(&(o.node.clone(), path)).is_none() {
+                return Err(cx
+                    .err(
+                        ErrorCode::UnknownId,
+                        "path",
+                        format!("node '{}' has no {:?} track", o.node, path),
+                    )
+                    .with_id(&o.node));
+            }
+            ch.update(&o.node);
+        }
+        Op::HistoryUndo(_) | Op::HistoryRedo(_) => {
+            return Err(cx.err(
+                ErrorCode::HistoryNotAlone,
+                "op",
+                "history ops are handled by the session",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Hierarchy helpers
+// ---------------------------------------------------------------------------
+
+fn attach(scene: &mut Scene, id: &str, parent: Option<&str>) {
+    match parent {
+        Some(p) => {
+            if let Some(pn) = scene.nodes.get_mut(p) {
+                Arc::make_mut(pn).children.push(id.to_owned());
+            }
+        }
+        None => scene.roots.push(id.to_owned()),
+    }
+}
+
+fn detach(scene: &mut Scene, id: &str, parent: Option<&str>) {
+    match parent {
+        Some(p) => {
+            if let Some(pn) = scene.nodes.get_mut(p) {
+                Arc::make_mut(pn).children.retain(|c| c != id);
+            }
+        }
+        None => scene.roots.retain(|c| c != id),
+    }
+}
+
+/// True if `new_parent` is `id` or a descendant of it.
+fn creates_cycle(scene: &Scene, id: &str, new_parent: &str) -> bool {
+    let mut cur = Some(new_parent);
+    while let Some(c) = cur {
+        if c == id {
+            return true;
+        }
+        cur = scene.nodes.get(c).and_then(|n| n.parent.as_deref());
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+fn valid_id(cx: &Ctx, field: &str, id: &str) -> Result<(), ErrorInfo> {
+    if id.is_empty() || id.len() > MAX_ID_LEN || id.chars().any(char::is_control) {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, field, format!("invalid ID {id:?}"))
+            .with_hint(format!(
+                "IDs are 1..{MAX_ID_LEN} characters without control characters."
+            )));
+    }
+    Ok(())
+}
+
+fn new_id(scene: &Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
+    new_id_at(scene, cx, "id", id)
+}
+
+fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), ErrorInfo> {
+    valid_id(cx, field, id)?;
+    if let Some(k) = scene.kind_of(id) {
+        return Err(cx
+            .err(
+                ErrorCode::DuplicateId,
+                field,
+                format!("ID '{id}' is already used by a {}", k.name()),
+            )
+            .with_id(id)
+            .with_hint("IDs are unique across meshes, materials, nodes, lights and cameras."));
+    }
+    Ok(())
+}
+
+/// For ops that create or replace (lights, cameras): returns whether it existed.
+fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, ErrorInfo> {
+    valid_id(cx, "id", id)?;
+    match scene.kind_of(id) {
+        None => Ok(false),
+        Some(k) if k == kind => Ok(true),
+        Some(k) => Err(cx
+            .err(
+                ErrorCode::DuplicateId,
+                "id",
+                format!("ID '{id}' is already used by a {}", k.name()),
+            )
+            .with_id(id)),
+    }
+}
+
+fn require(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> Result<(), ErrorInfo> {
+    match scene.kind_of(id) {
+        Some(k) if k == kind => Ok(()),
+        Some(k) => Err(cx
+            .err(
+                ErrorCode::WrongKind,
+                field,
+                format!("'{id}' is a {}, not a {}", k.name(), kind.name()),
+            )
+            .with_id(id)),
+        None => Err(unknown(scene, cx, field, id, kind)),
+    }
+}
+
+fn unknown(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> ErrorInfo {
+    let code = match kind {
+        Kind::Mesh => ErrorCode::UnknownMesh,
+        Kind::Material => ErrorCode::UnknownMaterial,
+        Kind::Node => ErrorCode::UnknownNode,
+        Kind::Camera => ErrorCode::UnknownCamera,
+        Kind::Light => ErrorCode::UnknownId,
+    };
+    let mut e = cx
+        .err(code, field, format!("no {} named '{id}'", kind.name()))
+        .with_id(id)
+        .with_hint(format!("Create the {} before referencing it.", kind.name()));
+    e.candidates = suggest(id, scene.ids_of(kind));
+    e
+}
+
+/// Up to three IDs within a small edit distance of `id`.
+pub fn suggest<'a>(id: &str, pool: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut scored: Vec<(usize, &str)> = pool
+        .into_iter()
+        .map(|c| (levenshtein(id, c), c))
+        .filter(|(d, c)| *d <= 2.max(id.len() / 3) || c.contains(id) || id.contains(*c))
+        .collect();
+    scored.sort();
+    scored
+        .into_iter()
+        .take(3)
+        .map(|(_, c)| c.to_owned())
+        .collect()
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != *cb))
+                .min(prev[j + 1] + 1)
+                .min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn finite(cx: &Ctx, field: &str, v: f64) -> Result<f64, ErrorInfo> {
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(cx.err(ErrorCode::InvalidValue, field, "value must be finite"))
+    }
+}
+
+fn finite3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
+    if v.iter().all(|x| x.is_finite()) {
+        Ok(v)
+    } else {
+        Err(cx.err(ErrorCode::InvalidValue, field, "values must be finite"))
+    }
+}
+
+fn non_negative3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
+    let v = finite3(cx, field, v)?;
+    if v.iter().any(|&x| x < 0.0) {
+        return Err(cx.err(ErrorCode::InvalidValue, field, "values must be >= 0"));
+    }
+    Ok(v)
+}
+
+fn unit01(cx: &Ctx, field: &str, v: f64) -> Result<f64, ErrorInfo> {
+    let v = finite(cx, field, v)?;
+    if !(0.0..=1.0).contains(&v) {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("{field} must be within 0..1, got {v}"),
+        ));
+    }
+    Ok(v)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_material_fields(
+    cx: &Ctx,
+    m: &mut Material,
+    base_color: Option<[f64; 4]>,
+    metallic: Option<f64>,
+    roughness: Option<f64>,
+    emissive: Option<[f64; 3]>,
+    alpha_cutoff: Option<f64>,
+    double_sided: Option<bool>,
+) -> Result<(), ErrorInfo> {
+    if let Some(c) = base_color {
+        for (k, v) in c.iter().enumerate() {
+            unit01(cx, &format!("base_color/{k}"), *v)?;
+        }
+        m.base_color = c;
+    }
+    if let Some(v) = metallic {
+        m.metallic = unit01(cx, "metallic", v)?;
+    }
+    if let Some(v) = roughness {
+        m.roughness = unit01(cx, "roughness", v)?;
+    }
+    if let Some(e) = emissive {
+        m.emissive = non_negative3(cx, "emissive", e)?;
+    }
+    if let Some(a) = alpha_cutoff {
+        m.alpha_cutoff = Some(unit01(cx, "alpha_cutoff", a)?);
+    }
+    if let Some(d) = double_sided {
+        m.double_sided = d;
+    }
+    Ok(())
+}
+
+fn quat_from_input(cx: &Ctx, field: &str, q: [f64; 4]) -> Result<DQuat, ErrorInfo> {
+    let q = DQuat::from_array(q);
+    if !q.is_finite() || q.length() < 1e-9 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                field,
+                "rotation must be a finite, non-zero XYZW quaternion",
+            )
+            .with_hint("Identity is [0,0,0,1]."));
+    }
+    Ok(q.normalize())
+}
+
+/// Rotation applied X first, then Y, then Z (extrinsic), i.e. `Rz * Ry * Rx`.
+pub fn quat_from_euler_deg(e: [f64; 3]) -> DQuat {
+    DQuat::from_rotation_z(e[2].to_radians())
+        * DQuat::from_rotation_y(e[1].to_radians())
+        * DQuat::from_rotation_x(e[0].to_radians())
+}
+
+fn set_trs(
+    cx: &Ctx,
+    trs: &mut Trs,
+    translation: Option<[f64; 3]>,
+    rotation: Option<[f64; 4]>,
+    euler: Option<[f64; 3]>,
+    scale: Option<[f64; 3]>,
+) -> Result<(), ErrorInfo> {
+    if let Some(t) = translation {
+        trs.translation = finite3(cx, "translation", t)?;
+    }
+    match (rotation, euler) {
+        (Some(_), Some(_)) => {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                "rotation",
+                "give either rotation or rotation_euler_deg, not both",
+            ));
+        }
+        (Some(q), None) => trs.rotation = quat_from_input(cx, "rotation", q)?.to_array(),
+        (None, Some(e)) => {
+            trs.rotation = quat_from_euler_deg(finite3(cx, "rotation_euler_deg", e)?).to_array()
+        }
+        (None, None) => {}
+    }
+    if let Some(s) = scale {
+        let s = finite3(cx, "scale", s)?;
+        if s.contains(&0.0) {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidDimension,
+                    "scale",
+                    "scale components must be non-zero",
+                )
+                .with_hint("Use visible: false to hide a node instead of scaling it to zero."));
+        }
+        trs.scale = s;
+    }
+    Ok(())
+}
+
+/// Validate and normalise a `track.set` into a stored track.
+fn build_track(
+    cx: &Ctx,
+    o: &p::TrackSet,
+    warnings: &mut Vec<String>,
+) -> Result<(TrackPath, Track), ErrorInfo> {
+    if o.keys.is_empty() {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "keys",
+            "a track needs at least one key",
+        ));
+    }
+    if o.keys.len() > MAX_TRACK_KEYS {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "keys",
+            format!("at most {MAX_TRACK_KEYS} keys"),
+        ));
+    }
+    let width = match o.path {
+        TrackPath::Rotation => 4,
+        _ => 3,
+    };
+    let is_rot = matches!(o.path, TrackPath::Rotation | TrackPath::RotationEulerDeg);
+    let interpolation = o.interpolation.unwrap_or(if is_rot {
+        Interpolation::Slerp
+    } else {
+        Interpolation::Linear
+    });
+    if interpolation == Interpolation::Slerp && !is_rot {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "interpolation",
+            "slerp applies to rotation tracks only",
+        ));
+    }
+    if interpolation == Interpolation::Linear && is_rot {
+        warnings.push(format!(
+            "track {}/{:?}: linear rotation treated as slerp",
+            o.node, o.path
+        ));
+    }
+    let interpolation = if is_rot && interpolation == Interpolation::Linear {
+        Interpolation::Slerp
+    } else {
+        interpolation
+    };
+
+    let mut prev_frame = i64::MIN;
+    for (k, (frame, value)) in o.keys.iter().enumerate() {
+        if *frame <= prev_frame {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                &format!("keys/{k}/0"),
+                "key frames must be strictly increasing",
+            ));
+        }
+        if frame.unsigned_abs() > (i64::MAX / TICKS_PER_FRAME) as u64 {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                &format!("keys/{k}/0"),
+                "frame out of range",
+            ));
+        }
+        prev_frame = *frame;
+        if value.len() != width {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                &format!("keys/{k}/1"),
+                format!("expected {width} values, got {}", value.len()),
+            ));
+        }
+        if value.iter().any(|v| !v.is_finite()) {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                &format!("keys/{k}/1"),
+                "values must be finite",
+            ));
+        }
+        if o.path == TrackPath::Scale && value.contains(&0.0) {
+            return Err(cx.err(
+                ErrorCode::InvalidDimension,
+                &format!("keys/{k}/1"),
+                "scale components must be non-zero",
+            ));
+        }
+    }
+
+    let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(o.keys.len());
+    let path = match o.path {
+        TrackPath::Translation | TrackPath::Scale => {
+            keys.extend(o.keys.iter().map(|(f, v)| (f * TICKS_PER_FRAME, v.clone())));
+            o.path
+        }
+        TrackPath::Rotation => {
+            for (k, (f, v)) in o.keys.iter().enumerate() {
+                let q = quat_from_input(cx, &format!("keys/{k}/1"), [v[0], v[1], v[2], v[3]])?;
+                keys.push((f * TICKS_PER_FRAME, q.to_array().to_vec()));
+            }
+            TrackPath::Rotation
+        }
+        TrackPath::RotationEulerDeg => {
+            // Insert keys so no span turns more than 90 degrees on any axis, then convert.
+            for (k, (f, v)) in o.keys.iter().enumerate() {
+                let t1 = f * TICKS_PER_FRAME;
+                if k > 0 && interpolation != Interpolation::Step {
+                    let (f0, v0) = &o.keys[k - 1];
+                    let t0 = f0 * TICKS_PER_FRAME;
+                    let span = (0..3).map(|a| (v[a] - v0[a]).abs()).fold(0.0, f64::max);
+                    let pieces = (span / 90.0).ceil().max(1.0) as i64;
+                    for s in 1..pieces {
+                        let t = t0 + (t1 - t0) * s / pieces;
+                        let u = (t - t0) as f64 / (t1 - t0) as f64;
+                        let e = [0, 1, 2].map(|a| v0[a] + (v[a] - v0[a]) * u);
+                        keys.push((t, quat_from_euler_deg(e).to_array().to_vec()));
+                    }
+                }
+                keys.push((
+                    t1,
+                    quat_from_euler_deg([v[0], v[1], v[2]]).to_array().to_vec(),
+                ));
+            }
+            TrackPath::Rotation
+        }
+    };
+
+    if path == TrackPath::Rotation {
+        // Make signs continuous so every interpolator (ours, glTF viewers) takes the same path.
+        for i in 1..keys.len() {
+            let a = DQuat::from_slice(&keys[i - 1].1);
+            let b = DQuat::from_slice(&keys[i].1);
+            let d = a.dot(b);
+            if d < 0.0 {
+                keys[i].1 = (-b).to_array().to_vec();
+            }
+            if d.abs() < 1e-6 && interpolation == Interpolation::Slerp {
+                warnings.push(format!(
+                    "track {}/rotation: keys at ticks {} and {} are 180 degrees apart; the turn direction is ambiguous. Add a key in between.",
+                    o.node, keys[i - 1].0, keys[i].0
+                ));
+            }
+        }
+    }
+    Ok((
+        path,
+        Track {
+            interpolation,
+            keys,
+        },
+    ))
+}

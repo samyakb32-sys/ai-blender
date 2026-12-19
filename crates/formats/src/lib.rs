@@ -1,0 +1,393 @@
+//! Interchange formats. Currently: glTF 2.0 binary (GLB) export with hierarchy, shared
+//! meshes, metallic-roughness materials, a perspective camera per scene camera,
+//! directional lights (`KHR_lights_punctual`) and keyframe animation.
+//!
+//! Units and axes need no conversion: glTF is metres, right-handed, Y-up, cameras look
+//! down -Z, exactly like the engine.
+
+use engine3d_scene::{Light, Pose, Scene};
+use glam::{DMat4, DQuat, DVec3};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+pub mod glb;
+
+/// Export options.
+#[derive(Debug, Clone, Copy)]
+pub struct GlbOptions {
+    pub animation: bool,
+}
+
+impl Default for GlbOptions {
+    fn default() -> Self {
+        Self { animation: true }
+    }
+}
+
+/// Result of an export: bytes plus warnings for anything not carried over.
+#[derive(Debug, Clone)]
+pub struct Exported {
+    pub bytes: Vec<u8>,
+    pub warnings: Vec<String>,
+}
+
+/// Binary buffer under construction, with accessor/bufferView bookkeeping.
+struct Builder {
+    bin: Vec<u8>,
+    views: Vec<Value>,
+    accessors: Vec<Value>,
+}
+
+const ARRAY_BUFFER: u32 = 34962;
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+const FLOAT: u32 = 5126;
+const UNSIGNED_INT: u32 = 5125;
+
+impl Builder {
+    fn push_view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()});
+        if let Some(t) = target {
+            v["target"] = json!(t);
+        }
+        self.bin.extend_from_slice(bytes);
+        self.views.push(v);
+        self.views.len() - 1
+    }
+
+    fn accessor(
+        &mut self,
+        view: usize,
+        component: u32,
+        count: usize,
+        ty: &str,
+        minmax: Option<(Vec<f32>, Vec<f32>)>,
+    ) -> usize {
+        let mut a =
+            json!({"bufferView": view, "componentType": component, "count": count, "type": ty});
+        if let Some((min, max)) = minmax {
+            a["min"] = json!(min);
+            a["max"] = json!(max);
+        }
+        self.accessors.push(a);
+        self.accessors.len() - 1
+    }
+
+    fn floats(
+        &mut self,
+        data: &[f32],
+        ty: &str,
+        width: usize,
+        target: Option<u32>,
+        with_minmax: bool,
+    ) -> usize {
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let view = self.push_view(&bytes, target);
+        let minmax = with_minmax.then(|| {
+            let mut min = vec![f32::INFINITY; width];
+            let mut max = vec![f32::NEG_INFINITY; width];
+            for chunk in data.chunks(width) {
+                for k in 0..width {
+                    min[k] = min[k].min(chunk[k]);
+                    max[k] = max[k].max(chunk[k]);
+                }
+            }
+            (min, max)
+        });
+        self.accessor(view, FLOAT, data.len() / width, ty, minmax)
+    }
+}
+
+/// Export the scene at its rest pose (plus tracks as animations if requested) to GLB.
+pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
+    let mut warnings = Vec::new();
+    let mut b = Builder {
+        bin: Vec::new(),
+        views: Vec::new(),
+        accessors: Vec::new(),
+    };
+
+    // Materials: index 0.. for scene materials in ID order, plus a default if needed.
+    let mut materials: Vec<Value> = Vec::new();
+    let mut material_index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (id, m) in &scene.materials {
+        let mut mat = json!({
+            "name": id,
+            "pbrMetallicRoughness": {
+                "baseColorFactor": m.base_color,
+                "metallicFactor": m.metallic,
+                "roughnessFactor": m.roughness,
+            },
+        });
+        let max_e = m.emissive.iter().copied().fold(0.0, f64::max);
+        if max_e > 0.0 {
+            if max_e > 1.0 {
+                mat["emissiveFactor"] = json!(m.emissive.map(|e| e / max_e));
+                mat["extensions"] =
+                    json!({"KHR_materials_emissive_strength": {"emissiveStrength": max_e}});
+            } else {
+                mat["emissiveFactor"] = json!(m.emissive);
+            }
+        }
+        if let Some(c) = m.alpha_cutoff {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(c);
+        } else if m.base_color[3] < 1.0 {
+            mat["alphaMode"] = json!("BLEND");
+        }
+        if m.double_sided {
+            mat["doubleSided"] = json!(true);
+        }
+        if !m.textures.is_empty() {
+            warnings.push(format!("material '{id}': textures are not exported yet"));
+        }
+        material_index.insert(id, materials.len());
+        materials.push(mat);
+    }
+    let mut default_material: Option<usize> = None;
+
+    // Geometry: one set of vertex accessors per mesh resource, shared by all users.
+    let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
+    for (id, asset) in &scene.meshes {
+        let d = asset.mesh.to_draw_mesh();
+        let pos: Vec<f32> = d.positions.iter().flatten().copied().collect();
+        let nrm: Vec<f32> = d.normals.iter().flatten().copied().collect();
+        let uv: Vec<f32> = d.uvs.iter().flatten().copied().collect();
+        let p = b.floats(&pos, "VEC3", 3, Some(ARRAY_BUFFER), true);
+        let n = b.floats(&nrm, "VEC3", 3, Some(ARRAY_BUFFER), false);
+        let t = b.floats(&uv, "VEC2", 2, Some(ARRAY_BUFFER), false);
+        let ibytes: Vec<u8> = d.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let iv = b.push_view(&ibytes, Some(ELEMENT_ARRAY_BUFFER));
+        let i = b.accessor(iv, UNSIGNED_INT, d.indices.len(), "SCALAR", None);
+        mesh_attrs.insert(id, (p, n, t, i));
+    }
+
+    // glTF meshes: one per (mesh, material) pair actually used.
+    let mut gltf_meshes: Vec<Value> = Vec::new();
+    let mut gltf_mesh_index: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
+    let mut nodes: Vec<Value> = Vec::new();
+    let mut node_index: BTreeMap<&str, usize> = BTreeMap::new();
+    let order = scene.nodes_in_order();
+    for id in &order {
+        node_index.insert(id, node_index.len());
+    }
+    for id in &order {
+        let node = &scene.nodes[*id];
+        let t = &node.local;
+        let mut n = json!({"name": id});
+        if t.translation != [0.0; 3] {
+            n["translation"] = json!(t.translation);
+        }
+        if t.rotation != [0.0, 0.0, 0.0, 1.0] {
+            n["rotation"] = json!(t.rotation);
+        }
+        if t.scale != [1.0; 3] {
+            n["scale"] = json!(t.scale);
+        }
+        if !node.children.is_empty() {
+            n["children"] = json!(node
+                .children
+                .iter()
+                .map(|c| node_index[c.as_str()])
+                .collect::<Vec<_>>());
+        }
+        if let Some(mesh_id) = &node.mesh {
+            if !scene.effectively_visible(id) {
+                warnings.push(format!("node '{id}' is hidden; its mesh is not exported"));
+            } else {
+                let key = (mesh_id.clone(), node.material.clone());
+                let next = gltf_meshes.len();
+                let idx = *gltf_mesh_index.entry(key).or_insert(next);
+                if idx == next {
+                    let (p, nr, tc, ind) = mesh_attrs[mesh_id.as_str()];
+                    let mat = match &node.material {
+                        Some(m) => material_index[m.as_str()],
+                        None => *default_material.get_or_insert_with(|| {
+                            materials.push(json!({"name": "default", "pbrMetallicRoughness": {"baseColorFactor": [0.8,0.8,0.8,1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5}}));
+                            materials.len() - 1
+                        }),
+                    };
+                    gltf_meshes.push(json!({
+                        "name": mesh_id,
+                        "primitives": [{"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat}],
+                    }));
+                }
+                n["mesh"] = json!(idx);
+            }
+        }
+        nodes.push(n);
+    }
+    let mut scene_roots: Vec<usize> = scene.roots.iter().map(|r| node_index[r.as_str()]).collect();
+
+    // Cameras as extra root nodes.
+    let mut cameras: Vec<Value> = Vec::new();
+    for (id, cam) in &scene.cameras {
+        cameras.push(json!({
+            "name": id,
+            "type": "perspective",
+            "perspective": {"yfov": cam.vertical_fov_deg.to_radians(), "znear": cam.near, "zfar": cam.far},
+        }));
+        let world = cam.view().inverse();
+        let (_, r, t) = world.to_scale_rotation_translation();
+        nodes.push(json!({"name": id, "camera": cameras.len() - 1, "translation": t.to_array(), "rotation": r.normalize().to_array()}));
+        scene_roots.push(nodes.len() - 1);
+    }
+
+    // Directional lights: they shine along local -Z.
+    let mut lights: Vec<Value> = Vec::new();
+    for (id, light) in &scene.lights {
+        let Light::Directional {
+            direction,
+            lux,
+            color,
+            shadows: _,
+        } = light.as_ref();
+        lights.push(json!({"name": id, "type": "directional", "color": color, "intensity": lux}));
+        let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
+        nodes.push(json!({"name": id, "rotation": r.to_array(), "extensions": {"KHR_lights_punctual": {"light": lights.len() - 1}}}));
+        scene_roots.push(nodes.len() - 1);
+    }
+
+    // Animation.
+    let mut animations: Vec<Value> = Vec::new();
+    if opts.animation && !scene.tracks.is_empty() {
+        let mut samplers = Vec::new();
+        let mut channels = Vec::new();
+        for ((node, path), track) in &scene.tracks {
+            let times: Vec<f32> = track
+                .keys
+                .iter()
+                .map(|(t, _)| scene.ticks_to_seconds(*t) as f32)
+                .collect();
+            let values: Vec<f32> = track
+                .keys
+                .iter()
+                .flat_map(|(_, v)| v.iter().map(|x| *x as f32))
+                .collect();
+            let input = b.floats(&times, "SCALAR", 1, None, true);
+            let (ty, width, target) = match path {
+                engine3d_protocol::TrackPath::Translation => ("VEC3", 3, "translation"),
+                engine3d_protocol::TrackPath::Scale => ("VEC3", 3, "scale"),
+                _ => ("VEC4", 4, "rotation"),
+            };
+            let _ = width;
+            let output = b.floats(&values, ty, width, None, false);
+            let interp = match track.interpolation {
+                engine3d_protocol::Interpolation::Step => "STEP",
+                _ => "LINEAR",
+            };
+            samplers.push(json!({"input": input, "output": output, "interpolation": interp}));
+            channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": target}}));
+        }
+        animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
+    }
+
+    let mut root = Map::new();
+    root.insert(
+        "asset".into(),
+        json!({"version": "2.0", "generator": concat!("engine3d ", env!("CARGO_PKG_VERSION"))}),
+    );
+    root.insert("scene".into(), json!(0));
+    root.insert("scenes".into(), json!([{"nodes": scene_roots}]));
+    root.insert("nodes".into(), Value::Array(nodes));
+    if !gltf_meshes.is_empty() {
+        root.insert("meshes".into(), Value::Array(gltf_meshes));
+    }
+    if !materials.is_empty() {
+        root.insert("materials".into(), Value::Array(materials));
+    }
+    if !cameras.is_empty() {
+        root.insert("cameras".into(), Value::Array(cameras));
+    }
+    if !lights.is_empty() {
+        root.insert("extensionsUsed".into(), json!(["KHR_lights_punctual"]));
+        root.insert(
+            "extensions".into(),
+            json!({"KHR_lights_punctual": {"lights": lights}}),
+        );
+    }
+    if scene
+        .materials
+        .values()
+        .any(|m| m.emissive.iter().any(|e| *e > 1.0))
+    {
+        let used = root.entry("extensionsUsed").or_insert_with(|| json!([]));
+        if let Value::Array(a) = used {
+            a.push(json!("KHR_materials_emissive_strength"));
+        }
+    }
+    if !animations.is_empty() {
+        root.insert("animations".into(), Value::Array(animations));
+    }
+    if !b.bin.is_empty() {
+        root.insert("buffers".into(), json!([{"byteLength": b.bin.len()}]));
+        root.insert("bufferViews".into(), Value::Array(b.views));
+        root.insert("accessors".into(), Value::Array(b.accessors));
+    }
+    let json_bytes = serde_json::to_vec(&Value::Object(root)).unwrap_or_default();
+    Exported {
+        bytes: glb::write(&json_bytes, &b.bin),
+        warnings,
+    }
+}
+
+/// World matrix of every node at the rest pose (helper for tests and callers).
+pub fn rest_world(scene: &Scene) -> BTreeMap<String, DMat4> {
+    Pose::evaluate(scene, None).world
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine3d_protocol::Op;
+    use engine3d_scene::{apply_op, Changes};
+
+    fn build(ops: &[&str]) -> Scene {
+        let mut s = Scene::default();
+        let mut ch = Changes::default();
+        for (i, o) in ops.iter().enumerate() {
+            let op: Op = serde_json::from_str(o).unwrap();
+            apply_op(&mut s, &op, i, &mut ch).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn exports_valid_glb_with_shared_mesh_and_animation() {
+        let s = build(&[
+            r#"{"op":"mesh.box","id":"wheel","size":[1,1,1]}"#,
+            r#"{"op":"material.create","id":"rubber","roughness":0.9}"#,
+            r#"{"op":"node.create","id":"car"}"#,
+            r#"{"op":"node.create","id":"w1","mesh":"wheel","material":"rubber","parent":"car","translation":[1,0,0]}"#,
+            r#"{"op":"node.create","id":"w2","mesh":"wheel","material":"rubber","parent":"car","translation":[-1,0,0]}"#,
+            r#"{"op":"camera.look_at","id":"cam","eye":[3,2,4],"target":[0,0,0]}"#,
+            r#"{"op":"light.directional","id":"sun"}"#,
+            r#"{"op":"track.set","node":"car","path":"translation","keys":[[0,[0,0,0]],[30,[1,0,0]]]}"#,
+        ]);
+        let out = export_glb(&s, GlbOptions::default());
+        let (json, bin) = glb::read(&out.bytes).unwrap();
+        let doc: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(
+            doc["meshes"].as_array().unwrap().len(),
+            1,
+            "both wheels share one glTF mesh"
+        );
+        assert_eq!(doc["nodes"].as_array().unwrap().len(), 5);
+        assert_eq!(doc["nodes"][0]["children"], json!([1, 2]));
+        assert_eq!(
+            doc["animations"][0]["channels"][0]["target"]["path"],
+            "translation"
+        );
+        let input = &doc["accessors"][doc["animations"][0]["samplers"][0]["input"]
+            .as_u64()
+            .unwrap() as usize];
+        assert_eq!(input["max"], json!([1.0]), "30 frames at 30 fps = 1 s");
+        assert_eq!(
+            bin.len(),
+            doc["buffers"][0]["byteLength"].as_u64().unwrap() as usize
+        );
+        assert!(out.warnings.is_empty());
+    }
+}
