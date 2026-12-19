@@ -9,7 +9,7 @@
 //!
 //! Input may be one JSON object or JSON lines (one request per line).
 //! In `serve` mode a line may also be a control message:
-//! `{"control":"ping"}`, `{"control":"log","scene":"s"}`,
+//! `{"control":"ping"}`, `{"control":"close","scene":"s"}`, `{"control":"log","scene":"s"}`,
 //! `{"control":"artifact","id":"art_..","path":"rel/file"}` (write under --out) or without
 //! `path` to get the bytes as base64.
 
@@ -179,6 +179,10 @@ fn control(rt: &Runtime, v: &Value) -> Value {
         "ping" => {
             json!({"ok": true, "engine": engine3d_runtime::ENGINE_VERSION, "scenes": rt.session_names()})
         }
+        "close" => {
+            let scene = v["scene"].as_str().unwrap_or("default");
+            json!({"ok": rt.close_session(scene), "scene": scene})
+        }
         "log" => {
             let scene = v["scene"].as_str().unwrap_or("default");
             let log = rt
@@ -212,7 +216,7 @@ fn control(rt: &Runtime, v: &Value) -> Value {
         }
         other => err(
             "INVALID_REQUEST",
-            format!("unknown control '{other}' (ping, log, artifact)"),
+            format!("unknown control '{other}' (ping, close, log, artifact)"),
         ),
     }
 }

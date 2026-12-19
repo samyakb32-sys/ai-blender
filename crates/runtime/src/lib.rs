@@ -198,6 +198,11 @@ impl Runtime {
         )
     }
 
+    /// Drop a session and its history. Returns whether it existed.
+    pub fn close_session(&self, name: &str) -> bool {
+        lock(&self.sessions).remove(name).is_some()
+    }
+
     pub fn session_names(&self) -> Vec<String> {
         lock(&self.sessions).keys().cloned().collect()
     }

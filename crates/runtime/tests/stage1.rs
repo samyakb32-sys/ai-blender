@@ -217,3 +217,19 @@ fn turntable_fixture_commits_without_renderer() {
     );
     assert!(r.outputs[2].ok, "export");
 }
+
+#[test]
+fn closing_a_session_frees_it() {
+    let rt = rt();
+    apply(
+        &rt,
+        json!({"version":1,"scene":"tmp","ops":[{"op":"node.create","id":"a"}]}),
+    );
+    assert!(rt.close_session("tmp"));
+    assert!(!rt.close_session("tmp"));
+    let r = apply(
+        &rt,
+        json!({"version":1,"scene":"tmp","outputs":[{"kind":"inspect"}]}),
+    );
+    assert_eq!(r.revision, 0, "a closed scene starts again from revision 0");
+}

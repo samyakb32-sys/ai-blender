@@ -182,6 +182,7 @@ class Candidate:
         t0 = time.perf_counter()
         responses = [self.proc.call(r) for r in reqs]
         wall = (time.perf_counter() - t0) * 1e3
+        self.proc.call({"control": "close", "scene": f"bench{self.n}"})  # reset, outside the timer
         steps, err = self.collect(case, responses)
         return Trial(wall, os.path.join(workdir, out), steps, None, err)
 
