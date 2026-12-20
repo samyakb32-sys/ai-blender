@@ -7,7 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-default = ["csg-boolmesh"]
+# Manifold is the default kernel (REVIEW.md, decision A4); boolmesh is the fallback.
+default = ["csg-manifold", "csg-boolmesh"]
 # Pure-Rust boolean kernel (MPL-2.0).
 csg-boolmesh = ["dep:boolmesh"]
 # Manifold boolean kernel through C++ FFI (Apache-2.0). Needs cmake, a C++17 compiler and

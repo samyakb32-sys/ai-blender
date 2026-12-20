@@ -456,20 +456,13 @@ def _slot_variant(n: int):
 
 # candidate_s1..s4: the candidate with a fixed number of render slots (design: benchmark
 # 1, 2, 3 and 4 slots). Compare them to each other, not to baselines.
-class CandidateManifold(Candidate):
-    """The candidate built with the Manifold boolean kernel (cargo feature `manifold`),
-    from a separate target dir: cargo build --release -p engine3d-cli --features manifold
-    --target-dir target/manifold."""
+class CandidateBoolmesh(Candidate):
+    """The default binary with the pure-Rust boolmesh kernel selected (E3_CSG_KERNEL=boolmesh)."""
 
-    name = "candidate_manifold"
+    name = "candidate_boolmesh"
 
-    def __init__(self):
-        super().__init__()
-        self.bin = os.environ.get("ENGINE3D_MANIFOLD_BIN", str(ROOT / "target/manifold/release/engine3d"))
-
-    def available(self):
-        return (Path(self.bin).exists(),
-                f"build it: cargo build --release -p engine3d-cli --features manifold --target-dir target/manifold ({self.bin})")
+    def env(self):
+        return {**super().env(), "E3_CSG_KERNEL": "boolmesh"}
 
 
 class CandidateManifoldParallel(Candidate):
@@ -496,4 +489,4 @@ class CandidateCached(Candidate):
     geometry_cache = True
 
 
-ADAPTERS = {a.name: a for a in (Candidate, CandidateManifold, CandidateManifoldParallel, CandidateCached, Sculta, Blender, *(_slot_variant(n) for n in range(1, 5)))}
+ADAPTERS = {a.name: a for a in (Candidate, CandidateBoolmesh, CandidateManifoldParallel, CandidateCached, Sculta, Blender, *(_slot_variant(n) for n in range(1, 5)))}

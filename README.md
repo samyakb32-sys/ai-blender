@@ -29,6 +29,10 @@ later stages.
 cargo build --release
 ```
 
+This needs cmake, a C++17 compiler and network access the first time, for the Manifold
+boolean kernel (see [Geometry](#geometry)). For a pure-Rust build with no C++:
+`cargo build --release -p engine3d-cli --no-default-features --features boolmesh`.
+
 Apply a request file (one JSON object, or JSON lines) and print one response per request:
 
 ```bash
@@ -174,14 +178,16 @@ Boolean kernels (REVIEW.md, decision A4):
 
 | Build | Kernel | Licence | plate20 warm |
 |---|---|---|---:|
-| default | boolmesh (pure Rust) | MPL-2.0 | 34.6 ms |
-| `--features manifold` | Manifold, one thread (C++ via FFI) | Apache-2.0 | 13.0 ms |
-| `--features manifold-parallel` | Manifold with its TBB thread pool | Apache-2.0 (TBB: Apache-2.0) | 9.8 ms |
+| default | Manifold, one thread (C++ via FFI); boolmesh also built in as a fallback | Apache-2.0 | 13.5 ms |
+| `--no-default-features --features boolmesh` | boolmesh only (pure Rust) | MPL-2.0 | 35.5 ms |
+| `--features manifold-parallel` | Manifold with its TBB thread pool | Apache-2.0 (TBB: Apache-2.0) | 10.5 ms |
 
-Sculta takes 28.9 ms on the same case. Building with Manifold needs cmake, a C++17 compiler
-and network access: its build script clones Manifold, unless `MANIFOLD3D_LIB_DIR` points at
-a prebuilt library. `engine3d kernels` prints the kernels built in. `E3_CSG_KERNEL=boolmesh`
-or `manifold` picks one at run time. The kernels triangulate differently, so a scene's hash
+Sculta takes 29.2 ms on the same case. Building Manifold needs cmake, a C++17 compiler and
+network access: its build script clones Manifold, unless `MANIFOLD3D_LIB_DIR` points at a
+prebuilt library. On Linux, libstdc++ is linked statically so process start stays as fast
+as the pure-Rust build (`E3_DYNAMIC_LIBSTDCXX=1` at build time turns that off). The threaded
+build adds about 0.25 ms to process start, so it is opt-in. `engine3d kernels` prints the
+kernels built in. `E3_CSG_KERNEL=boolmesh` or `manifold` picks one at run time. The kernels triangulate differently, so a scene's hash
 is only stable for a fixed kernel.
 
 ## Protocol in one example
@@ -272,13 +278,13 @@ trial must be closed, have genus 20 and the exact volume, and keep every vertex 
 plate or a hole wall. Full table: [`bench/results/stage4/summary.md`](bench/results/stage4/summary.md).
 The boolean cache was off for every trial.
 
-| Case | Mode | Sculta median | engine3d (boolmesh) | engine3d (Manifold, 1 thread) |
+| Case | Mode | Sculta median | engine3d (Manifold, default) | engine3d (boolmesh fallback) |
 |---|---|---:|---:|---:|
-| `plate20` | cold process | 30.9 ms | 37.6 ms (0.82x, slower) | 15.8 ms (1.95x) |
-| `plate20` | warm session | 28.9 ms | 34.6 ms (0.83x, slower) | 13.0 ms (2.21x) |
+| `plate20` | cold process | 31.5 ms | 15.8 ms (2.0x) | 38.1 ms (0.83x, slower) |
+| `plate20` | warm session | 29.2 ms | 13.5 ms (2.2x) | 35.5 ms (0.82x, slower) |
 
-With the default pure-Rust kernel, engine3d is slower than Sculta on booleans. It is faster
-only with Manifold. Choosing the default kernel is open decision A4.
+The same run measured `edit100` at 4.8x (cold) and 4.1x (warm), and `box_glb` at 1.0x.
+With the pure-Rust fallback kernel, engine3d is slower than Sculta on booleans.
 
 Headless Blender has not been measured yet (not installed on the build machine).
 There are no claims against Blender until it is.
@@ -292,11 +298,13 @@ There are no claims against Blender until it is.
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
-  bytemuck, boolmesh and their transitive crates. All but one are permissive: MIT,
+  bytemuck, boolmesh, manifold3d and their transitive crates. All but one are permissive: MIT,
   Apache-2.0, Zlib, ISC, BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with
   `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own
-  files must stay MPL, but it does not affect the licence of our code. The optional
-  Manifold build adds manifold3d (Apache-2.0) and, with `manifold-parallel`, oneTBB
-  (Apache-2.0).
+  files must stay MPL, but it does not affect the licence of our code. Manifold itself
+  is Apache-2.0. `manifold-parallel` adds oneTBB (Apache-2.0). The static libstdc++ is
+  allowed by the GCC Runtime Library Exception.
+- A C++17 compiler, cmake and network access for the default build (Manifold); none of
+  them for the pure-Rust build.
   No GPL code: Sculta is only run as an external process by the benchmark harness.
 - This project's own licence is not chosen yet (REVIEW.md, decision A1).

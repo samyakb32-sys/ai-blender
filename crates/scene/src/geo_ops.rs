@@ -385,7 +385,7 @@ pub(super) fn mesh_boolean(
             "",
             "this build has no boolean kernel",
         )
-        .with_hint("Build with the csg-boolmesh or csg-manifold feature.")
+        .with_hint("Build engine3d with the manifold or boolmesh feature.")
     })?;
     let op = match o.operation {
         p::BooleanOp::Union => BoolOp::Union,

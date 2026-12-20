@@ -20,3 +20,5 @@ base64.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The stage 4 exit test runs booleans, so it needs the default kernels.
+engine3d-geometry = { workspace = true, features = ["csg-manifold", "csg-boolmesh"] }

@@ -34,25 +34,22 @@ The design uses raw XYZW quaternion keys. A full turn needs five hand-written qu
 | Rust MCP SDK + Tokio (design) | Spec coverage maintained upstream | Async runtime, bigger binary and slower cold start for a strictly sequential stdio loop |
 | **Small synchronous JSON-RPC stdio loop (Sculta does this)** | Few deps, fast start, trivially testable | We track MCP spec changes ourselves |
 
-### A4. Boolean kernel (stage 4): measured, your call
-Both kernels sit behind the `CsgKernel` trait and pass the same tests: the 20-hole plate (genus 20, exact
-volume), flush and coplanar cutters, cubes sharing a face, and overlapping holes. Face provenance (tags and UVs)
-does not depend on the kernel. Numbers are plate20 medians over 30 trials, boolean cache off, on a 4-vCPU Xeon
-([`bench/results/stage4/summary.md`](../../bench/results/stage4/summary.md)). Sculta takes 28.9 ms warm.
+### A4. Boolean kernel (stage 4): decided, Manifold
+**Your decision: Manifold is the default.** Both kernels sit behind the `CsgKernel` trait and pass the same tests:
+the 20-hole plate (genus 20, exact volume), flush and coplanar cutters, cubes sharing a face, and overlapping holes.
+Face provenance (tags and UVs) does not depend on the kernel. Numbers are plate20 medians over 30 trials, boolean
+cache off, on a 4-vCPU Xeon ([`bench/results/stage4/summary.md`](../../bench/results/stage4/summary.md)). Sculta
+takes 29.2 ms warm.
 
-| Option | plate20 warm | Pros | Cons |
-|---|---:|---|---|
-| **boolmesh 0.2.3 (pure Rust, MPL-2.0): current default** | 34.6 ms (0.83x Sculta, slower) | `cargo build` just works offline, on any target (wheels, WASM); no C++ | Slower than Sculta; single maintainer, young crate; MPL-2.0 is file-level copyleft (fine to link, but not "permissive"); needs Rust 1.88 |
-| Manifold 4.0 via `manifold3d` (C++ FFI, Apache-2.0), one thread | 13.0 ms (2.2x Sculta) | Fast and the most robust kernel available; used by OpenSCAD | cmake and a C++17 compiler in every build; its build script clones Manifold from GitHub (or set `MANIFOLD3D_LIB_DIR`); harder for wheels and WASM |
-| Manifold with its TBB thread pool | 9.8 ms (2.9x Sculta, separate run) | Fastest | As above, plus TBB, which is bundled and statically linked (Apache-2.0), and threads in a process that agents may run many of. Gave the same hash in 40 of 40 runs here, but thread-count determinism is not guaranteed by Manifold |
-| Sculta as a subprocess | — | — | GPL boundary; mesh round trip; ruled out |
-| `csgrs` | — | — | Cannot be built: it depends on `core2 0.4`, which is yanked |
+| Option | plate20 warm | Where it stands now |
+|---|---:|---|
+| **Manifold 4.0 via `manifold3d` (C++ FFI, Apache-2.0), one thread** | 13.5 ms (2.2x faster than Sculta) | Default. Needs cmake, a C++17 compiler and a network fetch (or `MANIFOLD3D_LIB_DIR`). libstdc++ is linked statically on Linux, so process start is not slower |
+| boolmesh 0.2.3 (pure Rust, MPL-2.0) | 35.5 ms (0.82x, slower than Sculta) | Built in as a fallback (`E3_CSG_KERNEL=boolmesh`). Pure-Rust builds: `--no-default-features --features boolmesh`, for wheels or WASM without C++ |
+| Manifold with its TBB thread pool | 10.5 ms (2.8x) | Opt-in (`--features manifold-parallel`): adds about 0.25 ms to process start. Gave the same hash in 40 of 40 runs here, but Manifold does not promise this |
+| Sculta as a subprocess | — | Ruled out: GPL boundary and mesh round trip |
+| `csgrs` | — | Cannot be built: it depends on `core2 0.4`, which is yanked |
 
-My recommendation: make Manifold (one thread) the default for release binaries and Python wheels, and keep boolmesh
-as the fallback feature for pure-Rust builds. That is the only option that beats Sculta on booleans. I have not
-switched the default, because it adds a C++ toolchain and a network fetch to every build. That trade-off is yours
-to decide. Today: `cargo build` gives boolmesh; `--features manifold` or `manifold-parallel` gives Manifold;
-`E3_CSG_KERNEL` picks between built-in kernels at run time. Scene hashes depend on the kernel.
+Scene hashes depend on the kernel, so changing the default changes the hashes of scenes with booleans.
 
 ### A5. Token cost of the JSON protocol
 Sculta's README reports ~3.5x fewer agent tokens than `bpy`, largely thanks to its terse pipe language. Verbose JSON can

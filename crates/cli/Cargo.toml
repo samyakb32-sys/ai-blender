@@ -11,8 +11,11 @@ name = "engine3d"
 path = "src/main.rs"
 
 [features]
-# Use the Manifold boolean kernel (C++); see crates/geometry/Cargo.toml.
+# Boolean kernels; see crates/geometry/Cargo.toml. Manifold (C++) is the default. For a
+# pure-Rust build: --no-default-features --features boolmesh.
+default = ["manifold", "boolmesh"]
 manifold = ["engine3d-geometry/csg-manifold"]
+boolmesh = ["engine3d-geometry/csg-boolmesh"]
 manifold-parallel = ["engine3d-geometry/csg-manifold-parallel"]
 
 [dependencies]

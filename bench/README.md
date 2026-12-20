@@ -54,8 +54,8 @@ Candidate variants:
 
 | Engine | What |
 |---|---|
-| `candidate` | Default build (boolmesh kernel) |
-| `candidate_manifold` | `--features manifold --target-dir target/manifold` (`ENGINE3D_MANIFOLD_BIN`) |
+| `candidate` | Default build (Manifold kernel, one thread) |
+| `candidate_boolmesh` | The same binary with `E3_CSG_KERNEL=boolmesh` (pure-Rust kernel) |
 | `candidate_manifold_par` | `--features manifold-parallel --target-dir target/manifold-par` (`ENGINE3D_MANIFOLD_PAR_BIN`) |
 | `candidate_cached` | Boolean cache on: the warm session hits it. Information only, never a comparison |
 
@@ -75,5 +75,5 @@ under N/A and writes a `not_available` record to the raw JSONL.
   lavapipe (CPU software Vulkan; no GPU on the build machine).
 - [Stage 3](results/stage3/summary.md): adds `feedback` and `studio24`, the slot sweep,
   and the stage 3 look (PBR, shadows, MSAA) on `views4`, which made it slower on lavapipe.
-- [Stage 4](results/stage4/summary.md): adds `plate20` with both boolean kernels. boolmesh is slower than Sculta
-  (0.83x); Manifold is 2.2x faster on one thread.
+- [Stage 4](results/stage4/summary.md): adds `plate20` with both boolean kernels. Manifold (the default) is 2.2x
+  faster than Sculta on one thread; boolmesh is slower (0.82x).

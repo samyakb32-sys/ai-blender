@@ -8,10 +8,10 @@
 //! triangle then inherits that face's tag and its UVs (evaluated through the face's
 //! affine UV map), whichever kernel produced it.
 //!
-//! Kernels are cargo features of this crate: `csg-boolmesh` (pure Rust, MPL-2.0,
-//! default) and `csg-manifold` (Manifold through C++ FFI, Apache-2.0; needs cmake and a
-//! C++17 compiler, and its build script fetches Manifold's sources). With both built,
-//! Manifold is the default and `E3_CSG_KERNEL=boolmesh` selects the other.
+//! Kernels are cargo features of this crate, both on by default: `csg-manifold`
+//! (Manifold through C++ FFI, Apache-2.0; needs cmake and a C++17 compiler, and its
+//! build script fetches Manifold's sources) and `csg-boolmesh` (pure Rust, MPL-2.0).
+//! Manifold is used when built; `E3_CSG_KERNEL=boolmesh` selects the other.
 
 use crate::{triangulate_polygon, Face, Mesh};
 use glam::{DVec2, DVec3};

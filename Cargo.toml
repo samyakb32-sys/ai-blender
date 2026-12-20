@@ -20,7 +20,8 @@ publish = false
 
 [workspace.dependencies]
 engine3d-protocol = { path = "crates/protocol" }
-engine3d-geometry = { path = "crates/geometry" }
+# No default features: the binary (crates/cli) picks the boolean kernels.
+engine3d-geometry = { path = "crates/geometry", default-features = false }
 engine3d-import = { path = "crates/import" }
 engine3d-scene = { path = "crates/scene" }
 engine3d-formats = { path = "crates/formats" }
