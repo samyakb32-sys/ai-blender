@@ -94,6 +94,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boolmesh"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f785094b038622ef6fd5865a00570e68394731d56ac1c44b6447287f4e21ef8"
+dependencies = [
+ "glam 0.32.1",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -228,6 +237,7 @@ name = "engine3d-cli"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "engine3d-geometry",
  "engine3d-protocol",
  "engine3d-render-wgpu",
  "engine3d-runtime",
@@ -239,9 +249,10 @@ name = "engine3d-formats"
 version = "0.1.0"
 dependencies = [
  "engine3d-geometry",
+ "engine3d-import",
  "engine3d-protocol",
  "engine3d-scene",
- "glam",
+ "glam 0.30.10",
  "serde_json",
 ]
 
@@ -249,8 +260,20 @@ dependencies = [
 name = "engine3d-geometry"
 version = "0.1.0"
 dependencies = [
- "glam",
+ "boolmesh",
+ "glam 0.30.10",
+ "manifold3d",
  "serde",
+]
+
+[[package]]
+name = "engine3d-import"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "engine3d-geometry",
+ "glam 0.30.10",
+ "serde_json",
 ]
 
 [[package]]
@@ -273,7 +296,7 @@ dependencies = [
  "engine3d-protocol",
  "engine3d-runtime",
  "engine3d-scene",
- "glam",
+ "glam 0.30.10",
  "png",
  "pollster",
  "serde_json",
@@ -301,8 +324,9 @@ dependencies = [
  "base64",
  "blake3",
  "engine3d-geometry",
+ "engine3d-import",
  "engine3d-protocol",
- "glam",
+ "glam 0.30.10",
  "serde",
  "serde_json",
 ]
@@ -374,6 +398,12 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
+name = "glam"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0"
 
 [[package]]
 name = "gpu-allocator"
@@ -506,6 +536,25 @@ name = "macro_rules_attribute-proc_macro"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
+
+[[package]]
+name = "manifold3d"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "489b7262b730312aa29a59fe5579f6be72ededf7a86eb6e6a5e3c13b9f95f793"
+dependencies = [
+ "manifold3d-sys",
+ "thiserror",
+]
+
+[[package]]
+name = "manifold3d-sys"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b54e1f2a8ec66f3e4b2930458dde366148c5295edfd0b99fd33141ec7b5cc14"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "memchr"

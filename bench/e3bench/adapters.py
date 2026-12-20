@@ -123,8 +123,16 @@ class Candidate:
     # Render slots (E3_RENDER_SLOTS) for the slot sweep variants; None = engine default.
     slots: int | None = None
 
+    # Disable the boolean result cache so repeated identical trials measure the boolean.
+    geometry_cache = False
+
     def env(self):
-        return None if self.slots is None else {**os.environ, "E3_RENDER_SLOTS": str(self.slots)}
+        env = {**os.environ}
+        if self.slots is not None:
+            env["E3_RENDER_SLOTS"] = str(self.slots)
+        if not self.geometry_cache:
+            env["E3_GEOMETRY_CACHE"] = "off"
+        return env
 
     def __init__(self):
         self.bin = os.environ.get("ENGINE3D_BIN", str(ROOT / "target/release/engine3d"))
@@ -135,7 +143,7 @@ class Candidate:
         return (Path(self.bin).exists(), f"build it: cargo build --release -p engine3d-cli ({self.bin})")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100", "views4", "feedback", "studio24")
+        return case in ("box_glb", "edit100", "views4", "feedback", "studio24", "plate20")
 
     @staticmethod
     def out_name(case: str, n: int | None = None) -> str:
@@ -179,6 +187,16 @@ class Candidate:
                              "outputs": [{"kind": "render", "camera": "cam", "size": [cases.FEEDBACK_SIZE] * 2,
                                           "passes": ["color"], "path": f"{out}_{k:02d}"}]})
             return reqs
+        if case == "plate20":
+            sx, sy, sz = cases.PLATE
+            return [{"version": 1, "scene": scene, "ops": [
+                {"op": "mesh.box", "id": "plate", "size": [sx, sy, sz]},
+                {"op": "mesh.cylinder", "id": "hole", "radius": cases.HOLE_R, "height": 2 * sy, "segments": cases.HOLE_SEGS},
+                {"op": "mesh.boolean", "id": "drilled", "operation": "difference", "base": {"mesh": "plate"},
+                 "tools": [{"mesh": "hole", "pattern": {"kind": "grid", "count": [5, 1, 4],
+                                                        "spacing": [cases.PLATE_PITCH, 0, cases.PLATE_PITCH]}}]},
+                {"op": "node.create", "id": "part", "mesh": "drilled"},
+            ], "outputs": [{"kind": "export", "format": "glb", "path": out}]}]
         if case == "studio24":
             return [{"version": 1, "scene": scene, "ops": cases.studio24_ops(), "outputs": [{
                 "kind": "render", "cameras": cases.studio24_cameras(), "size": [cases.STUDIO24_SIZE] * 2,
@@ -267,7 +285,7 @@ class Sculta:
         return (bool(self.mcp) and Path(self.mcp).exists(), "set SCULTA_MCP_BIN to a built sculta-mcp binary")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100")
+        return case in ("box_glb", "edit100", "plate20")
 
     @staticmethod
     def unsupported_reason(case, mode):
@@ -295,6 +313,14 @@ class Sculta:
                 calls.append(call(2 + k, "eval", {"code": f"c0 = c0 | move(0, 0, {STEP})", "part": "c0"}))
             calls.append(call(2 + STEPS, "export", {"path": out, "scene": True}))
             return calls
+        if case == "plate20":
+            # Sculta (x, y, z) -> glTF (x, z, -y): plate thickness along Sculta Z; the
+            # hole grid is symmetric, so the Y flip does not move it.
+            sx, sy, sz = cases.PLATE
+            at = ", ".join(f"({x}, {-z}, 0)" for x, z in cases.PLATE_HOLES)
+            code = (f"p = box({sx}, {sz}, {sy}) | cut(cyl({cases.HOLE_R}, {2 * sy}, segs={cases.HOLE_SEGS}), "
+                    f"at=[{at}])")
+            return [call(1, "eval", {"code": code, "out": [out]})]
         raise KeyError(case)
 
     @staticmethod
@@ -430,4 +456,44 @@ def _slot_variant(n: int):
 
 # candidate_s1..s4: the candidate with a fixed number of render slots (design: benchmark
 # 1, 2, 3 and 4 slots). Compare them to each other, not to baselines.
-ADAPTERS = {a.name: a for a in (Candidate, Sculta, Blender, *(_slot_variant(n) for n in range(1, 5)))}
+class CandidateManifold(Candidate):
+    """The candidate built with the Manifold boolean kernel (cargo feature `manifold`),
+    from a separate target dir: cargo build --release -p engine3d-cli --features manifold
+    --target-dir target/manifold."""
+
+    name = "candidate_manifold"
+
+    def __init__(self):
+        super().__init__()
+        self.bin = os.environ.get("ENGINE3D_MANIFOLD_BIN", str(ROOT / "target/manifold/release/engine3d"))
+
+    def available(self):
+        return (Path(self.bin).exists(),
+                f"build it: cargo build --release -p engine3d-cli --features manifold --target-dir target/manifold ({self.bin})")
+
+
+class CandidateManifoldParallel(Candidate):
+    """Manifold with its TBB thread pool (cargo feature `manifold-parallel`):
+    cargo build --release -p engine3d-cli --features manifold-parallel --target-dir target/manifold-par."""
+
+    name = "candidate_manifold_par"
+
+    def __init__(self):
+        super().__init__()
+        self.bin = os.environ.get("ENGINE3D_MANIFOLD_PAR_BIN", str(ROOT / "target/manifold-par/release/engine3d"))
+
+    def available(self):
+        return (Path(self.bin).exists(),
+                "build it: cargo build --release -p engine3d-cli --features manifold-parallel "
+                f"--target-dir target/manifold-par ({self.bin})")
+
+
+class CandidateCached(Candidate):
+    """Informational: geometry cache on, so warm trials after the first are cache hits.
+    Never compared with baselines (it is not equal work)."""
+
+    name = "candidate_cached"
+    geometry_cache = True
+
+
+ADAPTERS = {a.name: a for a in (Candidate, CandidateManifold, CandidateManifoldParallel, CandidateCached, Sculta, Blender, *(_slot_variant(n) for n in range(1, 5)))}

@@ -45,7 +45,7 @@ const UNSIGNED_INT: u32 = 5125;
 
 impl Builder {
     fn push_view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()});
@@ -183,6 +183,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
 
     // Geometry: one set of vertex accessors per mesh resource, shared by all users.
     let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut mesh_tags: BTreeMap<&str, Value> = BTreeMap::new();
     for (id, asset) in &scene.meshes {
         let d = asset.mesh.to_draw_mesh();
         let pos: Vec<f32> = d.positions.iter().flatten().copied().collect();
@@ -195,6 +196,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         let iv = b.push_view(&ibytes, Some(ELEMENT_ARRAY_BUFFER));
         let i = b.accessor(iv, UNSIGNED_INT, d.indices.len(), "SCALAR", None);
         mesh_attrs.insert(id, (p, n, t, i));
+        if let Some(tags) = face_tag_runs(&asset.mesh, &d.triangle_face) {
+            mesh_tags.insert(id, tags);
+        }
     }
 
     // glTF meshes: one per (mesh, material) pair actually used.
@@ -242,10 +246,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
                             materials.len() - 1
                         }),
                     };
-                    gltf_meshes.push(json!({
-                        "name": mesh_id,
-                        "primitives": [{"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat}],
-                    }));
+                    let mut prim = json!({"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat});
+                    if let Some(tags) = mesh_tags.get(mesh_id.as_str()) {
+                        prim["extras"] = json!({ engine3d_import::gltf::TAGS_EXTRA: tags });
+                    }
+                    gltf_meshes.push(json!({"name": mesh_id, "primitives": [prim]}));
                 }
                 n["mesh"] = json!(idx);
             }
@@ -378,6 +383,28 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
 }
 
 /// World matrix of every node at the rest pose (helper for tests and callers).
+/// Face tags per triangle as run-length `{"tags": [...], "runs": [[tag or -1, count]]}`,
+/// so engine3d can restore them on import (other readers ignore `extras`).
+fn face_tag_runs(mesh: &engine3d_geometry::Mesh, triangle_face: &[u32]) -> Option<Value> {
+    let tags = mesh.tags();
+    if tags.is_empty() {
+        return None;
+    }
+    let mut runs: Vec<[i64; 2]> = Vec::new();
+    for &f in triangle_face {
+        let t = mesh.faces[f as usize]
+            .tag
+            .as_ref()
+            .and_then(|t| tags.binary_search(t).ok())
+            .map_or(-1, |i| i as i64);
+        match runs.last_mut() {
+            Some(r) if r[0] == t => r[1] += 1,
+            _ => runs.push([t, 1]),
+        }
+    }
+    Some(json!({"tags": tags, "runs": runs}))
+}
+
 pub fn rest_world(scene: &Scene) -> BTreeMap<String, DMat4> {
     Pose::evaluate(scene, None).world
 }

@@ -1,5 +1,63 @@
 {
   "$defs": {
+    "Axis": {
+      "description": "Coordinate axis.",
+      "enum": [
+        "x",
+        "y",
+        "z"
+      ],
+      "type": "string"
+    },
+    "BooleanOp": {
+      "enum": [
+        "union",
+        "difference",
+        "intersection"
+      ],
+      "type": "string"
+    },
+    "EdgeSelector": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "between": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "between"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "parallel": {
+              "$ref": "#/$defs/Axis"
+            }
+          },
+          "required": [
+            "parallel"
+          ],
+          "type": "object"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/EdgeSelector"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- an array: the union of its selectors.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
+    },
     "ExportFormat": {
       "enum": [
         "glb"
@@ -66,6 +124,239 @@
           "required": [
             "op",
             "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cylinder centred at the origin along `axis` (default Y). Faces are tagged `top` (the\n+axis cap), `bottom` and `side`. The first side vertex is at +X (for the Y axis).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "height": {
+              "description": "Full height, default 1 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.cylinder",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Default 0.5 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "segments": {
+              "description": "Sides around the axis, 3..=1024, default 32.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged.",
+          "properties": {
+            "edges": {
+              "$ref": "#/$defs/EdgeSelector"
+            },
+            "id": {
+              "description": "ID of the new mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.bevel",
+              "type": "string"
+            },
+            "segments": {
+              "description": "1 = flat chamfer (default); more gives a rounder profile (max 16).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "Mesh to bevel. It must be convex (bevel before booleans).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Distance from the original edge to where the bevel meets each face, in metres.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "edges",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Solid boolean of closed meshes into a new mesh: `union` merges base and tools,\n`difference` removes every tool from the base, `intersection` keeps what is inside\nthe base and every tool. Result faces keep the tag (and UVs) of the face they came from.",
+          "properties": {
+            "base": {
+              "$ref": "#/$defs/Operand"
+            },
+            "id": {
+              "description": "ID of the new mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.boolean",
+              "type": "string"
+            },
+            "operation": {
+              "$ref": "#/$defs/BooleanOp"
+            },
+            "tools": {
+              "items": {
+                "$ref": "#/$defs/Operand"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "operation",
+            "base",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node\ntransforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "`obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.import",
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scale": {
+              "description": "Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);\ndefault 1 for the other formats.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "up": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The file's up axis: `y` (default) or `z` (converted to Y-up)."
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs\nare `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,\ncameras and lights are skipped with a warning.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "`gltf` or `glb`. Default: from the path's extension, else `glb`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "scene.import",
+              "type": "string"
+            },
+            "parent": {
+              "description": "Existing node to parent the imported roots under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "description": "Prefix for every new ID, default empty.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op"
           ],
           "type": "object"
         },
@@ -590,6 +881,35 @@
         },
         {
           "additionalProperties": false,
+          "description": "Copy a node into a pattern. Copies share its mesh and material, have the same\nparent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.pattern",
+              "type": "string"
+            },
+            "pattern": {
+              "$ref": "#/$defs/Pattern"
+            },
+            "prefix": {
+              "description": "Default: the node's ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Directional (sun) light. Shines along `direction`.",
           "properties": {
             "color": {
@@ -828,6 +1148,86 @@
         }
       ]
     },
+    "Operand": {
+      "additionalProperties": false,
+      "description": "One input of `mesh.boolean`: a mesh, placed in the result's frame.",
+      "properties": {
+        "mesh": {
+          "type": "string"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pattern"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Repeat this operand (e.g. a grid of hole cutters)."
+        },
+        "rotation": {
+          "description": "XYZW quaternion.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rotation_euler_deg": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scale": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tag": {
+          "description": "Tag for the result faces that come from this operand (default: keep its tags).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "translation": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mesh"
+      ],
+      "type": "object"
+    },
     "OutputRequest": {
       "description": "Work to run against the committed revision. Outputs fail independently and never\nroll back the edit.",
       "oneOf": [
@@ -987,6 +1387,131 @@
           "required": [
             "kind",
             "format"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Pattern": {
+      "description": "Repeats an operand or node: instance `i` is the operand (or node) placed by its own\ntransform, then moved by the pattern's i-th offset or rotation, in the parent frame.\nInstance 0 of a linear or radial pattern is the original itself. Total instances are\nlimited to 10,000.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`count` copies, each `step` further along.",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "linear",
+              "type": "string"
+            },
+            "step": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "count",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`count[0] x count[1] x count[2]` copies on a grid of `spacing`. With `centered`\n(default true) the grid is centred on the original position.",
+          "properties": {
+            "centered": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "count": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "kind": {
+              "const": "grid",
+              "type": "string"
+            },
+            "spacing": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "count",
+            "spacing"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`count` copies rotated about `axis` (default Y) through `center` (default origin),\nevenly over `total_deg` (default 360; with less than 360 the last copy lands on it).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "radial",
+              "type": "string"
+            },
+            "total_deg": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "count"
           ],
           "type": "object"
         }

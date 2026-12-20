@@ -219,10 +219,60 @@ def check_studio24(_prefix: str, info) -> dict:
     return out
 
 
+# plate20: a 1 x 0.05 x 0.8 m plate (Y up) minus a centred 5 x 4 grid of vertical
+# 32-sided through-holes, radius 0.03 m, pitch 0.15 m.
+PLATE = (1.0, 0.05, 0.8)
+HOLE_R = 0.03
+HOLE_SEGS = 32
+PLATE_PITCH = 0.15
+PLATE_HOLES = [(-0.3 + PLATE_PITCH * (i % 5), -0.225 + PLATE_PITCH * (i // 5)) for i in range(20)]
+SURFACE_TOL = 1e-5
+
+
+def plate20_volume() -> float:
+    ngon = 0.5 * HOLE_SEGS * HOLE_R**2 * np.sin(2 * np.pi / HOLE_SEGS)
+    return float(PLATE[0] * PLATE[1] * PLATE[2] - len(PLATE_HOLES) * ngon * PLATE[1])
+
+
+def plate20_on_surface(pts: np.ndarray) -> np.ndarray:
+    """True where a point lies (within SURFACE_TOL) on the analytic plate-with-holes
+    boundary. Hole walls are accepted anywhere between the 32-gon's inradius and its
+    circumradius, so the polygon's rotation (phase) does not matter."""
+    hx, hy, hz = (v / 2 for v in PLATE)
+    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+    tol = SURFACE_TOL
+    inside = (np.abs(x) <= hx + tol) & (np.abs(y) <= hy + tol) & (np.abs(z) <= hz + tol)
+    on_box = inside & ((np.abs(np.abs(x) - hx) <= tol) | (np.abs(np.abs(y) - hy) <= tol) | (np.abs(np.abs(z) - hz) <= tol))
+    centres = np.array(PLATE_HOLES)
+    rho = np.sqrt(((pts[:, None, [0, 2]] - centres[None]) ** 2).sum(axis=2)).min(axis=1)
+    r_in = HOLE_R * np.cos(np.pi / HOLE_SEGS)
+    outside_holes = rho >= r_in - tol
+    on_wall = inside & (rho >= r_in - tol) & (rho <= HOLE_R + tol)
+    return (on_box & outside_holes) | on_wall
+
+
+def check_plate20(glb: str, _steps) -> dict:
+    r = verify.load(glb)
+    want = plate20_volume()
+    vol = sum(verify.volume(m) for m in r.meshes)
+    genus = [verify.genus(m) for m in r.meshes]
+    on = np.concatenate([plate20_on_surface(verify.surface_points(m)) for m in r.meshes]) if r.meshes else np.array([False])
+    out = {
+        "genus_20": len(r.meshes) == 1 and genus == [20],
+        "volume": bool(abs(vol - want) / want <= VOLUME_REL_TOL),
+        "watertight": bool(r.meshes) and all(verify.watertight(m) for m in r.meshes),
+        "surface_distance": bool(on.all()),
+    }
+    out["_measured"] = {"volume": vol, "want_volume": want, "genus": genus, "off_surface": int((~on).sum()),
+                        "triangles": int(sum(len(m.triangles) for m in r.meshes))}
+    return out
+
+
 CASES = {
     "box_glb": check_box_glb,
     "edit100": check_edit100,
     "views4": check_views4,
     "feedback": check_feedback,
     "studio24": check_studio24,
+    "plate20": check_plate20,
 }

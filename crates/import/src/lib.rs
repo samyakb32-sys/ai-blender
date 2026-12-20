@@ -1,0 +1,132 @@
+//! Readers for interchange formats.
+//!
+//! [`obj`] and [`stl`] give one [`Mesh`]; [`gltf`] gives a neutral [`gltf::Document`]
+//! (meshes, materials, images, node tree) that the scene turns into resources. Every
+//! reader welds corners with bit-identical positions so closed models come out closed,
+//! and returns warnings for data it drops instead of failing. None of them do file
+//! I/O: external files (glTF buffers and images) come through a loader callback.
+
+use engine3d_geometry::{Face, Mesh};
+use glam::{DMat4, DVec3};
+use std::collections::HashMap;
+
+pub mod gltf;
+pub mod obj;
+pub mod stl;
+
+/// A mesh plus warnings about anything the reader dropped.
+#[derive(Debug, Clone)]
+pub struct Imported {
+    pub mesh: Mesh,
+    pub warnings: Vec<String>,
+}
+
+/// Format names accepted by [`Format::parse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Obj,
+    Stl,
+    Gltf,
+    Glb,
+}
+
+impl Format {
+    pub fn parse(s: &str) -> Option<Format> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "obj" => Some(Format::Obj),
+            "stl" => Some(Format::Stl),
+            "gltf" => Some(Format::Gltf),
+            "glb" => Some(Format::Glb),
+            _ => None,
+        }
+    }
+
+    /// From a path's extension.
+    pub fn from_path(path: &str) -> Option<Format> {
+        path.rsplit_once('.')
+            .and_then(|(_, ext)| Format::parse(ext))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Obj => "obj",
+            Format::Stl => "stl",
+            Format::Gltf => "gltf",
+            Format::Glb => "glb",
+        }
+    }
+}
+
+/// Builds a mesh from corner positions, merging bit-identical positions.
+#[derive(Default)]
+pub(crate) struct Welder {
+    pub positions: Vec<[f64; 3]>,
+    index: HashMap<[u64; 3], u32>,
+}
+
+impl Welder {
+    pub fn index(&mut self, p: [f64; 3]) -> u32 {
+        let key = p.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        let next = self.positions.len() as u32;
+        *self.index.entry(key).or_insert_with(|| {
+            self.positions.push(p);
+            next
+        })
+    }
+
+    /// Append a face, dropping repeated corners; faces with fewer than 3 corners are skipped.
+    pub fn face(
+        &mut self,
+        faces: &mut Vec<Face>,
+        corners: &[([f64; 3], [f32; 2])],
+        tag: Option<&str>,
+    ) -> bool {
+        let mut idx: Vec<u32> = Vec::with_capacity(corners.len());
+        let mut uvs = Vec::with_capacity(corners.len());
+        for (p, uv) in corners {
+            let i = self.index(*p);
+            if idx.last() != Some(&i) {
+                idx.push(i);
+                uvs.push(*uv);
+            }
+        }
+        while idx.len() > 1 && idx.first() == idx.last() {
+            idx.pop();
+            uvs.pop();
+        }
+        if idx.len() < 3 {
+            return false;
+        }
+        faces.push(Face {
+            indices: idx,
+            uvs,
+            tag: tag.map(str::to_owned),
+        });
+        true
+    }
+}
+
+/// Matrix converting a file's frame to engine units: `scale` metres per unit, and a
+/// Z-up source rotated to Y-up (x, y, z) -> (x, z, -y).
+pub fn unit_matrix(scale: f64, z_up: bool) -> DMat4 {
+    let s = DMat4::from_scale(DVec3::splat(scale));
+    if z_up {
+        DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2) * s
+    } else {
+        s
+    }
+}
+
+/// Warn about common problems that make an imported mesh unusable for booleans.
+pub fn check_solid(mesh: &Mesh, warnings: &mut Vec<String>) {
+    let t = mesh.topology();
+    if mesh.faces.is_empty() {
+        warnings.push("the file has no faces".into());
+    } else if !t.closed_manifold {
+        warnings.push(format!(
+            "the mesh is not closed ({} open edges); it renders and exports, but booleans \
+             and bevels will refuse it",
+            t.boundary_edges
+        ));
+    }
+}

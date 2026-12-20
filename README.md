@@ -19,9 +19,8 @@ later stages.
 | 1 | Scene graph, box, transforms, inspect, JSON-lines, transaction history | **Done**: exit test in `crates/runtime/tests/stage1.rs` |
 | 2 | Headless wgpu and camera | **Done**: exit test in `crates/render-wgpu/tests/stage2.rs` |
 | 3 | Studio materials, lighting, shadows, ID pass, batch queue | **Done**: exit test in `crates/render-wgpu/tests/stage3.rs` |
-| 4 | Cylinder, bevel, patterns, selectors, booleans, OBJ/STL/glTF import | Next |
-| 4 | Cylinder, bevel, patterns, selectors, booleans, static interchange | Planned |
-| 5 | Keyframes, rigid rigs, skins, animated GLB | Keyframes and animated GLB export done early; rigs and skins planned |
+| 4 | Cylinder, bevel, patterns, selectors, booleans, OBJ/STL/glTF import | **Done**: exit test in `crates/runtime/tests/stage4.rs` |
+| 5 | Keyframes, rigid rigs, skins, animated GLB | Next. Keyframes and animated GLB export were done early |
 | 6 | PyO3, MCP, Blender bridge | Planned |
 
 ## Build and run
@@ -129,6 +128,62 @@ Views are recorded into a ring of in-flight slots (default 2, set with
 and PNG encoding runs on up to 4 worker threads. Results come back in request order and
 are byte-identical for any slot count (tested).
 
+## Geometry
+
+Meshes are editable f64 polygon meshes. Every face carries a semantic tag: a box has
+`top`, `bottom`, `left`, `right`, `front`, `back`; a cylinder has `top`, `bottom`, `side`.
+Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
+`closed_manifold`, `boundary_edges`, `genus`, `volume` and `tags`.
+
+- `mesh.cylinder`: `radius`, `height`, `segments` (3 to 4096) and `axis` (`x`, `y` or `z`;
+  default `y`).
+- `mesh.bevel`: chamfer (`segments: 1`) or round (`segments > 1`) the selected edges by
+  `width`. Edge selectors name edges by meaning, not by index:
+  - `"top"`: every edge around the faces tagged `top`;
+  - `{"between":["top","side"]}`: edges shared by the two tags;
+  - `{"parallel":"y"}`: edges along an axis;
+  - `"all"`, or a list of selectors (their union).
+
+  An unknown tag fails with `UNKNOWN_TAG` and lists the tags that do exist; a selector that
+  matches nothing fails with `EMPTY_SELECTION`. Bevel works on closed convex meshes only.
+  Anything else fails with `UNSUPPORTED_GEOMETRY` and says why.
+- `mesh.boolean`: `union`, `difference` or `intersection` of a `base` with `tools`. Each
+  operand is a mesh with an optional transform, an optional `tag` for the faces it creates,
+  and an optional `pattern`. The 20-hole plate is one op:
+
+  ```json
+  {"op":"mesh.boolean","id":"drilled","operation":"difference","base":{"mesh":"plate"},
+   "tools":[{"mesh":"hole","pattern":{"kind":"grid","count":[5,1,4],"spacing":[0.15,0,0.15]}}]}
+  ```
+
+  Inputs must be closed. An empty result fails with `EMPTY_RESULT`. Result faces keep the
+  tags and UVs of the face they came from. Results are eager snapshots (there is no live
+  modifier stack yet). They are cached by content hash; `E3_GEOMETRY_CACHE=off` disables the
+  cache.
+- Patterns: `linear` (`count`, `step`), `grid` (`count:[x,y,z]`, `spacing`, `centered`) and
+  `radial` (`count`, `axis`, `center`, `total_deg`). They apply to boolean tools and to
+  nodes: `node.pattern` replaces a node with copies named `{prefix}_{i}`.
+- `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
+  `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
+  required. `scene.import` brings in a whole glTF scene: nodes, meshes, materials and PNG
+  textures, under unique prefixed IDs. Anything not imported (skins, animations, cameras,
+  OBJ materials, ...) is listed in `warnings`. Open meshes import with a warning, and a
+  boolean then refuses them.
+
+Boolean kernels (REVIEW.md, decision A4):
+
+| Build | Kernel | Licence | plate20 warm |
+|---|---|---|---:|
+| default | boolmesh (pure Rust) | MPL-2.0 | 34.6 ms |
+| `--features manifold` | Manifold, one thread (C++ via FFI) | Apache-2.0 | 13.0 ms |
+| `--features manifold-parallel` | Manifold with its TBB thread pool | Apache-2.0 (TBB: Apache-2.0) | 9.8 ms |
+
+Sculta takes 28.9 ms on the same case. Building with Manifold needs cmake, a C++17 compiler
+and network access: its build script clones Manifold, unless `MANIFOLD3D_LIB_DIR` points at
+a prebuilt library. `engine3d kernels` prints the kernels built in. `E3_CSG_KERNEL=boolmesh`
+or `manifold` picks one at run time. The kernels triangulate differently, so a scene's hash
+is only stable for a fixed kernel.
+
 ## Protocol in one example
 
 ```json
@@ -151,7 +206,8 @@ are byte-identical for any slot count (tested).
   The `scene_hash` matches the restored state.
 - Outputs (`inspect`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit.
-- Ops: `mesh.box`, `material.create`, `material.update`, `node.create`, `node.update`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+  `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `track.set`,
   `track.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
@@ -165,9 +221,10 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 | Crate | Role |
 |---|---|
 | `crates/protocol` | Request/response types, error codes, JSON Schema |
-| `crates/geometry` | Editable f64 meshes, primitives, bounds, triangulation |
+| `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
+| `crates/import` | OBJ, STL and glTF/GLB readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
-| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation) |
+| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, face tags in `extras`) |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |
 | `crates/render-wgpu` | Headless wgpu renderer: lazy device, mesh cache by content hash, instanced draws, color/ID/depth readback, PNG |
 | `crates/cli` | `engine3d` binary |
@@ -210,19 +267,36 @@ renderer is unlit CPU rasterization, which is different work.
 
 The stage 3 look roughly doubles `views4` time on lavapipe; it has not been measured on a GPU.
 
+Stage 4 added `plate20`: a 1 m plate with 20 holes, each a 32-segment cylinder. Every
+trial must be closed, have genus 20 and the exact volume, and keep every vertex on the
+plate or a hole wall. Full table: [`bench/results/stage4/summary.md`](bench/results/stage4/summary.md).
+The boolean cache was off for every trial.
+
+| Case | Mode | Sculta median | engine3d (boolmesh) | engine3d (Manifold, 1 thread) |
+|---|---|---:|---:|---:|
+| `plate20` | cold process | 30.9 ms | 37.6 ms (0.82x, slower) | 15.8 ms (1.95x) |
+| `plate20` | warm session | 28.9 ms | 34.6 ms (0.83x, slower) | 13.0 ms (2.21x) |
+
+With the default pure-Rust kernel, engine3d is slower than Sculta on booleans. It is faster
+only with Manifold. Choosing the default kernel is open decision A4.
+
 Headless Blender has not been measured yet (not installed on the build machine).
 There are no claims against Blender until it is.
 
 ## Requirements and licences
 
-- Rust 1.85+ (developed on 1.97).
+- Rust 1.88+ (developed on 1.97); boolmesh needs 1.88.
 - Rendering needs a Vulkan, Metal or DX12 adapter. On machines without a GPU (and in CI)
   Mesa lavapipe works: `apt install mesa-vulkan-drivers`. Without any adapter, render
   outputs fail with `GPU_UNAVAILABLE` and everything else still works. The render tests
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
-  bytemuck and their transitive crates. All are permissive: MIT, Apache-2.0, Zlib, ISC,
-  BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with `cargo metadata`).
+  bytemuck, boolmesh and their transitive crates. All but one are permissive: MIT,
+  Apache-2.0, Zlib, ISC, BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with
+  `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own
+  files must stay MPL, but it does not affect the licence of our code. The optional
+  Manifold build adds manifold3d (Apache-2.0) and, with `manifold-parallel`, oneTBB
+  (Apache-2.0).
   No GPL code: Sculta is only run as an external process by the benchmark harness.
 - This project's own licence is not chosen yet (REVIEW.md, decision A1).

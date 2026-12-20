@@ -7,7 +7,17 @@
 
 use glam::{DMat4, DVec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+
+pub mod bevel;
+pub mod csg;
+pub mod select;
+mod triangulate;
+
+pub use triangulate::triangulate_polygon;
+
+/// Faces meeting at less than this angle are shaded smooth across their shared vertex.
+pub const AUTO_SMOOTH_DEG: f64 = 40.0;
 
 /// One polygon. Vertices wind counter-clockwise seen from outside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +92,10 @@ pub struct TopologyInfo {
     pub triangles: usize,
     /// Every edge is shared by exactly two faces with opposite winding.
     pub closed_manifold: bool,
+    /// Edges used by one face only.
+    pub boundary_edges: usize,
+    /// Total genus (through-holes) over all connected parts, for closed meshes.
+    pub genus: Option<i64>,
 }
 
 impl Mesh {
@@ -117,6 +131,96 @@ impl Mesh {
             })
             .collect();
         Mesh { positions, faces }
+    }
+
+    /// Cylinder along +Y centred at the origin with `segments` sides. Faces are tagged
+    /// `top`, `bottom` and `side`; the first side vertex is at +X. Side UVs wrap once
+    /// around (u) from bottom to top (v); cap UVs map the disc into the unit square.
+    pub fn cylinder(radius: f64, height: f64, segments: u32) -> Mesh {
+        let n = segments.max(3) as usize;
+        let h = height * 0.5;
+        let mut positions = Vec::with_capacity(2 * n);
+        for i in 0..n {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            // Counter-clockwise seen from +Y: x = cos, z = -sin.
+            let (x, z) = (radius * a.cos(), -radius * a.sin());
+            positions.push([x, -h, z]);
+            positions.push([x, h, z]);
+        }
+        let mut faces = Vec::with_capacity(n + 2);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            faces.push(Face {
+                indices: vec![
+                    2 * i as u32,
+                    2 * j as u32,
+                    2 * j as u32 + 1,
+                    2 * i as u32 + 1,
+                ],
+                uvs: vec![[u0, 1.0], [u1, 1.0], [u1, 0.0], [u0, 0.0]],
+                tag: Some("side".into()),
+            });
+        }
+        let cap_uv = |i: usize, flip: f32| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            [
+                0.5 + 0.5 * a.cos() as f32,
+                0.5 + 0.5 * flip * a.sin() as f32,
+            ]
+        };
+        faces.push(Face {
+            indices: (0..n).map(|i| 2 * i as u32 + 1).collect(),
+            uvs: (0..n).map(|i| cap_uv(i, -1.0)).collect(),
+            tag: Some("top".into()),
+        });
+        faces.push(Face {
+            indices: (0..n).rev().map(|i| 2 * i as u32).collect(),
+            uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
+            tag: Some("bottom".into()),
+        });
+        Mesh { positions, faces }
+    }
+
+    /// Copy with every vertex transformed by `m`. A mirroring transform (negative
+    /// determinant) reverses face winding so normals still point outwards.
+    pub fn transformed(&self, m: &DMat4) -> Mesh {
+        let positions = self
+            .positions
+            .iter()
+            .map(|p| m.transform_point3(DVec3::from_array(*p)).to_array())
+            .collect();
+        let mut faces = self.faces.clone();
+        if m.determinant() < 0.0 {
+            for f in &mut faces {
+                f.indices.reverse();
+                f.uvs.reverse();
+            }
+        }
+        Mesh { positions, faces }
+    }
+
+    /// Distinct face tags, sorted.
+    pub fn tags(&self) -> Vec<String> {
+        let set: BTreeSet<&str> = self.faces.iter().filter_map(|f| f.tag.as_deref()).collect();
+        set.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Newell normal of face `fi` (unit length, or zero for a degenerate face).
+    pub fn face_normal(&self, fi: usize) -> DVec3 {
+        let f = &self.faces[fi];
+        let mut n = DVec3::ZERO;
+        for i in 0..f.indices.len() {
+            let a = DVec3::from_array(self.positions[f.indices[i] as usize]);
+            let b =
+                DVec3::from_array(self.positions[f.indices[(i + 1) % f.indices.len()] as usize]);
+            n += DVec3::new(
+                (a.y - b.y) * (a.z + b.z),
+                (a.z - b.z) * (a.x + b.x),
+                (a.x - b.x) * (a.y + b.y),
+            );
+        }
+        n.normalize_or_zero()
     }
 
     pub fn local_bounds(&self) -> Aabb {
@@ -156,11 +260,44 @@ impl Mesh {
             && directed
                 .iter()
                 .all(|(&(a, b), &c)| c == 1 && directed.get(&(b, a)) == Some(&1));
+        let boundary_edges = directed
+            .keys()
+            .filter(|&&(a, b)| !directed.contains_key(&(b, a)))
+            .count();
+        let genus = closed_manifold.then(|| {
+            // Euler characteristic per closed part: V - E + F = 2 - 2g.
+            let mut parent: Vec<u32> = (0..self.positions.len() as u32).collect();
+            fn find(p: &mut [u32], mut x: u32) -> u32 {
+                while p[x as usize] != x {
+                    p[x as usize] = p[p[x as usize] as usize];
+                    x = p[x as usize];
+                }
+                x
+            }
+            let mut used = vec![false; self.positions.len()];
+            for &(a, b) in directed.keys() {
+                used[a as usize] = true;
+                used[b as usize] = true;
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if ra != rb {
+                    parent[ra as usize] = rb;
+                }
+            }
+            let v = used.iter().filter(|&&u| u).count() as i64;
+            let parts = (0..self.positions.len() as u32)
+                .filter(|&i| used[i as usize] && find(&mut parent, i) == i)
+                .count() as i64;
+            let e = directed.len() as i64 / 2;
+            let f = self.faces.iter().filter(|f| f.indices.len() >= 3).count() as i64;
+            (2 * parts - (v - e + f)) / 2
+        });
         TopologyInfo {
             vertices: self.positions.len(),
             faces: self.faces.len(),
             triangles: self.triangle_count(),
             closed_manifold,
+            boundary_edges,
+            genus,
         }
     }
 
@@ -178,39 +315,60 @@ impl Mesh {
         v / 6.0
     }
 
-    /// Fan-triangulate into the drawing form with flat normals. Valid for convex faces,
-    /// which is all the current primitives produce.
+    /// Triangulate into the drawing form. Corner normals are smoothed across faces that
+    /// meet at less than [`AUTO_SMOOTH_DEG`] (angle-weighted), so cylinders look round
+    /// while box edges stay sharp. Concave faces are ear-clipped.
     pub fn to_draw_mesh(&self) -> DrawMesh {
+        let normals: Vec<DVec3> = (0..self.faces.len()).map(|i| self.face_normal(i)).collect();
+        // Angle-weighted face normals around each vertex.
+        let mut around: Vec<Vec<(u32, DVec3)>> = vec![Vec::new(); self.positions.len()];
+        for (fi, f) in self.faces.iter().enumerate() {
+            let k = f.indices.len();
+            if k < 3 {
+                continue;
+            }
+            for c in 0..k {
+                let p = DVec3::from_array(self.positions[f.indices[c] as usize]);
+                let a = DVec3::from_array(self.positions[f.indices[(c + k - 1) % k] as usize]);
+                let b = DVec3::from_array(self.positions[f.indices[(c + 1) % k] as usize]);
+                let w = (a - p).angle_between(b - p);
+                if w.is_finite() {
+                    around[f.indices[c] as usize].push((fi as u32, normals[fi] * w));
+                }
+            }
+        }
+        let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
             if f.indices.len() < 3 {
                 continue;
             }
+            let nf = normals[fi];
             let pts: Vec<DVec3> = f
                 .indices
                 .iter()
                 .map(|&i| DVec3::from_array(self.positions[i as usize]))
                 .collect();
-            // Newell normal: robust for any planar polygon.
-            let mut n = DVec3::ZERO;
-            for i in 0..pts.len() {
-                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-                n += DVec3::new(
-                    (a.y - b.y) * (a.z + b.z),
-                    (a.z - b.z) * (a.x + b.x),
-                    (a.x - b.x) * (a.y + b.y),
-                );
-            }
-            let n = n.normalize_or_zero().as_vec3().to_array();
             let base = out.positions.len() as u32;
             for (k, p) in pts.iter().enumerate() {
+                let mut n = DVec3::ZERO;
+                for (gi, wn) in &around[f.indices[k] as usize] {
+                    if *gi as usize == fi || normals[*gi as usize].dot(nf) >= cos_limit {
+                        n += *wn;
+                    }
+                }
+                let n = if n.length_squared() > 0.0 {
+                    n.normalize()
+                } else {
+                    nf
+                };
                 out.positions.push(p.as_vec3().to_array());
-                out.normals.push(n);
+                out.normals.push(n.as_vec3().to_array());
                 out.uvs.push(f.uvs.get(k).copied().unwrap_or([0.0, 0.0]));
             }
-            for k in 1..(pts.len() as u32 - 1) {
+            for t in triangulate_polygon(&pts, nf) {
                 out.indices
-                    .extend_from_slice(&[base, base + k, base + k + 1]);
+                    .extend_from_slice(&[base + t[0], base + t[1], base + t[2]]);
                 out.triangle_face.push(fi as u32);
             }
         }

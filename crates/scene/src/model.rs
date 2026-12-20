@@ -22,6 +22,10 @@ pub struct MeshAsset {
     pub hash: String,
     pub local_bounds: Aabb,
     pub topology: TopologyInfo,
+    /// Enclosed volume, for closed meshes.
+    pub volume: Option<f64>,
+    /// Distinct face tags, sorted.
+    pub tags: Vec<String>,
 }
 
 impl MeshAsset {
@@ -30,11 +34,15 @@ impl MeshAsset {
         let hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
         let local_bounds = mesh.local_bounds();
         let topology = mesh.topology();
+        let volume = topology.closed_manifold.then(|| mesh.volume());
+        let tags = mesh.tags();
         Self {
             mesh: Arc::new(mesh),
             hash,
             local_bounds,
             topology,
+            volume,
+            tags,
         }
     }
 }

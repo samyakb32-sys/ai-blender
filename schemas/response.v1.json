@@ -90,35 +90,59 @@
       "type": "object"
     },
     "ErrorCode": {
-      "enum": [
-        "INVALID_JSON",
-        "INVALID_REQUEST",
-        "UNSUPPORTED_VERSION",
-        "INVALID_OP",
-        "DUPLICATE_ID",
-        "UNKNOWN_ID",
-        "UNKNOWN_MESH",
-        "UNKNOWN_MATERIAL",
-        "UNKNOWN_NODE",
-        "UNKNOWN_CAMERA",
-        "UNKNOWN_TEXTURE",
-        "WRONG_KIND",
-        "PARENT_CYCLE",
-        "HAS_CHILDREN",
-        "INVALID_VALUE",
-        "INVALID_DIMENSION",
-        "REVISION_CONFLICT",
-        "REQUEST_ID_REUSED",
-        "NOTHING_TO_UNDO",
-        "NOTHING_TO_REDO",
-        "HISTORY_NOT_ALONE",
-        "PATH_NOT_ALLOWED",
-        "GPU_UNAVAILABLE",
-        "NOT_IMPLEMENTED",
-        "IO",
-        "INTERNAL"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "INVALID_JSON",
+            "INVALID_REQUEST",
+            "UNSUPPORTED_VERSION",
+            "INVALID_OP",
+            "DUPLICATE_ID",
+            "UNKNOWN_ID",
+            "UNKNOWN_MESH",
+            "UNKNOWN_MATERIAL",
+            "UNKNOWN_NODE",
+            "UNKNOWN_CAMERA",
+            "UNKNOWN_TEXTURE",
+            "WRONG_KIND",
+            "PARENT_CYCLE",
+            "HAS_CHILDREN",
+            "INVALID_VALUE",
+            "INVALID_DIMENSION",
+            "REVISION_CONFLICT",
+            "REQUEST_ID_REUSED",
+            "NOTHING_TO_UNDO",
+            "NOTHING_TO_REDO",
+            "HISTORY_NOT_ALONE",
+            "PATH_NOT_ALLOWED",
+            "GPU_UNAVAILABLE",
+            "NOT_IMPLEMENTED",
+            "IO",
+            "INTERNAL"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "UNKNOWN_TAG",
+          "description": "A selector names a face tag the mesh does not have.",
+          "type": "string"
+        },
+        {
+          "const": "EMPTY_SELECTION",
+          "description": "A selector matched nothing.",
+          "type": "string"
+        },
+        {
+          "const": "UNSUPPORTED_GEOMETRY",
+          "description": "The geometry is outside what the operation supports (e.g. an open mesh in a boolean).",
+          "type": "string"
+        },
+        {
+          "const": "EMPTY_RESULT",
+          "description": "The operation would produce an empty mesh.",
+          "type": "string"
+        }
+      ]
     },
     "ErrorInfo": {
       "description": "Structured error. `code` is stable and machine-readable; `hint` says how to fix it.",
@@ -515,6 +539,12 @@
     },
     "Topology": {
       "properties": {
+        "boundary_edges": {
+          "description": "Edges used by only one face (0 for a closed mesh).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "closed_manifold": {
           "description": "Edges used by exactly two faces in opposite directions everywhere.",
           "type": "boolean"
@@ -523,6 +553,21 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "genus": {
+          "description": "Number of through-holes (handles), for closed meshes; e.g. 20 for a 20-hole plate.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Distinct face tags, sorted (what selectors can name).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "triangles": {
           "format": "uint",
@@ -533,13 +578,22 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "volume": {
+          "description": "Enclosed volume in m³ (mesh units, before node scale), for closed meshes.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
         "vertices",
         "faces",
         "triangles",
-        "closed_manifold"
+        "closed_manifold",
+        "boundary_edges"
       ],
       "type": "object"
     },

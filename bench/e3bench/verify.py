@@ -135,3 +135,37 @@ def watertight(mesh: WorldMesh, weld: float = 1e-6) -> bool:
 
 def close(a, b, tol):
     return bool(np.all(np.abs(np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64)) <= tol))
+
+
+def genus(mesh: WorldMesh, weld: float = 1e-6) -> int | None:
+    """Total genus of a closed mesh after welding: sum over parts of (2 - chi) / 2."""
+    key = np.round(mesh.positions / weld).astype(np.int64)
+    _, remap = np.unique(key, axis=0, return_inverse=True)
+    tri = remap.reshape(-1)[mesh.triangles]
+    tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
+    edges = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
+    verts = np.unique(tri)
+    # Connected parts by union-find over edges.
+    parent = {int(v): int(v) for v in verts}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in edges:
+        ra, rb = find(int(a)), find(int(b))
+        if ra != rb:
+            parent[ra] = rb
+    parts = len({find(int(v)) for v in verts})
+    chi = len(verts) - len(edges) + len(tri)
+    if (2 * parts - chi) % 2:
+        return None
+    return (2 * parts - chi) // 2
+
+
+def surface_points(mesh: WorldMesh) -> np.ndarray:
+    """Vertices plus triangle centroids, as samples of the surface."""
+    p = mesh.positions[mesh.triangles]
+    return np.concatenate([mesh.positions, p.mean(axis=1)])

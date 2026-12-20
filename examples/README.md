@@ -7,4 +7,5 @@ is printed per request.
 |---|---|
 | `stage1_instances.jsonl` | Two instances of one mesh, a move, a rejected parent cycle (whole batch discarded, `PARENT_CYCLE` at `/ops/1/parent`), undo and redo with matching scene hashes, GLB export |
 | `stage3_studio.jsonl` | Inline PNG texture on a floor, copper box, shadowing key light, four cameras with colour + object-ID passes; then a roughness-only edit (`mesh_uploads: 0`, shadow map reused) at a pinned `exposure_ev100`; then shadows off with the `flat` preset. Needs a GPU or lavapipe |
+| `stage4_plate.jsonl` | The 20-hole plate (one `mesh.boolean` with a grid-patterned cylinder; inspect shows `genus: 20` and the exact volume), a box rounded along its `top` edges, a chamfered peg rim (`between: [top, side]`), a radial `node.pattern` of six knobs, a rejected selector (`UNKNOWN_TAG`, listing the tags that exist), an inline OBJ import at `scale: 0.1`, GLB export. No GPU needed |
 | `../docs/design/turntable.json` | The design's target request: material, floor, sun, camera, full-turn rotation track, inspect + export (add a `render` output to see it) |

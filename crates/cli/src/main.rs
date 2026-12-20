@@ -6,6 +6,7 @@
 //! engine3d schema [--write DIR]                       print or write the JSON Schemas
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
+//! engine3d kernels                                    list the boolean kernels in this build
 //! ```
 //!
 //! `--out` is where output `path`s are written and `--assets` where `texture.create`
@@ -35,6 +36,7 @@ const USAGE: &str = "usage:
   engine3d schema [--write DIR]
   engine3d replay LOG
   engine3d gpu
+  engine3d kernels
   engine3d version";
 
 struct Args {
@@ -107,6 +109,16 @@ fn main() -> ExitCode {
         "schema" => cmd_schema(args),
         "replay" => cmd_replay(args),
         "gpu" => cmd_gpu(),
+        "kernels" => {
+            use engine3d_geometry::csg;
+            let all: Vec<Value> = csg::kernels()
+                .iter()
+                .map(|k| json!({"name": k.name(), "version": k.version()}))
+                .collect();
+            let default = csg::default_kernel().map(|k| k.name());
+            println!("{}", json!({"kernels": all, "default": default}));
+            Ok(true)
+        }
         "version" | "--version" => {
             println!(
                 "engine3d {} (protocol {})",

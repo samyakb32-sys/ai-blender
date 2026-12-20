@@ -10,7 +10,13 @@ publish.workspace = true
 name = "engine3d"
 path = "src/main.rs"
 
+[features]
+# Use the Manifold boolean kernel (C++); see crates/geometry/Cargo.toml.
+manifold = ["engine3d-geometry/csg-manifold"]
+manifold-parallel = ["engine3d-geometry/csg-manifold-parallel"]
+
 [dependencies]
+engine3d-geometry.workspace = true
 engine3d-protocol.workspace = true
 engine3d-runtime.workspace = true
 engine3d-render-wgpu.workspace = true

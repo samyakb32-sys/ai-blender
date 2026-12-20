@@ -34,14 +34,25 @@ The design uses raw XYZW quaternion keys. A full turn needs five hand-written qu
 | Rust MCP SDK + Tokio (design) | Spec coverage maintained upstream | Async runtime, bigger binary and slower cold start for a strictly sequential stdio loop |
 | **Small synchronous JSON-RPC stdio loop (Sculta does this)** | Few deps, fast start, trivially testable | We track MCP spec changes ourselves |
 
-### A4. Boolean kernel (stage 4)
-| Option | Pros | Cons |
-|---|---|---|
-| Manifold (C++, Apache-2.0) via FFI | Very robust, fast, proven | C++ toolchain in every build; harder wheels/WASM |
-| Pure-Rust crate (e.g. `csgrs`, MIT) | Pure Rust, simple builds | Less robust on coplanar/degenerate cases |
-| Sculta as a subprocess | Strongest hard-surface ops today | GPL boundary must stay arm's-length; mesh round-trip cost |
+### A4. Boolean kernel (stage 4): measured, your call
+Both kernels sit behind the `CsgKernel` trait and pass the same tests: the 20-hole plate (genus 20, exact
+volume), flush and coplanar cutters, cubes sharing a face, and overlapping holes. Face provenance (tags and UVs)
+does not depend on the kernel. Numbers are plate20 medians over 30 trials, boolean cache off, on a 4-vCPU Xeon
+([`bench/results/stage4/summary.md`](../../bench/results/stage4/summary.md)). Sculta takes 28.9 ms warm.
 
-No default yet: I will benchmark candidates behind the `CsgKernel` trait the design asks for, then bring numbers.
+| Option | plate20 warm | Pros | Cons |
+|---|---:|---|---|
+| **boolmesh 0.2.3 (pure Rust, MPL-2.0): current default** | 34.6 ms (0.83x Sculta, slower) | `cargo build` just works offline, on any target (wheels, WASM); no C++ | Slower than Sculta; single maintainer, young crate; MPL-2.0 is file-level copyleft (fine to link, but not "permissive"); needs Rust 1.88 |
+| Manifold 4.0 via `manifold3d` (C++ FFI, Apache-2.0), one thread | 13.0 ms (2.2x Sculta) | Fast and the most robust kernel available; used by OpenSCAD | cmake and a C++17 compiler in every build; its build script clones Manifold from GitHub (or set `MANIFOLD3D_LIB_DIR`); harder for wheels and WASM |
+| Manifold with its TBB thread pool | 9.8 ms (2.9x Sculta, separate run) | Fastest | As above, plus TBB, which is bundled and statically linked (Apache-2.0), and threads in a process that agents may run many of. Gave the same hash in 40 of 40 runs here, but thread-count determinism is not guaranteed by Manifold |
+| Sculta as a subprocess | — | — | GPL boundary; mesh round trip; ruled out |
+| `csgrs` | — | — | Cannot be built: it depends on `core2 0.4`, which is yanked |
+
+My recommendation: make Manifold (one thread) the default for release binaries and Python wheels, and keep boolmesh
+as the fallback feature for pure-Rust builds. That is the only option that beats Sculta on booleans. I have not
+switched the default, because it adds a C++ toolchain and a network fetch to every build. That trade-off is yours
+to decide. Today: `cargo build` gives boolmesh; `--features manifold` or `manifold-parallel` gives Manifold;
+`E3_CSG_KERNEL` picks between built-in kernels at run time. Scene hashes depend on the kernel.
 
 ### A5. Token cost of the JSON protocol
 Sculta's README reports ~3.5x fewer agent tokens than `bpy`, largely thanks to its terse pipe language. Verbose JSON can
@@ -114,6 +125,33 @@ with documented defaults, and measure tokens in the agent suite before adding an
     exposure, so `emissive: [1,1,1]` shows as white at any exposure.
 23. **Batch queue.** Views go through a ring of in-flight slots (default 2, `E3_RENDER_SLOTS`; 3 and 4 measured no faster), so GPU work and
     readback overlap; PNG encoding uses up to 4 threads. Output order and bytes do not depend on the slot count.
+
+24. **Booleans are eager snapshots.** `mesh.boolean` stores its result as a new mesh. Editing an input later does not
+    update it: there is no live modifier stack yet. Results are cached by a BLAKE3 key of the inputs, operation and
+    kernel (process-wide, 64 entries; `E3_GEOMETRY_CACHE=off` disables it). A history of parametric ops can replace
+    this without changing the protocol.
+25. **Face provenance is geometric, not kernel-reported.** Each result triangle is matched to the source face whose
+    plane holds its vertices and whose polygon contains its centroid. That face's tag and affine UV map are copied.
+    Tool faces are flipped for `difference`. Any kernel gets tags and UVs this way. A triangle that matches no face
+    (it does not happen in the tests) would get no tag.
+26. **Bevel works on convex closed meshes only.** It clips the mesh by planes that are chords of the fillet arc, so
+    neighbouring corners meet exactly. Concave meshes, open meshes and widths too large for a face fail with
+    `UNSUPPORTED_GEOMETRY` and name the face. That means bevel after a boolean is refused for now. A general
+    vertex-and-edge bevel is later work.
+27. **Pattern composition.** A pattern copy is `P_i · M`: the operand's own transform first, then the pattern
+    offset in the parent space. The grid order is X fastest, then Z, then Y. At most 10,000 copies. A patterned
+    `base` is only allowed for `union`.
+28. **glTF round trip goes through f32.** Exported positions are f32, so re-imported coordinates differ by up to
+    about 1e-7 relative, and imported meshes are welded bit-exactly. Face tags travel as a run-length list in the
+    primitive's `extras.engine3d_face_tags`; other tools ignore it, and re-import restores the tags.
+29. **Import scope.** OBJ: positions, UVs, faces, and `o`/`g` names as tags. Materials (`mtllib`), normals and
+    lines are skipped with warnings. STL: binary and ASCII, welded; `scale` is required because STL has no units.
+    glTF: meshes, PNG textures, PBR materials (incl. alpha mask and emissive strength), node hierarchy. Skins,
+    animations, cameras, lights, morph targets, JPEG images and sparse accessors are skipped or refused with a
+    message. `scene.import` turns a mesh's second and later primitives into child nodes, because a node has one
+    mesh and one material here.
+30. **Genus** is reported per closed mesh as `(2·components − χ) / 2`, and `null` for open meshes. Volume is the
+    signed divergence-theorem volume, also `null` for open meshes.
 
 ## C. Risks to watch
 

@@ -176,6 +176,10 @@ pub fn inspect(
                 faces: m.topology.faces,
                 triangles: m.topology.triangles,
                 closed_manifold: m.topology.closed_manifold,
+                boundary_edges: m.topology.boundary_edges,
+                genus: m.topology.genus,
+                volume: m.volume,
+                tags: m.tags.clone(),
             });
         nodes.push(p::NodeReport {
             id: id.to_owned(),

@@ -1,0 +1,16 @@
+[package]
+name = "engine3d-import"
+description = "Readers for OBJ, STL and glTF/GLB into editable meshes and a neutral scene description."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine3d-geometry.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

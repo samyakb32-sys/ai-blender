@@ -38,12 +38,28 @@ Missing engines are reported as N/A, never as numbers.
   watertight after welding. `edit100` also checks all 100 reported step bounds.
 - Ratios are baseline median / candidate median.
 
-Cases implemented so far: `box_glb`, `edit100`, `views4`, `feedback`, `studio24`.
+Cases implemented so far: `box_glb`, `edit100`, `views4`, `feedback`, `studio24`, `plate20`.
 Sculta is N/A for the three render cases because its renderer does different work (unlit,
 no shadows, textures or exposure). `views4` renders four 512 x 512 PNGs instead of the
 design's one tiled 1024 x 1024 image (same pixel count). `studio24` uses the built-in
 studio environment instead of an HDR file, and a 64² checker PNG that the harness writes
-into the working directory (`cases.prepare`). `skin120` and `plate20` land with stages 4–5.
+into the working directory (`cases.prepare`). `skin120` lands with stage 5.
+
+`plate20` is a 1 x 0.05 x 0.8 m plate with a 5 x 4 grid of 32-segment holes (radius 0.03 m, pitch 0.15 m).
+A trial passes only if it is watertight with genus 20 (union-find on the welded mesh), has the analytic volume
+(within 1e-4 relative), and keeps every vertex on the plate or a hole wall within 1e-5 m. The check accepts
+any rotation of the 32-gon, so engines with a different phase pass too.
+
+Candidate variants:
+
+| Engine | What |
+|---|---|
+| `candidate` | Default build (boolmesh kernel) |
+| `candidate_manifold` | `--features manifold --target-dir target/manifold` (`ENGINE3D_MANIFOLD_BIN`) |
+| `candidate_manifold_par` | `--features manifold-parallel --target-dir target/manifold-par` (`ENGINE3D_MANIFOLD_PAR_BIN`) |
+| `candidate_cached` | Boolean cache on: the warm session hits it. Information only, never a comparison |
+
+Every other candidate runs with `E3_GEOMETRY_CACHE=off`.
 
 `candidate_s1` … `candidate_s4` run the candidate with `E3_RENDER_SLOTS=1..4`, to size the
 batch queue. They are only compared with each other.
@@ -59,3 +75,5 @@ under N/A and writes a `not_available` record to the raw JSONL.
   lavapipe (CPU software Vulkan; no GPU on the build machine).
 - [Stage 3](results/stage3/summary.md): adds `feedback` and `studio24`, the slot sweep,
   and the stage 3 look (PBR, shadows, MSAA) on `views4`, which made it slower on lavapipe.
+- [Stage 4](results/stage4/summary.md): adds `plate20` with both boolean kernels. boolmesh is slower than Sculta
+  (0.83x); Manifold is 2.2x faster on one thread.

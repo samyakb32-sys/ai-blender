@@ -55,6 +55,16 @@ fn default_scene() -> String {
 pub enum Op {
     #[serde(rename = "mesh.box")]
     MeshBox(MeshBox),
+    #[serde(rename = "mesh.cylinder")]
+    MeshCylinder(MeshCylinder),
+    #[serde(rename = "mesh.bevel")]
+    MeshBevel(MeshBevel),
+    #[serde(rename = "mesh.boolean")]
+    MeshBoolean(MeshBoolean),
+    #[serde(rename = "mesh.import")]
+    MeshImport(MeshImport),
+    #[serde(rename = "scene.import")]
+    SceneImport(SceneImport),
     #[serde(rename = "texture.create")]
     TextureCreate(TextureCreate),
     #[serde(rename = "material.create")]
@@ -69,6 +79,8 @@ pub enum Op {
     NodeDelete(NodeDelete),
     #[serde(rename = "node.make_unique")]
     NodeMakeUnique(NodeMakeUnique),
+    #[serde(rename = "node.pattern")]
+    NodePattern(NodePattern),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
     #[serde(rename = "camera.look_at")]
@@ -90,6 +102,12 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::MeshBox(_) => "mesh.box",
+            Op::MeshCylinder(_) => "mesh.cylinder",
+            Op::MeshBevel(_) => "mesh.bevel",
+            Op::MeshBoolean(_) => "mesh.boolean",
+            Op::MeshImport(_) => "mesh.import",
+            Op::SceneImport(_) => "scene.import",
+            Op::NodePattern(_) => "node.pattern",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialUpdate(_) => "material.update",
             Op::TextureCreate(_) => "texture.create",
@@ -124,6 +142,198 @@ pub struct MeshBox {
 
 fn one3() -> Vec3 {
     [1.0; 3]
+}
+
+/// Coordinate axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+/// Cylinder centred at the origin along `axis` (default Y). Faces are tagged `top` (the
+/// +axis cap), `bottom` and `side`. The first side vertex is at +X (for the Y axis).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshCylinder {
+    pub id: String,
+    /// Default 0.5 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Full height, default 1 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Sides around the axis, 3..=1024, default 32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+}
+
+/// Which edges of a mesh to act on, resolved against the mesh's face tags.
+///
+/// - `"all"`: every edge.
+/// - `"top"` (any tag): the edges around the faces with that tag, e.g. the top rim.
+/// - `{"between": ["top", "side"]}`: edges shared by a face of each tag.
+/// - `{"parallel": "y"}`: edges parallel to an axis (within 0.01°).
+/// - an array: the union of its selectors.
+///
+/// A tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a
+/// selector that matches nothing is `EMPTY_SELECTION`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EdgeSelector {
+    Tag(String),
+    Between { between: [String; 2] },
+    Parallel { parallel: Axis },
+    Any(Vec<EdgeSelector>),
+}
+
+/// Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces
+/// are tagged `bevel`; the source mesh is unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshBevel {
+    /// ID of the new mesh.
+    pub id: String,
+    /// Mesh to bevel. It must be convex (bevel before booleans).
+    pub source: String,
+    pub edges: EdgeSelector,
+    /// Distance from the original edge to where the bevel meets each face, in metres.
+    pub width: f64,
+    /// 1 = flat chamfer (default); more gives a rounder profile (max 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+}
+
+/// Repeats an operand or node: instance `i` is the operand (or node) placed by its own
+/// transform, then moved by the pattern's i-th offset or rotation, in the parent frame.
+/// Instance 0 of a linear or radial pattern is the original itself. Total instances are
+/// limited to 10,000.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Pattern {
+    /// `count` copies, each `step` further along.
+    Linear { count: u32, step: Vec3 },
+    /// `count[0] x count[1] x count[2]` copies on a grid of `spacing`. With `centered`
+    /// (default true) the grid is centred on the original position.
+    Grid {
+        count: [u32; 3],
+        spacing: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        centered: Option<bool>,
+    },
+    /// `count` copies rotated about `axis` (default Y) through `center` (default origin),
+    /// evenly over `total_deg` (default 360; with less than 360 the last copy lands on it).
+    Radial {
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<Vec3>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_deg: Option<f64>,
+    },
+}
+
+/// One input of `mesh.boolean`: a mesh, placed in the result's frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Operand {
+    pub mesh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<Vec3>,
+    /// XYZW quaternion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Quat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+    /// Repeat this operand (e.g. a grid of hole cutters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Pattern>,
+    /// Tag for the result faces that come from this operand (default: keep its tags).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BooleanOp {
+    Union,
+    Difference,
+    Intersection,
+}
+
+/// Solid boolean of closed meshes into a new mesh: `union` merges base and tools,
+/// `difference` removes every tool from the base, `intersection` keeps what is inside
+/// the base and every tool. Result faces keep the tag (and UVs) of the face they came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshBoolean {
+    /// ID of the new mesh.
+    pub id: String,
+    pub operation: BooleanOp,
+    pub base: Operand,
+    pub tools: Vec<Operand>,
+}
+
+/// Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node
+/// transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshImport {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// `obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);
+    /// default 1 for the other formats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// The file's up axis: `y` (default) or `z` (converted to Y-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Axis>,
+}
+
+/// Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs
+/// are `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,
+/// cameras and lights are skipped with a warning.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneImport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// `gltf` or `glb`. Default: from the path's extension, else `glb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Prefix for every new ID, default empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Existing node to parent the imported roots under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+/// Copy a node into a pattern. Copies share its mesh and material, have the same
+/// parent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodePattern {
+    pub id: String,
+    pub pattern: Pattern,
+    /// Default: the node's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 /// Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the
@@ -587,6 +797,14 @@ pub enum ErrorCode {
     UnknownNode,
     UnknownCamera,
     UnknownTexture,
+    /// A selector names a face tag the mesh does not have.
+    UnknownTag,
+    /// A selector matched nothing.
+    EmptySelection,
+    /// The geometry is outside what the operation supports (e.g. an open mesh in a boolean).
+    UnsupportedGeometry,
+    /// The operation would produce an empty mesh.
+    EmptyResult,
     WrongKind,
     ParentCycle,
     HasChildren,
@@ -774,6 +992,17 @@ pub struct Topology {
     pub triangles: usize,
     /// Edges used by exactly two faces in opposite directions everywhere.
     pub closed_manifold: bool,
+    /// Edges used by only one face (0 for a closed mesh).
+    pub boundary_edges: usize,
+    /// Number of through-holes (handles), for closed meshes; e.g. 20 for a 20-hole plate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genus: Option<i64>,
+    /// Enclosed volume in m³ (mesh units, before node scale), for closed meshes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// Distinct face tags, sorted (what selectors can name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

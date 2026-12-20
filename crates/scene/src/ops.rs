@@ -13,6 +13,10 @@ use glam::{DQuat, DVec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[path = "geo_ops.rs"]
+mod geo;
+pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
+
 /// Maximum caller ID length.
 pub const MAX_ID_LEN: usize = 128;
 /// Maximum keys in one track.
@@ -174,6 +178,12 @@ pub fn apply_op_with(
                 .insert(o.id.clone(), MeshAsset::new(Mesh::cuboid(size)));
             ch.create(&o.id);
         }
+        Op::MeshCylinder(o) => geo::mesh_cylinder(scene, &cx, o, ch)?,
+        Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
+        Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
+        Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,
+        Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
+        Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;
             let mut m = Material::default();

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 engine3d-protocol.workspace = true
 engine3d-geometry.workspace = true
+engine3d-import.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam.workspace = true

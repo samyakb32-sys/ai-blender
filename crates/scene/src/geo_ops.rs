@@ -1,0 +1,841 @@
+//! Stage 4 geometry ops: cylinder, bevel, boolean, patterns and import.
+
+use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, unknown, Changes, Ctx};
+use crate::model::{Kind, Material, MeshAsset, Node, Scene, TextureAsset, Trs};
+use crate::ops::{attach, AssetLoader};
+use base64::Engine as _;
+use engine3d_geometry::bevel::{bevel, BevelError};
+use engine3d_geometry::csg::{self, BoolOp, CsgError};
+use engine3d_geometry::{select, Mesh};
+use engine3d_import::{self as import, Format};
+use engine3d_protocol::{self as p, Axis, ErrorCode, ErrorInfo, Pattern};
+use glam::{DMat4, DQuat, DVec3};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Most instances one pattern may create.
+pub const MAX_PATTERN: usize = 10_000;
+/// Most cylinder segments.
+pub const MAX_SEGMENTS: u32 = 1024;
+/// Boolean results kept in the process-wide geometry cache.
+const CACHE_ENTRIES: usize = 64;
+
+fn axis_vec(a: Axis) -> DVec3 {
+    match a {
+        Axis::X => DVec3::X,
+        Axis::Y => DVec3::Y,
+        Axis::Z => DVec3::Z,
+    }
+}
+
+pub(super) fn mesh_cylinder(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshCylinder,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let radius = positive(cx, "radius", o.radius.unwrap_or(0.5), &o.id)?;
+    let height = positive(cx, "height", o.height.unwrap_or(1.0), &o.id)?;
+    let segments = o.segments.unwrap_or(32);
+    if !(3..=MAX_SEGMENTS).contains(&segments) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "segments",
+                format!("segments must be 3..={MAX_SEGMENTS}, got {segments}"),
+            )
+            .with_id(&o.id));
+    }
+    let mut mesh = Mesh::cylinder(radius, height, segments);
+    match o.axis.unwrap_or(Axis::Y) {
+        Axis::Y => {}
+        // Rotate +Y onto the requested axis (top cap faces +axis).
+        Axis::X => mesh = mesh.transformed(&DMat4::from_rotation_z(-std::f64::consts::FRAC_PI_2)),
+        Axis::Z => mesh = mesh.transformed(&DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2)),
+    }
+    scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
+    ch.create(&o.id);
+    Ok(())
+}
+
+fn positive(cx: &Ctx, field: &str, v: f64, id: &str) -> Result<f64, ErrorInfo> {
+    let v = finite(cx, field, v)?;
+    if v <= 0.0 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidDimension,
+                field,
+                format!("{field} must be positive, got {v}"),
+            )
+            .with_id(id));
+    }
+    Ok(v)
+}
+
+/// Resolve an edge selector against `mesh`, with `field` as the error path.
+fn select_edges(
+    cx: &Ctx,
+    field: &str,
+    mesh: &Mesh,
+    tags: &[String],
+    sel: &p::EdgeSelector,
+) -> Result<BTreeSet<select::Edge>, ErrorInfo> {
+    let check = |tag: &str, f: &str| -> Result<(), ErrorInfo> {
+        if tags.iter().any(|t| t == tag) {
+            return Ok(());
+        }
+        let mut e = cx.err(
+            ErrorCode::UnknownTag,
+            f,
+            format!("no face has the tag '{tag}'"),
+        );
+        e.candidates = suggest(tag, tags.iter().map(String::as_str));
+        if e.candidates.is_empty() {
+            e.candidates = tags.to_vec();
+        }
+        Err(e.with_hint(format!("The mesh's face tags are: {}.", tags.join(", "))))
+    };
+    Ok(match sel {
+        p::EdgeSelector::Tag(t) if t == "all" => select::all_edges(mesh),
+        p::EdgeSelector::Tag(t) => {
+            check(t, field)?;
+            select::around_tag(mesh, t)
+        }
+        p::EdgeSelector::Between { between } => {
+            check(&between[0], &format!("{field}/between/0"))?;
+            check(&between[1], &format!("{field}/between/1"))?;
+            select::between(mesh, &between[0], &between[1])
+        }
+        p::EdgeSelector::Parallel { parallel } => select::parallel(mesh, axis_vec(*parallel)),
+        p::EdgeSelector::Any(list) => {
+            let mut out = BTreeSet::new();
+            for (i, s) in list.iter().enumerate() {
+                out.extend(select_edges(cx, &format!("{field}/{i}"), mesh, tags, s)?);
+            }
+            out
+        }
+    })
+}
+
+pub(super) fn mesh_bevel(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshBevel,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    require(scene, cx, "source", &o.source, Kind::Mesh)?;
+    let width = positive(cx, "width", o.width, &o.id)?;
+    let segments = o.segments.unwrap_or(1);
+    if !(1..=16).contains(&segments) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "segments",
+                "segments must be 1..=16",
+            )
+            .with_id(&o.id));
+    }
+    let src = scene.meshes[&o.source].clone();
+    let edges = select_edges(cx, "edges", &src.mesh, &src.tags, &o.edges)?;
+    if edges.is_empty() {
+        return Err(cx
+            .err(
+                ErrorCode::EmptySelection,
+                "edges",
+                "the edge selector matched no edges",
+            )
+            .with_id(&o.source)
+            .with_hint(format!(
+                "Face tags on '{}': {}.",
+                o.source,
+                src.tags.join(", ")
+            )));
+    }
+    let out = bevel(&src.mesh, &edges, width, segments).map_err(|e| {
+        let code = match e {
+            BevelError::TooWide { .. } => ErrorCode::InvalidDimension,
+            _ => ErrorCode::UnsupportedGeometry,
+        };
+        let field = if matches!(e, BevelError::TooWide { .. }) {
+            "width"
+        } else {
+            "source"
+        };
+        cx.err(code, field, e.to_string()).with_id(&o.source)
+    })?;
+    scene.meshes.insert(o.id.clone(), MeshAsset::new(out));
+    ch.create(&o.id);
+    Ok(())
+}
+
+/// Instance transforms of a pattern, in the parent (or result) frame.
+fn pattern_matrices(cx: &Ctx, field: &str, pat: &Pattern) -> Result<Vec<DMat4>, ErrorInfo> {
+    let too_many = |n: usize| {
+        cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("pattern has {n} instances; the limit is {MAX_PATTERN}"),
+        )
+    };
+    match pat {
+        Pattern::Linear { count, step } => {
+            let step = DVec3::from_array(finite3(cx, &format!("{field}/step"), *step)?);
+            let n = *count as usize;
+            if n == 0 || n > MAX_PATTERN {
+                return Err(if n == 0 {
+                    cx.err(
+                        ErrorCode::InvalidValue,
+                        &format!("{field}/count"),
+                        "count must be at least 1",
+                    )
+                } else {
+                    too_many(n)
+                });
+            }
+            Ok((0..n)
+                .map(|i| DMat4::from_translation(step * i as f64))
+                .collect())
+        }
+        Pattern::Grid {
+            count,
+            spacing,
+            centered,
+        } => {
+            let spacing = DVec3::from_array(finite3(cx, &format!("{field}/spacing"), *spacing)?);
+            if count.contains(&0) {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    &format!("{field}/count"),
+                    "every count must be at least 1",
+                ));
+            }
+            let n = count.iter().map(|&c| c as usize).product::<usize>();
+            if n > MAX_PATTERN {
+                return Err(too_many(n));
+            }
+            let c = DVec3::new(count[0] as f64, count[1] as f64, count[2] as f64);
+            let origin = if centered.unwrap_or(true) {
+                -(c - 1.0) * 0.5 * spacing
+            } else {
+                DVec3::ZERO
+            };
+            let mut out = Vec::with_capacity(n);
+            // X fastest, then Z, then Y: row-major on the ground plane, then layers.
+            for y in 0..count[1] {
+                for z in 0..count[2] {
+                    for x in 0..count[0] {
+                        let o = origin + DVec3::new(x as f64, y as f64, z as f64) * spacing;
+                        out.push(DMat4::from_translation(o));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Pattern::Radial {
+            count,
+            axis,
+            center,
+            total_deg,
+        } => {
+            let n = *count as usize;
+            if n == 0 || n > MAX_PATTERN {
+                return Err(if n == 0 {
+                    cx.err(
+                        ErrorCode::InvalidValue,
+                        &format!("{field}/count"),
+                        "count must be at least 1",
+                    )
+                } else {
+                    too_many(n)
+                });
+            }
+            let total = finite(
+                cx,
+                &format!("{field}/total_deg"),
+                total_deg.unwrap_or(360.0),
+            )?;
+            let c = DVec3::from_array(finite3(
+                cx,
+                &format!("{field}/center"),
+                center.unwrap_or([0.0; 3]),
+            )?);
+            let ax = axis_vec(axis.unwrap_or(Axis::Y));
+            // A full turn spreads copies evenly; a partial arc puts the last copy on its end.
+            let full = (total.abs() - 360.0).abs() < 1e-9;
+            let step = if full || n == 1 {
+                total / n as f64
+            } else {
+                total / (n - 1) as f64
+            };
+            Ok((0..n)
+                .map(|i| {
+                    DMat4::from_translation(c)
+                        * DMat4::from_axis_angle(ax, (step * i as f64).to_radians())
+                        * DMat4::from_translation(-c)
+                })
+                .collect())
+        }
+    }
+}
+
+fn operand_matrix(cx: &Ctx, field: &str, o: &p::Operand) -> Result<DMat4, ErrorInfo> {
+    let mut trs = Trs::default();
+    set_trs(
+        cx,
+        &mut trs,
+        o.translation,
+        o.rotation,
+        o.rotation_euler_deg,
+        o.scale,
+    )
+    .map_err(|e| prefix_path(e, cx, field))?;
+    Ok(trs.matrix())
+}
+
+/// Rewrite `/ops/i/x` to `/ops/i/{field}/x` for errors from shared helpers.
+fn prefix_path(mut e: ErrorInfo, cx: &Ctx, field: &str) -> ErrorInfo {
+    let head = format!("/ops/{}/", cx.index);
+    if let Some(path) = &e.path {
+        if let Some(rest) = path.strip_prefix(&head) {
+            e.path = Some(format!("{head}{field}/{rest}"));
+        }
+    }
+    e
+}
+
+struct Placed {
+    mesh: Mesh,
+    tag: Option<String>,
+}
+
+fn place(
+    scene: &Scene,
+    cx: &Ctx,
+    field: &str,
+    o: &p::Operand,
+    key: &mut blake3::Hasher,
+) -> Result<Vec<Placed>, ErrorInfo> {
+    require(scene, cx, &format!("{field}/mesh"), &o.mesh, Kind::Mesh)?;
+    let asset = &scene.meshes[&o.mesh];
+    let m = operand_matrix(cx, field, o)?;
+    let instances = match &o.pattern {
+        Some(pat) => pattern_matrices(cx, &format!("{field}/pattern"), pat)?,
+        None => vec![DMat4::IDENTITY],
+    };
+    if !asset.topology.closed_manifold {
+        return Err(cx
+            .err(
+                ErrorCode::UnsupportedGeometry,
+                &format!("{field}/mesh"),
+                format!("mesh '{}' is not closed; booleans need solids", o.mesh),
+            )
+            .with_id(&o.mesh)
+            .with_hint(format!(
+                "It has {} open edges (see inspect topology).",
+                asset.topology.boundary_edges
+            )));
+    }
+    key.update(asset.hash.as_bytes());
+    key.update(o.tag.as_deref().unwrap_or("\0").as_bytes());
+    let mut out = Vec::with_capacity(instances.len());
+    for p in instances {
+        let world = p * m;
+        for v in world.to_cols_array() {
+            key.update(&v.to_le_bytes());
+        }
+        out.push(Placed {
+            mesh: asset.mesh.transformed(&world),
+            tag: o.tag.clone(),
+        });
+    }
+    Ok(out)
+}
+
+type Cache = Mutex<(VecDeque<String>, HashMap<String, MeshAsset>)>;
+
+/// `E3_GEOMETRY_CACHE=off` disables the boolean result cache (benchmarks use it so
+/// repeated identical trials measure the boolean, not a cache hit).
+fn cache_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("E3_GEOMETRY_CACHE").as_deref(),
+            Ok("off" | "0")
+        )
+    })
+}
+
+fn cache() -> &'static Cache {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+pub(super) fn mesh_boolean(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshBoolean,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let kernel = csg::default_kernel().ok_or_else(|| {
+        cx.err(
+            ErrorCode::NotImplemented,
+            "",
+            "this build has no boolean kernel",
+        )
+        .with_hint("Build with the csg-boolmesh or csg-manifold feature.")
+    })?;
+    let op = match o.operation {
+        p::BooleanOp::Union => BoolOp::Union,
+        p::BooleanOp::Difference => BoolOp::Difference,
+        p::BooleanOp::Intersection => BoolOp::Intersection,
+    };
+    if o.tools.is_empty() {
+        return Err(cx.err(ErrorCode::InvalidValue, "tools", "give at least one tool"));
+    }
+    // Cache key: kernel, operator version, operation and every placed input.
+    let mut key = blake3::Hasher::new();
+    key.update(format!("bool/1/{}/{}/{:?}", kernel.name(), kernel.version(), op).as_bytes());
+    let base = place(scene, cx, "base", &o.base, &mut key)?;
+    let mut tools = Vec::new();
+    for (i, t) in o.tools.iter().enumerate() {
+        tools.extend(place(scene, cx, &format!("tools/{i}"), t, &mut key)?);
+    }
+    let total: usize = tools.len() + base.len();
+    if total > MAX_PATTERN {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "tools",
+            format!("{total} operands; the limit is {MAX_PATTERN}"),
+        ));
+    }
+    let key = key.finalize().to_hex().to_string();
+    if let Some(hit) = cache_enabled()
+        .then(|| cache().lock().ok().and_then(|c| c.1.get(&key).cloned()))
+        .flatten()
+    {
+        scene.meshes.insert(o.id.clone(), hit);
+        ch.create(&o.id);
+        return Ok(());
+    }
+    // A patterned base becomes extra tools for union (and is invalid otherwise).
+    let mut base = base;
+    let first = base.remove(0);
+    if !base.is_empty() {
+        if op != BoolOp::Union {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                "base/pattern",
+                "only a union may pattern its base",
+            ));
+        }
+        tools.splice(0..0, base);
+    }
+    let tool_ops: Vec<csg::Operand> = tools
+        .iter()
+        .map(|t| csg::Operand {
+            mesh: &t.mesh,
+            tag: t.tag.as_deref(),
+        })
+        .collect();
+    let result = csg::boolean(
+        kernel,
+        op,
+        csg::Operand {
+            mesh: &first.mesh,
+            tag: first.tag.as_deref(),
+        },
+        &tool_ops,
+    )
+    .map_err(|e| match e {
+        CsgError::Empty => cx
+            .err(ErrorCode::EmptyResult, "", "the boolean result is empty")
+            .with_id(&o.id)
+            .with_hint("Check that the operands overlap (inspect their world bounds)."),
+        CsgError::NotClosed { .. } | CsgError::Kernel(_) | CsgError::NoKernel => cx
+            .err(ErrorCode::UnsupportedGeometry, "", e.to_string())
+            .with_id(&o.id),
+    })?;
+    let asset = MeshAsset::new(result);
+    if let Some(mut c) = cache_enabled().then(|| cache().lock().ok()).flatten() {
+        if c.0.len() >= CACHE_ENTRIES {
+            if let Some(old) = c.0.pop_front() {
+                c.1.remove(&old);
+            }
+        }
+        c.0.push_back(key.clone());
+        c.1.insert(key, asset.clone());
+    }
+    scene.meshes.insert(o.id.clone(), asset);
+    ch.create(&o.id);
+    Ok(())
+}
+
+pub(super) fn node_pattern(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::NodePattern,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let src = scene
+        .nodes
+        .get(&o.id)
+        .cloned()
+        .ok_or_else(|| unknown(scene, cx, "id", &o.id, Kind::Node))?;
+    if !src.children.is_empty() {
+        return Err(cx
+            .err(
+                ErrorCode::HasChildren,
+                "id",
+                format!("node '{}' has children; patterns copy single nodes", o.id),
+            )
+            .with_id(&o.id));
+    }
+    let mats = pattern_matrices(cx, "pattern", &o.pattern)?;
+    let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
+    let t = DVec3::from_array(src.local.translation);
+    let r = DQuat::from_array(src.local.rotation);
+    for (i, m) in mats.iter().enumerate() {
+        if i == 0 && *m == DMat4::IDENTITY {
+            continue; // the original
+        }
+        let id = format!("{prefix}_{i}");
+        new_id_at(scene, cx, "prefix", &id)?;
+        let (_, pr, _) = m.to_scale_rotation_translation();
+        let mut n = (*src).clone();
+        n.local.translation = m.transform_point3(t).to_array();
+        n.local.rotation = (pr * r).normalize().to_array();
+        n.children = Vec::new();
+        scene.nodes.insert(id.clone(), Arc::new(n));
+        attach(scene, &id, src.parent.as_deref());
+        ch.create(&id);
+    }
+    Ok(())
+}
+
+/// Bytes of an import source plus a loader for files it references.
+fn source_bytes(
+    cx: &Ctx,
+    path: &Option<String>,
+    data: &Option<String>,
+    assets: &dyn AssetLoader,
+    id: Option<&str>,
+) -> Result<Vec<u8>, ErrorInfo> {
+    let tag = |e: ErrorInfo| match id {
+        Some(id) => e.with_id(id),
+        None => e,
+    };
+    match (path, data) {
+        (Some(path), None) => assets.load(path).map_err(|mut e| {
+            e.path = Some(format!("/ops/{}/path", cx.index));
+            e.op_index = Some(cx.index);
+            e
+        }),
+        (None, Some(d)) => base64::engine::general_purpose::STANDARD
+            .decode(d.trim())
+            .map_err(|e| {
+                tag(cx.err(
+                    ErrorCode::InvalidValue,
+                    "data_base64",
+                    format!("bad base64: {e}"),
+                ))
+            }),
+        _ => Err(tag(cx.err(
+            ErrorCode::InvalidValue,
+            "",
+            "give exactly one of `path` or `data_base64`",
+        ))),
+    }
+}
+
+fn import_format(
+    cx: &Ctx,
+    format: &Option<String>,
+    path: &Option<String>,
+    fallback: Option<Format>,
+) -> Result<Format, ErrorInfo> {
+    if let Some(f) = format {
+        return Format::parse(f).ok_or_else(|| {
+            cx.err(
+                ErrorCode::InvalidValue,
+                "format",
+                format!("unknown format {f:?}"),
+            )
+            .with_hint("Use obj, stl, gltf or glb.")
+        });
+    }
+    path.as_deref()
+        .and_then(Format::from_path)
+        .or(fallback)
+        .ok_or_else(|| {
+            cx.err(
+                ErrorCode::InvalidValue,
+                "format",
+                "cannot tell the format; set `format`",
+            )
+        })
+}
+
+fn relative_loader<'a>(
+    assets: &'a dyn AssetLoader,
+    path: &Option<String>,
+) -> impl Fn(&str) -> Result<Vec<u8>, String> + 'a {
+    let dir = path
+        .as_deref()
+        .and_then(|p| p.rsplit_once('/').map(|(d, _)| d.to_owned()));
+    let inline = path.is_none();
+    move |uri: &str| {
+        if inline {
+            return Err(format!(
+                "'{uri}' is an external file; inline glTF must embed its buffers and images"
+            ));
+        }
+        let full = match &dir {
+            Some(d) => format!("{d}/{uri}"),
+            None => uri.to_owned(),
+        };
+        assets.load(&full).map_err(|e| e.message)
+    }
+}
+
+pub(super) fn mesh_import(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshImport,
+    ch: &mut Changes,
+    assets: &dyn AssetLoader,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let format = import_format(cx, &o.format, &o.path, None)?;
+    let scale = match (format, o.scale) {
+        (Format::Stl, None) => {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "scale",
+                    "STL files have no units; give `scale` (metres per file unit)",
+                )
+                .with_id(&o.id)
+                .with_hint("For example 0.001 when the file is in millimetres."))
+        }
+        (_, s) => positive(cx, "scale", s.unwrap_or(1.0), &o.id)?,
+    };
+    let m = import::unit_matrix(scale, o.up == Some(Axis::Z));
+    if o.up == Some(Axis::X) {
+        return Err(cx.err(ErrorCode::InvalidValue, "up", "up must be y or z"));
+    }
+    let bytes = source_bytes(cx, &o.path, &o.data_base64, assets, Some(&o.id))?;
+    let loader = relative_loader(assets, &o.path);
+    let parsed = match format {
+        Format::Obj => import::obj::parse(&bytes, &m),
+        Format::Stl => import::stl::parse(&bytes, &m),
+        Format::Gltf | Format::Glb => import::gltf::parse(&bytes, format == Format::Glb, &loader)
+            .map(|d| import::gltf::flatten(&d, &m)),
+    }
+    .map_err(|e| {
+        let field = if o.path.is_some() {
+            "path"
+        } else {
+            "data_base64"
+        };
+        cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("{} import failed: {e}", format.name()),
+        )
+        .with_id(&o.id)
+    })?;
+    if parsed.mesh.faces.is_empty() {
+        return Err(cx
+            .err(ErrorCode::EmptyResult, "", "the file has no faces")
+            .with_id(&o.id));
+    }
+    ch.warnings.extend(
+        parsed
+            .warnings
+            .into_iter()
+            .map(|w| format!("mesh.import '{}': {w}", o.id)),
+    );
+    scene
+        .meshes
+        .insert(o.id.clone(), MeshAsset::new(parsed.mesh));
+    ch.create(&o.id);
+    Ok(())
+}
+
+pub(super) fn scene_import(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::SceneImport,
+    ch: &mut Changes,
+    assets: &dyn AssetLoader,
+) -> Result<(), ErrorInfo> {
+    let format = import_format(cx, &o.format, &o.path, Some(Format::Glb))?;
+    if !matches!(format, Format::Gltf | Format::Glb) {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "format",
+            "scene.import reads glTF/GLB; use mesh.import for OBJ and STL",
+        ));
+    }
+    if let Some(parent) = &o.parent {
+        require(scene, cx, "parent", parent, Kind::Node)?;
+    }
+    let bytes = source_bytes(cx, &o.path, &o.data_base64, assets, None)?;
+    let loader = relative_loader(assets, &o.path);
+    let doc = import::gltf::parse(&bytes, format == Format::Glb, &loader).map_err(|e| {
+        let field = if o.path.is_some() {
+            "path"
+        } else {
+            "data_base64"
+        };
+        cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("{} import failed: {e}", format.name()),
+        )
+    })?;
+    let prefix = o.prefix.clone().unwrap_or_default();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut fresh = |scene: &Scene, base: String| -> Result<String, ErrorInfo> {
+        let mut id = format!("{prefix}{base}");
+        let mut k = 2;
+        while scene.kind_of(&id).is_some() || taken.contains(&id) {
+            id = format!("{prefix}{base}_{k}");
+            k += 1;
+        }
+        new_id_at(scene, cx, "prefix", &id)?;
+        taken.insert(id.clone());
+        Ok(id)
+    };
+    let mut warnings: Vec<String> = doc.warnings.clone();
+
+    let mut tex_ids: Vec<Option<String>> = Vec::new();
+    for (i, im) in doc.images.iter().enumerate() {
+        let Some(png) = &im.png else {
+            tex_ids.push(None);
+            continue;
+        };
+        match TextureAsset::from_png(png.clone()) {
+            Ok(t) => {
+                let id = fresh(
+                    scene,
+                    im.name.clone().unwrap_or_else(|| format!("image{i}")),
+                )?;
+                scene.textures.insert(id.clone(), t);
+                ch.create(&id);
+                tex_ids.push(Some(id));
+            }
+            Err(e) => {
+                warnings.push(format!("image {i}: {e}; skipped"));
+                tex_ids.push(None);
+            }
+        }
+    }
+    let mut mat_ids = Vec::new();
+    for (i, gm) in doc.materials.iter().enumerate() {
+        let id = fresh(
+            scene,
+            gm.name.clone().unwrap_or_else(|| format!("material{i}")),
+        )?;
+        let clamp = |v: f64| v.clamp(0.0, 1.0);
+        let mut m = Material {
+            base_color: gm.base_color.map(clamp),
+            metallic: clamp(gm.metallic),
+            roughness: clamp(gm.roughness),
+            emissive: gm.emissive.map(|e| e.max(0.0)),
+            alpha_cutoff: gm.alpha_cutoff.map(clamp),
+            double_sided: gm.double_sided,
+            ..Material::default()
+        };
+        for (slot, img) in &gm.textures {
+            if let Some(Some(t)) = tex_ids.get(*img) {
+                m.textures.insert(slot.clone(), t.clone());
+            }
+        }
+        scene.materials.insert(id.clone(), Arc::new(m));
+        ch.create(&id);
+        mat_ids.push(id);
+    }
+    let mut prim_ids: Vec<Vec<(String, Option<String>)>> = Vec::new();
+    for (i, gm) in doc.meshes.iter().enumerate() {
+        let base = gm.name.clone().unwrap_or_else(|| format!("mesh{i}"));
+        let mut list = Vec::new();
+        for (j, pr) in gm.primitives.iter().enumerate() {
+            if pr.mesh.faces.is_empty() {
+                continue;
+            }
+            let id = fresh(
+                scene,
+                if gm.primitives.len() > 1 {
+                    format!("{base}_{j}")
+                } else {
+                    base.clone()
+                },
+            )?;
+            scene
+                .meshes
+                .insert(id.clone(), MeshAsset::new(pr.mesh.clone()));
+            ch.create(&id);
+            list.push((id, pr.material.map(|m| mat_ids[m].clone())));
+        }
+        prim_ids.push(list);
+    }
+    // Nodes, parents first.
+    let mut stack: Vec<(usize, Option<String>)> = doc
+        .roots
+        .iter()
+        .rev()
+        .map(|&r| (r, o.parent.clone()))
+        .collect();
+    while let Some((i, parent)) = stack.pop() {
+        let g = &doc.nodes[i];
+        let id = fresh(scene, g.name.clone().unwrap_or_else(|| format!("node{i}")))?;
+        let prims: &[(String, Option<String>)] =
+            g.mesh.map(|m| prim_ids[m].as_slice()).unwrap_or(&[]);
+        let s = DVec3::from_array(g.scale);
+        if s.x == 0.0 || s.y == 0.0 || s.z == 0.0 {
+            warnings.push(format!(
+                "node '{id}' has a zero scale component; set to 1e-6"
+            ));
+        }
+        let node = Node {
+            parent: parent.clone(),
+            children: Vec::new(),
+            mesh: prims.first().map(|p| p.0.clone()),
+            material: prims.first().and_then(|p| p.1.clone()),
+            local: Trs {
+                translation: g.translation,
+                rotation: g.rotation,
+                scale: g.scale.map(|v| if v == 0.0 { 1e-6 } else { v }),
+            },
+            visible: true,
+        };
+        scene.nodes.insert(id.clone(), Arc::new(node));
+        attach(scene, &id, parent.as_deref());
+        ch.create(&id);
+        // Extra primitives (other materials) become child nodes.
+        for (mesh, mat) in prims.iter().skip(1) {
+            let cid = fresh(scene, format!("{id}_{mesh}"))?;
+            let child = Node {
+                parent: Some(id.clone()),
+                children: Vec::new(),
+                mesh: Some(mesh.clone()),
+                material: mat.clone(),
+                local: Trs::default(),
+                visible: true,
+            };
+            scene.nodes.insert(cid.clone(), Arc::new(child));
+            attach(scene, &cid, Some(&id));
+            ch.create(&cid);
+        }
+        for &c in g.children.iter().rev() {
+            stack.push((c, Some(id.clone())));
+        }
+    }
+    ch.warnings
+        .extend(warnings.into_iter().map(|w| format!("scene.import: {w}")));
+    Ok(())
+}

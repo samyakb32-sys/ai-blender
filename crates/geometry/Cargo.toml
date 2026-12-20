@@ -6,9 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["csg-boolmesh"]
+# Pure-Rust boolean kernel (MPL-2.0).
+csg-boolmesh = ["dep:boolmesh"]
+# Manifold boolean kernel through C++ FFI (Apache-2.0). Needs cmake, a C++17 compiler and
+# network access at build time (its build script clones Manifold), or MANIFOLD3D_LIB_DIR.
+csg-manifold = ["dep:manifold3d"]
+# Manifold with its TBB thread pool (bundled, statically linked).
+csg-manifold-parallel = ["csg-manifold", "manifold3d/parallel"]
+
 [dependencies]
 serde.workspace = true
 glam.workspace = true
+boolmesh = { workspace = true, optional = true }
+manifold3d = { workspace = true, optional = true }
 
 [lints]
 workspace = true
