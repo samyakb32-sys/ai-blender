@@ -85,6 +85,13 @@ unique prefixes. `detail: "full"` gives the raw response. Across four sessions, 
 large cost is the tool listing (about 1,240 tokens per session, about 420 of them the op catalogue). Trimming it
 waits for an agent task suite that counts failed calls as well as tokens. The CLI and Python keep full responses.
 
+**Follow-up: the agent task suite exists** (`bench/e3bench/agent.py`, eight checked tasks, scripted and live Claude
+agents, brief and full modes). The scripted agent solves all eight in both modes, and every checker rejects the
+untouched setup. Measured so far, scripted only (chars/4 estimates): brief results cut what the agent reads by
+about 12% per task, smaller than the 37% of the token suite because these sessions are short and the tool listing
+dominates. Whether brief mode or a trimmed op catalogue costs failed calls or solved tasks needs live runs, which
+need an API key; none is recorded yet.
+
 ## B. Gaps I am filling (recorded assumptions)
 
 1. **Scene hash excludes the revision number.** Undo produces a new revision but must give the *same* hash as the

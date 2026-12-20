@@ -266,6 +266,10 @@ the raw protocol response. Across the four sessions in the
 negotiate protocol 2025-06-18 also get each result as `structuredContent`, and every tool
 declares an `outputSchema`.
 
+Whether an agent can finish real work this way is measured by the
+[agent task suite](bench/README.md): eight tasks with checkers, run by a scripted agent
+offline and by Claude through the Messages API when credentials are available.
+
 `crates/mcp/tests/framing.rs` is the agent loop from the exit criterion: the camera starts
 too close, the client reads `clipped` and `projected_bounds`, dollies out and renders again
 until the subject is unclipped and fills 50 to 90 % of the frame, then fetches the full PNG.

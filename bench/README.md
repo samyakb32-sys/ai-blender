@@ -98,6 +98,32 @@ and the default `"brief"`, and reports the tool listing, requests, results and i
 (text estimated at 4 characters per token; images by pixel area). See
 [`results/stage6/tokens.md`](results/stage6/tokens.md).
 
+Agent tasks: `python3 -m bench.e3bench.agent` runs eight tasks over MCP (a table, a drilled
+plate, coloured cubes, a turntable, camera framing from renders, a skinned bending arm,
+placing an object found by inspection, a GLB round trip). Each task has a prompt, a setup, a
+reference solution and a checker that verifies the final scene with inspect, render or an
+export, to millimetre or one-degree tolerances. It records per episode: solved or not, tool
+calls, failed calls (`isError`), turns, tokens and wall time, for `--detail brief` and
+`full` (the harness forces the mode and hides the argument from the agent).
+
+- `--selftest`: every checker must reject the scene as setup leaves it.
+- `--agent scripted` (default): replays the reference solutions. No network or key; token
+  figures are chars/4 estimates, marked `~`. This is the offline check, also run by
+  `python3 -m pytest bench/tests` (which drives the live loop with a fake API client too).
+- `--agent claude`: Claude through the Messages API, real token counts from API usage.
+  Needs `pip install anthropic` and credentials (`ant auth login`, or set
+  `ANTHROPIC_API_KEY`). Defaults: model `claude-opus-5-5`, adaptive thinking, effort
+  `medium` (`--model`, `--effort`), at most 30 turns per task, prompt caching on, and
+  server-side refusal fallback (`fallbacks: "default"`; an episode that fell back is marked
+  `fallback`). Each live run is billed to that account.
+
+    python3 -m bench.e3bench.agent --agent claude --detail brief,full --trials 3 --out results/agent
+
+Episodes append to `episodes.jsonl` (with each call's tool, ops and error code), and the
+tables go to `summary_<agent>.md`. Scripted results:
+[`results/agent/summary_scripted.md`](results/agent/summary_scripted.md). No live run has
+been recorded yet.
+
 ## Results
 
 - [Stage 1](results/stage1/summary.md): `box_glb`, `edit100` against Sculta `bdf8553`
