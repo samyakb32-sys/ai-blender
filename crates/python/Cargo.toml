@@ -4,6 +4,7 @@ description = "Python bindings (PyO3): the same runtime as the CLI and MCP serve
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

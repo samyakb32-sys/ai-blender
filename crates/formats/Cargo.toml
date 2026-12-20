@@ -4,6 +4,7 @@ description = "Interchange formats: glTF 2.0 binary (GLB) export, including anim
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

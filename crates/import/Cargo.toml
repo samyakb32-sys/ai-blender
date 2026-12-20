@@ -4,6 +4,7 @@ description = "Readers for OBJ, STL and glTF/GLB into editable meshes and a neut
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

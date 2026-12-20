@@ -6,6 +6,8 @@ build-backend = "maturin"
 name = "engine3d"
 description = "AI-first headless 3D engine: transactional JSON scene edits, GPU renders, GLB export."
 requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 dynamic = ["version"]
 
 [tool.maturin]

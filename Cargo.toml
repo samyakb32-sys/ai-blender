@@ -17,8 +17,9 @@ members = [
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+# Licensed (decision A1), but not published to crates.io yet.
 publish = false
-# Licence not chosen yet: see docs/design/REVIEW.md, decision A1.
 
 [workspace.dependencies]
 engine3d-protocol = { path = "crates/protocol" }

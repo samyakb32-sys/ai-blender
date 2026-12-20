@@ -464,4 +464,9 @@ Caveats:
 - A C++17 compiler, cmake and network access for the default build (Manifold); none of
   them for the pure-Rust build.
   No GPL code: Sculta is only run as an external process by the benchmark harness.
-- This project's own licence is not chosen yet (REVIEW.md, decision A1).
+- engine3d is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+  [MIT](LICENSE-MIT), at your option (decision A1 in REVIEW.md). Unless you state otherwise,
+  any contribution you submit for inclusion is dual-licensed the same way, with no added
+  terms. The Blender bridge script uses Blender's Python API. Blender treats such
+  scripts as covered by its GPL when they run together. MIT and Apache-2.0 are both
+  GPL-compatible, so this is allowed, and no other part of engine3d depends on Blender.

@@ -11,14 +11,17 @@ and a short list of decisions where I disagree or where the choice belongs to yo
 
 The engine keeps building on my default until you choose otherwise. Each default is cheap to change later.
 
-### A1. Project licence (not covered by the design)
+### A1. Project licence (not covered by the design): decided, MIT OR Apache-2.0
 | Option | Pros | Cons |
 |---|---|---|
 | **MIT OR Apache-2.0** | Standard Rust dual licence; any user can embed it; compatible with wgpu/glam/serde | Others can close-source forks |
 | GPL-3.0 | Matches Sculta; could reuse Sculta code later | Embedding in closed tools blocked; Python wheel users inherit GPL |
 | Proprietary | Full control | No community contributions |
 
-Until you decide, the crates declare `publish = false` and no LICENSE file is added.
+**Decided (after stage 6): MIT OR Apache-2.0.** `LICENSE-MIT` and `LICENSE-APACHE` are at the root.
+Every crate declares `license = "MIT OR Apache-2.0"`, and so does the Python package. The crates stay
+`publish = false` until a release is planned. Sculta (GPL-3.0) stays an external benchmark process only, and
+none of its code may be copied in.
 
 ### A2. How agents author rotations
 The design uses raw XYZW quaternion keys. A full turn needs five hand-written quaternions with matching signs
