@@ -4,8 +4,9 @@ A headless 3D engine that AI agents drive through JSON commands. One persistent 
 covers modelling, materials, lights, cameras, animation and export. Every edit is
 transactional, deterministic and undoable, and returns structured results.
 
-Rust core with headless GPU rendering (wgpu). Python (PyO3) and MCP front ends arrive in
-later stages.
+Rust core with headless GPU rendering (wgpu). Agents reach it through an MCP server, a
+Python module (PyO3), a JSON-lines CLI, or Blender through a GLB bridge. Every front end runs
+the same runtime, so one transaction gives the same scene hash through each.
 
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md) (ChatGPT), reviewed in
   [`docs/design/REVIEW.md`](docs/design/REVIEW.md) (open decisions are in section A).
@@ -21,7 +22,7 @@ later stages.
 | 3 | Studio materials, lighting, shadows, ID pass, batch queue | **Done**: exit test in `crates/render-wgpu/tests/stage3.rs` |
 | 4 | Cylinder, bevel, patterns, selectors, booleans, OBJ/STL/glTF import | **Done**: exit test in `crates/runtime/tests/stage4.rs` |
 | 5 | Keyframes, rigid rigs, skins, animated GLB | **Done**: exit test in `crates/render-wgpu/tests/stage5.rs` |
-| 6 | PyO3, MCP, Blender bridge | Next |
+| 6 | PyO3, MCP, Blender bridge | **Done**: exit tests in `crates/mcp/tests/framing.rs` and `crates/python/tests/test_stage6_same_hash.py`; bridge tests in `bridge/blender/tests` |
 
 ## Build and run
 
@@ -221,6 +222,98 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
   back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
   warning.
 
+## Agent front ends
+
+### MCP
+
+`engine3d mcp` is an MCP server on stdio: newline-delimited JSON-RPC 2.0, protocol versions
+2025-06-18, 2025-03-26 and 2024-11-05. Point a client at it, for example:
+
+```json
+{"mcpServers": {"engine3d": {"command": "/path/to/engine3d", "args": ["mcp", "--out", "/path/to/out"]}}}
+```
+
+Options: `--out DIR` (output root for exports and `path` arguments), `--assets DIR` (where
+imports are read from) and `--no-gpu`.
+
+| Tool | Does |
+|---|---|
+| `apply` | One transaction: `ops`, `outputs`, optional `request_id` and `base_revision`. The tool description lists every op with its fields. |
+| `inspect` | Revision, scene hash, and per node the world transform, exact world bounds (deformed for skins) and topology; `frame` evaluates animation. |
+| `render` | Cameras × frames × passes. Per image: `projected_bounds`, `visible_pixels` and `clipped` for each node, artifact IDs, and a small inline PNG of each colour image. |
+| `artifact` | Fetches an image (PNG, optional `max_edge`) or export (embedded resource) by artifact ID, or writes it under `--out` with `path`. |
+
+Inline previews are downscaled to `preview_edge` pixels on the longest side (default 256;
+0 turns them off; at most 8 per call), so an agent sees the picture without paying for a
+full-size image. Full-size colour, 16-bit object-ID and depth images stay behind artifact
+IDs. Errors come back as `isError` tool results whose text is the structured protocol
+error (code, JSON pointer, hint, candidates). Resources `engine3d://schema/request` and
+`engine3d://schema/response` serve the JSON Schemas.
+
+`crates/mcp/tests/framing.rs` is the agent loop from the exit criterion: the camera starts
+too close, the client reads `clipped` and `projected_bounds`, dollies out and renders again
+until the subject is unclipped and fills 50 to 90 % of the frame, then fetches the full PNG.
+
+### Python
+
+```bash
+pip install maturin
+maturin build --release -m crates/python/Cargo.toml -o target/wheels
+pip install target/wheels/engine3d-*.whl
+```
+
+(`maturin develop -m crates/python/Cargo.toml` installs into the active virtualenv
+instead.) The wheel is abi3, built once for CPython 3.10 and newer.
+
+```python
+import engine3d
+eng = engine3d.Engine(out="out")
+s = eng.scene("demo")
+s.apply([{"op": "mesh.box", "id": "body", "size": [2, 1, 0.7]},
+         {"op": "node.create", "id": "case", "mesh": "body"}])
+s.inspect(["case"])["nodes"][0]["world_bounds"]
+imgs = s.render(camera="cam", size=[256, 256])  # needs a camera op first
+```
+
+`Engine.apply` takes the protocol's request as a dict (or JSON text) and returns the response
+dict. `Scene` wraps one scene: `apply` (raises `EngineError` with `.code` and the structured
+`.error`), `inspect`, `render`, `export_glb`, `undo` and `redo`. `Engine.log`, `Engine.replay`
+and `Engine.artifact` cover history and outputs. The GIL is released while the
+engine works, so threads can drive separate scenes. Tests: `pytest crates/python/tests`
+(set `ENGINE3D_BIN` for the cross-front-end test, `E3_REQUIRE_GPU=1` to fail instead of
+skip without a GPU).
+
+`crates/python/tests/test_stage6_same_hash.py` is the other half of the exit criterion. It
+runs one transaction (meshes, materials, an animated skinned arm and a boolean) through
+Python, `engine3d apply`, `engine3d serve`, `engine3d mcp` and `engine3d replay`. All five
+give the same scene hash, and the rendered frame is byte-identical between Python, the CLI
+and the MCP preview.
+
+### Blender bridge
+
+[`bridge/blender/engine3d_bridge.py`](bridge/blender/engine3d_bridge.py) is a small bpy
+adapter (see [`bridge/blender/README.md`](bridge/blender/README.md)). It exchanges GLB plus a
+JSON sidecar that keeps stable IDs, original parents, frame rate and range, unit scale and
+a list of what each side dropped:
+
+```bash
+# engine3d -> Blender
+engine3d apply scene.json --out out/   # with {"kind":"export","format":"glb","path":"s.glb","sidecar":true}
+blender -b --factory-startup --python bridge/blender/engine3d_bridge.py -- import out/s.glb --save s.blend
+# Blender -> engine3d (writes s2.glb and s2.sidecar.json)
+blender -b s.blend --python bridge/blender/engine3d_bridge.py -- export s2.glb
+```
+
+and on the engine side `{"op":"scene.import","path":"s2.glb","sidecar_path":"s2.sidecar.json"}`
+(or the sidecar inline as `sidecar`). With a sidecar, imported nodes and skins keep their
+engine IDs. Without one, they are named from the glTF names. Blender is optional: nothing
+in the Rust workspace needs it, and the bridge tests skip without it.
+
+Tests (`bridge/blender/tests/test_bridge.py`, Blender 4.0.2) cover a transformed parent, a
+textured child and a two-joint skinned clip in both directions. They compare the deformed
+world bounds at frames 0, 15 and 30 within 2e-4 m. A round trip keeps every ID. Blender
+adds one armature node, `<skin>_rig`.
+
 ## Protocol in one example
 
 ```json
@@ -242,7 +335,8 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 - `{"op":"history.undo"}` and `history.redo` restore earlier state under a new revision.
   The `scene_hash` matches the restored state.
 - Outputs (`inspect`, `export`, `render`) run on the committed revision and fail on
-  their own without rolling back the edit.
+  their own without rolling back the edit. `export` with `"sidecar": true` also writes
+  `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `track.set`,
@@ -264,7 +358,10 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`) |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |
 | `crates/render-wgpu` | Headless wgpu renderer: lazy device, mesh cache by content hash, instanced draws, color/ID/depth readback, PNG |
-| `crates/cli` | `engine3d` binary |
+| `crates/mcp` | MCP stdio server: four tools, inline PNG previews, schema resources |
+| `crates/python` | PyO3 extension (`engine3d._native`) and the `engine3d` Python package |
+| `crates/cli` | `engine3d` binary (`apply`, `serve`, `mcp`, `replay`, `schema`, `gpu`) |
+| `bridge/blender` | Optional bpy adapter: GLB + sidecar both ways |
 | `bench/` | Benchmark harness, verifier, results |
 
 ## Checks
@@ -273,6 +370,8 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
+pytest crates/python/tests            # after installing the wheel
+pytest bridge/blender/tests           # needs Blender; skips without it
 ```
 
 ## Benchmarks so far
@@ -324,8 +423,28 @@ itself and checks the joint pose and the deformed silhouette against the object-
 12 ms per frame. Sculta cannot run it (no skinning), so there is no ratio
 ([`bench/results/stage5/summary.md`](bench/results/stage5/summary.md)).
 
-Headless Blender has not been measured yet (not installed on the build machine).
-There are no claims against Blender until it is.
+Stage 6 added the first headless Blender baseline (Blender 4.0.2, `blender -b`). These are 30
+samples after 5 warmups, and every listed trial passed the same verifier
+([`bench/results/stage6/summary.md`](bench/results/stage6/summary.md)):
+
+| Case | Mode | Blender median | engine3d median | Ratio |
+|---|---|---:|---:|---:|
+| `box_glb` | cold process | 482.9 ms | 1.66 ms | 291x |
+| `box_glb` | warm session | 29.9 ms | 0.27 ms | 109x |
+| `edit100` | cold process | 500.6 ms | 9.85 ms | 51x |
+| `edit100` | warm session | 22.2 ms | 12.2 ms | 1.8x |
+| `plate20` | cold process | 655.7 ms | 15.5 ms | 42x |
+| `plate20` | warm session | 170.2 ms | 13.0 ms | 13x |
+
+Caveats:
+
+- Cold numbers are mostly Blender's start-up time, about 0.45 s.
+- In `edit100`, Blender does less work per step: a direct bpy property write, with no
+  transaction, history or inspect response.
+- `plate20` compares Blender's EXACT boolean solver with Manifold.
+- `skin120` gets no ratio. Blender took 16.3 s cold and 15.8 s warm, against engine3d's 1.40 s
+  and 1.29 s. But Blender renders with Workbench on llvmpipe, a different renderer, and it fails the
+  1e-6 joint-pose check: its importer does not slerp quaternion keys.
 
 ## Requirements and licences
 

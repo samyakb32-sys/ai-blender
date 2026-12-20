@@ -331,6 +331,59 @@ pub struct SceneImport {
     /// Existing node to parent the imported roots under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Bridge sidecar for this file (as written by `export` with `sidecar: true` or by the
+    /// Blender bridge): its node and skin IDs replace the glTF names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<Sidecar>,
+    /// Sidecar file under the asset root, instead of `sidecar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar_path: Option<String>,
+}
+
+/// What a GLB cannot carry for itself, kept next to it when a scene crosses tools:
+/// stable engine IDs per glTF index, the original parents, frame rate and range, units,
+/// and the data each side dropped. Unknown keys are kept for the other side and ignored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Sidecar {
+    /// Format version, 1.
+    pub engine3d_sidecar: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<String>,
+    /// Frames per second as `[numerator, denominator]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<[u32; 2]>,
+    /// Metres per file unit (the GLB is always metres; other values are reported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[i64; 2]>,
+    #[serde(default)]
+    pub nodes: Vec<SidecarNode>,
+    #[serde(default)]
+    pub skins: Vec<SidecarSkin>,
+    /// Data the writer could not put into the GLB.
+    #[serde(default)]
+    pub dropped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidecarNode {
+    pub gltf_node: usize,
+    pub id: String,
+    /// Engine parent ID (`null` for a root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// `node`, `camera`, `light`, or a writer-specific kind such as `armature`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub joint: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidecarSkin {
+    pub gltf_skin: usize,
+    pub id: String,
 }
 
 /// Copy a node into a pattern. Copies share its mesh and material, have the same
@@ -789,6 +842,10 @@ pub struct ExportRequest {
     /// Include the bytes as base64 in the response.
     #[serde(default)]
     pub inline: bool,
+    /// Also produce the bridge sidecar (JSON) as a second artifact, written next to
+    /// `path` as `<stem>.sidecar.json`.
+    #[serde(default)]
+    pub sidecar: bool,
 }
 
 // ---------------------------------------------------------------------------

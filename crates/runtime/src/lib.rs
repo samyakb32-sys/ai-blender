@@ -509,6 +509,17 @@ impl Runtime {
             req.inline,
         )?;
         result.artifacts.push(art);
+        if req.sidecar {
+            let mut side = out.sidecar;
+            side["scene_hash"] = Value::String(scene.state_hash());
+            let path = req.path.as_deref().map(|p| {
+                let stem = p.strip_suffix(".glb").unwrap_or(p);
+                format!("{stem}.sidecar.json")
+            });
+            let bytes = serde_json::to_vec_pretty(&side).unwrap_or_default();
+            let art = self.store(bytes, "application/json", path.as_deref(), req.inline)?;
+            result.artifacts.push(art);
+        }
         Ok(())
     }
 

@@ -34,6 +34,11 @@ The design uses raw XYZW quaternion keys. A full turn needs five hand-written qu
 | Rust MCP SDK + Tokio (design) | Spec coverage maintained upstream | Async runtime, bigger binary and slower cold start for a strictly sequential stdio loop |
 | **Small synchronous JSON-RPC stdio loop (Sculta does this)** | Few deps, fast start, trivially testable | We track MCP spec changes ourselves |
 
+Stage 6 shipped the default (`crates/mcp`: about 500 lines, serde_json only). It speaks protocol versions
+2025-06-18, 2025-03-26 and 2024-11-05 over stdio. It has no HTTP transport, notifications to the client,
+progress or cancellation. All of these could be added later without changing the tools. Still open for you
+to confirm.
+
 ### A4. Boolean kernel (stage 4): decided, Manifold
 **Your decision: Manifold is the default.** Both kernels sit behind the `CsgKernel` trait and pass the same tests:
 the 20-hole plate (genus 20, exact volume), flush and coplanar cutters, cubes sharing a face, and overlapping holes.
@@ -170,6 +175,31 @@ with documented defaults, and measure tokens in the agent suite before adding an
     keys keep their values and drop tangents, with a warning. Morph-weight channels are skipped with a warning.
 36. **Rest pose is the bind pose.** Inspect and renders at no frame show the rest pose, where a skinned mesh is
     undeformed. There is no separate "pose mode": animation is evaluated per frame and never written back.
+37. **MCP tools are thin wrappers over the protocol** (stage 6). `apply` takes a whole transaction, so the agent
+    learns one contract (the same JSON as the CLI and Python); the tool description lists every op and its fields,
+    generated from the request schema so it cannot drift. Protocol errors are `isError` tool results carrying the
+    structured error, not JSON-RPC errors, so the model sees them; JSON-RPC errors are for malformed calls only.
+38. **Inline previews** (the design: "a small inline PNG"). Colour renders come back as PNG image content
+    box-downscaled to 256 px on the longest edge (configurable, 0 for none, at most 8 per call). Images at or under
+    the limit are passed through byte-for-byte. Object-ID and depth stay artifacts, because a downscaled ID image
+    would mix IDs. `artifact` returns full-size images, or writes them under the output root.
+39. **Python is a JSON boundary.** The extension passes JSON text across the FFI boundary. A thin pure-Python layer
+    turns it into dicts. Converting the large response objects to Python objects directly would save little: one
+    serde round trip per call against GPU work of milliseconds. It would also need a second copy of every type, and
+    the JSON schema would stop being the only contract. The GIL is released for the whole call.
+    `Engine.replay` uses a fresh scratch engine with the GPU off, so it never collides with live scenes.
+40. **The Blender sidecar** (the design: "GLB and a sidecar for stable IDs, unit conversions and unsupported
+    properties"). It is JSON, version 1, keyed by glTF node, skin and material index. It also records the original
+    parents, frame rate and range, `rest_is_bind_pose`, and what the writer dropped. Unknown fields are ignored, so
+    a newer writer stays readable. engine3d writes it on `export` with `sidecar: true` and reads it on
+    `scene.import`. The bridge maps IDs onto Blender custom properties (`engine3d_id`), because Blender renames
+    objects on collision.
+41. **Blender importer quirks the bridge works around.** Key times are converted with the scene's current frame
+    rate, so the bridge sets it from the sidecar first. With `guess_original_bind_pose=True` (the default),
+    bones can sit away from the joints, so the bridge turns it off when the rest pose is the bind pose. Skinned
+    scenes get their roots re-parented under the armature; the bridge restores the parents of plain nodes. A round
+    trip adds one node, the armature object (`<skin>_rig`), which engine3d has no equivalent for. Quaternion keys
+    are interpolated component-wise in Blender, not by slerp, so sparse keys differ slightly between the two.
 
 ## C. Risks to watch
 
@@ -178,8 +208,11 @@ with documented defaults, and measure tokens in the agent suite before adding an
   number in this repository is from lavapipe; nothing has been measured on a hardware GPU.
 - **Tiny-preview latency.** GPU readback can lose to Sculta's ~3 ms CPU preview for small images. The design already
   says to keep the device warm; we will measure, not assume.
-- **Blender baseline.** Blender is not installed in the build machine. Blender cells stay N/A until an adapter runs
-  on a machine with Blender; no speed claims against Blender until then.
+- **Blender baseline.** Measured from stage 6 (Blender 4.0.2, headless). The comparison is not like-for-like
+  in two ways. Blender's `edit100` uses direct bpy property edits, with no transactions, history or inspect
+  protocol. Blender's `skin120` renders with Workbench on Mesa llvmpipe (OpenGL on the CPU) while engine3d
+  uses lavapipe (Vulkan on the CPU). `views4`, `feedback` and `studio24` have no Blender adapter: their checks
+  read per-object projected bounds that Blender does not report.
 - **Scope.** Six stages is a lot. Each stage ships with its exit test; later stages may land as follow-up PRs.
 
 ## D. Rattle (anthropics/rattle): use only if needed

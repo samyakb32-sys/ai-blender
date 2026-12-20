@@ -3,6 +3,7 @@
 //! ```text
 //! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE]   apply request(s)
 //! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
+//! engine3d mcp [--out DIR] [--assets DIR]             MCP server (JSON-RPC over stdio)
 //! engine3d schema [--write DIR]                       print or write the JSON Schemas
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
@@ -33,6 +34,7 @@ use std::sync::Arc;
 const USAGE: &str = "usage:
   engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu]
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
+  engine3d mcp [--out DIR] [--assets DIR] [--no-gpu]
   engine3d schema [--write DIR]
   engine3d replay LOG
   engine3d gpu
@@ -106,6 +108,13 @@ fn main() -> ExitCode {
     let result = match cmd.as_str() {
         "apply" => cmd_apply(args),
         "serve" => cmd_serve(args),
+        "mcp" => {
+            let server = engine3d_mcp::McpServer::new(runtime(args.out, args.assets, args.gpu));
+            server
+                .serve(std::io::stdin().lock(), std::io::stdout().lock())
+                .map(|_| true)
+                .map_err(|e| e.to_string())
+        }
         "schema" => cmd_schema(args),
         "replay" => cmd_replay(args),
         "gpu" => cmd_gpu(),

@@ -1,0 +1,610 @@
+//! Model Context Protocol server for engine3d.
+//!
+//! A small synchronous JSON-RPC 2.0 loop over stdio (one message per line), as decided in
+//! docs/design/REVIEW.md A3: the server is strictly sequential, so it needs no async
+//! runtime. It hosts the same [`Runtime`] as the CLI and the Python module, so sessions
+//! (scenes) persist across tool calls.
+//!
+//! Tools (the design's four):
+//! - `apply`: one transaction (ops plus optional outputs), exactly the request protocol.
+//! - `inspect`: bounds, hierarchy and topology of selected nodes at an optional frame.
+//! - `render`: cameras x frames; returns the per-image framing report (projected bounds,
+//!   visible pixels, clipping) as JSON, small inline PNG previews, and artifact IDs for
+//!   the full-resolution colour, depth and object-ID images.
+//! - `artifact`: fetch a stored image or export by ID (image content for PNGs, an
+//!   embedded resource otherwise), optionally writing it under the output root.
+//!
+//! Resources: `engine3d://schema/request` and `engine3d://schema/response` (JSON Schema).
+
+use base64::Engine as _;
+use engine3d_runtime::Runtime;
+use serde_json::{json, Map, Value};
+use std::io::{BufRead, Write};
+
+/// MCP protocol revisions this server speaks, newest first.
+pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Default longest edge of inline previews, in pixels.
+pub const PREVIEW_EDGE: u32 = 256;
+/// At most this many previews per tool result.
+pub const MAX_PREVIEWS: usize = 8;
+
+const RPC_PARSE: i64 = -32700;
+const RPC_INVALID: i64 = -32600;
+const RPC_METHOD: i64 = -32601;
+const RPC_PARAMS: i64 = -32602;
+
+pub struct McpServer {
+    rt: Runtime,
+}
+
+impl McpServer {
+    pub fn new(rt: Runtime) -> Self {
+        Self { rt }
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        &self.rt
+    }
+
+    /// Serve newline-delimited JSON-RPC until `input` ends.
+    pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(reply) = self.handle_line(&line) {
+                writeln!(output, "{reply}")?;
+                output.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Handle one line; `None` for notifications (no reply).
+    pub fn handle_line(&self, line: &str) -> Option<Value> {
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Array(batch)) => {
+                let replies: Vec<Value> =
+                    batch.into_iter().filter_map(|m| self.handle(m)).collect();
+                (!replies.is_empty()).then_some(Value::Array(replies))
+            }
+            Ok(msg) => self.handle(msg),
+            Err(e) => Some(rpc_error(
+                Value::Null,
+                RPC_PARSE,
+                &format!("parse error: {e}"),
+            )),
+        }
+    }
+
+    /// Handle one JSON-RPC message; `None` for notifications and responses.
+    pub fn handle(&self, msg: Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            // A response to something we never send, or garbage.
+            return id.map(|id| rpc_error(id, RPC_INVALID, "expected a request with `method`"));
+        };
+        let id = id?; // notification: no reply
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/call" => self.call(&params),
+            "resources/list" => Ok(json!({"resources": [
+                {"uri": "engine3d://schema/request", "name": "request schema", "mimeType": "application/json",
+                 "description": "JSON Schema of the transaction protocol (every op and output)."},
+                {"uri": "engine3d://schema/response", "name": "response schema", "mimeType": "application/json",
+                 "description": "JSON Schema of responses."}
+            ]})),
+            "resources/read" => read_resource(&params),
+            _ => Err((RPC_METHOD, format!("method '{method}' not found"))),
+        };
+        Some(match result {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err((code, m)) => rpc_error(id, code, &m),
+        })
+    }
+
+    fn initialize(&self, params: &Value) -> Value {
+        let asked = params["protocolVersion"].as_str().unwrap_or_default();
+        let version = PROTOCOL_VERSIONS
+            .iter()
+            .find(|v| **v == asked)
+            .unwrap_or(&PROTOCOL_VERSIONS[0]);
+        json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "engine3d", "version": engine3d_runtime::ENGINE_VERSION},
+            "instructions": INSTRUCTIONS,
+        })
+    }
+
+    fn call(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let name = params["name"].as_str().unwrap_or_default();
+        let args = match &params["arguments"] {
+            Value::Null => Map::new(),
+            Value::Object(m) => m.clone(),
+            _ => return Err((RPC_PARAMS, "`arguments` must be an object".into())),
+        };
+        match name {
+            "apply" => Ok(self.tool_apply(args)),
+            "inspect" => Ok(self.tool_inspect(args)),
+            "render" => Ok(self.tool_render(args)),
+            "artifact" => Ok(self.tool_artifact(&args)),
+            _ => Err((
+                RPC_PARAMS,
+                format!("unknown tool '{name}' (apply, inspect, render, artifact)"),
+            )),
+        }
+    }
+
+    fn run(&self, req: Value) -> Value {
+        serde_json::to_value(self.rt.apply_value(req)).unwrap_or_default()
+    }
+
+    fn tool_apply(&self, mut args: Map<String, Value>) -> Value {
+        args.entry("version").or_insert(json!(1));
+        args.entry("scene").or_insert(json!("default"));
+        let preview = take_preview(&mut args);
+        let resp = self.run(Value::Object(args));
+        let images = self.previews(&resp["outputs"], preview);
+        result(&resp, &is_failure(&resp), images)
+    }
+
+    fn tool_inspect(&self, mut args: Map<String, Value>) -> Value {
+        let scene = args.remove("scene").unwrap_or(json!("default"));
+        let mut out = json!({"kind": "inspect"});
+        for k in ["nodes", "frame"] {
+            if let Some(v) = args.remove(k) {
+                out[k] = v;
+            }
+        }
+        if let Some(k) = args.keys().next() {
+            return error_result(&format!("unknown argument '{k}' (scene, nodes, frame)"));
+        }
+        let resp = self.run(json!({"version": 1, "scene": scene, "outputs": [out]}));
+        if !resp["ok"].as_bool().unwrap_or(false) {
+            return result(&resp, &true, vec![]);
+        }
+        let o = &resp["outputs"][0];
+        let body = if o["ok"] == true {
+            o["inspect"].clone()
+        } else {
+            o.clone()
+        };
+        result(&body, &(o["ok"] != true), vec![])
+    }
+
+    fn tool_render(&self, mut args: Map<String, Value>) -> Value {
+        let scene = args.remove("scene").unwrap_or(json!("default"));
+        let preview = take_preview(&mut args);
+        let mut out = Map::new();
+        out.insert("kind".into(), json!("render"));
+        out.extend(args);
+        let resp = self.run(json!({"version": 1, "scene": scene, "outputs": [Value::Object(out)]}));
+        if !resp["ok"].as_bool().unwrap_or(false) {
+            return result(&resp, &true, vec![]);
+        }
+        let o = &resp["outputs"][0];
+        let images = self.previews(&resp["outputs"], preview);
+        let mut body = o.clone();
+        body["revision"] = resp["revision"].clone();
+        result(&body, &(o["ok"] != true), images)
+    }
+
+    fn tool_artifact(&self, args: &Map<String, Value>) -> Value {
+        let Some(id) = args.get("id").and_then(Value::as_str) else {
+            return error_result("`id` is required");
+        };
+        let Some(a) = self.rt.artifact(id) else {
+            return error_result(&format!(
+                "no artifact '{id}' (it may have been evicted; render or export again)"
+            ));
+        };
+        if let Some(rel) = args.get("path").and_then(Value::as_str) {
+            return match self
+                .rt
+                .resolve_output(rel)
+                .map_err(|e| e.message)
+                .and_then(|p| {
+                    std::fs::write(&p, a.bytes.as_slice())
+                        .map(|_| p)
+                        .map_err(|e| e.to_string())
+                }) {
+                Ok(p) => result(
+                    &json!({"id": id, "path": p.display().to_string(), "bytes": a.bytes.len()}),
+                    &false,
+                    vec![],
+                ),
+                Err(e) => error_result(&e),
+            };
+        }
+        let meta = json!({"id": id, "mime": a.mime, "bytes": a.bytes.len()});
+        if a.mime == "image/png" {
+            let max = args
+                .get("max_edge")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let png = match max {
+                Some(m) if m > 0 => downscale_png(&a.bytes, m).unwrap_or_else(|| a.bytes.to_vec()),
+                _ => a.bytes.to_vec(),
+            };
+            return result(&meta, &false, vec![image(&png)]);
+        }
+        json!({"content": [
+            text(&meta),
+            {"type": "resource", "resource": {
+                "uri": format!("engine3d://artifact/{id}"),
+                "mimeType": a.mime,
+                "blob": base64::engine::general_purpose::STANDARD.encode(a.bytes.as_slice()),
+            }}
+        ]})
+    }
+
+    /// Inline previews of the colour images among `outputs`.
+    fn previews(&self, outputs: &Value, edge: u32) -> Vec<Value> {
+        if edge == 0 {
+            return vec![];
+        }
+        let mut out = Vec::new();
+        for o in outputs.as_array().into_iter().flatten() {
+            for a in o["artifacts"].as_array().into_iter().flatten() {
+                if a["pass"] != "color" || out.len() >= MAX_PREVIEWS {
+                    continue;
+                }
+                let Some(art) = a["id"].as_str().and_then(|id| self.rt.artifact(id)) else {
+                    continue;
+                };
+                if let Some(png) = downscale_png(&art.bytes, edge) {
+                    out.push(image(&png));
+                }
+            }
+        }
+        out
+    }
+}
+
+const INSTRUCTIONS: &str = "engine3d: a headless 3D scene engine. Scenes persist across calls \
+(name them with `scene`). Edit with `apply` (a transaction: all ops succeed or none). \
+Check with `inspect` (exact world bounds, hierarchy, topology). Look with `render`: \
+each image reports projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped \
+per node, so you can fix framing by moving the camera (camera.look_at) and rendering again. \
+Units: metres, Y up, 30 fps, IDs shared across kinds. Errors carry a code, a JSON \
+pointer to the bad field, a hint and close-match candidates. Full schema: resource \
+engine3d://schema/request.";
+
+fn take_preview(args: &mut Map<String, Value>) -> u32 {
+    args.remove("preview_edge")
+        .and_then(|v| v.as_u64())
+        .map_or(PREVIEW_EDGE, |v| v.min(1024) as u32)
+}
+
+fn is_failure(resp: &Value) -> bool {
+    resp["ok"] != true
+        || resp["outputs"]
+            .as_array()
+            .is_some_and(|o| o.iter().any(|x| x["ok"] != true))
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn text(v: &Value) -> Value {
+    json!({"type": "text", "text": serde_json::to_string(v).unwrap_or_default()})
+}
+
+fn image(png: &[u8]) -> Value {
+    json!({"type": "image", "mimeType": "image/png",
+           "data": base64::engine::general_purpose::STANDARD.encode(png)})
+}
+
+fn result(body: &Value, is_error: &bool, images: Vec<Value>) -> Value {
+    let mut content = vec![text(body)];
+    content.extend(images);
+    let mut r = json!({"content": content});
+    if *is_error {
+        r["isError"] = json!(true);
+    }
+    r
+}
+
+fn error_result(message: &str) -> Value {
+    result(
+        &json!({"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": message}}),
+        &true,
+        vec![],
+    )
+}
+
+fn read_resource(params: &Value) -> Result<Value, (i64, String)> {
+    let uri = params["uri"].as_str().unwrap_or_default();
+    let schema = match uri {
+        "engine3d://schema/request" => engine3d_protocol::request_schema(),
+        "engine3d://schema/response" => engine3d_protocol::response_schema(),
+        _ => return Err((RPC_PARAMS, format!("unknown resource '{uri}'"))),
+    };
+    Ok(
+        json!({"contents": [{"uri": uri, "mimeType": "application/json",
+                            "text": serde_json::to_string(&schema).unwrap_or_default()}]}),
+    )
+}
+
+/// One line per op: `name(required, optional?)`, from the request schema.
+pub fn op_catalogue() -> String {
+    let schema = serde_json::to_value(engine3d_protocol::request_schema()).unwrap_or_default();
+    let mut lines = Vec::new();
+    for v in schema["$defs"]["Op"]["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = v["properties"]["op"]["const"].as_str() else {
+            continue;
+        };
+        let required: Vec<&str> = v["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let fields: Vec<String> = v["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| *k != "op")
+            .map(|(k, _)| {
+                if required.contains(&k.as_str()) {
+                    k.clone()
+                } else {
+                    format!("{k}?")
+                }
+            })
+            .collect();
+        lines.push(format!("{name}({})", fields.join(", ")));
+    }
+    lines.join("\n")
+}
+
+fn tools() -> Value {
+    let render_props = json!({
+        "scene": {"type": "string", "description": "Scene name (default `default`)."},
+        "camera": {"type": "string"},
+        "cameras": {"type": "array", "items": {"type": "string"}},
+        "frames": {"type": "array", "items": {"type": "integer"}, "description": "Default [0]."},
+        "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2,
+                 "description": "[width, height], default [512, 512]."},
+        "passes": {"type": "array", "items": {"enum": ["color", "object_id", "depth"]},
+                   "description": "Default [\"color\"]. object_id and depth are lossless 16-bit PNG artifacts."},
+        "preset": {"enum": ["studio", "flat", "none"]},
+        "exposure_ev100": {"type": "number"},
+        "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
+        "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},
+    });
+    json!([
+        {
+            "name": "apply",
+            "description": format!(
+                "Apply one transaction to a scene: ops run in order and commit together or not at all; \
+                 outputs (inspect, render, export) then run on the new revision. Colour renders come back \
+                 as inline previews. Ops (`?` = optional; see resource engine3d://schema/request):\n{}",
+                op_catalogue()),
+            "inputSchema": {"type": "object", "properties": {
+                "scene": {"type": "string", "description": "Scene name (default `default`); created on first use."},
+                "ops": {"type": "array", "items": {"type": "object"}, "description": "Edits, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}."},
+                "outputs": {"type": "array", "items": {"type": "object"},
+                            "description": "{\"kind\":\"inspect\"|\"render\"|\"export\", ...}."},
+                "request_id": {"type": "string", "description": "Makes retries safe."},
+                "base_revision": {"type": "integer", "description": "Fail with REVISION_CONFLICT if the scene moved on."},
+                "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."}
+            }}
+        },
+        {
+            "name": "inspect",
+            "description": "Report the scene: revision, hash, counts, and per node its world transform, exact world bounds (deformed, for skins) and topology.",
+            "inputSchema": {"type": "object", "properties": {
+                "scene": {"type": "string"},
+                "nodes": {"type": "array", "items": {"type": "string"}, "description": "Default: all nodes."},
+                "frame": {"type": "integer", "description": "Evaluate animation at this frame; default rest pose."}
+            }}
+        },
+        {
+            "name": "render",
+            "description": "Render cameras x frames on the GPU. Returns, per image, projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped for every drawn node, artifact IDs for full-size images, and small inline PNG previews of the colour images.",
+            "inputSchema": {"type": "object", "properties": render_props}
+        },
+        {
+            "name": "artifact",
+            "description": "Fetch a rendered image or export by artifact ID. PNGs come back as images (max_edge downsizes them); other artifacts (GLB) as embedded resources. With `path`, writes it under the output root instead.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string"},
+                "max_edge": {"type": "integer"},
+                "path": {"type": "string"}
+            }, "required": ["id"]}
+        }
+    ])
+}
+
+/// Decode an 8-bit RGB/RGBA/grey PNG, box-filter it so its longest edge is at most
+/// `edge`, and re-encode it. Images already small enough are returned as they are.
+pub fn downscale_png(bytes: &[u8], edge: u32) -> Option<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width, info.height);
+    if w.max(h) <= edge {
+        return Some(bytes.to_vec());
+    }
+    if info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let ch = info.color_type.samples();
+    let scale = edge as f64 / w.max(h) as f64;
+    let (nw, nh) = (
+        ((w as f64 * scale).round() as u32).max(1),
+        ((h as f64 * scale).round() as u32).max(1),
+    );
+    let mut out = vec![0u8; (nw * nh) as usize * ch];
+    for y in 0..nh {
+        let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1));
+        for x in 0..nw {
+            let (x0, x1) = (x * w / nw, ((x + 1) * w / nw).max(x * w / nw + 1));
+            let n = (y1 - y0) * (x1 - x0);
+            for c in 0..ch {
+                let mut sum = 0u32;
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        sum += buf[(sy * w + sx) as usize * ch + c] as u32;
+                    }
+                }
+                out[(y * nw + x) as usize * ch + c] = ((sum + n / 2) / n) as u8;
+            }
+        }
+    }
+    let mut png_out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_out, nw, nh);
+        enc.set_color(info.color_type);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(&out).ok()?;
+    }
+    Some(png_out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine3d_runtime::Config;
+
+    fn call(s: &McpServer, id: i64, method: &str, params: Value) -> Value {
+        s.handle(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .unwrap()
+    }
+
+    #[test]
+    fn handshake_lists_tools_and_ignores_notifications() {
+        let s = McpServer::new(Runtime::new(Config::default()));
+        let r = call(
+            &s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-03-26",
+            "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+        );
+        assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(r["result"]["serverInfo"]["name"], "engine3d");
+        let r = call(
+            &s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "1999-01-01"}),
+        );
+        assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
+        assert!(s
+            .handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .is_none());
+        let tools = call(&s, 2, "tools/list", json!({}));
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["apply", "inspect", "render", "artifact"]);
+        let desc = tools["result"]["tools"][0]["description"].as_str().unwrap();
+        assert!(desc.contains("mesh.box(id, size?)"), "{desc}");
+        assert!(desc.contains("skin.create("), "{desc}");
+        assert_eq!(call(&s, 3, "nope", json!({}))["error"]["code"], RPC_METHOD);
+        assert_eq!(s.handle_line("{oops").unwrap()["error"]["code"], RPC_PARSE);
+        let schema = call(
+            &s,
+            4,
+            "resources/read",
+            json!({"uri": "engine3d://schema/request"}),
+        );
+        assert!(schema["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("mesh.boolean"));
+    }
+
+    #[test]
+    fn apply_and_inspect_share_the_session_and_report_errors() {
+        let s = McpServer::new(Runtime::new(Config::default()));
+        let r = call(
+            &s,
+            1,
+            "tools/call",
+            json!({"name": "apply", "arguments": {
+            "scene": "a", "ops": [{"op": "mesh.box", "id": "b", "size": [2, 1, 1]},
+                                  {"op": "node.create", "id": "n", "mesh": "b"}]}}),
+        );
+        assert!(r["result"].get("isError").is_none(), "{r:#}");
+        let body: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["revision"], 1);
+        let r = call(
+            &s,
+            2,
+            "tools/call",
+            json!({"name": "inspect", "arguments": {
+            "scene": "a", "nodes": ["n"]}}),
+        );
+        let body: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            body["nodes"][0]["world_bounds"]["max"],
+            json!([1.0, 0.5, 0.5])
+        );
+        let r = call(
+            &s,
+            3,
+            "tools/call",
+            json!({"name": "apply", "arguments": {
+            "scene": "a", "ops": [{"op": "node.create", "id": "m", "mesh": "bx"}]}}),
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let body: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "UNKNOWN_MESH");
+        assert_eq!(body["error"]["path"], "/ops/0/mesh");
+        let r = call(
+            &s,
+            4,
+            "tools/call",
+            json!({"name": "artifact", "arguments": {"id": "x"}}),
+        );
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(
+            call(&s, 5, "tools/call", json!({"name": "draw"}))["error"]["code"],
+            RPC_PARAMS
+        );
+    }
+
+    #[test]
+    fn downscale_keeps_the_average() {
+        let mut src = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut src, 4, 2);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let px: Vec<u8> = (0..8).flat_map(|i| [i * 10, 100, 200]).collect();
+            enc.write_header().unwrap().write_image_data(&px).unwrap();
+        }
+        let small = downscale_png(&src, 2).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(&small))
+            .read_info()
+            .unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (2, 1));
+        // Left block: pixels 0,1,4,5 -> red 0,10,40,50 -> 25.
+        assert_eq!(&buf[..3], &[25, 100, 200]);
+    }
+}

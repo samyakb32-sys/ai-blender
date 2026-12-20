@@ -726,6 +726,91 @@ pub(super) fn scene_import(
             format!("{} import failed: {e}", format.name()),
         )
     })?;
+    let sidecar: Option<p::Sidecar> = match (&o.sidecar, &o.sidecar_path) {
+        (Some(_), Some(_)) => {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                "sidecar_path",
+                "give `sidecar` or `sidecar_path`, not both",
+            ))
+        }
+        (Some(s), None) => Some(s.clone()),
+        (None, Some(path)) => {
+            let bytes = assets.load(path).map_err(|mut e| {
+                e.path = Some(format!("/ops/{}/sidecar_path", cx.index));
+                e.op_index = Some(cx.index);
+                e
+            })?;
+            Some(serde_json::from_slice(&bytes).map_err(|e| {
+                cx.err(
+                    ErrorCode::InvalidValue,
+                    "sidecar_path",
+                    format!("not a sidecar: {e}"),
+                )
+            })?)
+        }
+        (None, None) => None,
+    };
+    let mut side_node: HashMap<usize, String> = HashMap::new();
+    let mut side_skin: HashMap<usize, String> = HashMap::new();
+    let mut side_warnings = Vec::new();
+    if let Some(sc) = &sidecar {
+        let field = if o.sidecar.is_some() {
+            "sidecar"
+        } else {
+            "sidecar_path"
+        };
+        if sc.engine3d_sidecar != 1 {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                field,
+                format!(
+                    "sidecar version {} (this engine reads 1)",
+                    sc.engine3d_sidecar
+                ),
+            ));
+        }
+        for (k, n) in sc.nodes.iter().enumerate() {
+            if n.gltf_node >= doc.nodes.len() {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    &format!("{field}/nodes/{k}/gltf_node"),
+                    format!("the file has {} nodes", doc.nodes.len()),
+                ));
+            }
+            side_node.insert(n.gltf_node, n.id.clone());
+        }
+        for (k, sk) in sc.skins.iter().enumerate() {
+            if sk.gltf_skin >= doc.skins.len() {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    &format!("{field}/skins/{k}/gltf_skin"),
+                    format!("the file has {} skins", doc.skins.len()),
+                ));
+            }
+            side_skin.insert(sk.gltf_skin, sk.id.clone());
+        }
+        if let Some([num, den]) = sc.fps {
+            if (num, den) != scene.fps {
+                side_warnings.push(format!(
+                    "sidecar frame rate {num}/{den} differs from the scene's {}/{}; key times are kept in seconds",
+                    scene.fps.0, scene.fps.1
+                ));
+            }
+        }
+        if let Some(u) = sc.unit_scale {
+            if (u - 1.0).abs() > 1e-9 {
+                side_warnings.push(format!(
+                    "sidecar unit_scale {u}: the source scene was not in metres; the GLB is read as metres"
+                ));
+            }
+        }
+        side_warnings.extend(
+            sc.dropped
+                .iter()
+                .map(|d| format!("dropped by the writer: {d}")),
+        );
+    }
     let prefix = o.prefix.clone().unwrap_or_default();
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut fresh = |scene: &Scene, base: String| -> Result<String, ErrorInfo> {
@@ -740,6 +825,7 @@ pub(super) fn scene_import(
         Ok(id)
     };
     let mut warnings: Vec<String> = doc.warnings.clone();
+    warnings.extend(side_warnings);
 
     let mut tex_ids: Vec<Option<String>> = Vec::new();
     for (i, im) in doc.images.iter().enumerate() {
@@ -828,7 +914,12 @@ pub(super) fn scene_import(
         .collect();
     while let Some((i, parent)) = stack.pop() {
         let g = &doc.nodes[i];
-        let id = fresh(scene, g.name.clone().unwrap_or_else(|| format!("node{i}")))?;
+        let base = side_node
+            .get(&i)
+            .cloned()
+            .or_else(|| g.name.clone())
+            .unwrap_or_else(|| format!("node{i}"));
+        let id = fresh(scene, base)?;
         let prims: &[(String, Option<String>)] =
             g.mesh.map(|m| prim_ids[m].as_slice()).unwrap_or(&[]);
         let s = DVec3::from_array(g.scale);
@@ -931,12 +1022,14 @@ pub(super) fn scene_import(
         if dropped {
             warnings.push(format!("node '{node_id}': influences beyond 4 dropped"));
         }
-        let id = fresh(
-            scene,
-            gs.name
+        let base = match side_skin.get(&sk) {
+            Some(id) => id.clone(),
+            None => gs
+                .name
                 .clone()
                 .map_or_else(|| format!("{node_id}_skin"), |n| format!("{n}_{node_id}")),
-        )?;
+        };
+        let id = fresh(scene, base)?;
         let hash = scene.meshes[&mesh_id].hash.clone();
         scene.skins.insert(
             id.clone(),

@@ -21,7 +21,7 @@ Baselines are optional and found through environment variables:
 |---|---|---|
 | `candidate` | `ENGINE3D_BIN` | default `target/release/engine3d` |
 | `sculta` | `SCULTA_MCP_BIN`, `SCULTA_COMMIT` | build Sculta yourself (`cargo build --release -p sculta-mcp`); driven over MCP stdio as a separate process |
-| `blender_background` | `BLENDER_BIN` | `bench/e3bench/blender_worker.py` is written but **not yet run** (no Blender on the build machine) |
+| `blender_background` | `BLENDER_BIN` | `blender -b --factory-startup` running `bench/e3bench/blender_worker.py` (one task per stdin line). Verified with Blender 4.0.2; rendering needs `libegl1` (Workbench falls back to surfaceless EGL on Mesa llvmpipe) |
 
 Missing engines are reported as N/A, never as numbers.
 
@@ -57,6 +57,20 @@ arm). The engine also renders the object-ID pass at those three frames and inspe
 elbow, in the same request and inside the timer. Sculta is N/A: animation and rigging are
 out of its scope.
 
+Blender runs `box_glb`, `edit100`, `plate20` and `skin120`:
+
+- `edit100` moves the object with direct bpy property edits and reads bounds after a view-layer update. There are
+  no transactions, history or inspect protocol, so Blender does less work per step than the engine.
+- `plate20` uses Blender's boolean modifier with the EXACT solver (one cutter object holding the 20 cylinders),
+  then applies it.
+- `skin120` imports the same GLB with Blender's glTF importer (frame rate set first), renders 120 frames with
+  Workbench (shadows on, default anti-aliasing, a floor and a sun), and renders three flat white-on-black masks
+  as the object-ID stand-in. It reads the elbow pose from the pose bone with the bone-axis correction removed.
+  Blender does not slerp imported quaternion keys and stores float32, so `joint_pose` fails at frame 60 by about
+  1.6e-4 against the 1e-6 tolerance. No ratio is claimed, and the time is shown for information.
+- `views4`, `feedback` and `studio24` are N/A for Blender. Their checks need per-object projected bounds or a
+  matched PBR setup.
+
 `plate20` is a 1 x 0.05 x 0.8 m plate with a 5 x 4 grid of 32-segment holes (radius 0.03 m, pitch 0.15 m).
 A trial passes only if it is watertight with genus 20 (union-find on the welded mesh), has the analytic volume
 (within 1e-4 relative), and keeps every vertex on the plate or a hole wall within 1e-5 m. The check accepts
@@ -91,3 +105,5 @@ under N/A and writes a `not_available` record to the raw JSONL.
   faster than Sculta on one thread; boolmesh is slower (0.82x).
 - [Stage 5](results/stage5/summary.md): adds `skin120`. No baseline can run it here, so there
   is no ratio.
+- [Stage 6](results/stage6/summary.md): the first headless Blender (4.0.2) baseline, on `box_glb`, `edit100`,
+  `plate20` and `skin120`.

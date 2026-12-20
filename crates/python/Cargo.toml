@@ -1,0 +1,32 @@
+[package]
+name = "engine3d-python"
+description = "Python bindings (PyO3): the same runtime as the CLI and MCP server, embedded in-process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "engine3d_native"
+crate-type = ["cdylib"]
+# The extension links against the interpreter that loads it, so it has no Rust test binary;
+# tests are in tests/ (pytest) after `maturin develop` or `maturin build`.
+test = false
+doctest = false
+
+[features]
+# Boolean kernels, as in crates/cli.
+default = ["manifold", "boolmesh"]
+manifold = ["engine3d-geometry/csg-manifold"]
+boolmesh = ["engine3d-geometry/csg-boolmesh"]
+
+[dependencies]
+engine3d-geometry.workspace = true
+engine3d-protocol.workspace = true
+engine3d-runtime.workspace = true
+engine3d-render-wgpu.workspace = true
+serde_json.workspace = true
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
+
+[lints]
+workspace = true

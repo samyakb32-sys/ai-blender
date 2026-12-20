@@ -29,6 +29,10 @@ impl Default for GlbOptions {
 pub struct Exported {
     pub bytes: Vec<u8>,
     pub warnings: Vec<String>,
+    /// The bridge sidecar: what the GLB cannot say for itself (engine IDs per glTF
+    /// index, the original hierarchy, frame rate and range, units, dropped data). See
+    /// `bridge/blender/README.md`.
+    pub sidecar: Value,
 }
 
 /// Binary buffer under construction, with accessor/bufferView bookkeeping.
@@ -312,6 +316,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         }));
     }
 
+    // Sidecar node table: every scene node, with its engine parent and whether it is a joint.
+    let joints: std::collections::BTreeSet<&str> = scene
+        .skins
+        .values()
+        .flat_map(|s| s.joints.iter().map(String::as_str))
+        .collect();
+    let mut side_nodes: Vec<Value> = order
+        .iter()
+        .map(|id| {
+            let mut n = json!({"gltf_node": node_index[*id], "id": id,
+                               "parent": scene.nodes[*id].parent, "kind": "node"});
+            if joints.contains(*id) {
+                n["joint"] = json!(true);
+            }
+            n
+        })
+        .collect();
+
     // Cameras as extra root nodes.
     let mut cameras: Vec<Value> = Vec::new();
     for (id, cam) in &scene.cameras {
@@ -324,6 +346,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         let (_, r, t) = world.to_scale_rotation_translation();
         nodes.push(json!({"name": id, "camera": cameras.len() - 1, "translation": t.to_array(), "rotation": r.normalize().to_array()}));
         scene_roots.push(nodes.len() - 1);
+        side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "camera"}));
     }
 
     // Directional lights: they shine along local -Z.
@@ -339,6 +362,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
         nodes.push(json!({"name": id, "rotation": r.to_array(), "extensions": {"KHR_lights_punctual": {"light": lights.len() - 1}}}));
         scene_roots.push(nodes.len() - 1);
+        side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"}));
     }
 
     // Animation.
@@ -374,6 +398,29 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         }
         animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
     }
+
+    let frame_range = (opts.animation && !scene.tracks.is_empty()).then(|| {
+        let ticks = scene
+            .tracks
+            .values()
+            .flat_map(|t| t.keys.iter().map(|k| k.0));
+        let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+        let f = |t: i64| t.div_euclid(engine3d_scene::TICKS_PER_FRAME);
+        [f(lo), f(hi + engine3d_scene::TICKS_PER_FRAME - 1)]
+    });
+    let sidecar = json!({
+        "engine3d_sidecar": 1,
+        "generator": concat!("engine3d ", env!("CARGO_PKG_VERSION")),
+        "units": {"length": "meter", "up": "+Y"},
+        "unit_scale": 1.0,
+        "fps": [scene.fps.0, scene.fps.1],
+        "frame_range": frame_range,
+        "nodes": side_nodes,
+        "skins": skin_index.iter().map(|(id, i)| json!({"gltf_skin": i, "id": id})).collect::<Vec<_>>(),
+        "materials": material_index.iter().map(|(id, i)| json!({"gltf_material": i, "id": id})).collect::<Vec<_>>(),
+        "rest_is_bind_pose": true,
+        "dropped": warnings.clone(),
+    });
 
     let mut root = Map::new();
     root.insert(
@@ -435,6 +482,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
     Exported {
         bytes: glb::write(&json_bytes, &b.bin),
         warnings,
+        sidecar,
     }
 }
 

@@ -23,6 +23,7 @@ engine3d-geometry.workspace = true
 engine3d-protocol.workspace = true
 engine3d-runtime.workspace = true
 engine3d-render-wgpu.workspace = true
+engine3d-mcp.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 

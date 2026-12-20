@@ -1,0 +1,11 @@
+{"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "example", "version": "1"}}}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"jsonrpc": "2.0", "method": "tools/list", "id": 2}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 3, "params": {"name": "apply", "arguments": {"scene": "shot", "request_id": "setup", "ops": [{"op": "material.create", "id": "paint", "base_color": [0.8, 0.2, 0.1, 1], "roughness": 0.4}, {"op": "mesh.box", "id": "body", "size": [1, 1, 1]}, {"op": "node.create", "id": "box", "mesh": "body", "material": "paint", "translation": [0, 0.5, 0]}, {"op": "mesh.box", "id": "slab", "size": [6, 0.1, 6]}, {"op": "node.create", "id": "floor", "mesh": "slab", "translation": [0, -0.05, 0]}, {"op": "light.directional", "id": "key", "direction": [-1, -2, -1], "lux": 10000}, {"op": "camera.look_at", "id": "cam", "eye": [0.4, 0.8, 1.3], "target": [0, 0.5, 0], "vertical_fov_deg": 40}]}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 4, "params": {"name": "render", "arguments": {"scene": "shot", "camera": "cam", "size": [384, 384], "preview_edge": 128}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 5, "params": {"name": "apply", "arguments": {"scene": "shot", "ops": [{"op": "camera.look_at", "id": "cam", "eye": [1.2, 1.9, 3.9], "target": [0, 0.5, 0], "vertical_fov_deg": 40}]}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 6, "params": {"name": "render", "arguments": {"scene": "shot", "camera": "cam", "size": [384, 384], "preview_edge": 128, "path": "shot"}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 7, "params": {"name": "inspect", "arguments": {"scene": "shot", "nodes": ["box"]}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 8, "params": {"name": "apply", "arguments": {"scene": "shot", "ops": [{"op": "node.update", "id": "bx", "translation": [0, 1, 0]}]}}}
+{"jsonrpc": "2.0", "method": "tools/call", "id": 9, "params": {"name": "apply", "arguments": {"scene": "shot", "outputs": [{"kind": "export", "format": "glb", "path": "shot.glb", "sidecar": true}]}}}
+{"jsonrpc": "2.0", "method": "resources/read", "id": 10, "params": {"uri": "engine3d://schema/request"}}

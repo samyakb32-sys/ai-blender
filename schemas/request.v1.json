@@ -362,6 +362,24 @@
                 "string",
                 "null"
               ]
+            },
+            "sidecar": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sidecar"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bridge sidecar for this file (as written by `export` with `sidecar: true` or by the\nBlender bridge): its node and skin IDs replace the glTF names."
+            },
+            "sidecar_path": {
+              "description": "Sidecar file under the asset root, instead of `sidecar`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1469,6 +1487,11 @@
                 "string",
                 "null"
               ]
+            },
+            "sidecar": {
+              "default": false,
+              "description": "Also produce the bridge sidecar (JSON) as a second artifact, written next to\n`path` as `<stem>.sidecar.json`.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1603,6 +1626,135 @@
           "type": "object"
         }
       ]
+    },
+    "Sidecar": {
+      "description": "What a GLB cannot carry for itself, kept next to it when a scene crosses tools:\nstable engine IDs per glTF index, the original parents, frame rate and range, units,\nand the data each side dropped. Unknown keys are kept for the other side and ignored.",
+      "properties": {
+        "dropped": {
+          "default": [],
+          "description": "Data the writer could not put into the GLB.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "engine3d_sidecar": {
+          "description": "Format version, 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fps": {
+          "description": "Frames per second as `[numerator, denominator]`.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frame_range": {
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "generator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SidecarNode"
+          },
+          "type": "array"
+        },
+        "skins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SidecarSkin"
+          },
+          "type": "array"
+        },
+        "unit_scale": {
+          "description": "Metres per file unit (the GLB is always metres; other values are reported).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine3d_sidecar"
+      ],
+      "type": "object"
+    },
+    "SidecarNode": {
+      "properties": {
+        "gltf_node": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "joint": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`node`, `camera`, `light`, or a writer-specific kind such as `armature`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "description": "Engine parent ID (`null` for a root).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "gltf_node",
+        "id"
+      ],
+      "type": "object"
+    },
+    "SidecarSkin": {
+      "properties": {
+        "gltf_skin": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "gltf_skin",
+        "id"
+      ],
+      "type": "object"
     },
     "SkinWeights": {
       "anyOf": [

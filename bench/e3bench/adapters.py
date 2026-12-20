@@ -428,16 +428,33 @@ class Blender:
         return (bool(self.bin) and Path(self.bin).exists(), "Blender not installed; set BLENDER_BIN to run this baseline")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100")
+        return case in ("box_glb", "edit100", "plate20", "skin120")
+
+    @staticmethod
+    def unsupported_reason(case, mode):
+        if case in ("views4", "studio24"):
+            return ("not implemented: the checks read per-object projected bounds and visible pixel "
+                    "counts, which Blender does not report")
+        if case == "feedback":
+            return "not implemented: needs a matching PBR material and exposure setup in EEVEE"
+        return "case not implemented in this adapter"
+
+    @staticmethod
+    def out_path(case, workdir, n=None):
+        suffix = "" if n is None else f"_{n}"
+        if case == "skin120":
+            return os.path.join(workdir, f"skin120{suffix}")
+        return os.path.join(workdir, f"out{suffix}.glb")
 
     def cmd(self):
         return [self.bin, "-b", "--factory-startup", "-noaudio", "--python", self.worker, "--"]
 
     def cold(self, case, workdir):
-        out = os.path.join(workdir, "out.glb")
+        out = self.out_path(case, workdir)
+        cases.prepare(case, workdir)
         payload = (json.dumps({"case": case, "out": out}) + "\n").encode()
         wall, stdout, stderr, code, rss = run_cold(self.cmd(), payload, workdir)
-        resp = next((json.loads(l[6:]) for l in stdout.decode().splitlines() if l.startswith("E3BENCH")), {"ok": False, "error": stderr.decode()[-500:]})
+        resp = next((json.loads(l[len("E3BENCH "):]) for l in stdout.decode().splitlines() if l.startswith("E3BENCH")), {"ok": False, "error": stderr.decode()[-500:]})
         return Trial(wall, out, resp.get("steps"), rss, None if resp.get("ok") else str(resp.get("error")))
 
     def warm_start(self, workdir):
@@ -445,7 +462,8 @@ class Blender:
 
     def warm(self, case, workdir):
         self.n += 1
-        out = os.path.join(workdir, f"out_{self.n}.glb")
+        out = self.out_path(case, workdir, self.n)
+        cases.prepare(case, workdir)  # outside the timer
         t0 = time.perf_counter()
         self.proc.stdin.write(json.dumps({"case": case, "out": out}) + "\n")
         self.proc.stdin.flush()
@@ -456,7 +474,7 @@ class Blender:
             if line.startswith("E3BENCH"):
                 break
         wall = (time.perf_counter() - t0) * 1e3
-        resp = json.loads(line[7:])
+        resp = json.loads(line[len("E3BENCH "):])
         return Trial(wall, out, resp.get("steps"), None, None if resp.get("ok") else str(resp.get("error")))
 
     def warm_stop(self):
