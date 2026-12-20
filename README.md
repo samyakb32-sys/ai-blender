@@ -9,7 +9,7 @@ Python module (PyO3), a JSON-lines CLI, or Blender through a GLB bridge. Every f
 the same runtime, so one transaction gives the same scene hash through each.
 
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md) (ChatGPT), reviewed in
-  [`docs/design/REVIEW.md`](docs/design/REVIEW.md) (open decisions are in section A).
+  [`docs/design/REVIEW.md`](docs/design/REVIEW.md) (decisions A1 to A5, all settled, are in section A).
 - Baseline study: [`docs/design/SCULTA_NOTES.md`](docs/design/SCULTA_NOTES.md).
 - Benchmarks: [`bench/README.md`](bench/README.md).
 
@@ -198,9 +198,11 @@ is only stable for a fixed kernel.
 Animation is evaluated at an absolute frame without changing the authoring scene. Time is
 integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 
-- `track.set`: keys for one node's `translation`, `scale`, `rotation` (XYZW) or
-  `rotation_euler_deg`, with `step`, `linear` or `slerp` interpolation. Rotations take the
-  shortest path. `track.delete` removes a track.
+- `track.set`: keys for one node's `translation`, `scale`, `rotation` (XYZW),
+  `rotation_euler_deg` or `rotation_axis_angle_deg`, with `step`, `linear` or `slerp`
+  interpolation. Rotations take the shortest path, except that Euler and same-axis
+  axis-angle keys are split into spans of at most 90 degrees. So
+  `[[0,[0,1,0,0]],[120,[0,1,0,720]]]` spins twice. `track.delete` removes a track.
 - Rigid rigs are plain parent-child nodes: animate the parent and the children follow.
 - `skin.create` binds a mesh node to a list of joint nodes:
 
@@ -358,7 +360,8 @@ adds one armature node, `<skin>_rig`.
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 
-Conventions: metres, right-handed Y-up, XYZW quaternions (or `rotation_euler_deg`),
+Conventions: metres, right-handed Y-up, XYZW quaternions (or `rotation_euler_deg`, applied
+X then Y then Z, or `rotation_axis_angle_deg` as `[axis_x, axis_y, axis_z, degrees]`),
 cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across kinds.
 
 ## Workspace

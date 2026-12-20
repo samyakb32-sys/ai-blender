@@ -300,7 +300,7 @@ pub struct Scene {
     /// Left out of the canonical form when empty, so scenes without skins hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skins: BTreeMap<String, Arc<Skin>>,
-    /// Keyed by `(node, path)`; path is never `RotationEulerDeg` (converted on input).
+    /// Keyed by `(node, path)`; path is never `RotationEulerDeg` or `RotationAxisAngleDeg` (converted on input).
     #[serde(serialize_with = "ser_tracks")]
     pub tracks: BTreeMap<(String, TrackPath), Arc<Track>>,
 }

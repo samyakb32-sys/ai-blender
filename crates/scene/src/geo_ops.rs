@@ -304,6 +304,7 @@ fn operand_matrix(cx: &Ctx, field: &str, o: &p::Operand) -> Result<DMat4, ErrorI
         o.translation,
         o.rotation,
         o.rotation_euler_deg,
+        o.rotation_axis_angle_deg,
         o.scale,
     )
     .map_err(|e| prefix_path(e, cx, field))?;

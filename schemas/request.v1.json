@@ -700,6 +700,19 @@
                 "null"
               ]
             },
+            "rotation_axis_angle_deg": {
+              "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "rotation_euler_deg": {
               "description": "Local rotation as XYZ Euler degrees (applied X, then Y, then Z). Alternative to `rotation`.",
               "items": {
@@ -801,6 +814,19 @@
               ]
             },
             "rotation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_axis_angle_deg": {
+              "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
               "items": {
                 "format": "double",
                 "type": "number"
@@ -1273,6 +1299,19 @@
         },
         "rotation": {
           "description": "XYZW quaternion.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rotation_axis_angle_deg": {
+          "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
           "items": {
             "format": "double",
             "type": "number"
@@ -1804,6 +1843,11 @@
         {
           "const": "rotation_euler_deg",
           "description": "Keys are XYZ Euler degrees; stored as a quaternion rotation track, with extra keys\ninserted so no span turns more than 90 degrees (a full turn keeps its direction).",
+          "type": "string"
+        },
+        {
+          "const": "rotation_axis_angle_deg",
+          "description": "Keys are `[axis_x, axis_y, axis_z, degrees]`; stored as a quaternion rotation track.\nBetween keys with the same axis the angle is interpolated, split so no span turns\nmore than 90 degrees (720 about Y spins twice); between different axes, slerp.",
           "type": "string"
         }
       ]

@@ -159,6 +159,63 @@ mod tests {
         assert!(q.dot(DQuat::from_rotation_y(135f64.to_radians())).abs() > 1.0 - 1e-9);
     }
 
+    #[test]
+    fn axis_angle_rotations_on_nodes_and_tracks() {
+        let mut s = Scene::default();
+        apply_all(
+            &mut s,
+            &[
+                r#"{"op":"node.create","id":"a","rotation_axis_angle_deg":[0,2,0,90]}"#,
+                r#"{"op":"node.create","id":"b","rotation_euler_deg":[0,90,0]}"#,
+                // Two full turns about a tilted axis, then a change of axis.
+                r#"{"op":"node.create","id":"spin"}"#,
+                r#"{"op":"track.set","node":"spin","path":"rotation_axis_angle_deg","keys":[
+              [0,[1,1,0,0]],[120,[1,1,0,720]],[150,[0,0,1,90]]]}"#,
+            ],
+        )
+        .unwrap();
+        let a = DQuat::from_array(s.nodes["a"].local.rotation);
+        let b = DQuat::from_array(s.nodes["b"].local.rotation);
+        assert!(a.dot(b).abs() > 1.0 - 1e-12, "{a:?} vs {b:?}");
+
+        let track = &s.tracks[&("spin".to_owned(), engine3d_protocol::TrackPath::Rotation)];
+        assert_eq!(
+            track.keys.len(),
+            10,
+            "720 degrees in eight 90-degree spans, then one slerp span"
+        );
+        let axis = glam::DVec3::new(1.0, 1.0, 0.0).normalize();
+        for (frame, deg) in [(15.0, 90.0), (45.0, 270.0), (60.0, 360.0), (105.0, 630.0)] {
+            let q = DQuat::from_mat4(&Pose::evaluate(&s, Some(frame)).world["spin"]);
+            let expect = DQuat::from_axis_angle(axis, f64::to_radians(deg));
+            assert!(
+                q.dot(expect).abs() > 1.0 - 1e-9,
+                "frame {frame}: {q:?} vs {deg}"
+            );
+        }
+        let q = DQuat::from_mat4(&Pose::evaluate(&s, Some(150.0)).world["spin"]);
+        assert!(q.dot(DQuat::from_rotation_z(90f64.to_radians())).abs() > 1.0 - 1e-9);
+
+        for (bad, path) in [
+            (
+                r#"{"op":"node.create","id":"z","rotation_axis_angle_deg":[0,0,0,90]}"#,
+                "/ops/0/rotation_axis_angle_deg",
+            ),
+            (
+                r#"{"op":"node.create","id":"z","rotation_euler_deg":[0,1,0],"rotation_axis_angle_deg":[0,1,0,1]}"#,
+                "/ops/0/rotation",
+            ),
+            (
+                r#"{"op":"track.set","node":"a","path":"rotation_axis_angle_deg","keys":[[0,[0,1,0]]]}"#,
+                "/ops/0/keys/0/1",
+            ),
+        ] {
+            let e = apply_all(&mut s.clone(), &[bad]).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidValue, "{bad}");
+            assert_eq!(e.path.as_deref(), Some(path), "{bad}");
+        }
+    }
+
     /// A ringed cylinder from y=0 to y=2 bound to a shoulder at the origin and an elbow at
     /// y=1; the elbow bends a quarter turn about +Z between frames 0 and 30.
     fn arm() -> Scene {

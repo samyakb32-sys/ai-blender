@@ -259,6 +259,10 @@ pub struct Operand {
     pub rotation: Option<Quat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_euler_deg: Option<Vec3>,
+    /// Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,
+    /// non-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_axis_angle_deg: Option<Quat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Vec3>,
     /// Repeat this operand (e.g. a grid of hole cutters).
@@ -529,6 +533,10 @@ pub struct NodeCreate {
     /// Local rotation as XYZ Euler degrees (applied X, then Y, then Z). Alternative to `rotation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_euler_deg: Option<Vec3>,
+    /// Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,
+    /// non-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_axis_angle_deg: Option<Quat>,
     /// Local scale, default `[1,1,1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Vec3>,
@@ -590,6 +598,10 @@ pub struct NodeUpdate {
     pub rotation: Option<Quat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_euler_deg: Option<Vec3>,
+    /// Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,
+    /// non-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_axis_angle_deg: Option<Quat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -677,6 +689,10 @@ pub enum TrackPath {
     /// Keys are XYZ Euler degrees; stored as a quaternion rotation track, with extra keys
     /// inserted so no span turns more than 90 degrees (a full turn keeps its direction).
     RotationEulerDeg,
+    /// Keys are `[axis_x, axis_y, axis_z, degrees]`; stored as a quaternion rotation track.
+    /// Between keys with the same axis the angle is interpolated, split so no span turns
+    /// more than 90 degrees (720 about Y spins twice); between different axes, slerp.
+    RotationAxisAngleDeg,
     Scale,
 }
 

@@ -277,6 +277,7 @@ pub fn apply_op_with(
                 o.translation,
                 o.rotation,
                 o.rotation_euler_deg,
+                o.rotation_axis_angle_deg,
                 o.scale,
             )?;
             let node = Node {
@@ -320,6 +321,7 @@ pub fn apply_op_with(
                 o.translation,
                 o.rotation,
                 o.rotation_euler_deg,
+                o.rotation_axis_angle_deg,
                 o.scale,
             )?;
             if let Some(v) = o.visible {
@@ -569,10 +571,11 @@ pub fn apply_op_with(
             ch.update(&o.node);
         }
         Op::TrackDelete(o) => {
-            let path = if o.path == TrackPath::RotationEulerDeg {
-                TrackPath::Rotation
-            } else {
-                o.path
+            let path = match o.path {
+                TrackPath::RotationEulerDeg | TrackPath::RotationAxisAngleDeg => {
+                    TrackPath::Rotation
+                }
+                p => p,
             };
             if scene.tracks.remove(&(o.node.clone(), path)).is_none() {
                 return Err(cx
@@ -859,6 +862,22 @@ fn quat_from_input(cx: &Ctx, field: &str, q: [f64; 4]) -> Result<DQuat, ErrorInf
     Ok(q.normalize())
 }
 
+/// `[axis_x, axis_y, axis_z, degrees]` to a quaternion; the axis is normalised and must be
+/// finite and non-zero.
+fn quat_from_axis_angle_input(cx: &Ctx, field: &str, v: [f64; 4]) -> Result<DQuat, ErrorInfo> {
+    let axis = DVec3::new(v[0], v[1], v[2]);
+    if !axis.is_finite() || !v[3].is_finite() || axis.length() < 1e-9 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                field,
+                "axis-angle must be [axis_x, axis_y, axis_z, degrees] with a finite, non-zero axis",
+            )
+            .with_hint("A quarter turn about Y is [0,1,0,90]."));
+    }
+    Ok(DQuat::from_axis_angle(axis.normalize(), v[3].to_radians()))
+}
+
 /// Rotation applied X first, then Y, then Z (extrinsic), i.e. `Rz * Ry * Rx`.
 pub fn quat_from_euler_deg(e: [f64; 3]) -> DQuat {
     DQuat::from_rotation_z(e[2].to_radians())
@@ -872,24 +891,28 @@ fn set_trs(
     translation: Option<[f64; 3]>,
     rotation: Option<[f64; 4]>,
     euler: Option<[f64; 3]>,
+    axis_angle: Option<[f64; 4]>,
     scale: Option<[f64; 3]>,
 ) -> Result<(), ErrorInfo> {
     if let Some(t) = translation {
         trs.translation = finite3(cx, "translation", t)?;
     }
-    match (rotation, euler) {
-        (Some(_), Some(_)) => {
-            return Err(cx.err(
-                ErrorCode::InvalidValue,
-                "rotation",
-                "give either rotation or rotation_euler_deg, not both",
-            ));
-        }
-        (Some(q), None) => trs.rotation = quat_from_input(cx, "rotation", q)?.to_array(),
-        (None, Some(e)) => {
-            trs.rotation = quat_from_euler_deg(finite3(cx, "rotation_euler_deg", e)?).to_array()
-        }
-        (None, None) => {}
+    let given = [rotation.is_some(), euler.is_some(), axis_angle.is_some()];
+    if given.iter().filter(|g| **g).count() > 1 {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "rotation",
+            "give one of rotation, rotation_euler_deg or rotation_axis_angle_deg",
+        ));
+    }
+    if let Some(q) = rotation {
+        trs.rotation = quat_from_input(cx, "rotation", q)?.to_array();
+    }
+    if let Some(e) = euler {
+        trs.rotation = quat_from_euler_deg(finite3(cx, "rotation_euler_deg", e)?).to_array();
+    }
+    if let Some(v) = axis_angle {
+        trs.rotation = quat_from_axis_angle_input(cx, "rotation_axis_angle_deg", v)?.to_array();
     }
     if let Some(s) = scale {
         let s = finite3(cx, "scale", s)?;
@@ -928,10 +951,13 @@ fn build_track(
         ));
     }
     let width = match o.path {
-        TrackPath::Rotation => 4,
+        TrackPath::Rotation | TrackPath::RotationAxisAngleDeg => 4,
         _ => 3,
     };
-    let is_rot = matches!(o.path, TrackPath::Rotation | TrackPath::RotationEulerDeg);
+    let is_rot = matches!(
+        o.path,
+        TrackPath::Rotation | TrackPath::RotationEulerDeg | TrackPath::RotationAxisAngleDeg
+    );
     let interpolation = o.interpolation.unwrap_or(if is_rot {
         Interpolation::Slerp
     } else {
@@ -1029,6 +1055,38 @@ fn build_track(
                     t1,
                     quat_from_euler_deg([v[0], v[1], v[2]]).to_array().to_vec(),
                 ));
+            }
+            TrackPath::Rotation
+        }
+        TrackPath::RotationAxisAngleDeg => {
+            let mut prev: Option<(i64, DVec3, f64)> = None;
+            for (k, (f, v)) in o.keys.iter().enumerate() {
+                let field = format!("keys/{k}/1");
+                let q = quat_from_axis_angle_input(cx, &field, [v[0], v[1], v[2], v[3]])?;
+                let (t1, axis) = (
+                    f * TICKS_PER_FRAME,
+                    DVec3::new(v[0], v[1], v[2]).normalize(),
+                );
+                // Same axis: interpolate the angle itself (so 720 degrees spins twice),
+                // in pieces of at most 90 degrees that slerp reproduces exactly.
+                if let Some((t0, a0, deg0)) = prev {
+                    if interpolation != Interpolation::Step && a0.dot(axis) > 1.0 - 1e-12 {
+                        let pieces = ((v[3] - deg0).abs() / 90.0).ceil().max(1.0) as i64;
+                        for s in 1..pieces {
+                            let t = t0 + (t1 - t0) * s / pieces;
+                            let u = (t - t0) as f64 / (t1 - t0) as f64;
+                            let d = deg0 + (v[3] - deg0) * u;
+                            keys.push((
+                                t,
+                                DQuat::from_axis_angle(axis, d.to_radians())
+                                    .to_array()
+                                    .to_vec(),
+                            ));
+                        }
+                    }
+                }
+                keys.push((t1, q.to_array().to_vec()));
+                prev = Some((t1, axis, v[3]));
             }
             TrackPath::Rotation
         }

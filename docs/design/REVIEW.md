@@ -23,13 +23,21 @@ Every crate declares `license = "MIT OR Apache-2.0"`, and so does the Python pac
 `publish = false` until a release is planned. Sculta (GPL-3.0) stays an external benchmark process only, and
 none of its code may be copied in.
 
-### A2. How agents author rotations
+### A2. How agents author rotations: decided, quaternions plus Euler and axis-angle input
 The design uses raw XYZW quaternion keys. A full turn needs five hand-written quaternions with matching signs
 (see `turntable.json`). LLMs get signs and normalisation wrong often.
 | Option | Pros | Cons |
 |---|---|---|
 | Quaternions only (design) | One canonical form; maps 1:1 to glTF | Error-prone for agents; more tokens |
 | **Quaternions plus `rotation_euler_deg` / `axis_angle_deg` keys, converted on input** | Agents write `[0,[0,360,0]]`-style keys; engine splits spans >180° so slerp turns the right way | Two input forms to test; stored form is still quaternions |
+
+**Decided after stage 6 (your choice): the default, with axis-angle added.** Every rotation input takes exactly one of
+three forms: `rotation` (XYZW, normalised), `rotation_euler_deg` (applied X, then Y, then Z) or
+`rotation_axis_angle_deg` (`[axis_x, axis_y, axis_z, degrees]`, any non-zero axis length). This covers node create
+and update, boolean operands and `track.set` paths. Everything is stored as quaternions, so the scene hash and glTF
+export see one form. Euler keys, and axis-angle keys that share an axis, are split into spans of at most 90 degrees,
+so multi-turn spins keep their direction. Axis-angle keys with different axes slerp. Giving two forms at once is
+`INVALID_VALUE` at `/ops/i/rotation`.
 
 ### A3. MCP transport: decided, small synchronous stdio loop
 | Option | Pros | Cons |
@@ -74,7 +82,7 @@ echoes. So the MCP server now returns **brief** results by default (`crates/mcp`
 an agent decides with, and it shortens artifact handles to 12 hex digits, which the artifact store resolves as
 unique prefixes. `detail: "full"` gives the raw response. Across four sessions, results are 37% smaller (33 to
 41% per session). A shorthand input syntax was not added: requests are not where the tokens go. The remaining
-large cost is the tool listing (about 1,230 tokens per session, about 420 of them the op catalogue). Trimming it
+large cost is the tool listing (about 1,240 tokens per session, about 420 of them the op catalogue). Trimming it
 waits for an agent task suite that counts failed calls as well as tokens. The CLI and Python keep full responses.
 
 ## B. Gaps I am filling (recorded assumptions)
