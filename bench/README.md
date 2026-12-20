@@ -38,11 +38,15 @@ Missing engines are reported as N/A, never as numbers.
   watertight after welding. `edit100` also checks all 100 reported step bounds.
 - Ratios are baseline median / candidate median.
 
-Cases implemented so far: `box_glb`, `edit100`, `views4` (candidate only). `views4`
-renders four 512 x 512 PNGs instead of the design's one tiled 1024 x 1024 image (same
-pixel count), and Sculta is N/A for it because its renderer does different work (unlit
-orthographic CPU rasterization). The other render cases (`studio24`, `feedback`,
-`skin120`) and `plate20` land with stages 3–5.
+Cases implemented so far: `box_glb`, `edit100`, `views4`, `feedback`, `studio24`.
+Sculta is N/A for the three render cases because its renderer does different work (unlit,
+no shadows, textures or exposure). `views4` renders four 512 x 512 PNGs instead of the
+design's one tiled 1024 x 1024 image (same pixel count). `studio24` uses the built-in
+studio environment instead of an HDR file, and a 64² checker PNG that the harness writes
+into the working directory (`cases.prepare`). `skin120` and `plate20` land with stages 4–5.
+
+`candidate_s1` … `candidate_s4` run the candidate with `E3_RENDER_SLOTS=1..4`, to size the
+batch queue. They are only compared with each other.
 
 An adapter can decline a case with a reason (`unsupported_reason`); the runner lists it
 under N/A and writes a `not_available` record to the raw JSONL.
@@ -53,3 +57,5 @@ under N/A and writes a `not_available` record to the raw JSONL.
   (raw trials in `results/stage1/trials.jsonl`).
 - [Stage 2](results/stage2/summary.md): the same plus `views4`, rendered on Mesa
   lavapipe (CPU software Vulkan; no GPU on the build machine).
+- [Stage 3](results/stage3/summary.md): adds `feedback` and `studio24`, the slot sweep,
+  and the stage 3 look (PBR, shadows, MSAA) on `views4`, which made it slower on lavapipe.

@@ -60,10 +60,11 @@ with documented defaults, and measure tokens in the agent suite before adding an
 4. **`base_revision` is optional.** Omitted means "apply to whatever is current" (needed for simple CLI use).
    When given and stale, the response is `REVISION_CONFLICT` with the current revision.
 5. **Outputs only run after a successful commit.** If the ops fail, no output runs. Output errors never roll back.
-6. **Exposure is unspecified.** `lux` needs an exposure model to produce an image. Stage 2 uses automatic
-   exposure: the strongest light maps to a fixed brightness, so `lux` only sets ratios between lights. Stage 3
-   replaces this with a physical camera exposure (EV100) with a `studio` preset default, exposed as a
-   render-output field.
+6. **Exposure is unspecified.** `lux` needs an exposure model to produce an image. Stage 2 used automatic
+   exposure (the strongest light mapped to a fixed brightness). Stage 3 uses physical camera exposure:
+   `exposure = 1 / (1.2 · 2^EV100)`. `exposure_ev100` on a render output pins it; when omitted it is chosen so a
+   white surface facing the key light reaches 0.9 before tone mapping (rounded to 3 decimals, so it is
+   reproducible). The value used is always reported in `render.exposure_ev100`.
 7. **Artifacts.** The JSON-lines process keeps artifacts in a bounded in-memory store and returns IDs plus
    optional file paths under a configured output root; inline base64 only when `inline: true` (small previews).
    File writes are restricted to configured roots, as the design requires.
@@ -87,8 +88,32 @@ with documented defaults, and measure tokens in the agent suite before adding an
 14. **`projected_bounds` come from the node's exact world bounding box**, projected through the camera. They are
     a cheap framing signal, not a pixel-exact silhouette box; `visible_pixels` (from the ID pass) is the
     occlusion-aware measure.
-15. **Render presets are accepted but not yet distinct.** `preset` (default `studio`) is passed through unchecked;
-    stage 2 has one look. Presets get meaning with the stage 3 lighting work.
+15. **Render presets.** `preset` is validated: `studio` (default), `flat` or `none`. The design's "studio" look
+    names no HDR file, so it is implemented analytically (a grey gradient plus four soft boxes, filtered with the
+    split-sum approximation). This needs no asset, is identical on every machine, and costs nothing to load. HDR
+    environment files can be added later as another preset.
+16. **Textures are scene resources referenced by ID.** `texture.create` stores the PNG bytes in the scene,
+    content-hashed (BLAKE3), so saved scenes and replay logs are self-contained and exact. Material slots hold
+    texture IDs; deleting a texture that is in use is not possible yet (there is no `texture.delete`).
+17. **PNG only for now**, up to 8192 px a side. JPEG and KTX2 can follow. Mips are box-filtered on the CPU in the
+    stored (sRGB) encoding, which slightly darkens high-contrast detail at a distance; a linear-space filter is a
+    small later fix.
+18. **Normal maps need no tangents.** The shader builds a cotangent frame from screen-space derivatives (OpenGL,
+    +Y up). This matches glTF for ordinary UVs; mirrored UV islands may differ from a tangent-based baker.
+19. **Single-channel `roughness` slot** (R) is a convenience the design lists; glTF has no such slot, so GLB export
+    leaves it out with a warning. `metallic_roughness` (glTF packing) exports as is.
+20. **Shadows.** One directional shadow map (2048², 3x3 PCF), for the first light with `shadows` on. It is fitted to
+    the drawn objects' bounds, drawn once per frame and shared by all cameras, and reused across requests while
+    its key (light, casters and their transforms) is unchanged. Alpha-masked materials cast opaque shadows (a
+    warning says so). No point or spot lights yet; at most 4 directional lights are used (warning beyond that).
+21. **Culling is off.** Every triangle is drawn from both sides, so `double_sided` does not change the image yet.
+    Generated meshes are closed, so this costs little; it will become a per-material switch when imported meshes
+    arrive (stage 4).
+22. **Environment intensity follows the key light** (`0.3 · lux / π`), so changing `lux` re-exposes the whole scene
+    rather than making the environment relatively dimmer. Emissive is display-referred: it is added after
+    exposure, so `emissive: [1,1,1]` shows as white at any exposure.
+23. **Batch queue.** Views go through a ring of in-flight slots (default 2, `E3_RENDER_SLOTS`; 3 and 4 measured no faster), so GPU work and
+    readback overlap; PNG encoding uses up to 4 threads. Output order and bytes do not depend on the slot count.
 
 ## C. Risks to watch
 

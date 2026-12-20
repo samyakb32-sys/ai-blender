@@ -1,0 +1,299 @@
+//! CPU-side preparation of one frame: what to draw, lights, exposure and shadow frustum.
+
+use std::collections::BTreeMap;
+
+use bytemuck::Zeroable;
+use engine3d_geometry::Aabb;
+use engine3d_scene::{Light, Material, Pose, Scene};
+use glam::{DMat3, DMat4, DVec3};
+
+use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, SHADOW_SIZE};
+
+/// Illuminance of the light added to scenes that have none.
+pub const DEFAULT_LUX: f64 = 10_000.0;
+/// Auto exposure puts a white Lambert surface facing the key light at this level.
+const AUTO_WHITE: f64 = 0.9;
+
+/// Effectively visible nodes with a mesh, in scene order. Index + 1 is the object ID.
+pub fn drawable_nodes(scene: &Scene) -> Vec<String> {
+    scene
+        .nodes_in_order()
+        .into_iter()
+        .filter(|id| {
+            let n = &scene.nodes[*id];
+            n.mesh
+                .as_ref()
+                .is_some_and(|m| scene.meshes.contains_key(m))
+                && scene.effectively_visible(id)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// One instanced draw: `count` instances of one mesh with one texture set from `first`.
+pub struct Batch {
+    pub material_key: String,
+    pub mesh_hash: String,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// Instances of one frame, grouped into batches, plus the drawn world bounds.
+pub struct FrameDraw {
+    pub batches: Vec<Batch>,
+    pub instances: Vec<Instance>,
+    pub bounds: Aabb,
+}
+
+pub fn material_of<'a>(scene: &'a Scene, node: &str, default: &'a Material) -> &'a Material {
+    scene.nodes[node]
+        .material
+        .as_ref()
+        .and_then(|m| scene.materials.get(m))
+        .map(|m| &**m)
+        .unwrap_or(default)
+}
+
+pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw {
+    let default_material = Material::default();
+    // Group by (texture set, mesh) so each group is one instanced draw; BTreeMap keeps the
+    // order stable.
+    let mut groups: BTreeMap<(String, &str), Vec<Instance>> = BTreeMap::new();
+    let mut bounds = Aabb::EMPTY;
+    for (i, id) in draw_ids.iter().enumerate() {
+        let node = &scene.nodes[id];
+        let asset = &scene.meshes[node.mesh.as_deref().unwrap_or_default()];
+        let mat = material_of(scene, id, &default_material);
+        let world = pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
+        bounds = bounds.union(&asset.mesh.transformed_bounds(&world));
+        let m3 = DMat3::from_mat4(world);
+        let det = m3.determinant();
+        let nm = if det.abs() > 1e-300 {
+            m3.inverse().transpose()
+        } else {
+            DMat3::IDENTITY
+        };
+        let c = mat.base_color;
+        let e = mat.emissive;
+        let key = (material_key(scene, &mat.textures), asset.hash.as_str());
+        groups.entry(key).or_default().push(Instance {
+            model: world.as_mat4().to_cols_array_2d(),
+            normal: [
+                nm.x_axis.as_vec3().extend(0.0).to_array(),
+                nm.y_axis.as_vec3().extend(0.0).to_array(),
+                nm.z_axis.as_vec3().extend(0.0).to_array(),
+            ],
+            base_color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
+            params: [
+                mat.metallic as f32,
+                mat.roughness as f32,
+                if det < 0.0 { -1.0 } else { 1.0 },
+                mat.alpha_cutoff.map_or(-1.0, |a| a as f32),
+            ],
+            emissive: [e[0] as f32, e[1] as f32, e[2] as f32, 0.0],
+            object_id: i as u32 + 1,
+            _pad: [0; 3],
+        });
+    }
+    let mut batches = Vec::with_capacity(groups.len());
+    let mut instances = Vec::with_capacity(draw_ids.len());
+    for ((material_key, hash), list) in groups {
+        batches.push(Batch {
+            material_key,
+            mesh_hash: hash.to_owned(),
+            first: instances.len() as u32,
+            count: list.len() as u32,
+        });
+        instances.extend(list);
+    }
+    FrameDraw {
+        batches,
+        instances,
+        bounds,
+    }
+}
+
+/// A directional light ready for the shader.
+#[derive(Clone, Copy, Debug)]
+pub struct DirLight {
+    /// Unit direction the light travels.
+    pub dir: DVec3,
+    pub color: [f64; 3],
+    pub lux: f64,
+    pub shadows: bool,
+}
+
+/// Lights in shader order: the shadow caster (strongest light with shadows on) first,
+/// then the rest by illuminance, at most four. Scenes without lights get a default key
+/// light from above, front and left, casting shadows.
+pub fn lights(scene: &Scene) -> (Vec<DirLight>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut all: Vec<DirLight> = scene
+        .lights
+        .values()
+        .map(|l| match &**l {
+            Light::Directional {
+                direction,
+                lux,
+                color,
+                shadows,
+            } => DirLight {
+                dir: DVec3::from_array(*direction).normalize_or(DVec3::NEG_Y),
+                color: *color,
+                lux: *lux,
+                shadows: *shadows,
+            },
+        })
+        .filter(|l| l.lux > 0.0)
+        .collect();
+    all.sort_by(|a, b| b.lux.total_cmp(&a.lux));
+    if let Some(i) = all.iter().position(|l| l.shadows) {
+        let caster = all.remove(i);
+        all.insert(0, caster);
+    }
+    if all.len() > MAX_LIGHTS {
+        warnings.push(format!(
+            "{} lights; the renderer uses the {MAX_LIGHTS} strongest (shadow caster first)",
+            all.len()
+        ));
+        all.truncate(MAX_LIGHTS);
+    }
+    if all.is_empty() {
+        all.push(DirLight {
+            dir: DVec3::new(0.45, -0.8, -0.4).normalize(),
+            color: [1.0, 0.98, 0.95],
+            lux: DEFAULT_LUX,
+            shadows: true,
+        });
+    }
+    (all, warnings)
+}
+
+/// Auto exposure (EV100, rounded to 3 decimals so passing it back reproduces the image):
+/// a white Lambert surface facing the strongest light renders at `AUTO_WHITE`.
+pub fn auto_ev100(lights: &[DirLight]) -> f64 {
+    let key = lights.iter().map(|l| l.lux).fold(1.0, f64::max);
+    // L = E / pi, exposure = 1 / (1.2 * 2^EV)  =>  2^EV = E / (1.2 * pi * AUTO_WHITE)
+    let ev = (key / (1.2 * std::f64::consts::PI * AUTO_WHITE)).log2();
+    (ev * 1000.0).round() / 1000.0
+}
+
+pub fn exposure(ev100: f64) -> f64 {
+    1.0 / (1.2 * 2f64.powf(ev100))
+}
+
+/// Light-space orthographic projection covering `bounds`, plus texel size in metres.
+pub fn shadow_matrix(dir: DVec3, bounds: &Aabb) -> (DMat4, f64) {
+    let center = bounds.center();
+    let radius = ((bounds.max - bounds.min).length() * 0.5).max(1e-3);
+    let up = if dir.y.abs() > 0.99 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let view = DMat4::look_at_rh(center - dir * radius * 2.0, center, up);
+    let mut lo = DVec3::splat(f64::INFINITY);
+    let mut hi = DVec3::splat(f64::NEG_INFINITY);
+    for c in bounds.corners() {
+        let p = view.transform_point3(c);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    // A little margin so PCF taps at the edge stay inside the map.
+    let pad = (hi - lo).max_element() * 0.02 + 1e-3;
+    let (l, r, b, t) = (lo.x - pad, hi.x + pad, lo.y - pad, hi.y + pad);
+    // View space looks down -Z: near/far are distances.
+    let near = (-hi.z - pad).max(1e-4);
+    let far = -lo.z + pad;
+    let proj = DMat4::orthographic_rh(l, r, b, t, near, far);
+    (proj * view, (r - l).max(t - b) / SHADOW_SIZE as f64)
+}
+
+/// Inputs for one view's uniform.
+pub struct ViewSetup<'a> {
+    pub view_proj: DMat4,
+    pub view: DMat4,
+    pub eye: DVec3,
+    pub lights: &'a [DirLight],
+    pub exposure: f64,
+    /// 0 none, 1 flat, 2 studio.
+    pub preset: u32,
+    pub shadow: Option<(DMat4, f64)>,
+}
+
+pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
+    let mut u = FrameUniform::zeroed();
+    u.view_proj = v.view_proj.as_mat4().to_cols_array_2d();
+    u.view = v.view.as_mat4().to_cols_array_2d();
+    u.camera_pos = v.eye.as_vec3().extend(1.0).to_array();
+    for (i, l) in v.lights.iter().enumerate() {
+        u.light_dir[i] = l.dir.as_vec3().extend(0.0).to_array();
+        let s = l.lux * v.exposure;
+        u.light_color[i] = [
+            (l.color[0] * s) as f32,
+            (l.color[1] * s) as f32,
+            (l.color[2] * s) as f32,
+            0.0,
+        ];
+    }
+    // Environment luminance follows the key light: 0.3 of a white surface's luminance
+    // under it, so the surround fills shadows without flattening the key.
+    let key = v.lights.iter().map(|l| l.lux).fold(0.0, f64::max);
+    let env = 0.3 * key / std::f64::consts::PI * v.exposure;
+    u.env = [env as f32, v.preset as f32, 0.0, 0.0];
+    if let Some((m, texel)) = v.shadow {
+        u.light_view_proj = m.as_mat4().to_cols_array_2d();
+        u.shadow = [1.0 / SHADOW_SIZE as f32, texel as f32, 1.0, 0.0];
+    }
+    u.counts = [v.lights.len() as u32, 0, 0, 0];
+    u
+}
+
+/// Cache key for the shadow map: light direction, the map's matrix and every caster's
+/// mesh and transform. Equal keys mean the stored map is still valid.
+pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash {
+    let mut h = blake3::Hasher::new();
+    h.update(bytemuck::cast_slice(&dir.to_array()));
+    h.update(bytemuck::cast_slice(&matrix.to_cols_array()));
+    for b in &draw.batches {
+        h.update(b.mesh_hash.as_bytes());
+        for inst in &draw.instances[b.first as usize..(b.first + b.count) as usize] {
+            h.update(bytemuck::cast_slice(&inst.model));
+        }
+    }
+    h.finalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow_matrix_maps_bounds_into_clip_volume() {
+        let b = Aabb {
+            min: DVec3::new(-6.0, -0.1, -6.0),
+            max: DVec3::new(6.0, 1.0, 6.0),
+        };
+        let (m, texel) = shadow_matrix(DVec3::new(-1.0, -2.0, -1.0).normalize(), &b);
+        for c in b.corners() {
+            let p = m.project_point3(c);
+            assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0, "{p}");
+            assert!((0.0..=1.0).contains(&p.z), "{p}");
+        }
+        assert!(texel > 0.0 && texel < 0.02);
+    }
+
+    #[test]
+    fn auto_exposure_tracks_the_key_light() {
+        let l = |lux| DirLight {
+            dir: DVec3::NEG_Y,
+            color: [1.0; 3],
+            lux,
+            shadows: false,
+        };
+        let ev = auto_ev100(&[l(12_000.0)]);
+        let white = 12_000.0 / std::f64::consts::PI * exposure(ev);
+        assert!((white - AUTO_WHITE).abs() < 1e-3, "{white}");
+        assert!((auto_ev100(&[l(24_000.0)]) - ev - 1.0).abs() < 2e-3);
+    }
+}

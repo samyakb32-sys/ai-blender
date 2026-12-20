@@ -101,6 +101,7 @@
         "UNKNOWN_MATERIAL",
         "UNKNOWN_NODE",
         "UNKNOWN_CAMERA",
+        "UNKNOWN_TEXTURE",
         "WRONG_KIND",
         "PARENT_CYCLE",
         "HAS_CHILDREN",
@@ -349,6 +350,17 @@
         "ok": {
           "type": "boolean"
         },
+        "render": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenderStats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For renders: what the renderer did and reused."
+        },
         "warnings": {
           "items": {
             "type": "string"
@@ -359,6 +371,102 @@
       "required": [
         "ok",
         "kind"
+      ],
+      "type": "object"
+    },
+    "RenderStats": {
+      "description": "Renderer work for one render output. Cache counters show reuse across requests: a\nmaterial or camera edit uploads no geometry.",
+      "properties": {
+        "adapter": {
+          "description": "Adapter name, e.g. a GPU model or `llvmpipe` (software).",
+          "type": "string"
+        },
+        "draw_calls": {
+          "description": "Instanced draw calls in one colour pass of one view.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exposure_ev100": {
+          "description": "Exposure actually used.",
+          "format": "double",
+          "type": "number"
+        },
+        "images": {
+          "description": "Images rendered (views x passes).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instances": {
+          "description": "Drawn node instances per view.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mesh_cache_hits": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mesh_uploads": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ms": {
+          "description": "Wall time inside the renderer, milliseconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "shadow_maps_rendered": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shadow_maps_reused": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slots": {
+          "description": "Views in flight at once.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "texture_cache_hits": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "texture_uploads": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "views": {
+          "description": "Distinct (camera, frame) views drawn.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "adapter",
+        "images",
+        "views",
+        "mesh_uploads",
+        "mesh_cache_hits",
+        "texture_uploads",
+        "texture_cache_hits",
+        "draw_calls",
+        "instances",
+        "shadow_maps_rendered",
+        "shadow_maps_reused",
+        "exposure_ev100",
+        "slots",
+        "ms"
       ],
       "type": "object"
     },

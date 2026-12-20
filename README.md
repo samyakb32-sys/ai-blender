@@ -18,7 +18,8 @@ later stages.
 |---|---|---|
 | 1 | Scene graph, box, transforms, inspect, JSON-lines, transaction history | **Done**: exit test in `crates/runtime/tests/stage1.rs` |
 | 2 | Headless wgpu and camera | **Done**: exit test in `crates/render-wgpu/tests/stage2.rs` |
-| 3 | Studio materials, lighting, shadows, ID pass, batch queue | Next (object-ID and depth passes landed early in stage 2) |
+| 3 | Studio materials, lighting, shadows, ID pass, batch queue | **Done**: exit test in `crates/render-wgpu/tests/stage3.rs` |
+| 4 | Cylinder, bevel, patterns, selectors, booleans, OBJ/STL/glTF import | Next |
 | 4 | Cylinder, bevel, patterns, selectors, booleans, static interchange | Planned |
 | 5 | Keyframes, rigid rigs, skins, animated GLB | Keyframes and animated GLB export done early; rigs and skins planned |
 | 6 | PyO3, MCP, Blender bridge | Planned |
@@ -61,7 +62,7 @@ camera × frame × pass, in that order:
 
 | Pass | Format | Content |
 |---|---|---|
-| `color` | 8-bit sRGB RGB | Up to 4 directional lights, sky/ground ambient with Fresnel reflection, Blinn-Phong specular, ACES tone mapping |
+| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional lights, studio environment, shadow, 4x MSAA, physical exposure, ACES tone mapping |
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
@@ -73,9 +74,60 @@ the files are written as `{path}_{camera}_f{frame:04}_{pass}.png` under `--out`;
 `"inline": true` the bytes come back as base64. Identical scenes give byte-identical
 PNGs on the same machine.
 
-Stage 2 limits, all planned for stage 3: no shadows, no textures (texture slots are
-stored with a warning), no anti-aliasing, and exposure is automatic (the strongest light
-sets the brightness, so `lux` only sets the ratio between lights).
+### Shading, shadows and exposure
+
+- **Materials**: glTF metal/roughness. Cook-Torrance with GGX, height-correlated Smith
+  visibility and Schlick Fresnel. `alpha_cutoff` discards fragments below it (glTF `MASK`).
+- **Environment** (`preset`): `studio` (default) is a built-in analytic studio: a
+  grey gradient plus four soft boxes, used for diffuse and specular image lighting
+  (split-sum). `flat` is an even grey sky; `none` is black (direct light only). Its
+  brightness follows the key light, so a scene stays balanced when `lux` changes.
+- **Shadows**: the first light with `shadows` on (the default key light, when a scene has
+  no lights) gets a 2048² shadow map fitted to the drawn objects, with 3x3 PCF. It is
+  drawn once per frame and shared by all cameras, and reused across requests while the
+  light and the shadow casters are unchanged. Turn it off per light with
+  `"shadows": false`.
+- **Exposure**: physical, in EV100 (`exposure = 1 / (1.2 · 2^EV)`). Set
+  `"exposure_ev100": 11.5` on the render output, or leave it out and it is chosen so that
+  a white surface facing the key light comes out at 0.9 before tone mapping. The value
+  used is reported, so an agent can pin it for a sequence.
+- **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
+  multisampled, so every pixel holds one exact object ID.
+
+### Textures
+
+Images become textures with `texture.create`, then go in material slots:
+
+```json
+{"op":"texture.create","id":"wood","path":"textures/wood.png"}
+{"op":"texture.create","id":"dots","data_base64":"iVBORw0KGgo..."}
+{"op":"material.create","id":"table","base_color_texture":"wood","roughness":0.6}
+{"op":"material.update","id":"table","base_color_texture":null}
+```
+
+- PNG only (8 or 16 bit, any colour type), up to 8192 px a side. The bytes are kept in the
+  scene, content-hashed, so a scene file stays self-contained and replays are exact.
+- `path` is read relative to the asset root, and may not leave it. `apply` and `replay`
+  use the working directory as the root; `serve` has none unless given `--assets DIR`
+  (then `path` fails with `PATH_NOT_ALLOWED`, and `data_base64` still works).
+- Slots: `base_color` and `emissive` (sRGB), `metallic_roughness` (glTF packing: G =
+  roughness, B = metallic), `roughness` (R), `normal` (tangent space, OpenGL +Y; no
+  tangents needed) and `occlusion` (R). Textures used by materials are embedded in GLB
+  exports.
+
+### Render statistics
+
+Each render output's result carries `render`: the adapter, image and view counts, mesh and
+texture uploads versus cache hits, draw calls, instances, shadow maps drawn versus reused,
+the exposure used, the number of in-flight slots and the time taken. These make the cache
+behaviour checkable: editing only a material shows `mesh_uploads: 0`.
+
+### Batch queue
+
+Views are recorded into a ring of in-flight slots (default 2, set with
+`E3_RENDER_SLOTS=1..8`) so the GPU draws one view while the previous one is read back,
+and PNG encoding runs on up to 4 worker threads. Results come back in request order and
+are byte-identical for any slot count (tested).
 
 ## Protocol in one example
 
@@ -100,7 +152,7 @@ sets the brightness, so `lux` only sets the ratio between lights).
 - Outputs (`inspect`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit.
 - Ops: `mesh.box`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `light.directional`, `camera.look_at`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `track.set`,
   `track.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
@@ -142,13 +194,21 @@ both engines passed independent verification. Full table and method:
 | `edit100` | cold process | 46.19 ms | 9.35 ms | 4.9x |
 | `edit100` | warm session | 48.26 ms | 11.68 ms | 4.1x |
 
-Stage 2 repeated these with the renderer linked in: same ratios (4.9x and 4.2x on
-`edit100`, about 1.0x on `box_glb`). It also added `views4`, four lit 512 x 512 views of a
-box, rendered with Mesa lavapipe (software Vulkan on the CPU; the machine has no GPU):
-**62.6 ms** median from a cold process, including GPU device creation, and **13.1 ms**
-in a warm session. These have no ratio: Sculta's renderer is unlit orthographic
-CPU rasterization, which is different work. See
-[`bench/results/stage2/summary.md`](bench/results/stage2/summary.md).
+Stage 2 repeated these with the renderer linked in (same ratios) and added `views4`, four
+lit 512 x 512 views of a box. Stage 3 repeated everything again
+([`bench/results/stage3/summary.md`](bench/results/stage3/summary.md)): `edit100` 5.2x cold
+and 4.4x warm, `box_glb` about 1.0x. All render numbers below are from Mesa lavapipe
+(software Vulkan on the CPU; the machine has no GPU) and have no ratio, because Sculta's
+renderer is unlit CPU rasterization, which is different work.
+
+| Case | What | Cold process | Warm session |
+|---|---|---:|---:|
+| `views4` | 4 views, 512², stage 2 look | 62.6 ms | 13.1 ms |
+| `views4` | same, stage 3 look (PBR, shadow, 4x MSAA) | 137.8 ms | 23.5 ms |
+| `feedback` | 20 × (roughness edit + 512² render) | 362.8 ms | 281.9 ms |
+| `studio24` | 24 views, 1024², textures + shadow | 1200.8 ms | 1027.5 ms |
+
+The stage 3 look roughly doubles `views4` time on lavapipe; it has not been measured on a GPU.
 
 Headless Blender has not been measured yet (not installed on the build machine).
 There are no claims against Blender until it is.

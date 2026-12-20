@@ -1,0 +1,305 @@
+//! Offscreen targets, readback, per-object statistics and PNG encoding.
+
+use engine3d_geometry::Aabb;
+use engine3d_protocol::VisibleObject;
+use engine3d_scene::{Pose, Scene};
+use glam::{DMat4, DVec4};
+
+use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, DEPTH_OUT_FORMAT, ID_FORMAT};
+
+/// Render targets and one staging buffer for one image size: a slot of the batch queue.
+pub struct Targets {
+    pub w: u32,
+    pub h: u32,
+    /// Multisampled colour target, if MSAA is on; resolves into `color`.
+    pub color_msaa: Option<wgpu::TextureView>,
+    pub color_depth: wgpu::TextureView,
+    color: wgpu::Texture,
+    pub color_view: wgpu::TextureView,
+    id: wgpu::Texture,
+    pub id_view: wgpu::TextureView,
+    depth_out: wgpu::Texture,
+    pub depth_out_view: wgpu::TextureView,
+    pub depth_view: wgpu::TextureView,
+    /// Colour, ID and depth planes at their own offsets.
+    staging: wgpu::Buffer,
+    /// Bytes per padded row (every plane is 4 bytes per pixel).
+    row: u32,
+}
+
+impl Targets {
+    pub fn new(dev: &wgpu::Device, w: u32, h: u32, samples: u32) -> Targets {
+        let tex = |label, format, usage, count| {
+            dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: count,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let attach = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let out = attach | wgpu::TextureUsages::COPY_SRC;
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let color = tex("color", COLOR_FORMAT, out, 1);
+        let id = tex("object_id", ID_FORMAT, out, 1);
+        let depth_out = tex("depth_out", DEPTH_OUT_FORMAT, out, 1);
+        let color_msaa =
+            (samples > 1).then(|| view(&tex("color msaa", COLOR_FORMAT, attach, samples)));
+        let color_depth = view(&tex("color depth", DEPTH_FORMAT, attach, samples));
+        let depth_view = view(&tex("id depth", DEPTH_FORMAT, attach, 1));
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let row = (w * 4).div_ceil(align) * align;
+        let staging = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: row as u64 * h as u64 * 3,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Targets {
+            w,
+            h,
+            color_msaa,
+            color_depth,
+            color_view: view(&color),
+            id_view: view(&id),
+            depth_out_view: view(&depth_out),
+            depth_view,
+            color,
+            id,
+            depth_out,
+            staging,
+            row,
+        }
+    }
+
+    fn plane(&self) -> u64 {
+        self.row as u64 * self.h as u64
+    }
+
+    pub fn copy_out(&self, enc: &mut wgpu::CommandEncoder) {
+        for (i, tex) in [&self.color, &self.id, &self.depth_out]
+            .into_iter()
+            .enumerate()
+        {
+            enc.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: i as u64 * self.plane(),
+                        bytes_per_row: Some(self.row),
+                        rows_per_image: Some(self.h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: self.w,
+                    height: self.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    /// Start mapping the staging buffer after its copy was submitted. The receiver
+    /// yields once the GPU is done and the map completed.
+    pub fn start_map(&self) -> std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        rx
+    }
+
+    /// Copy the mapped planes out (unpadding rows) and unmap.
+    pub fn take(&self) -> Result<Readback, String> {
+        let data = self
+            .staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("GPU readback failed: {e}"))?;
+        let tight = (self.w * 4) as usize;
+        let mut planes: [Vec<u8>; 3] = Default::default();
+        for (i, out) in planes.iter_mut().enumerate() {
+            out.reserve(tight * self.h as usize);
+            let base = i * self.plane() as usize;
+            for y in 0..self.h as usize {
+                let start = base + y * self.row as usize;
+                out.extend_from_slice(&data[start..start + tight]);
+            }
+        }
+        drop(data);
+        self.staging.unmap();
+        let [color, ids, depth] = planes;
+        Ok(Readback {
+            w: self.w,
+            h: self.h,
+            color,
+            ids: bytemuck::pod_collect_to_vec(&ids),
+            depth: bytemuck::pod_collect_to_vec(&depth),
+        })
+    }
+}
+
+pub struct Readback {
+    pub w: u32,
+    pub h: u32,
+    /// RGBA8, tightly packed rows.
+    pub color: Vec<u8>,
+    pub ids: Vec<u32>,
+    pub depth: Vec<f32>,
+}
+
+impl Readback {
+    pub fn encode(&self, pass: &str) -> Result<Vec<u8>, String> {
+        let (w, h) = (self.w, self.h);
+        match pass {
+            "color" => encode_rgb8(&self.color, w, h),
+            "object_id" => encode_gray16(self.ids.iter().map(|&v| v as u16), w, h),
+            "depth" => encode_gray16(
+                self.depth.iter().map(|&d| {
+                    if d > 0.0 && d.is_finite() {
+                        (d as f64 * 1000.0).round().clamp(1.0, 65535.0) as u16
+                    } else {
+                        0
+                    }
+                }),
+                w,
+                h,
+            ),
+            other => return Err(format!("unknown pass '{other}'")),
+        }
+        .map_err(|e| format!("PNG encode: {e}"))
+    }
+
+    /// Fill in visible pixel counts from the ID plane.
+    pub fn count_pixels(&self, objects: &mut [VisibleObject]) {
+        let mut counts = vec![0u64; objects.len() + 1];
+        for &v in &self.ids {
+            if let Some(c) = counts.get_mut(v as usize) {
+                *c += 1;
+            }
+        }
+        for (i, o) in objects.iter_mut().enumerate() {
+            o.visible_pixels = counts[i + 1];
+        }
+    }
+}
+
+/// Per drawn node: projected world bounds; pixel counts are filled in after readback.
+pub fn projected_objects(
+    scene: &Scene,
+    pose: &Pose,
+    draw_ids: &[String],
+    view_proj: DMat4,
+    w: u32,
+    h: u32,
+) -> Vec<VisibleObject> {
+    draw_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let bounds = pose.node_bounds(scene, id).unwrap_or(Aabb::EMPTY);
+            let (projected_bounds, clipped) = project_bounds(&bounds, view_proj, w, h);
+            VisibleObject {
+                node: id.clone(),
+                object_id: i as u32 + 1,
+                visible_pixels: 0,
+                projected_bounds,
+                clipped,
+            }
+        })
+        .collect()
+}
+
+/// Pixel-space bounds `[xmin, ymin, xmax, ymax]` (y down) of an AABB's corners. Corners
+/// behind the near plane are skipped and mark the result clipped.
+fn project_bounds(b: &Aabb, view_proj: DMat4, w: u32, h: u32) -> ([f64; 4], bool) {
+    if b.is_empty() {
+        return ([0.0; 4], true);
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    let mut out = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut clipped = false;
+    let mut any = false;
+    for c in b.corners() {
+        let p: DVec4 = view_proj * c.extend(1.0);
+        if p.w <= 1e-9 || p.z < 0.0 {
+            clipped = true;
+            continue;
+        }
+        any = true;
+        let x = (p.x / p.w * 0.5 + 0.5) * wf;
+        let y = (0.5 - p.y / p.w * 0.5) * hf;
+        out[0] = out[0].min(x);
+        out[1] = out[1].min(y);
+        out[2] = out[2].max(x);
+        out[3] = out[3].max(y);
+    }
+    if !any {
+        return ([0.0; 4], true);
+    }
+    if out[0] < 0.0 || out[1] < 0.0 || out[2] > wf || out[3] > hf {
+        clipped = true;
+    }
+    (out.map(|v| (v * 1000.0).round() / 1000.0), clipped)
+}
+
+fn encode_rgb8(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, png::EncodingError> {
+    let rgb: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    encode(&rgb, w, h, png::ColorType::Rgb, png::BitDepth::Eight)
+}
+
+fn encode_gray16(
+    values: impl Iterator<Item = u16>,
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>, png::EncodingError> {
+    // PNG stores 16-bit samples big-endian.
+    let bytes: Vec<u8> = values.flat_map(u16::to_be_bytes).collect();
+    encode(
+        &bytes,
+        w,
+        h,
+        png::ColorType::Grayscale,
+        png::BitDepth::Sixteen,
+    )
+}
+
+fn encode(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    color: png::ColorType,
+    depth: png::BitDepth,
+) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(color);
+        enc.set_depth(depth);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header()?;
+        writer.write_image_data(data)?;
+        writer.finish()?;
+    }
+    Ok(out)
+}

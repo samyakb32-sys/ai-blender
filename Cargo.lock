@@ -266,6 +266,8 @@ dependencies = [
 name = "engine3d-render-wgpu"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "blake3",
  "bytemuck",
  "engine3d-geometry",
  "engine3d-protocol",
@@ -296,6 +298,7 @@ dependencies = [
 name = "engine3d-scene"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "blake3",
  "engine3d-geometry",
  "engine3d-protocol",

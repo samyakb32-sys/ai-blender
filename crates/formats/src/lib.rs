@@ -109,6 +109,23 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         accessors: Vec::new(),
     };
 
+    // Textures used by any material, embedded as PNG images with one shared sampler
+    // (linear, mipmapped, repeat), in texture ID order.
+    let mut images: Vec<Value> = Vec::new();
+    let mut texture_index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (id, tex) in &scene.textures {
+        if !scene
+            .materials
+            .values()
+            .any(|m| m.textures.values().any(|t| t == id))
+        {
+            continue;
+        }
+        let view = b.push_view(&tex.bytes, None);
+        texture_index.insert(id, images.len());
+        images.push(json!({"name": id, "bufferView": view, "mimeType": tex.mime}));
+    }
+
     // Materials: index 0.. for scene materials in ID order, plus a default if needed.
     let mut materials: Vec<Value> = Vec::new();
     let mut material_index: BTreeMap<&str, usize> = BTreeMap::new();
@@ -140,8 +157,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         if m.double_sided {
             mat["doubleSided"] = json!(true);
         }
-        if !m.textures.is_empty() {
-            warnings.push(format!("material '{id}': textures are not exported yet"));
+        for (slot, tex) in &m.textures {
+            let Some(&index) = texture_index.get(tex.as_str()) else {
+                continue;
+            };
+            let info = json!({"index": index});
+            match slot.as_str() {
+                "base_color" => mat["pbrMetallicRoughness"]["baseColorTexture"] = info,
+                "metallic_roughness" => {
+                    mat["pbrMetallicRoughness"]["metallicRoughnessTexture"] = info
+                }
+                "normal" => mat["normalTexture"] = info,
+                "occlusion" => mat["occlusionTexture"] = info,
+                "emissive" => mat["emissiveTexture"] = info,
+                other => warnings.push(format!(
+                    "material '{id}': the single-channel `{other}` texture has no glTF slot and \
+                     was not exported; pack it into `metallic_roughness` (G channel) instead"
+                )),
+            }
         }
         material_index.insert(id, materials.len());
         materials.push(mat);
@@ -298,6 +331,17 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
     if !materials.is_empty() {
         root.insert("materials".into(), Value::Array(materials));
     }
+    if !images.is_empty() {
+        let textures: Vec<Value> = (0..images.len())
+            .map(|i| json!({"source": i, "sampler": 0}))
+            .collect();
+        root.insert("images".into(), Value::Array(images));
+        root.insert("textures".into(), Value::Array(textures));
+        root.insert(
+            "samplers".into(),
+            json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]),
+        );
+    }
     if !cameras.is_empty() {
         root.insert("cameras".into(), Value::Array(cameras));
     }
@@ -389,5 +433,66 @@ mod tests {
             doc["buffers"][0]["byteLength"].as_u64().unwrap() as usize
         );
         assert!(out.warnings.is_empty());
+    }
+
+    #[test]
+    fn embeds_textures_used_by_materials() {
+        // Smallest valid header-checked PNG bytes are enough: the exporter copies bytes.
+        let png: Vec<u8> = [
+            &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..],
+            &[0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0, 0, 0, 0, 0],
+        ]
+        .concat();
+        let b64 = base64_encode(&png);
+        let s = build(&[
+            &format!(r#"{{"op":"texture.create","id":"wood","data_base64":"{b64}"}}"#),
+            &format!(r#"{{"op":"texture.create","id":"unused","data_base64":"{b64}"}}"#),
+            r#"{"op":"material.create","id":"m","base_color_texture":"wood","normal_texture":"wood","roughness_texture":"wood"}"#,
+            r#"{"op":"mesh.box","id":"cube"}"#,
+            r#"{"op":"node.create","id":"n","mesh":"cube","material":"m"}"#,
+        ]);
+        let out = export_glb(&s, GlbOptions::default());
+        let (json, bin) = glb::read(&out.bytes).unwrap();
+        let doc: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(
+            doc["images"].as_array().unwrap().len(),
+            1,
+            "unused texture skipped"
+        );
+        assert_eq!(doc["images"][0]["mimeType"], "image/png");
+        let view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];
+        let off = view["byteOffset"].as_u64().unwrap() as usize;
+        assert_eq!(
+            &bin[off..off + png.len()],
+            &png[..],
+            "image bytes embedded as given"
+        );
+        let mat = &doc["materials"][0];
+        assert_eq!(mat["pbrMetallicRoughness"]["baseColorTexture"]["index"], 0);
+        assert_eq!(mat["normalTexture"]["index"], 0);
+        assert_eq!(doc["textures"][0], json!({"source": 0, "sampler": 0}));
+        assert_eq!(
+            out.warnings.len(),
+            1,
+            "single-channel roughness has no glTF slot"
+        );
+    }
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in bytes.chunks(3) {
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                if k <= c.len() {
+                    out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
     }
 }

@@ -13,9 +13,10 @@ pub mod ops;
 
 pub use eval::{inspect, sample, Pose};
 pub use model::{
-    Camera, Kind, Light, Material, MeshAsset, Node, Scene, Track, Trs, TICKS_PER_FRAME,
+    Camera, Kind, Light, Material, MeshAsset, Node, Scene, TextureAsset, Track, Trs,
+    MAX_TEXTURE_SIZE, TICKS_PER_FRAME,
 };
-pub use ops::{apply_op, quat_from_euler_deg, Changes};
+pub use ops::{apply_op, apply_op_with, quat_from_euler_deg, AssetLoader, Changes, NoAssets};
 
 #[cfg(test)]
 mod tests {

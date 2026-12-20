@@ -1,12 +1,16 @@
 //! `engine3d` command-line front end.
 //!
 //! ```text
-//! engine3d apply [FILE|-] [--out DIR] [--log FILE]   apply request(s), print one response per request
-//! engine3d serve [--out DIR]                          persistent JSON-lines process on stdin/stdout
+//! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE]   apply request(s)
+//! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
 //! engine3d schema [--write DIR]                       print or write the JSON Schemas
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
 //! ```
+//!
+//! `--out` is where output `path`s are written and `--assets` where `texture.create`
+//! `path`s are read; `apply` and `replay` default both to the working directory, `serve`
+//! disables each unless given.
 //!
 //! `apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
 //! on the first render, so runs without render outputs never touch the GPU.
@@ -26,8 +30,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage:
-  engine3d apply [FILE|-] [--out DIR] [--log FILE] [--no-gpu]
-  engine3d serve [--out DIR] [--no-gpu]
+  engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu]
+  engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
   engine3d schema [--write DIR]
   engine3d replay LOG
   engine3d gpu
@@ -38,6 +42,7 @@ struct Args {
     out: Option<PathBuf>,
     log: Option<PathBuf>,
     write: Option<PathBuf>,
+    assets: Option<PathBuf>,
     gpu: bool,
 }
 
@@ -47,6 +52,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         out: None,
         log: None,
         write: None,
+        assets: None,
         gpu: true,
     };
     let mut it = raw.iter();
@@ -60,6 +66,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--out" => a.out = Some(value("--out")?),
             "--log" => a.log = Some(value("--log")?),
             "--write" => a.write = Some(value("--write")?),
+            "--assets" => a.assets = Some(value("--assets")?),
             "--no-gpu" => a.gpu = false,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => a.positional.push(arg.clone()),
@@ -68,9 +75,10 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-fn runtime(out: Option<PathBuf>, gpu: bool) -> Runtime {
+fn runtime(out: Option<PathBuf>, assets: Option<PathBuf>, gpu: bool) -> Runtime {
     let rt = Runtime::new(Config {
         output_root: out,
+        asset_root: assets,
         ..Config::default()
     });
     if gpu {
@@ -142,7 +150,11 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
     } else {
         std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?
     };
-    let rt = runtime(args.out.or_else(|| std::env::current_dir().ok()), args.gpu);
+    let rt = runtime(
+        args.out.or_else(|| std::env::current_dir().ok()),
+        args.assets.or_else(|| std::env::current_dir().ok()),
+        args.gpu,
+    );
     let mut all_ok = true;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -166,7 +178,7 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
 }
 
 fn cmd_serve(args: Args) -> Result<bool, String> {
-    let rt = runtime(args.out, args.gpu);
+    let rt = runtime(args.out, args.assets, args.gpu);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -259,7 +271,11 @@ fn cmd_schema(args: Args) -> Result<bool, String> {
 fn cmd_replay(args: Args) -> Result<bool, String> {
     let path = args.positional.first().ok_or("replay needs a log file")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let rt = runtime(None, args.gpu);
+    let rt = runtime(
+        None,
+        args.assets.or_else(|| std::env::current_dir().ok()),
+        args.gpu,
+    );
     match rt.replay(&text) {
         Ok((hash, recorded)) => {
             let ok = hash == recorded;

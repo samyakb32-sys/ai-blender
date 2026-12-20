@@ -71,6 +71,36 @@
         },
         {
           "additionalProperties": false,
+          "description": "An image resource for material texture slots. Give exactly one of `path` (a PNG under\nthe runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "texture.create",
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the\nconfigured asset root.",
           "properties": {
             "alpha_cutoff": {
@@ -95,6 +125,7 @@
               ]
             },
             "base_color_texture": {
+              "description": "Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed\n(G = roughness, B = metallic); `roughness` is a single-channel map read from R.\nTexture values multiply the matching factors.",
               "type": [
                 "string",
                 "null"
@@ -202,6 +233,17 @@
                 "null"
               ]
             },
+            "base_color_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Texture IDs; `null` clears a slot."
+            },
             "double_sided": {
               "type": [
                 "boolean",
@@ -220,6 +262,16 @@
                 "null"
               ]
             },
+            "emissive_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -228,6 +280,36 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "metallic_roughness_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "normal_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "occlusion_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "op": {
@@ -239,6 +321,16 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "roughness_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -790,6 +882,14 @@
                 "null"
               ]
             },
+            "exposure_ev100": {
+              "description": "Camera exposure as EV100. Default: chosen from the strongest light so a white\nsurface facing it is near full brightness. The value used is reported in\n`render.exposure_ev100`; pass it back to match exposure across requests.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "frames": {
               "description": "Frames to render, default `[0]`.",
               "items": {
@@ -828,7 +928,7 @@
               ]
             },
             "preset": {
-              "description": "Lighting preset, default `studio`.",
+              "description": "Lighting preset: `studio` (default; built-in environment with soft boxes),\n`flat` (uniform grey surround) or `none` (scene lights only).",
               "type": [
                 "string",
                 "null"

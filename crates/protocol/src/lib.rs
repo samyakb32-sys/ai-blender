@@ -55,6 +55,8 @@ fn default_scene() -> String {
 pub enum Op {
     #[serde(rename = "mesh.box")]
     MeshBox(MeshBox),
+    #[serde(rename = "texture.create")]
+    TextureCreate(TextureCreate),
     #[serde(rename = "material.create")]
     MaterialCreate(MaterialCreate),
     #[serde(rename = "material.update")]
@@ -90,6 +92,7 @@ impl Op {
             Op::MeshBox(_) => "mesh.box",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialUpdate(_) => "material.update",
+            Op::TextureCreate(_) => "texture.create",
             Op::NodeCreate(_) => "node.create",
             Op::NodeUpdate(_) => "node.update",
             Op::NodeDelete(_) => "node.delete",
@@ -141,6 +144,9 @@ pub struct MaterialCreate {
     /// Linear RGB emission, default black.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<Vec3>,
+    /// Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed
+    /// (G = roughness, B = metallic); `roughness` is a single-channel map read from R.
+    /// Texture values multiply the matching factors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_color_texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +166,21 @@ pub struct MaterialCreate {
     pub double_sided: Option<bool>,
 }
 
+/// An image resource for material texture slots. Give exactly one of `path` (a PNG under
+/// the runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and
+/// stored content-hashed, so later edits to the file do not change the scene; a replay
+/// whose file changed is caught by the scene hash. Colour space follows the slot:
+/// `base_color` and `emissive` are sRGB, the others linear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextureCreate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+}
+
 /// Change some fields of an existing material. Omitted fields keep their value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -177,6 +198,43 @@ pub struct MaterialUpdate {
     pub alpha_cutoff: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_sided: Option<bool>,
+    /// Texture IDs; `null` clears a slot.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub base_color_texture: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub normal_texture: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub roughness_texture: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub metallic_roughness_texture: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub occlusion_texture: Option<Nullable<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub emissive_texture: Option<Nullable<String>>,
 }
 
 /// A node in the transform hierarchy, optionally drawing a mesh with a material.
@@ -422,9 +480,15 @@ pub struct RenderRequest {
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
-    /// Lighting preset, default `studio`.
+    /// Lighting preset: `studio` (default; built-in environment with soft boxes),
+    /// `flat` (uniform grey surround) or `none` (scene lights only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// Camera exposure as EV100. Default: chosen from the strongest light so a white
+    /// surface facing it is near full brightness. The value used is reported in
+    /// `render.exposure_ev100`; pass it back to match exposure across requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_ev100: Option<f64>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
@@ -522,6 +586,7 @@ pub enum ErrorCode {
     UnknownMaterial,
     UnknownNode,
     UnknownCamera,
+    UnknownTexture,
     WrongKind,
     ParentCycle,
     HasChildren,
@@ -578,6 +643,9 @@ pub struct OutputResult {
     pub inspect: Option<InspectReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<ArtifactRef>,
+    /// For renders: what the renderer did and reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -605,6 +673,34 @@ pub struct ArtifactRef {
     /// For renders: per-object visibility statistics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<VisibleObject>,
+}
+
+/// Renderer work for one render output. Cache counters show reuse across requests: a
+/// material or camera edit uploads no geometry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RenderStats {
+    /// Adapter name, e.g. a GPU model or `llvmpipe` (software).
+    pub adapter: String,
+    /// Images rendered (views x passes).
+    pub images: usize,
+    /// Distinct (camera, frame) views drawn.
+    pub views: usize,
+    pub mesh_uploads: usize,
+    pub mesh_cache_hits: usize,
+    pub texture_uploads: usize,
+    pub texture_cache_hits: usize,
+    /// Instanced draw calls in one colour pass of one view.
+    pub draw_calls: usize,
+    /// Drawn node instances per view.
+    pub instances: usize,
+    pub shadow_maps_rendered: usize,
+    pub shadow_maps_reused: usize,
+    /// Exposure actually used.
+    pub exposure_ev100: f64,
+    /// Views in flight at once.
+    pub slots: usize,
+    /// Wall time inside the renderer, milliseconds.
+    pub ms: f64,
 }
 
 /// What a render shows of one node: how many pixels, where, and whether it is clipped.

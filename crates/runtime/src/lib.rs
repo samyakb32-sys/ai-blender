@@ -12,7 +12,7 @@ use engine3d_protocol::{
     self as p, ArtifactRef, ErrorCode, ErrorInfo, Op, OutputRequest, OutputResult, Request,
     Response,
 };
-use engine3d_scene::{apply_op, Changes, Kind, Scene};
+use engine3d_scene::{apply_op_with, AssetLoader, Changes, Kind, NoAssets, Scene};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -66,6 +66,45 @@ pub struct RenderJob {
     pub size: [u32; 2],
     pub preset: String,
     pub passes: Vec<String>,
+    /// Fixed exposure; `None` lets the renderer choose and report it.
+    pub exposure_ev100: Option<f64>,
+}
+
+/// What the renderer produced for one render output.
+#[derive(Debug, Clone, Default)]
+pub struct RenderOutput {
+    /// In camera x frame x pass order.
+    pub images: Vec<RenderedImage>,
+    pub stats: p::RenderStats,
+    pub warnings: Vec<String>,
+}
+
+/// Reads asset paths under the configured asset root (same rules as output paths).
+struct RootLoader<'a>(&'a Path);
+
+/// Largest asset file read.
+const MAX_ASSET_BYTES: u64 = 256 << 20;
+
+impl AssetLoader for RootLoader<'_> {
+    fn load(&self, rel: &str) -> Result<Vec<u8>, ErrorInfo> {
+        let full = resolve_under(self.0, rel).map_err(|mut e| {
+            e.message =
+                format!("asset path '{rel}' must be relative and stay inside the asset root");
+            e
+        })?;
+        let meta = std::fs::metadata(&full)
+            .map_err(|e| ErrorInfo::new(ErrorCode::Io, format!("{rel}: {e}")))?;
+        if meta.len() > MAX_ASSET_BYTES {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!(
+                    "{rel} is {} bytes; assets are limited to {MAX_ASSET_BYTES}",
+                    meta.len()
+                ),
+            ));
+        }
+        std::fs::read(&full).map_err(|e| ErrorInfo::new(ErrorCode::Io, format!("{rel}: {e}")))
+    }
 }
 
 /// One rendered image.
@@ -81,7 +120,7 @@ pub struct RenderedImage {
 /// GPU (or other) renderer plugged into the runtime.
 pub trait RenderBackend: Send + Sync {
     /// Render every camera x frame x pass. Images must come back in that order.
-    fn render(&self, scene: &Scene, job: &RenderJob) -> Result<Vec<RenderedImage>, ErrorInfo>;
+    fn render(&self, scene: &Scene, job: &RenderJob) -> Result<RenderOutput, ErrorInfo>;
 }
 
 /// One committed history entry.
@@ -377,8 +416,16 @@ impl Runtime {
             }
         } else if !req.ops.is_empty() {
             let mut staged = (*s.scene).clone();
+            let root_loader;
+            let loader: &dyn AssetLoader = match &self.config.asset_root {
+                Some(root) => {
+                    root_loader = RootLoader(root);
+                    &root_loader
+                }
+                None => &NoAssets,
+            };
             for (i, op) in req.ops.iter().enumerate() {
-                if let Err(e) = apply_op(&mut staged, op, i, &mut changes) {
+                if let Err(e) = apply_op_with(&mut staged, op, i, &mut changes, loader) {
                     return finish(s, req, Changes::default(), vec![], Err(e), start);
                 }
             }
@@ -417,6 +464,7 @@ impl Runtime {
             kind: out.kind().to_owned(),
             inspect: None,
             artifacts: vec![],
+            render: None,
             error: None,
             warnings: vec![],
         };
@@ -516,6 +564,24 @@ impl Runtime {
                 .with_hint("Passes are color, object_id and depth."));
             }
         }
+        let preset = req.preset.clone().unwrap_or_else(|| "studio".to_owned());
+        if !matches!(preset.as_str(), "studio" | "flat" | "none") {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!("unknown preset '{preset}'"),
+            )
+            .with_path("/preset")
+            .with_hint("Presets are studio, flat and none."));
+        }
+        if let Some(ev) = req.exposure_ev100 {
+            if !ev.is_finite() || !(-10.0..=30.0).contains(&ev) {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidValue,
+                    "exposure_ev100 must be between -10 and 30",
+                )
+                .with_path("/exposure_ev100"));
+            }
+        }
         let count = cameras.len() * frames.len() * passes.len();
         if count == 0 || count > self.config.max_images_per_request {
             return Err(ErrorInfo::new(
@@ -534,11 +600,14 @@ impl Runtime {
             cameras,
             frames,
             size,
-            preset: req.preset.clone().unwrap_or_else(|| "studio".to_owned()),
+            preset,
             passes,
+            exposure_ev100: req.exposure_ev100,
         };
-        let images = renderer.render(scene, &job)?;
-        for img in images {
+        let out = renderer.render(scene, &job)?;
+        result.render = Some(out.stats);
+        result.warnings.extend(out.warnings);
+        for img in out.images {
             let path = req.path.as_ref().map(|prefix| {
                 format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)
             });
@@ -688,6 +757,7 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
         }
     }
     cmp(&mut ch, &a.meshes, &b.meshes, |x, y| x.hash == y.hash);
+    cmp(&mut ch, &a.textures, &b.textures, |x, y| x.hash == y.hash);
     cmp(&mut ch, &a.materials, &b.materials, |x, y| {
         Arc::ptr_eq(x, y) || x == y
     });

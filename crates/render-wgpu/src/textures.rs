@@ -1,0 +1,75 @@
+//! Texture decoding and CPU mipmap generation.
+
+/// Decode a PNG to tightly packed RGBA8. Grey, grey-alpha, RGB, palette and 16-bit
+/// images are converted.
+pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = dec.read_info().map_err(|e| format!("PNG decode: {e}"))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or("PNG too large to decode")?;
+    let mut buf = vec![0; size];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("PNG decode: {e}"))?;
+    buf.truncate(info.buffer_size());
+    let (w, h) = (info.width, info.height);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Indexed => return Err("PNG palette was not expanded".into()),
+    };
+    Ok((w, h, rgba))
+}
+
+/// Full mip chain down to 1x1 with a 2x2 box filter (odd edges clamp). Values are
+/// averaged as stored, so sRGB mips are slightly darker than a linear-space filter
+/// would make them.
+pub fn mip_chain(rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut out = vec![(w, h, rgba.to_vec())];
+    while let Some((pw, ph, prev)) = out.last().filter(|(pw, ph, _)| *pw > 1 || *ph > 1) {
+        let (pw, ph) = (*pw as usize, *ph as usize);
+        let (nw, nh) = ((pw / 2).max(1), (ph / 2).max(1));
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (2 * x + dx).min(pw - 1);
+                        let sy = (2 * y + dy).min(ph - 1);
+                        sum += prev[(sy * pw + sx) * 4 + c] as u32;
+                    }
+                    next[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        out.push((nw as u32, nh as u32, next));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mip_chain_reaches_one_pixel() {
+        let chain = mip_chain(&[255u8; 5 * 3 * 4], 5, 3);
+        let sizes: Vec<(u32, u32)> = chain.iter().map(|(w, h, _)| (*w, *h)).collect();
+        assert_eq!(sizes, [(5, 3), (2, 1), (1, 1)]);
+        assert!(chain
+            .iter()
+            .all(|(w, h, d)| d.len() == (*w * *h * 4) as usize));
+        assert!(chain[2].2.iter().all(|&v| v == 255));
+    }
+}

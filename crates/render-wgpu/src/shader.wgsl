@@ -1,22 +1,43 @@
-// Stage 2 forward shader: up to four directional lights, hemisphere ambient, Blinn-Phong
-// specular weighted by roughness/metallic, ACES tone mapping. Physically based shading,
-// shadows and environment lighting replace this in stage 3.
+// Stage 3 forward shader.
+//
+// Metallic-roughness PBR: Lambert diffuse plus GGX specular with height-correlated Smith
+// visibility and Schlick Fresnel, for up to four directional lights (the first may cast
+// a shadow, filtered with 3x3 PCF). Image-based light comes from an analytic studio
+// environment: a sky/ground gradient with two soft boxes whose lobes widen with
+// roughness, combined with the analytic split-sum approximation (Karis 2014).
+// Lighting is physical (lux, cd/m2) and pre-multiplied by exposure on the CPU; the
+// result is ACES tone mapped and written to an sRGB target.
+
+const PI: f32 = 3.14159265;
 
 struct Frame {
     view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
-    // xyz: direction the light travels (unit); w unused
+    // xyz: direction the light travels (unit)
     light_dir: array<vec4<f32>, 4>,
     // rgb: colour * lux * exposure
     light_color: array<vec4<f32>, 4>,
-    sky: vec4<f32>,
-    ground: vec4<f32>,
+    // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio)
+    env: vec4<f32>,
+    // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0)
+    shadow: vec4<f32>,
     // x: number of lights
     counts: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+
+@group(1) @binding(0) var t_base: texture_2d<f32>;
+@group(1) @binding(1) var t_normal: texture_2d<f32>;
+@group(1) @binding(2) var t_rough: texture_2d<f32>;
+@group(1) @binding(3) var t_mr: texture_2d<f32>;
+@group(1) @binding(4) var t_occ: texture_2d<f32>;
+@group(1) @binding(5) var t_emit: texture_2d<f32>;
+@group(1) @binding(6) var s_mat: sampler;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -33,7 +54,7 @@ struct InstanceIn {
     @location(8) n1: vec4<f32>,
     @location(9) n2: vec4<f32>,
     @location(10) base_color: vec4<f32>,
-    // x: metallic, y: roughness, z: sign of the model matrix determinant
+    // x: metallic, y: roughness, z: sign of the model matrix determinant, w: alpha cutoff (<0 off)
     @location(11) params: vec4<f32>,
     @location(12) emissive: vec4<f32>,
     @location(13) object_id: u32,
@@ -43,11 +64,12 @@ struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) base_color: vec4<f32>,
-    @location(3) params: vec4<f32>,
-    @location(4) emissive: vec3<f32>,
-    @location(5) @interpolate(flat) object_id: u32,
-    @location(6) view_depth: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) base_color: vec4<f32>,
+    @location(4) params: vec4<f32>,
+    @location(5) emissive: vec3<f32>,
+    @location(6) @interpolate(flat) object_id: u32,
+    @location(7) view_depth: f32,
 };
 
 @vertex
@@ -59,6 +81,7 @@ fn vs_main(v: VertexIn, inst: InstanceIn) -> VertexOut {
     out.clip = frame.view_proj * world;
     out.world_pos = world.xyz;
     out.normal = normalize(normal_m * v.normal);
+    out.uv = v.uv;
     out.base_color = inst.base_color;
     out.params = inst.params;
     out.emissive = inst.emissive.xyz;
@@ -67,11 +90,15 @@ fn vs_main(v: VertexIn, inst: InstanceIn) -> VertexOut {
     return out;
 }
 
-struct FragOut {
-    @location(0) color: vec4<f32>,
-    @location(1) object_id: u32,
-    @location(2) depth: f32,
-};
+// ---- shadow pass (depth only) ----------------------------------------------------------
+
+@vertex
+fn vs_shadow(v: VertexIn, inst: InstanceIn) -> @builtin(position) vec4<f32> {
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    return frame.light_view_proj * model * vec4<f32>(v.position, 1.0);
+}
+
+// ---- helpers ---------------------------------------------------------------------------
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51;
@@ -82,45 +109,177 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> FragOut {
+// Soft box: radiance `power` within roughly `radius2` (1 - cos of the angular radius),
+// blurred into a wider, dimmer lobe as roughness grows (energy roughly kept).
+fn softbox(d: vec3<f32>, c: vec3<f32>, radius2: f32, power: f32, rough: f32) -> f32 {
+    let w = radius2 + rough * rough * 0.9;
+    return power * (radius2 / w) * exp((dot(d, c) - 1.0) / w);
+}
+
+// Relative environment radiance in direction d, prefiltered for `rough` (1 = diffuse).
+fn environment(d: vec3<f32>, rough: f32) -> vec3<f32> {
+    let preset = frame.env.y;
+    if (preset < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    if (preset < 1.5) {
+        return vec3<f32>(0.5);
+    }
+    let y = d.y;
+    let edge = 0.05 + rough * 0.6;
+    let sky = mix(vec3<f32>(0.55, 0.57, 0.6), vec3<f32>(0.8, 0.82, 0.85), clamp(y, 0.0, 1.0));
+    // A light studio floor, so metals facing down and sideways still pick up light.
+    let ground = vec3<f32>(0.32, 0.31, 0.3);
+    var c = mix(ground, sky, smoothstep(-edge, edge, y));
+    // Key box overhead, strips left and right, a dim fill from the front.
+    c = c + vec3<f32>(softbox(d, normalize(vec3<f32>(0.3, 1.0, 0.4)), 0.06, 7.0, rough));
+    c = c + vec3<f32>(softbox(d, normalize(vec3<f32>(-1.0, 0.3, 0.2)), 0.03, 4.0, rough));
+    c = c + vec3<f32>(softbox(d, normalize(vec3<f32>(1.0, 0.25, -0.3)), 0.03, 3.0, rough));
+    c = c + vec3<f32>(softbox(d, normalize(vec3<f32>(0.0, 0.2, 1.0)), 0.08, 1.5, rough));
+    return c;
+}
+
+// Analytic fit of the split-sum DFG term (Karis, "Physically Based Shading on Mobile").
+fn env_brdf(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = rough * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (frame.shadow.z < 0.5) {
+        return 1.0;
+    }
+    // Normal offset against acne on surfaces at grazing angles to the light.
+    let p = frame.light_view_proj * vec4<f32>(world_pos + n * frame.shadow.y * 1.5, 1.0);
+    let ndc = p.xyz / p.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0) {
+        return 1.0;
+    }
+    var sum = 0.0;
+    let t = frame.shadow.x;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            sum = sum + textureSampleCompareLevel(
+                shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, ndc.z);
+        }
+    }
+    return sum / 9.0;
+}
+
+struct Surface {
+    base: vec4<f32>,
+    n: vec3<f32>,
+    metallic: f32,
+    rough: f32,
+    occlusion: f32,
+    emissive: vec3<f32>,
+};
+
+// Material inputs after textures. Discards masked fragments.
+fn surface(in: VertexOut, front: bool) -> Surface {
+    var s: Surface;
+    s.base = in.base_color * textureSample(t_base, s_mat, in.uv);
+    if (in.params.w >= 0.0 && s.base.a < in.params.w) {
+        discard;
+    }
     var n = normalize(in.normal);
     // A mirroring transform flips the winding, so facing is judged against its sign.
-    let outward = front == (in.params.z >= 0.0);
-    if (!outward) {
+    if (front != (in.params.z >= 0.0)) {
         n = -n;
     }
+    // Normal map in a cotangent frame from screen derivatives (no tangent attribute).
+    let tn = textureSample(t_normal, s_mat, in.uv).xyz * 2.0 - 1.0;
+    let dp1 = dpdx(in.world_pos);
+    let dp2 = dpdy(in.world_pos);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+    let perturbed = normalize(t * inv * tn.x + b * inv * tn.y + n * tn.z);
+    // Without UV variation there is no frame; keep the geometric normal.
+    s.n = select(n, perturbed, max(dot(t, t), dot(b, b)) > 1e-20);
+    let mr = textureSample(t_mr, s_mat, in.uv);
+    s.rough = clamp(in.params.y * mr.g * textureSample(t_rough, s_mat, in.uv).r, 0.03, 1.0);
+    s.metallic = clamp(in.params.x * mr.b, 0.0, 1.0);
+    s.occlusion = textureSample(t_occ, s_mat, in.uv).r;
+    s.emissive = in.emissive * textureSample(t_emit, s_mat, in.uv).rgb;
+    return s;
+}
+
+struct ColorOut {
+    @location(0) color: vec4<f32>,
+};
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
+    let s = surface(in, front);
+    let n = s.n;
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
-    let metallic = in.params.x;
-    let roughness = max(in.params.y, 0.04);
-    let base = in.base_color.rgb;
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let r2 = roughness * roughness;
-    let shininess = max(2.0 / (r2 * r2) - 2.0, 1.0);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let a = s.rough * s.rough;
+    let a2 = a * a;
+    let f0 = mix(vec3<f32>(0.04), s.base.rgb, s.metallic);
+    let diffuse_color = s.base.rgb * (1.0 - s.metallic);
 
     var direct = vec3<f32>(0.0);
     for (var i = 0u; i < frame.counts.x; i = i + 1u) {
         let l = -frame.light_dir[i].xyz;
+        let n_dot_l = dot(n, l);
+        if (n_dot_l <= 0.0) {
+            continue;
+        }
         let h = normalize(l + v);
-        let n_dot_l = max(dot(n, l), 0.0);
-        let diffuse = base * (1.0 - metallic);
-        let spec = f0 * pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / 25.13;
-        direct = direct + (diffuse + spec) * n_dot_l * frame.light_color[i].rgb;
+        let n_dot_h = max(dot(n, h), 0.0);
+        let v_dot_h = max(dot(v, h), 0.0);
+        let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+        let d = a2 / (PI * dd * dd);
+        let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
+                       + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
+        let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
+        let spec = d * vis * f;
+        let diff = (1.0 - f) * diffuse_color / PI;
+        var shade = 1.0;
+        if (i == 0u) {
+            shade = shadow_factor(in.world_pos, normalize(in.normal));
+        }
+        direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }
 
-    // Ambient: a sky/ground gradient lights the diffuse part and is reflected by the
-    // specular part (Schlick Fresnel, blurred toward the average as roughness grows).
-    let hemi = mix(frame.ground.rgb, frame.sky.rgb, n.y * 0.5 + 0.5);
     let r = reflect(-v, n);
-    let sharp = mix(frame.ground.rgb, frame.sky.rgb, smoothstep(-0.2, 0.2, r.y));
-    let env = mix(sharp, (frame.sky.rgb + frame.ground.rgb) * 0.5, roughness);
-    let n_dot_v = max(dot(n, v), 0.0);
-    let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
-    let ambient = hemi * 0.45 * base * (1.0 - metallic) + env * fresnel;
+    let irradiance = environment(n, 1.0);
+    let prefiltered = environment(r, s.rough);
+    let spec_occ = clamp(pow(n_dot_v + s.occlusion, exp2(-16.0 * s.rough - 1.0)) - 1.0 + s.occlusion, 0.0, 1.0);
+    let ambient = (diffuse_color * irradiance * s.occlusion
+                 + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ) * frame.env.x;
 
-    let hdr = direct + ambient + in.emissive;
-    var out: FragOut;
+    let hdr = direct + ambient + s.emissive;
+    var out: ColorOut;
     out.color = vec4<f32>(aces(hdr), 1.0);
+    return out;
+}
+
+struct IdOut {
+    @location(0) object_id: u32,
+    @location(1) depth: f32,
+};
+
+// Object-ID and depth pass: single-sampled so values are exact, never blended.
+@fragment
+fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
+    // Sampled unconditionally: implicit-derivative sampling must stay in uniform control flow.
+    let alpha = in.base_color.a * textureSample(t_base, s_mat, in.uv).a;
+    if (in.params.w >= 0.0 && alpha < in.params.w) {
+        discard;
+    }
+    var out: IdOut;
     out.object_id = in.object_id;
     out.depth = in.view_depth;
     return out;

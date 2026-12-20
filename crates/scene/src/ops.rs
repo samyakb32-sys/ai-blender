@@ -3,8 +3,10 @@
 //! partially applying.
 
 use crate::model::{
-    Camera, Kind, Light, Material, MeshAsset, Node, Scene, Track, Trs, TICKS_PER_FRAME,
+    Camera, Kind, Light, Material, MeshAsset, Node, Scene, TextureAsset, Track, Trs,
+    TICKS_PER_FRAME,
 };
+use base64::Engine as _;
 use engine3d_geometry::Mesh;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, Nullable, Op, TrackPath};
 use glam::{DQuat, DVec3};
@@ -77,16 +79,84 @@ impl Ctx {
     }
 }
 
-/// Apply one non-history op to `scene`. On error the scene may be partially modified;
-/// callers apply batches to a staged clone and discard it on error.
+/// Reads asset files named in ops (`texture.create` `path`). The runtime implements it
+/// with its asset root; the scene crate itself does no file I/O.
+pub trait AssetLoader {
+    /// Bytes of the file at `path`, or a structured error (e.g. `PATH_NOT_ALLOWED`).
+    fn load(&self, path: &str) -> Result<Vec<u8>, ErrorInfo>;
+}
+
+/// Loader that refuses every path: only inline data is accepted.
+pub struct NoAssets;
+
+impl AssetLoader for NoAssets {
+    fn load(&self, _path: &str) -> Result<Vec<u8>, ErrorInfo> {
+        Err(ErrorInfo::new(
+            ErrorCode::PathNotAllowed,
+            "asset paths are disabled (no asset root configured)",
+        )
+        .with_hint("Pass the image as data_base64, or start the process with --assets <dir>."))
+    }
+}
+
+/// Apply one non-history op to `scene`, refusing asset paths. See [`apply_op_with`].
 pub fn apply_op(
     scene: &mut Scene,
     op: &Op,
     index: usize,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
+    apply_op_with(scene, op, index, ch, &NoAssets)
+}
+
+/// Apply one non-history op to `scene`. On error the scene may be partially modified;
+/// callers apply batches to a staged clone and discard it on error.
+pub fn apply_op_with(
+    scene: &mut Scene,
+    op: &Op,
+    index: usize,
+    ch: &mut Changes,
+    assets: &dyn AssetLoader,
+) -> Result<(), ErrorInfo> {
     let cx = Ctx { index };
     match op {
+        Op::TextureCreate(o) => {
+            new_id(scene, &cx, &o.id)?;
+            let bytes = match (&o.path, &o.data_base64) {
+                (Some(path), None) => assets.load(path).map_err(|mut e| {
+                    e.path = Some(format!("/ops/{index}/path"));
+                    e.op_index = Some(index);
+                    e
+                })?,
+                (None, Some(data)) => base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|e| {
+                        cx.err(
+                            ErrorCode::InvalidValue,
+                            "data_base64",
+                            format!("bad base64: {e}"),
+                        )
+                    })?,
+                _ => {
+                    return Err(cx
+                        .err(
+                            ErrorCode::InvalidValue,
+                            "",
+                            "texture.create needs exactly one of `path` or `data_base64`",
+                        )
+                        .with_id(&o.id))
+                }
+            };
+            let field = if o.path.is_some() {
+                "path"
+            } else {
+                "data_base64"
+            };
+            let tex = TextureAsset::from_png(bytes)
+                .map_err(|m| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.id))?;
+            scene.textures.insert(o.id.clone(), tex);
+            ch.create(&o.id);
+        }
         Op::MeshBox(o) => {
             new_id(scene, &cx, &o.id)?;
             let size = finite3(&cx, "size", o.size)?;
@@ -117,7 +187,7 @@ pub fn apply_op(
                 o.alpha_cutoff,
                 o.double_sided,
             )?;
-            for (slot, path) in [
+            for (slot, tex) in [
                 ("base_color", &o.base_color_texture),
                 ("normal", &o.normal_texture),
                 ("roughness", &o.roughness_texture),
@@ -125,15 +195,10 @@ pub fn apply_op(
                 ("occlusion", &o.occlusion_texture),
                 ("emissive", &o.emissive_texture),
             ] {
-                if let Some(path) = path {
-                    m.textures.insert(slot.to_owned(), path.clone());
+                if let Some(tex) = tex {
+                    require(scene, &cx, &format!("{slot}_texture"), tex, Kind::Texture)?;
+                    m.textures.insert(slot.to_owned(), tex.clone());
                 }
-            }
-            if !m.textures.is_empty() {
-                ch.warnings.push(format!(
-                    "material '{}': textures are stored but not yet loaded or rendered (stage 3)",
-                    o.id
-                ));
             }
             scene.materials.insert(o.id.clone(), Arc::new(m));
             ch.create(&o.id);
@@ -154,6 +219,25 @@ pub fn apply_op(
                 o.alpha_cutoff,
                 o.double_sided,
             )?;
+            for (slot, tex) in [
+                ("base_color", &o.base_color_texture),
+                ("normal", &o.normal_texture),
+                ("roughness", &o.roughness_texture),
+                ("metallic_roughness", &o.metallic_roughness_texture),
+                ("occlusion", &o.occlusion_texture),
+                ("emissive", &o.emissive_texture),
+            ] {
+                match tex {
+                    Some(Nullable::Set(t)) => {
+                        require(scene, &cx, &format!("{slot}_texture"), t, Kind::Texture)?;
+                        m.textures.insert(slot.to_owned(), t.clone());
+                    }
+                    Some(Nullable::Clear(())) => {
+                        m.textures.remove(slot);
+                    }
+                    None => {}
+                }
+            }
             scene.materials.insert(o.id.clone(), Arc::new(m));
             ch.update(&o.id);
         }
@@ -522,7 +606,9 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
                 format!("ID '{id}' is already used by a {}", k.name()),
             )
             .with_id(id)
-            .with_hint("IDs are unique across meshes, materials, nodes, lights and cameras."));
+            .with_hint(
+                "IDs are unique across meshes, textures, materials, nodes, lights and cameras.",
+            ));
     }
     Ok(())
 }
@@ -560,6 +646,7 @@ fn require(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> Result
 fn unknown(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> ErrorInfo {
     let code = match kind {
         Kind::Mesh => ErrorCode::UnknownMesh,
+        Kind::Texture => ErrorCode::UnknownTexture,
         Kind::Material => ErrorCode::UnknownMaterial,
         Kind::Node => ErrorCode::UnknownNode,
         Kind::Camera => ErrorCode::UnknownCamera,

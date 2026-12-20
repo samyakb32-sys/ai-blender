@@ -71,6 +71,53 @@ impl Default for Material {
     }
 }
 
+/// An encoded image (PNG) with its content hash and size. Decoding happens where it is
+/// used (the renderer, GLB export embeds the bytes as they are).
+#[derive(Debug, Clone)]
+pub struct TextureAsset {
+    pub bytes: Arc<Vec<u8>>,
+    /// BLAKE3 of the bytes (128-bit hex).
+    pub hash: String,
+    pub width: u32,
+    pub height: u32,
+    pub mime: &'static str,
+}
+
+impl Serialize for TextureAsset {
+    /// Only the hash and size enter the scene hash and canonical form.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (&self.hash, self.width, self.height).serialize(s)
+    }
+}
+
+/// Largest texture side accepted.
+pub const MAX_TEXTURE_SIZE: u32 = 8192;
+
+impl TextureAsset {
+    /// Validate a PNG by its signature and header. Returns a message on failure.
+    pub fn from_png(bytes: Vec<u8>) -> Result<Self, String> {
+        const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        if bytes.len() < 33 || &bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+            return Err("not a PNG file (only PNG textures are supported so far)".into());
+        }
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
+            return Err(format!(
+                "PNG is {width}x{height}; textures must be 1..{MAX_TEXTURE_SIZE} per side"
+            ));
+        }
+        let hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
+        Ok(Self {
+            bytes: Arc::new(bytes),
+            hash,
+            width,
+            height,
+            mime: "image/png",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Trs {
     pub translation: [f64; 3],
@@ -168,6 +215,7 @@ pub struct Scene {
     /// Frame rate as numerator/denominator, default 30/1.
     pub fps: (u32, u32),
     pub meshes: BTreeMap<String, MeshAsset>,
+    pub textures: BTreeMap<String, TextureAsset>,
     pub materials: BTreeMap<String, Arc<Material>>,
     pub nodes: BTreeMap<String, Arc<Node>>,
     /// Root node IDs in insertion order.
@@ -196,6 +244,7 @@ impl Default for Scene {
         Self {
             fps: (30, 1),
             meshes: BTreeMap::new(),
+            textures: BTreeMap::new(),
             materials: BTreeMap::new(),
             nodes: BTreeMap::new(),
             roots: Vec::new(),
@@ -210,6 +259,7 @@ impl Default for Scene {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mesh,
+    Texture,
     Material,
     Node,
     Light,
@@ -220,6 +270,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Mesh => "mesh",
+            Kind::Texture => "texture",
             Kind::Material => "material",
             Kind::Node => "node",
             Kind::Light => "light",
@@ -236,6 +287,8 @@ impl Scene {
             Some(Kind::Mesh)
         } else if self.materials.contains_key(id) {
             Some(Kind::Material)
+        } else if self.textures.contains_key(id) {
+            Some(Kind::Texture)
         } else if self.lights.contains_key(id) {
             Some(Kind::Light)
         } else if self.cameras.contains_key(id) {
@@ -248,6 +301,7 @@ impl Scene {
     pub fn ids_of(&self, kind: Kind) -> Vec<&str> {
         match kind {
             Kind::Mesh => self.meshes.keys().map(String::as_str).collect(),
+            Kind::Texture => self.textures.keys().map(String::as_str).collect(),
             Kind::Material => self.materials.keys().map(String::as_str).collect(),
             Kind::Node => self.nodes.keys().map(String::as_str).collect(),
             Kind::Light => self.lights.keys().map(String::as_str).collect(),

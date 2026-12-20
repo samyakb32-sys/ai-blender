@@ -50,7 +50,7 @@ def childstat_bin() -> str | None:
     return str(exe) if r.returncode == 0 else None
 
 
-def run_cold(cmd: list[str], stdin: bytes, cwd: str) -> tuple[float, bytes, bytes, int, int | None]:
+def run_cold(cmd: list[str], stdin: bytes, cwd: str, env: dict | None = None) -> tuple[float, bytes, bytes, int, int | None]:
     """Launch a fresh process, feed stdin and read stdout to EOF.
 
     With the childstat wrapper, wall time and peak RSS are the engine process's own
@@ -61,7 +61,7 @@ def run_cold(cmd: list[str], stdin: bytes, cwd: str) -> tuple[float, bytes, byte
     full = [wrapper, *cmd] if wrapper else cmd
     with tempfile.TemporaryFile() as errf:
         t0 = time.perf_counter()
-        p = subprocess.Popen(full, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=cwd)
+        p = subprocess.Popen(full, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=cwd, env=env)
         writer = threading.Thread(target=lambda: (p.stdin.write(stdin), p.stdin.close()))
         writer.start()
         out = p.stdout.read()
@@ -91,8 +91,8 @@ def vm_hwm_kb(pid: int) -> int | None:
 class LineProcess:
     """A child process spoken to with one JSON object per line."""
 
-    def __init__(self, cmd: list[str], cwd: str):
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, text=True, bufsize=1)
+    def __init__(self, cmd: list[str], cwd: str, env: dict | None = None):
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd, text=True, bufsize=1, env=env)
 
     def call(self, obj) -> dict:
         self.p.stdin.write(json.dumps(obj) + "\n")
@@ -120,6 +120,11 @@ class LineProcess:
 
 class Candidate:
     name = "candidate"
+    # Render slots (E3_RENDER_SLOTS) for the slot sweep variants; None = engine default.
+    slots: int | None = None
+
+    def env(self):
+        return None if self.slots is None else {**os.environ, "E3_RENDER_SLOTS": str(self.slots)}
 
     def __init__(self):
         self.bin = os.environ.get("ENGINE3D_BIN", str(ROOT / "target/release/engine3d"))
@@ -130,12 +135,14 @@ class Candidate:
         return (Path(self.bin).exists(), f"build it: cargo build --release -p engine3d-cli ({self.bin})")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100", "views4")
+        return case in ("box_glb", "edit100", "views4", "feedback", "studio24")
 
     @staticmethod
     def out_name(case: str, n: int | None = None) -> str:
         suffix = "" if n is None else f"_{n}"
-        return f"views{suffix}" if case == "views4" else f"out{suffix}.glb"
+        if case in ("views4", "studio24", "feedback"):
+            return f"{case}{suffix}"
+        return f"out{suffix}.glb"
 
     def requests(self, case: str, scene: str, out: str) -> list[dict]:
         if case == "box_glb":
@@ -164,6 +171,18 @@ class Candidate:
             return [{"version": 1, "scene": scene, "ops": ops, "outputs": [{
                 "kind": "render", "cameras": list(cases.VIEWS4_CAMERAS), "size": [cases.VIEWS4_SIZE] * 2,
                 "passes": ["color"], "path": out}]}]
+        if case == "feedback":
+            reqs = [{"version": 1, "scene": scene, "ops": cases.FEEDBACK_SETUP}]
+            for k in range(cases.FEEDBACK_STEPS):
+                reqs.append({"version": 1, "scene": scene,
+                             "ops": [{"op": "material.update", "id": "paint", "roughness": cases.feedback_roughness(k)}],
+                             "outputs": [{"kind": "render", "camera": "cam", "size": [cases.FEEDBACK_SIZE] * 2,
+                                          "passes": ["color"], "path": f"{out}_{k:02d}"}]})
+            return reqs
+        if case == "studio24":
+            return [{"version": 1, "scene": scene, "ops": cases.studio24_ops(), "outputs": [{
+                "kind": "render", "cameras": cases.studio24_cameras(), "size": [cases.STUDIO24_SIZE] * 2,
+                "passes": ["color"], "exposure_ev100": cases.STUDIO24_EV, "path": out}]}]
         raise KeyError(case)
 
     @staticmethod
@@ -174,6 +193,17 @@ class Candidate:
         if case == "views4":
             arts = responses[0]["outputs"][0]["artifacts"]
             return [(os.path.join(workdir, a["path"]), a.get("objects") or []) for a in arts], None
+        if case == "studio24":
+            o = responses[0]["outputs"][0]
+            return {"images": [(os.path.join(workdir, a["path"]), a.get("camera"), a.get("objects") or [])
+                               for a in o["artifacts"]], "render": o.get("render", {})}, None
+        if case == "feedback":
+            steps = []
+            for r in responses[1:]:
+                o = r["outputs"][0]
+                steps.append({"revision": r["revision"], "file": os.path.join(workdir, o["artifacts"][0]["path"]),
+                              "render": o.get("render", {}), "updated": r.get("updated")})
+            return {"setup_revision": responses[0]["revision"], "steps": steps}, None
         if case != "edit100":
             return None, None
         steps = []
@@ -184,8 +214,10 @@ class Candidate:
 
     def cold(self, case, workdir):
         out = self.out_name(case)
+        cases.prepare(case, workdir)
         payload = "\n".join(json.dumps(r) for r in self.requests(case, "bench", out)).encode()
-        wall, stdout, stderr, code, rss = run_cold([self.bin, "apply", "-", "--out", workdir], payload, workdir)
+        wall, stdout, stderr, code, rss = run_cold(
+            [self.bin, "apply", "-", "--out", workdir, "--assets", workdir], payload, workdir, self.env())
         responses = [json.loads(l) for l in stdout.decode().splitlines() if l.strip()]
         steps, err = self.collect(case, responses, workdir)
         if code != 0 and not err:
@@ -193,11 +225,12 @@ class Candidate:
         return Trial(wall, os.path.join(workdir, out), steps, rss, err)
 
     def warm_start(self, workdir):
-        self.proc = LineProcess([self.bin, "serve", "--out", workdir], workdir)
+        self.proc = LineProcess([self.bin, "serve", "--out", workdir, "--assets", workdir], workdir, self.env())
 
     def warm(self, case, workdir):
         self.n += 1
         out = self.out_name(case, self.n)
+        cases.prepare(case, workdir)  # outside the timer
         reqs = self.requests(case, f"bench{self.n}", out)  # fresh scene = reset logical state
         t0 = time.perf_counter()
         responses = [self.proc.call(r) for r in reqs]
@@ -238,6 +271,11 @@ class Sculta:
 
     @staticmethod
     def unsupported_reason(case, mode):
+        if case == "feedback":
+            return ("not equal work: Sculta's preview renderer has no lighting, so a roughness edit "
+                    "cannot change its image")
+        if case == "studio24":
+            return "not equal work: Sculta has no shadows, textures in renders or physical exposure"
         if case == "views4":
             return ("not equal work: Sculta's renderer is an unlit orthographic CPU silhouette "
                     "rasterizer, the candidate renders lit perspective views on the GPU")
@@ -386,4 +424,10 @@ class Blender:
         return rss
 
 
-ADAPTERS = {a.name: a for a in (Candidate, Sculta, Blender)}
+def _slot_variant(n: int):
+    return type(f"CandidateSlots{n}", (Candidate,), {"name": f"candidate_s{n}", "slots": n})
+
+
+# candidate_s1..s4: the candidate with a fixed number of render slots (design: benchmark
+# 1, 2, 3 and 4 slots). Compare them to each other, not to baselines.
+ADAPTERS = {a.name: a for a in (Candidate, Sculta, Blender, *(_slot_variant(n) for n in range(1, 5)))}

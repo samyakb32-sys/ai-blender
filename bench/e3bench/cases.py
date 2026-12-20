@@ -116,8 +116,113 @@ def check_views4(prefix: str, images) -> dict:
     return out
 
 
+# feedback: one session, 20 x (roughness edit + 512 x 512 colour render), alternating
+# 0.2 and 0.8.
+FEEDBACK_STEPS = 20
+FEEDBACK_SIZE = 512
+FEEDBACK_SETUP = [
+    {"op": "material.create", "id": "paint", "base_color": [0.7, 0.1, 0.1, 1], "roughness": 0.5},
+    {"op": "mesh.box", "id": "box", "size": [2, 1, 0.7]},
+    {"op": "node.create", "id": "box_node", "mesh": "box", "material": "paint", "translation": [0, 0.5, 0]},
+    {"op": "mesh.box", "id": "slab", "size": [8, 0.1, 8]},
+    {"op": "node.create", "id": "floor", "mesh": "slab", "translation": [0, -0.05, 0]},
+    {"op": "light.directional", "id": "key", "direction": [-1, -2, -1], "lux": 10000},
+    {"op": "camera.look_at", "id": "cam", "eye": [3, 2, 4], "target": [0, 0.5, 0], "vertical_fov_deg": 34},
+]
+
+
+def feedback_roughness(k: int) -> float:
+    return 0.2 if k % 2 == 0 else 0.8
+
+
+def check_feedback(_prefix: str, info) -> dict:
+    steps = info["steps"] if info else []
+    out = {"image_changes": False, "unchanged_geometry": False, "revision_order": False}
+    if len(steps) != FEEDBACK_STEPS:
+        return out
+    imgs = [open(s["file"], "rb").read() for s in steps]
+    # Every edit changes the image; the same roughness gives the same image back.
+    out["image_changes"] = all(imgs[k] != imgs[k + 1] for k in range(len(imgs) - 1)) and all(
+        imgs[k] == imgs[k + 2] for k in range(len(imgs) - 2))
+    # Only the material changes, and the renderer uploads no geometry after the first render.
+    out["unchanged_geometry"] = all(s["updated"] == ["paint"] for s in steps) and all(
+        s["render"].get("mesh_uploads") == 0 for s in steps[1:])
+    revs = [info["setup_revision"]] + [s["revision"] for s in steps]
+    out["revision_order"] = all(b == a + 1 for a, b in zip(revs, revs[1:]))
+    return out
+
+
+# studio24: a textured box on a floor from 24 azimuths at 1024 x 1024, one directional
+# shadow, fixed exposure. Deviation from the design: the built-in studio environment
+# stands in for an HDR environment file (HDR loading is not implemented yet).
+STUDIO24_SIZE = 1024
+STUDIO24_EV = 11.5
+STUDIO24_TEXTURE = "studio24_checker.png"
+
+
+def _checker_png(n: int = 64, cell: int = 8) -> bytes:
+    import struct
+    import zlib
+
+    rows = b"".join(
+        b"\x00" + bytes(c for x in range(n) for c in ((230, 200, 60) if ((x // cell) + (y // cell)) % 2 == 0 else (40, 60, 160)))
+        for y in range(n))
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def prepare(case: str, workdir: str) -> None:
+    """Write any input files a case reads (outside the timer)."""
+    if case == "studio24":
+        path = os.path.join(workdir, STUDIO24_TEXTURE)
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(_checker_png())
+
+
+def studio24_cameras() -> list[str]:
+    return [f"az{i:02d}" for i in range(24)]
+
+
+def studio24_ops() -> list[dict]:
+    ops = [
+        {"op": "texture.create", "id": "checker", "path": STUDIO24_TEXTURE},
+        {"op": "material.create", "id": "tex", "base_color_texture": "checker", "roughness": 0.4},
+        {"op": "mesh.box", "id": "box", "size": [1, 1, 1]},
+        {"op": "node.create", "id": "box_node", "mesh": "box", "material": "tex", "translation": [0, 0.5, 0]},
+        {"op": "mesh.box", "id": "slab", "size": [8, 0.1, 8]},
+        {"op": "node.create", "id": "floor", "mesh": "slab", "translation": [0, -0.05, 0]},
+        {"op": "light.directional", "id": "key", "direction": [-1, -2, -1], "lux": 10000, "shadows": True},
+    ]
+    for i, cam in enumerate(studio24_cameras()):
+        a = 2 * np.pi * i / 24
+        ops.append({"op": "camera.look_at", "id": cam, "eye": [4 * np.sin(a), 1.6, 4 * np.cos(a)],
+                    "target": [0, 0.5, 0], "vertical_fov_deg": 35})
+    return ops
+
+
+def check_studio24(_prefix: str, info) -> dict:
+    out = {"camera": False, "texture": False, "shadow": False, "dimensions": False}
+    if not info:
+        return out
+    images, r = info["images"], info["render"]
+    out["camera"] = [c for _, c, _ in images] == studio24_cameras() and all(
+        any(o["node"] == "box_node" and o["visible_pixels"] > 0 and not o["clipped"] for o in objs)
+        for _, _, objs in images)
+    # One texture, uploaded on first use or served from the session's cache.
+    out["texture"] = r.get("texture_uploads", 0) + r.get("texture_cache_hits", 0) == 1
+    # One shadow map for the single frame, shared by all 24 cameras.
+    out["shadow"] = r.get("shadow_maps_rendered", 0) + r.get("shadow_maps_reused", 0) == 1
+    out["dimensions"] = len(images) == 24 and all(
+        os.path.exists(p) and png_size(p) == (STUDIO24_SIZE, STUDIO24_SIZE) for p, _, _ in images)
+    return out
+
+
 CASES = {
     "box_glb": check_box_glb,
     "edit100": check_edit100,
     "views4": check_views4,
+    "feedback": check_feedback,
+    "studio24": check_studio24,
 }
