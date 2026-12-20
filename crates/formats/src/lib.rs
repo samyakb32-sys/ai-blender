@@ -42,6 +42,7 @@ const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const FLOAT: u32 = 5126;
 const UNSIGNED_INT: u32 = 5125;
+const UNSIGNED_SHORT: u32 = 5123;
 
 impl Builder {
     fn push_view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
@@ -184,8 +185,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
     // Geometry: one set of vertex accessors per mesh resource, shared by all users.
     let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
     let mut mesh_tags: BTreeMap<&str, Value> = BTreeMap::new();
+    let mut draw_maps: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     for (id, asset) in &scene.meshes {
         let d = asset.mesh.to_draw_mesh();
+        draw_maps.insert(id, d.source_vertex.clone());
         let pos: Vec<f32> = d.positions.iter().flatten().copied().collect();
         let nrm: Vec<f32> = d.normals.iter().flatten().copied().collect();
         let uv: Vec<f32> = d.uvs.iter().flatten().copied().collect();
@@ -201,9 +204,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         }
     }
 
-    // glTF meshes: one per (mesh, material) pair actually used.
+    // glTF meshes: one per (mesh, material, skin) actually used. A skin adds
+    // JOINTS_0/WEIGHTS_0, expanded from mesh vertices to draw vertices.
     let mut gltf_meshes: Vec<Value> = Vec::new();
-    let mut gltf_mesh_index: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
+    let mut gltf_mesh_index: BTreeMap<(String, Option<String>, Option<String>), usize> =
+        BTreeMap::new();
+    let mut skin_index: BTreeMap<&str, usize> = BTreeMap::new();
     let mut nodes: Vec<Value> = Vec::new();
     let mut node_index: BTreeMap<&str, usize> = BTreeMap::new();
     let order = scene.nodes_in_order();
@@ -234,7 +240,13 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
             if !scene.effectively_visible(id) {
                 warnings.push(format!("node '{id}' is hidden; its mesh is not exported"));
             } else {
-                let key = (mesh_id.clone(), node.material.clone());
+                let skin = node.skin.as_ref().filter(|s| {
+                    scene
+                        .skins
+                        .get(s.as_str())
+                        .is_some_and(|sk| sk.mesh_hash == scene.meshes[mesh_id.as_str()].hash)
+                });
+                let key = (mesh_id.clone(), node.material.clone(), skin.cloned());
                 let next = gltf_meshes.len();
                 let idx = *gltf_mesh_index.entry(key).or_insert(next);
                 if idx == next {
@@ -250,14 +262,55 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
                     if let Some(tags) = mesh_tags.get(mesh_id.as_str()) {
                         prim["extras"] = json!({ engine3d_import::gltf::TAGS_EXTRA: tags });
                     }
+                    if let Some(sid) = skin {
+                        let sk = &scene.skins[sid.as_str()];
+                        let map = &draw_maps[mesh_id.as_str()];
+                        let joints: Vec<u8> = map
+                            .iter()
+                            .flat_map(|&v| sk.joint_indices[v as usize])
+                            .flat_map(u16::to_le_bytes)
+                            .collect();
+                        let weights: Vec<f32> =
+                            map.iter().flat_map(|&v| sk.weights[v as usize]).collect();
+                        let jv = b.push_view(&joints, Some(ARRAY_BUFFER));
+                        let ja = b.accessor(jv, UNSIGNED_SHORT, map.len(), "VEC4", None);
+                        let wa = b.floats(&weights, "VEC4", 4, Some(ARRAY_BUFFER), false);
+                        prim["attributes"]["JOINTS_0"] = json!(ja);
+                        prim["attributes"]["WEIGHTS_0"] = json!(wa);
+                    }
                     gltf_meshes.push(json!({"name": mesh_id, "primitives": [prim]}));
                 }
                 n["mesh"] = json!(idx);
+                if let Some(sid) = skin {
+                    let next = skin_index.len();
+                    n["skin"] = json!(*skin_index.entry(sid.as_str()).or_insert(next));
+                }
             }
         }
         nodes.push(n);
     }
     let mut scene_roots: Vec<usize> = scene.roots.iter().map(|r| node_index[r.as_str()]).collect();
+
+    // Skins, in first-use order. Inverse bind matrices are already glTF's (mesh-local
+    // space to joint space), column-major.
+    let mut skin_list: Vec<(&str, usize)> = skin_index.iter().map(|(k, v)| (*k, *v)).collect();
+    skin_list.sort_by_key(|(_, v)| *v);
+    let mut skins: Vec<Value> = Vec::new();
+    for (sid, _) in skin_list {
+        let sk = &scene.skins[sid];
+        let ibm: Vec<f32> = sk
+            .inverse_bind
+            .iter()
+            .flatten()
+            .map(|x| *x as f32)
+            .collect();
+        let a = b.floats(&ibm, "MAT4", 16, None, false);
+        skins.push(json!({
+            "name": sid,
+            "joints": sk.joints.iter().map(|j| node_index[j.as_str()]).collect::<Vec<_>>(),
+            "inverseBindMatrices": a,
+        }));
+    }
 
     // Cameras as extra root nodes.
     let mut cameras: Vec<Value> = Vec::new();
@@ -332,6 +385,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
     root.insert("nodes".into(), Value::Array(nodes));
     if !gltf_meshes.is_empty() {
         root.insert("meshes".into(), Value::Array(gltf_meshes));
+    }
+    if !skins.is_empty() {
+        root.insert("skins".into(), Value::Array(skins));
     }
     if !materials.is_empty() {
         root.insert("materials".into(), Value::Array(materials));
@@ -503,6 +559,85 @@ mod tests {
             1,
             "single-channel roughness has no glTF slot"
         );
+    }
+
+    #[test]
+    fn skinned_animated_glb_round_trips() {
+        let s = build(&[
+            r#"{"op":"mesh.cylinder","id":"tube","radius":0.1,"height":2,"segments":12,"rings":16}"#,
+            r#"{"op":"node.create","id":"shoulder"}"#,
+            r#"{"op":"node.create","id":"elbow","parent":"shoulder","translation":[0,1,0]}"#,
+            r#"{"op":"node.create","id":"arm","mesh":"tube","translation":[0,1,0]}"#,
+            r#"{"op":"skin.create","id":"arm_skin","node":"arm","joints":["shoulder","elbow"]}"#,
+            r#"{"op":"track.set","node":"elbow","path":"rotation_euler_deg","keys":[[0,[0,0,0]],[30,[0,0,90]]]}"#,
+            r#"{"op":"track.set","node":"shoulder","path":"translation","keys":[[0,[0,0,0]],[10,[0,0.5,0]]],"interpolation":"step"}"#,
+        ]);
+        let out = export_glb(&s, GlbOptions::default());
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let (json, _) = glb::read(&out.bytes).unwrap();
+        let doc: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(doc["skins"][0]["joints"], json!([0, 1]));
+        assert_eq!(doc["nodes"][2]["skin"], 0);
+        let prim = &doc["meshes"][0]["primitives"][0]["attributes"];
+        assert_eq!(
+            doc["accessors"][prim["JOINTS_0"].as_u64().unwrap() as usize]["componentType"],
+            5123
+        );
+
+        let b64 = base64_encode(&out.bytes);
+        let back = build(&[&format!(
+            r#"{{"op":"scene.import","format":"glb","data_base64":"{b64}"}}"#
+        )]);
+        assert_eq!(back.skins.len(), 1);
+        let skin = back.skins.values().next().unwrap();
+        assert_eq!(skin.joints, ["shoulder", "elbow"]);
+        for (a, b) in skin
+            .inverse_bind
+            .iter()
+            .zip(&s.skins["arm_skin"].inverse_bind)
+        {
+            for k in 0..16 {
+                assert!((a[k] - b[k]).abs() < 1e-6);
+            }
+        }
+        assert_eq!(back.tracks.len(), 2);
+        assert_eq!(
+            back.tracks[&(
+                "shoulder".to_string(),
+                engine3d_protocol::TrackPath::Translation
+            )]
+                .interpolation,
+            engine3d_protocol::Interpolation::Step
+        );
+        // Deformed vertices agree at the rest, halfway and end poses (and around the step).
+        let rest = &s.meshes["tube"].mesh.positions;
+        let rest_back = &back.meshes[back.nodes["arm"].mesh.as_deref().unwrap()]
+            .mesh
+            .positions;
+        let near = |p: &[f64; 3]| {
+            (0..rest.len())
+                .min_by(|&i, &j| {
+                    let d = |k: usize| (0..3).map(|c| (rest[k][c] - p[c]).powi(2)).sum::<f64>();
+                    d(i).total_cmp(&d(j))
+                })
+                .unwrap()
+        };
+        let map: Vec<usize> = rest_back.iter().map(near).collect();
+        for frame in [0.0, 9.0, 10.0, 15.0, 30.0] {
+            let a = Pose::evaluate(&s, Some(frame))
+                .skinned_positions(&s, "arm")
+                .unwrap();
+            let b = Pose::evaluate(&back, Some(frame))
+                .skinned_positions(&back, "arm")
+                .unwrap();
+            for (i, p) in b.iter().enumerate() {
+                assert!(
+                    (*p - a[map[i]]).length() < 1e-5,
+                    "frame {frame}: {p} vs {}",
+                    a[map[i]]
+                );
+            }
+        }
     }
 
     fn base64_encode(bytes: &[u8]) -> String {

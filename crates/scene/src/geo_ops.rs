@@ -1,7 +1,12 @@
 //! Stage 4 geometry ops: cylinder, bevel, boolean, patterns and import.
 
+use super::skin_ops::normalise;
+use super::MAX_TRACK_KEYS;
 use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, unknown, Changes, Ctx};
-use crate::model::{Kind, Material, MeshAsset, Node, Scene, TextureAsset, Trs};
+use crate::model::{
+    Kind, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track, Trs, MAX_JOINTS,
+    TICKS_PER_FRAME,
+};
 use crate::ops::{attach, AssetLoader};
 use base64::Engine as _;
 use engine3d_geometry::bevel::{bevel, BevelError};
@@ -9,6 +14,7 @@ use engine3d_geometry::csg::{self, BoolOp, CsgError};
 use engine3d_geometry::{select, Mesh};
 use engine3d_import::{self as import, Format};
 use engine3d_protocol::{self as p, Axis, ErrorCode, ErrorInfo, Pattern};
+use engine3d_protocol::{Interpolation, TrackPath};
 use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,7 +53,17 @@ pub(super) fn mesh_cylinder(
             )
             .with_id(&o.id));
     }
-    let mut mesh = Mesh::cylinder(radius, height, segments);
+    let rings = o.rings.unwrap_or(1);
+    if !(1..=MAX_SEGMENTS).contains(&rings) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "rings",
+                format!("rings must be 1..={MAX_SEGMENTS}, got {rings}"),
+            )
+            .with_id(&o.id));
+    }
+    let mut mesh = Mesh::cylinder_rings(radius, height, segments, rings);
     match o.axis.unwrap_or(Axis::Y) {
         Axis::Y => {}
         // Rotate +Y onto the requested axis (top cap faces +axis).
@@ -493,6 +509,19 @@ pub(super) fn node_pattern(
             )
             .with_id(&o.id));
     }
+    if src.skin.is_some() {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "id",
+                format!(
+                    "node '{}' is skinned; a skinned mesh follows its joints, so copies would overlap",
+                    o.id
+                ),
+            )
+            .with_id(&o.id)
+            .with_hint("Pattern the joints' root node instead, or build one skin per copy."));
+    }
     let mats = pattern_matrices(cx, "pattern", &o.pattern)?;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
     let t = DVec3::from_array(src.local.translation);
@@ -760,6 +789,7 @@ pub(super) fn scene_import(
         mat_ids.push(id);
     }
     let mut prim_ids: Vec<Vec<(String, Option<String>)>> = Vec::new();
+    let mut prim_weights: HashMap<String, &Vec<Vec<(u32, f64)>>> = HashMap::new();
     for (i, gm) in doc.meshes.iter().enumerate() {
         let base = gm.name.clone().unwrap_or_else(|| format!("mesh{i}"));
         let mut list = Vec::new();
@@ -779,11 +809,17 @@ pub(super) fn scene_import(
                 .meshes
                 .insert(id.clone(), MeshAsset::new(pr.mesh.clone()));
             ch.create(&id);
+            if let Some(w) = &pr.skin_weights {
+                prim_weights.insert(id.clone(), w);
+            }
             list.push((id, pr.material.map(|m| mat_ids[m].clone())));
         }
         prim_ids.push(list);
     }
     // Nodes, parents first.
+    let mut node_ids: Vec<Option<String>> = vec![None; doc.nodes.len()];
+    // (scene node, glTF skin, mesh id) for every skinned primitive.
+    let mut skinned: Vec<(String, usize, String)> = Vec::new();
     let mut stack: Vec<(usize, Option<String>)> = doc
         .roots
         .iter()
@@ -812,10 +848,15 @@ pub(super) fn scene_import(
                 scale: g.scale.map(|v| if v == 0.0 { 1e-6 } else { v }),
             },
             visible: true,
+            skin: None,
         };
         scene.nodes.insert(id.clone(), Arc::new(node));
         attach(scene, &id, parent.as_deref());
         ch.create(&id);
+        node_ids[i] = Some(id.clone());
+        if let (Some(sk), Some((mesh, _))) = (g.skin, prims.first()) {
+            skinned.push((id.clone(), sk, mesh.clone()));
+        }
         // Extra primitives (other materials) become child nodes.
         for (mesh, mat) in prims.iter().skip(1) {
             let cid = fresh(scene, format!("{id}_{mesh}"))?;
@@ -826,13 +867,163 @@ pub(super) fn scene_import(
                 material: mat.clone(),
                 local: Trs::default(),
                 visible: true,
+                skin: None,
             };
             scene.nodes.insert(cid.clone(), Arc::new(child));
             attach(scene, &cid, Some(&id));
             ch.create(&cid);
+            if let Some(sk) = g.skin {
+                skinned.push((cid.clone(), sk, mesh.clone()));
+            }
         }
         for &c in g.children.iter().rev() {
             stack.push((c, Some(id.clone())));
+        }
+    }
+
+    // Skins: one per skinned primitive (glTF shares a skin across primitives and
+    // nodes; a scene skin belongs to one mesh).
+    for (node_id, sk, mesh_id) in skinned {
+        let gs = &doc.skins[sk];
+        let Some(weights) = prim_weights.get(&mesh_id) else {
+            warnings.push(format!(
+                "node '{node_id}' has a skin but its mesh has no JOINTS_0/WEIGHTS_0; not skinned"
+            ));
+            continue;
+        };
+        let joints: Option<Vec<String>> = gs.joints.iter().map(|&j| node_ids[j].clone()).collect();
+        let Some(joints) = joints else {
+            warnings.push(format!(
+                "node '{node_id}': a joint of its skin is not under a scene root; not skinned"
+            ));
+            continue;
+        };
+        if joints.len() > MAX_JOINTS {
+            warnings.push(format!(
+                "node '{node_id}': skin has {} joints (limit {MAX_JOINTS}); not skinned",
+                joints.len()
+            ));
+            continue;
+        }
+        let (mut ji, mut ws, mut bad, mut dropped) = (Vec::new(), Vec::new(), 0usize, false);
+        for entry in weights.iter() {
+            let ok = entry
+                .iter()
+                .all(|(j, w)| (*j as usize) < joints.len() && w.is_finite());
+            match ok.then(|| normalise(entry)).flatten() {
+                Some((j, w, d)) => {
+                    ji.push(j);
+                    ws.push(w);
+                    dropped |= d;
+                }
+                None => {
+                    bad += 1;
+                    ji.push([0; 4]);
+                    ws.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+        if bad > 0 {
+            warnings.push(format!(
+                "node '{node_id}': {bad} vertex weight set(s) were empty or invalid; bound to the first joint"
+            ));
+        }
+        if dropped {
+            warnings.push(format!("node '{node_id}': influences beyond 4 dropped"));
+        }
+        let id = fresh(
+            scene,
+            gs.name
+                .clone()
+                .map_or_else(|| format!("{node_id}_skin"), |n| format!("{n}_{node_id}")),
+        )?;
+        let hash = scene.meshes[&mesh_id].hash.clone();
+        scene.skins.insert(
+            id.clone(),
+            Arc::new(Skin::new(hash, joints, gs.inverse_bind.clone(), ji, ws)),
+        );
+        ch.create(&id);
+        let mut node = (*scene.nodes[&node_id]).clone();
+        node.skin = Some(id);
+        scene.nodes.insert(node_id, Arc::new(node));
+    }
+
+    // Animations: the scene has one timeline, so only the first clip is imported.
+    if doc.animations.len() > 1 {
+        warnings.push(format!(
+            "{} animations in the file; only the first ('{}') is imported",
+            doc.animations.len(),
+            doc.animations[0].name.as_deref().unwrap_or("unnamed")
+        ));
+    }
+    if let Some(anim) = doc.animations.first() {
+        let (num, den) = scene.fps;
+        let ticks_per_second = TICKS_PER_FRAME as f64 * num as f64 / den as f64;
+        for c in &anim.channels {
+            let Some(node) = node_ids[c.node].clone() else {
+                continue;
+            };
+            let path = match c.path {
+                import::gltf::GPath::Translation => TrackPath::Translation,
+                import::gltf::GPath::Rotation => TrackPath::Rotation,
+                import::gltf::GPath::Scale => TrackPath::Scale,
+            };
+            if c.times.len() > MAX_TRACK_KEYS
+                || c.times.iter().any(|t| !t.is_finite() || t.abs() > 1e9)
+                || c.values.iter().flatten().any(|v| !v.is_finite())
+            {
+                warnings.push(format!(
+                    "animation channel {node}/{path:?} has too many or non-finite keys; skipped"
+                ));
+                continue;
+            }
+            let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(c.times.len());
+            let mut merged = 0;
+            let mut prev: Option<DQuat> = None;
+            for (t, v) in c.times.iter().zip(&c.values) {
+                let tick = (t * ticks_per_second).round() as i64;
+                let mut v = v.clone();
+                if path == TrackPath::Rotation {
+                    let mut q = DQuat::from_slice(&v);
+                    q = if q.length_squared() > 1e-12 {
+                        q.normalize()
+                    } else {
+                        DQuat::IDENTITY
+                    };
+                    // Keep consecutive keys in the same hemisphere: shortest-path slerp.
+                    if prev.is_some_and(|p| p.dot(q) < 0.0) {
+                        q = -q;
+                    }
+                    prev = Some(q);
+                    v = q.to_array().to_vec();
+                }
+                match keys.last_mut() {
+                    Some(last) if last.0 == tick => {
+                        last.1 = v;
+                        merged += 1;
+                    }
+                    _ => keys.push((tick, v)),
+                }
+            }
+            if merged > 0 {
+                warnings.push(format!(
+                    "animation channel {node}/{path:?}: {merged} key(s) closer than one tick merged"
+                ));
+            }
+            let interpolation = if c.step {
+                Interpolation::Step
+            } else if path == TrackPath::Rotation {
+                Interpolation::Slerp
+            } else {
+                Interpolation::Linear
+            };
+            scene.tracks.insert(
+                (node, path),
+                Arc::new(Track {
+                    interpolation,
+                    keys,
+                }),
+            );
         }
     }
     ch.warnings

@@ -72,16 +72,52 @@ struct VertexOut {
     @location(7) view_depth: f32,
 };
 
+// Joint palette of one skinned draw, in mesh-local space:
+// inverse(mesh_world) * joint_world * inverse_bind (CPU side), selected by dynamic offset.
+struct Palette {
+    m: array<mat4x4<f32>, 256>,
+};
+
+@group(2) @binding(0) var<uniform> palette: Palette;
+
+struct SkinIn {
+    @location(14) joints: vec4<u32>,
+    @location(15) weights: vec4<f32>,
+};
+
+fn skin_matrix(s: SkinIn) -> mat4x4<f32> {
+    return palette.m[s.joints.x] * s.weights.x + palette.m[s.joints.y] * s.weights.y
+         + palette.m[s.joints.z] * s.weights.z + palette.m[s.joints.w] * s.weights.w;
+}
+
+fn instance_model(inst: InstanceIn) -> mat4x4<f32> {
+    return mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+}
+
 @vertex
 fn vs_main(v: VertexIn, inst: InstanceIn) -> VertexOut {
-    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    return shade_vertex(v.position, v.normal, v.uv, inst);
+}
+
+// Linear blend skinning in mesh-local space, then the ordinary path. Normals use the
+// blended matrix's upper 3x3 (exact for joints without non-uniform scale).
+@vertex
+fn vs_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> VertexOut {
+    let sk = skin_matrix(s);
+    let p = (sk * vec4<f32>(v.position, 1.0)).xyz;
+    let n = (sk * vec4<f32>(v.normal, 0.0)).xyz;
+    return shade_vertex(p, n, v.uv, inst);
+}
+
+fn shade_vertex(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, inst: InstanceIn) -> VertexOut {
+    let model = instance_model(inst);
     let normal_m = mat3x3<f32>(inst.n0.xyz, inst.n1.xyz, inst.n2.xyz);
-    let world = model * vec4<f32>(v.position, 1.0);
+    let world = model * vec4<f32>(position, 1.0);
     var out: VertexOut;
     out.clip = frame.view_proj * world;
     out.world_pos = world.xyz;
-    out.normal = normalize(normal_m * v.normal);
-    out.uv = v.uv;
+    out.normal = normalize(normal_m * normal);
+    out.uv = uv;
     out.base_color = inst.base_color;
     out.params = inst.params;
     out.emissive = inst.emissive.xyz;
@@ -94,8 +130,14 @@ fn vs_main(v: VertexIn, inst: InstanceIn) -> VertexOut {
 
 @vertex
 fn vs_shadow(v: VertexIn, inst: InstanceIn) -> @builtin(position) vec4<f32> {
-    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
-    return frame.light_view_proj * model * vec4<f32>(v.position, 1.0);
+    return frame.light_view_proj * instance_model(inst) * vec4<f32>(v.position, 1.0);
+}
+
+// Skinned casters deform in the shadow map exactly as in the colour pass.
+@vertex
+fn vs_shadow_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> @builtin(position) vec4<f32> {
+    let p = skin_matrix(s) * vec4<f32>(v.position, 1.0);
+    return frame.light_view_proj * instance_model(inst) * p;
 }
 
 // ---- helpers ---------------------------------------------------------------------------

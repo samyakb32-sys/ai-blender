@@ -193,6 +193,26 @@ fn render(
         .map(|m| scene.meshes[m].hash.as_str())
         .collect();
     gpu.upload_meshes(scene, mesh_hashes, &mut counts);
+    for id in &draw_ids {
+        if let (Some(skin), Some(mesh)) = (
+            engine3d_scene::Pose::skin_of(scene, id),
+            scene.nodes[id].mesh.as_ref(),
+        ) {
+            if skin.joints.len() > gpu::PALETTE_JOINTS {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidValue,
+                    format!(
+                        "node '{id}': a skin with {} joints; the renderer draws at most {}",
+                        skin.joints.len(),
+                        gpu::PALETTE_JOINTS
+                    ),
+                )
+                .with_id(id));
+            }
+            let hash = scene.meshes[mesh].hash.clone();
+            gpu.upload_skin(&hash, skin);
+        }
+    }
     let default_material = Material::default();
     let mut seen_materials = std::collections::HashSet::new();
     for id in &draw_ids {
@@ -316,7 +336,7 @@ fn render(
                 let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
                 let draw = prep::frame_draw(scene, &pose, &draw_ids);
-                stats.draw_calls = draw.batches.len();
+                stats.draw_calls = draw.batches.len() + draw.skinned.len();
                 let instances = (!draw.instances.is_empty()).then(|| {
                     gpu.device
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -325,10 +345,16 @@ fn render(
                             usage: wgpu::BufferUsages::VERTEX,
                         })
                 });
+                let palettes = Palettes::new(gpu, &draw);
                 let shadow = match (shadow_dir, &instances) {
-                    (Some(dir), Some(inst)) => {
-                        Some(shadow_pass(gpu, dir, &draw, inst, &mut stats)?)
-                    }
+                    (Some(dir), Some(inst)) => Some(shadow_pass(
+                        gpu,
+                        dir,
+                        &draw,
+                        inst,
+                        palettes.as_ref(),
+                        &mut stats,
+                    )?),
                     _ => None,
                 };
                 for (ci, cam) in cameras.iter().enumerate() {
@@ -358,7 +384,15 @@ fn render(
                     let mut enc = gpu
                         .device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-                    draw_view(gpu, &mut enc, t, &frame_bg, &draw, instances.as_ref());
+                    draw_view(
+                        gpu,
+                        &mut enc,
+                        t,
+                        &frame_bg,
+                        &draw,
+                        instances.as_ref(),
+                        palettes.as_ref(),
+                    );
                     t.copy_out(&mut enc);
                     let submission = gpu.queue.submit([enc.finish()]);
                     let mapped = t.start_map();
@@ -412,6 +446,75 @@ fn render(
     })
 }
 
+/// One frame's joint palettes in a uniform buffer, one aligned slot per skinned draw.
+struct Palettes {
+    bind_group: wgpu::BindGroup,
+    offsets: Vec<u32>,
+}
+
+impl Palettes {
+    fn new(gpu: &Gpu, draw: &FrameDraw) -> Option<Palettes> {
+        if draw.skinned.is_empty() {
+            return None;
+        }
+        let align = gpu.uniform_align.max(16);
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut offsets = Vec::with_capacity(draw.skinned.len());
+        for d in &draw.skinned {
+            let off = (bytes.len() as u64).div_ceil(align) * align;
+            bytes.resize(off as usize, 0);
+            offsets.push(off as u32);
+            bytes.extend_from_slice(bytemuck::cast_slice(&d.palette));
+        }
+        // Every binding reads a full palette from its offset.
+        let end = *offsets.last().unwrap() as u64 + gpu::PALETTE_BYTES;
+        bytes.resize(end as usize, 0);
+        let buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("palettes"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        Some(Palettes {
+            bind_group: gpu.palette_bind_group(&buffer),
+            offsets,
+        })
+    }
+}
+
+/// Skinned nodes, one draw each, with the skinned pipeline already set.
+fn draw_skinned(
+    gpu: &Gpu,
+    pass: &mut wgpu::RenderPass,
+    draw: &FrameDraw,
+    palettes: &Palettes,
+    materials: bool,
+) {
+    for (d, &offset) in draw.skinned.iter().zip(&palettes.offsets) {
+        let Some(m) = gpu.meshes.get(&d.mesh_hash) else {
+            continue;
+        };
+        let key = format!("{}:{}", d.mesh_hash, d.skin.weights_hash);
+        let Some(skin_buf) = gpu.skin_buffers.get(&key) else {
+            continue;
+        };
+        if m.index_count == 0 {
+            continue;
+        }
+        if materials {
+            if let Some(bg) = gpu.material(&d.material_key) {
+                pass.set_bind_group(1, bg, &[]);
+            }
+        }
+        pass.set_bind_group(2, &palettes.bind_group, &[offset]);
+        pass.set_vertex_buffer(0, m.vertices.slice(..));
+        pass.set_vertex_buffer(2, skin_buf.slice(..));
+        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..m.index_count, 0, d.instance..d.instance + 1);
+    }
+}
+
 /// Draw the shadow map for this frame unless the cached one is still valid.
 /// Returns the light matrix and texel size for shading.
 fn shadow_pass(
@@ -419,6 +522,7 @@ fn shadow_pass(
     dir: DVec3,
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
+    palettes: Option<&Palettes>,
     stats: &mut RenderStats,
 ) -> Result<(glam::DMat4, f64), ErrorInfo> {
     let (matrix, texel) = prep::shadow_matrix(dir, &draw.bounds);
@@ -455,6 +559,11 @@ fn shadow_pass(
         pass.set_bind_group(0, &bg, &[]);
         pass.set_vertex_buffer(1, instances.slice(..));
         draw_batches(gpu, &mut pass, draw, false);
+        if let Some(p) = palettes {
+            pass.set_pipeline(&gpu.shadow_skin_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            draw_skinned(gpu, &mut pass, draw, p, false);
+        }
     }
     gpu.queue.submit([enc.finish()]);
     gpu.set_shadow_key(key);
@@ -489,6 +598,7 @@ fn draw_view(
     frame_bg: &wgpu::BindGroup,
     draw: &FrameDraw,
     instances: Option<&wgpu::Buffer>,
+    palettes: Option<&Palettes>,
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -529,12 +639,19 @@ fn draw_view(
     };
     let passes: [(
         &wgpu::RenderPipeline,
+        &wgpu::RenderPipeline,
         Vec<Option<wgpu::RenderPassColorAttachment>>,
         &wgpu::TextureView,
     ); 2] = [
-        (&gpu.color_pipeline, vec![color_attachment], &t.color_depth),
+        (
+            &gpu.color_pipeline,
+            &gpu.color_skin_pipeline,
+            vec![color_attachment],
+            &t.color_depth,
+        ),
         (
             &gpu.id_pipeline,
+            &gpu.id_skin_pipeline,
             vec![
                 clear(&t.id_view, None, wgpu::Color::TRANSPARENT),
                 clear(&t.depth_out_view, None, wgpu::Color::TRANSPARENT),
@@ -542,7 +659,7 @@ fn draw_view(
             &t.depth_view,
         ),
     ];
-    for (pipeline, attachments, depth_view) in passes {
+    for (pipeline, skin_pipeline, attachments, depth_view) in passes {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &attachments,
@@ -556,6 +673,11 @@ fn draw_view(
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_vertex_buffer(1, inst.slice(..));
             draw_batches(gpu, &mut pass, draw, true);
+            if let Some(p) = palettes {
+                pass.set_pipeline(skin_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                draw_skinned(gpu, &mut pass, draw, p, true);
+            }
         }
     }
 }

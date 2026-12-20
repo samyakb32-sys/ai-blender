@@ -136,6 +136,57 @@ impl Mesh {
     /// Cylinder along +Y centred at the origin with `segments` sides. Faces are tagged
     /// `top`, `bottom` and `side`; the first side vertex is at +X. Side UVs wrap once
     /// around (u) from bottom to top (v); cap UVs map the disc into the unit square.
+    /// Cylinder split into `rings` bands along its axis (1 = [`Mesh::cylinder`]), so it can
+    /// bend smoothly when skinned. Side faces keep the `side` tag; ring `k` of `n` vertices
+    /// starts at index `k * n` (bottom ring first).
+    pub fn cylinder_rings(radius: f64, height: f64, segments: u32, rings: u32) -> Mesh {
+        if rings <= 1 {
+            return Self::cylinder(radius, height, segments);
+        }
+        let n = segments.max(3) as usize;
+        let r = rings as usize;
+        let h = height * 0.5;
+        let mut positions = Vec::with_capacity((r + 1) * n);
+        for k in 0..=r {
+            let y = -h + height * k as f64 / r as f64;
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                positions.push([radius * a.cos(), y, -radius * a.sin()]);
+            }
+        }
+        let mut faces = Vec::with_capacity(r * n + 2);
+        let idx = |k: usize, i: usize| (k * n + i % n) as u32;
+        for k in 0..r {
+            let (v0, v1) = (1.0 - k as f32 / r as f32, 1.0 - (k + 1) as f32 / r as f32);
+            for i in 0..n {
+                let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                faces.push(Face {
+                    indices: vec![idx(k, i), idx(k, i + 1), idx(k + 1, i + 1), idx(k + 1, i)],
+                    uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                    tag: Some("side".into()),
+                });
+            }
+        }
+        let cap_uv = |i: usize, flip: f32| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            [
+                0.5 + 0.5 * a.cos() as f32,
+                0.5 + 0.5 * flip * a.sin() as f32,
+            ]
+        };
+        faces.push(Face {
+            indices: (0..n).map(|i| idx(r, i)).collect(),
+            uvs: (0..n).map(|i| cap_uv(i, -1.0)).collect(),
+            tag: Some("top".into()),
+        });
+        faces.push(Face {
+            indices: (0..n).rev().map(|i| idx(0, i)).collect(),
+            uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
+            tag: Some("bottom".into()),
+        });
+        Mesh { positions, faces }
+    }
+
     pub fn cylinder(radius: f64, height: f64, segments: u32) -> Mesh {
         let n = segments.max(3) as usize;
         let h = height * 0.5;
@@ -363,6 +414,7 @@ impl Mesh {
                     nf
                 };
                 out.positions.push(p.as_vec3().to_array());
+                out.source_vertex.push(f.indices[k]);
                 out.normals.push(n.as_vec3().to_array());
                 out.uvs.push(f.uvs.get(k).copied().unwrap_or([0.0, 0.0]));
             }
@@ -385,6 +437,8 @@ pub struct DrawMesh {
     pub indices: Vec<u32>,
     /// Source face of each triangle (for picking and selectors).
     pub triangle_face: Vec<u32>,
+    /// Source mesh vertex of each draw vertex (for per-vertex data such as skin weights).
+    pub source_vertex: Vec<u32>,
 }
 
 impl DrawMesh {
@@ -438,6 +492,27 @@ mod tests {
             assert_eq!(n, expect, "{:?}", f.tag);
         }
         assert_eq!(d.indices.len(), 36);
+    }
+
+    #[test]
+    fn ringed_cylinder_is_closed_and_maps_draw_vertices() {
+        let m = Mesh::cylinder_rings(0.1, 2.0, 12, 8);
+        let t = m.topology();
+        assert!(t.closed_manifold);
+        assert_eq!(t.vertices, 12 * 9);
+        assert_eq!(t.genus, Some(0));
+        let area = 0.5 * 12.0 * 0.01 * (std::f64::consts::TAU / 12.0).sin();
+        assert!((m.volume() - area * 2.0).abs() < 1e-12);
+        let d = m.to_draw_mesh();
+        assert_eq!(d.source_vertex.len(), d.positions.len());
+        for (dv, &sv) in d.source_vertex.iter().enumerate() {
+            let p = m.positions[sv as usize];
+            assert_eq!(d.positions[dv], [p[0] as f32, p[1] as f32, p[2] as f32]);
+        }
+        assert_eq!(
+            Mesh::cylinder_rings(0.1, 2.0, 12, 1),
+            Mesh::cylinder(0.1, 2.0, 12)
+        );
     }
 
     #[test]

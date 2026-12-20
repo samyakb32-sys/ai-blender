@@ -38,12 +38,24 @@ Missing engines are reported as N/A, never as numbers.
   watertight after welding. `edit100` also checks all 100 reported step bounds.
 - Ratios are baseline median / candidate median.
 
-Cases implemented so far: `box_glb`, `edit100`, `views4`, `feedback`, `studio24`, `plate20`.
+Cases implemented so far: `box_glb`, `edit100`, `views4`, `feedback`, `studio24`, `plate20`, `skin120`.
 Sculta is N/A for the three render cases because its renderer does different work (unlit,
 no shadows, textures or exposure). `views4` renders four 512 x 512 PNGs instead of the
 design's one tiled 1024 x 1024 image (same pixel count). `studio24` uses the built-in
 studio environment instead of an HDR file, and a 64² checker PNG that the harness writes
-into the working directory (`cases.prepare`). `skin120` lands with stage 5.
+into the working directory (`cases.prepare`).
+
+`skin120` imports a two-joint skinned tube GLB and renders frames 0 to 119 at 512 x 512 to
+PNGs, with a floor and a shadowing light. The harness writes the GLB itself with numpy
+(`cases.skin120_glb`), not with the engine's exporter: a 16 x 21-ring tube, weights blended
+over the elbow, one LINEAR rotation channel bending the elbow 0 to 90 degrees about Z. The
+checks: `frame_count` (120 PNGs of 512²), `joint_pose` (the elbow's world rotation at frames
+0, 60 and 119, within 1e-6), `deformed_landmarks` (the mesh is deformed on the CPU with
+linear blend skinning in numpy, projected through the same pinhole camera; its silhouette
+bounds must match the object-ID mask within 1.5 px, and a forearm point must land on the
+arm). The engine also renders the object-ID pass at those three frames and inspects the
+elbow, in the same request and inside the timer. Sculta is N/A: animation and rigging are
+out of its scope.
 
 `plate20` is a 1 x 0.05 x 0.8 m plate with a 5 x 4 grid of 32-segment holes (radius 0.03 m, pitch 0.15 m).
 A trial passes only if it is watertight with genus 20 (union-find on the welded mesh), has the analytic volume
@@ -77,3 +89,5 @@ under N/A and writes a `not_available` record to the raw JSONL.
   and the stage 3 look (PBR, shadows, MSAA) on `views4`, which made it slower on lavapipe.
 - [Stage 4](results/stage4/summary.md): adds `plate20` with both boolean kernels. Manifold (the default) is 2.2x
   faster than Sculta on one thread; boolmesh is slower (0.82x).
+- [Stage 5](results/stage5/summary.md): adds `skin120`. No baseline can run it here, so there
+  is no ratio.

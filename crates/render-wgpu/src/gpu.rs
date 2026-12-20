@@ -15,6 +15,10 @@ pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const MAX_LIGHTS: usize = 4;
+/// Joint matrices one skinned draw can read: the uniform binding is 256 x 64 bytes = 16 KiB,
+/// the smallest uniform binding every adapter supports.
+pub const PALETTE_JOINTS: usize = 256;
+pub const PALETTE_BYTES: u64 = (PALETTE_JOINTS * 64) as u64;
 /// Cache entries kept when no scene uses them any more.
 const CACHE_SOFT_LIMIT: usize = 512;
 
@@ -62,10 +66,20 @@ pub struct FrameUniform {
     pub counts: [u32; 4],
 }
 
+/// Per draw vertex: four joint indices and four weights.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SkinVertex {
+    pub joints: [u32; 4],
+    pub weights: [f32; 4],
+}
+
 pub struct GpuMesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub index_count: u32,
+    /// Source mesh vertex of each draw vertex (to expand skin weights).
+    pub source_vertex: Vec<u32>,
 }
 
 struct GpuTexture {
@@ -89,6 +103,15 @@ pub struct Gpu {
     pub color_pipeline: wgpu::RenderPipeline,
     pub id_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
+    /// Skinned variants: an extra per-vertex buffer (joints, weights) and the joint palette
+    /// in bind group 2 with a dynamic offset per draw.
+    pub color_skin_pipeline: wgpu::RenderPipeline,
+    pub id_skin_pipeline: wgpu::RenderPipeline,
+    pub shadow_skin_pipeline: wgpu::RenderPipeline,
+    pub palette_layout: wgpu::BindGroupLayout,
+    /// Skin vertex buffers by `mesh hash:weights hash`.
+    pub skin_buffers: HashMap<String, wgpu::Buffer>,
+    pub uniform_align: u64,
     pub frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     material_sampler: wgpu::Sampler,
@@ -203,23 +226,60 @@ impl Gpu {
             bind_group_layouts: &[Some(&frame_layout)],
             immediate_size: 0,
         });
+        let palette_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("palette"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(PALETTE_BYTES),
+                },
+                count: None,
+            }],
+        });
+        let skin_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("forward skinned"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&material_layout),
+                Some(&palette_layout),
+            ],
+            immediate_size: 0,
+        });
+        let shadow_skin_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow skinned"),
+            bind_group_layouts: &[Some(&frame_layout), None, Some(&palette_layout)],
+            immediate_size: 0,
+        });
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let instance_attrs = wgpu::vertex_attr_array![
             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
             7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
             10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Uint32
         ];
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vertex_attrs,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &instance_attrs,
-            }),
+        let skin_attrs = wgpu::vertex_attr_array![14 => Uint32x4, 15 => Float32x4];
+        let vertex_buffer = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attrs,
+        };
+        let instance_buffer = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &instance_attrs,
+        };
+        let skin_buffer = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SkinVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &skin_attrs,
+        };
+        let plain_buffers = [Some(vertex_buffer.clone()), Some(instance_buffer.clone())];
+        let skin_buffers = [
+            Some(vertex_buffer),
+            Some(instance_buffer),
+            Some(skin_buffer),
         ];
         // No culling: mirrored transforms and double-sided materials both need it off.
         let primitive = wgpu::PrimitiveState {
@@ -243,6 +303,12 @@ impl Gpu {
                         fs: Option<(&str, &[Option<wgpu::ColorTargetState>])>,
                         count,
                         bias| {
+            let buffers: &[Option<wgpu::VertexBufferLayout>] =
+                if vs == "vs_skin" || vs == "vs_shadow_skin" {
+                    &skin_buffers
+                } else {
+                    &plain_buffers
+                };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -250,7 +316,7 @@ impl Gpu {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &buffers,
+                    buffers,
                 },
                 primitive,
                 depth_stencil: depth(bias),
@@ -291,6 +357,38 @@ impl Gpu {
             "shadow",
             &shadow_layout,
             "vs_shadow",
+            None,
+            1,
+            wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        );
+
+        let color_skin_pipeline = pipeline(
+            "color skinned",
+            &skin_layout,
+            "vs_skin",
+            Some(("fs_main", &[Some(COLOR_FORMAT.into())])),
+            samples,
+            Default::default(),
+        );
+        let id_skin_pipeline = pipeline(
+            "ids skinned",
+            &skin_layout,
+            "vs_skin",
+            Some((
+                "fs_ids",
+                &[Some(ID_FORMAT.into()), Some(DEPTH_OUT_FORMAT.into())],
+            )),
+            1,
+            Default::default(),
+        );
+        let shadow_skin_pipeline = pipeline(
+            "shadow skinned",
+            &shadow_skin_layout,
+            "vs_shadow_skin",
             None,
             1,
             wgpu::DepthBiasState {
@@ -354,6 +452,12 @@ impl Gpu {
             color_pipeline,
             id_pipeline,
             shadow_pipeline,
+            color_skin_pipeline,
+            id_skin_pipeline,
+            shadow_skin_pipeline,
+            palette_layout,
+            skin_buffers: HashMap::new(),
+            uniform_align: limits.min_uniform_buffer_offset_alignment as u64,
             frame_layout,
             material_layout,
             material_sampler,
@@ -465,9 +569,61 @@ impl Gpu {
                     vertices,
                     indices,
                     index_count: dm.indices.len() as u32,
+                    source_vertex: dm.source_vertex,
                 },
             );
         }
+    }
+
+    /// Upload the per-draw-vertex joints and weights of `skin` on `mesh_hash` (the mesh
+    /// must be uploaded already). Returns the cache key.
+    pub fn upload_skin(&mut self, mesh_hash: &str, skin: &engine3d_scene::Skin) -> String {
+        let key = format!("{mesh_hash}:{}", skin.weights_hash);
+        if self.skin_buffers.contains_key(&key) {
+            return key;
+        }
+        let Some(mesh) = self.meshes.get(mesh_hash) else {
+            return key;
+        };
+        let mut data: Vec<SkinVertex> = mesh
+            .source_vertex
+            .iter()
+            .map(|&v| {
+                let j = skin.joint_indices[v as usize];
+                SkinVertex {
+                    joints: j.map(u32::from),
+                    weights: skin.weights[v as usize],
+                }
+            })
+            .collect();
+        if data.is_empty() {
+            data.push(SkinVertex::zeroed());
+        }
+        let buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("skin vertices"),
+                contents: bytemuck::cast_slice(&data),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.skin_buffers.insert(key.clone(), buf);
+        key
+    }
+
+    /// Bind group over a frame's palette buffer; draws pick their palette by dynamic offset.
+    pub fn palette_bind_group(&self, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("palette"),
+            layout: &self.palette_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(PALETTE_BYTES),
+                }),
+            }],
+        })
     }
 
     /// Bind group for a material's texture set (`slot -> texture ID`), uploading
@@ -551,6 +707,15 @@ impl Gpu {
         if self.meshes.len() > CACHE_SOFT_LIMIT {
             let live: HashSet<&str> = scene.meshes.values().map(|m| m.hash.as_str()).collect();
             self.meshes.retain(|k, _| live.contains(k.as_str()));
+        }
+        if self.skin_buffers.len() > CACHE_SOFT_LIMIT {
+            let live: HashSet<&str> = scene
+                .skins
+                .values()
+                .map(|s| s.weights_hash.as_str())
+                .collect();
+            self.skin_buffers
+                .retain(|k, _| k.split(':').nth(1).is_some_and(|w| live.contains(w)));
         }
         if self.textures.len() > CACHE_SOFT_LIMIT || self.materials.len() > CACHE_SOFT_LIMIT {
             let live: HashSet<&str> = scene.textures.values().map(|t| t.hash.as_str()).collect();

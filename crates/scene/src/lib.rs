@@ -13,8 +13,8 @@ pub mod ops;
 
 pub use eval::{inspect, sample, Pose};
 pub use model::{
-    Camera, Kind, Light, Material, MeshAsset, Node, Scene, TextureAsset, Track, Trs,
-    MAX_TEXTURE_SIZE, TICKS_PER_FRAME,
+    Camera, Kind, Light, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track, Trs,
+    MAX_JOINTS, MAX_TEXTURE_SIZE, TICKS_PER_FRAME,
 };
 pub use ops::{apply_op, apply_op_with, quat_from_euler_deg, AssetLoader, Changes, NoAssets};
 
@@ -157,6 +157,131 @@ mod tests {
         let pose = Pose::evaluate(&s, Some(45.0));
         let q = DQuat::from_mat4(&pose.world["case"]);
         assert!(q.dot(DQuat::from_rotation_y(135f64.to_radians())).abs() > 1.0 - 1e-9);
+    }
+
+    /// A ringed cylinder from y=0 to y=2 bound to a shoulder at the origin and an elbow at
+    /// y=1; the elbow bends a quarter turn about +Z between frames 0 and 30.
+    fn arm() -> Scene {
+        let mut s = Scene::default();
+        apply_all(&mut s, &[
+            r#"{"op":"mesh.cylinder","id":"tube","radius":0.1,"height":2,"segments":12,"rings":16}"#,
+            r#"{"op":"node.create","id":"shoulder"}"#,
+            r#"{"op":"node.create","id":"elbow","parent":"shoulder","translation":[0,1,0]}"#,
+            r#"{"op":"node.create","id":"arm","mesh":"tube","translation":[0,1,0]}"#,
+            r#"{"op":"skin.create","id":"arm_skin","node":"arm","joints":["shoulder","elbow"]}"#,
+            r#"{"op":"track.set","node":"elbow","path":"rotation_euler_deg","keys":[[0,[0,0,0]],[30,[0,0,90]]]}"#,
+        ])
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn skin_bind_pose_is_identity() {
+        let s = arm();
+        assert_eq!(s.nodes["arm"].skin.as_deref(), Some("arm_skin"));
+        let pose = Pose::evaluate(&s, Some(0.0));
+        let pts = pose.skinned_positions(&s, "arm").unwrap();
+        for (p, v) in pts.iter().zip(&s.meshes["tube"].mesh.positions) {
+            let expect = glam::DVec3::new(v[0], v[1] + 1.0, v[2]);
+            assert!((*p - expect).length() < 1e-6, "{p} vs {expect}");
+        }
+        for w in s.skins["arm_skin"].weights.iter() {
+            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn skin_follows_the_elbow_at_full_and_halfway_poses() {
+        let s = arm();
+        let mesh = &s.meshes["tube"].mesh;
+        for (frame, deg) in [(30.0, 90.0f64), (15.0, 45.0)] {
+            let pose = Pose::evaluate(&s, Some(frame));
+            let elbow = pose.world["elbow"].w_axis.truncate();
+            assert!((elbow - glam::DVec3::new(0.0, 1.0, 0.0)).length() < 1e-12);
+            let rot = glam::DMat4::from_rotation_z(deg.to_radians());
+            let pts = pose.skinned_positions(&s, "arm").unwrap();
+            for (p, v) in pts.iter().zip(&mesh.positions) {
+                let rest = glam::DVec3::new(v[0], v[1] + 1.0, v[2]);
+                if rest.y > 1.9 {
+                    // The tip follows the elbow rigidly.
+                    let expect = elbow + rot.transform_vector3(rest - elbow);
+                    assert!(
+                        (*p - expect).length() < 2e-3,
+                        "frame {frame}: {p} vs {expect}"
+                    );
+                }
+                if rest.y < 0.1 {
+                    assert!((*p - rest).length() < 2e-3, "the base stays put");
+                }
+            }
+            // Inspect bounds are of the deformed mesh.
+            let b = pose.node_bounds(&s, "arm").unwrap();
+            let tip_x = -deg.to_radians().sin();
+            assert!(
+                (b.min.x - (tip_x - 0.1 * deg.to_radians().cos())).abs() < 5e-3,
+                "{b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skin_errors_and_lifecycle() {
+        let mut s = arm();
+        let e = apply_all(
+            &mut s,
+            &[r#"{"op":"node.delete","id":"shoulder","recursive":true}"#],
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InUse);
+        let e = apply_all(
+            &mut s,
+            &[
+                r#"{"op":"mesh.box","id":"b"}"#,
+                r#"{"op":"node.update","id":"arm","mesh":"b"}"#,
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidValue);
+        assert_eq!(e.path.as_deref(), Some("/ops/1/mesh"));
+        let e = apply_all(&mut s, &[r#"{"op":"skin.create","id":"s2","node":"arm","joints":["elbow"],"weights":[[[0,1]]]}"#]).unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("/ops/0/weights"));
+        let e = apply_all(
+            &mut s,
+            &[r#"{"op":"skin.create","id":"s2","node":"arm","joints":["elbow","elbow"]}"#],
+        )
+        .unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("/ops/0/joints/1"));
+        let e = apply_all(
+            &mut s,
+            &[r#"{"op":"skin.create","id":"s2","node":"arm","joints":["elbw"]}"#],
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::UnknownNode);
+        assert_eq!(e.candidates, vec!["elbow"]);
+        let e = apply_all(&mut s, &[r#"{"op":"node.pattern","id":"arm","pattern":{"kind":"linear","count":2,"step":[1,0,0]}}"#]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidValue);
+        // make_unique keeps the content, so the skin still fits.
+        apply_all(
+            &mut s,
+            &[r#"{"op":"node.make_unique","id":"arm","mesh":"tube2"}"#],
+        )
+        .unwrap();
+        assert!(Pose::evaluate(&s, Some(30.0))
+            .skinned_positions(&s, "arm")
+            .is_some());
+        apply_all(
+            &mut s,
+            &[
+                r#"{"op":"skin.delete","id":"arm_skin"}"#,
+                r#"{"op":"node.delete","id":"shoulder","recursive":true}"#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(s.nodes["arm"].skin, None);
+        assert!(
+            !serde_json::to_string(&s).unwrap().contains("skin"),
+            "no skin keys without skins"
+        );
     }
 
     #[test]

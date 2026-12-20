@@ -85,6 +85,10 @@ pub enum Op {
     LightDirectional(LightDirectional),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "skin.create")]
+    SkinCreate(SkinCreate),
+    #[serde(rename = "skin.delete")]
+    SkinDelete(SkinDelete),
     #[serde(rename = "track.set")]
     TrackSet(TrackSet),
     #[serde(rename = "track.delete")]
@@ -119,6 +123,8 @@ impl Op {
             Op::CameraLookAt(_) => "camera.look_at",
             Op::TrackSet(_) => "track.set",
             Op::TrackDelete(_) => "track.delete",
+            Op::SkinCreate(_) => "skin.create",
+            Op::SkinDelete(_) => "skin.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
         }
@@ -168,6 +174,9 @@ pub struct MeshCylinder {
     /// Sides around the axis, 3..=1024, default 32.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segments: Option<u32>,
+    /// Bands along the axis, 1..=1024, default 1. Use more for a mesh that bends (skins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rings: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<Axis>,
 }
@@ -472,6 +481,10 @@ pub struct NodeCreate {
     pub scale: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// Skin (from `skin.create`) that deforms this node's mesh. The node's mesh must have the
+    /// same content as the skin's mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
 }
 
 /// Value that may be explicitly cleared with JSON `null`.
@@ -528,6 +541,13 @@ pub struct NodeUpdate {
     pub scale: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// Set or clear (`null`) the node's skin.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub skin: Option<Nullable<String>>,
 }
 
 /// Delete a node. A node with children needs `recursive: true`.
@@ -614,6 +634,46 @@ pub enum Interpolation {
     Linear,
     /// Shortest-path quaternion interpolation (rotation only).
     Slerp,
+}
+
+/// Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose
+/// becomes the bind pose (inverse bind matrices are computed so the mesh does not move at
+/// rest), and `node` gets the skin. Animate the joints with `track.set`.
+///
+/// As in glTF, a skinned mesh follows its joints only: moving the skinned node itself
+/// afterwards does not move the mesh. Joint nodes cannot be deleted while a skin uses them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkinCreate {
+    pub id: String,
+    /// The node whose mesh is bound; it gets `skin` set to this skin.
+    pub node: String,
+    /// Joint node IDs, 1..=256. A joint's index in this list is its index in explicit weights.
+    pub joints: Vec<String>,
+    /// Default `"envelope"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<SkinWeights>,
+}
+
+/// Remove a skin; nodes that used it draw their mesh undeformed again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkinDelete {
+    pub id: String,
+}
+
+/// Per-vertex joint influences.
+///
+/// - `"envelope"`: automatic. Each joint's bone runs from the joint to its child joint (a
+///   joint without one continues its parent's bone direction and length). A vertex is
+///   weighted by inverse distance to the bones (power 4), keeping the 4 nearest.
+/// - an array with one entry per mesh vertex, each a list of `[joint_index, weight]`
+///   pairs (at most 4 non-zero; normalised to sum 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SkinWeights {
+    Mode(String),
+    Explicit(Vec<Vec<(u32, f64)>>),
 }
 
 /// Create or replace a keyframe track. Keys are `[frame, value]` pairs with integer
@@ -818,6 +878,8 @@ pub enum ErrorCode {
     PathNotAllowed,
     GpuUnavailable,
     NotImplemented,
+    /// The object is used by another (e.g. a joint of a skin) and cannot be removed.
+    InUse,
     Io,
     Internal,
 }
@@ -955,6 +1017,8 @@ pub struct SceneCounts {
     pub lights: usize,
     pub cameras: usize,
     pub tracks: usize,
+    #[serde(default)]
+    pub skins: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -974,11 +1038,14 @@ pub struct NodeReport {
     pub mesh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
     pub visible: bool,
     pub world_translation: Vec3,
     pub world_rotation: Quat,
     pub world_scale: Vec3,
-    /// Exact world-space bounds of the node's own mesh (not its children).
+    /// Exact world-space bounds of the node's own mesh (not its children); for a skinned
+    /// node, of the deformed mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_bounds: Option<Bounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

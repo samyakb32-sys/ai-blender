@@ -143,12 +143,12 @@ class Candidate:
         return (Path(self.bin).exists(), f"build it: cargo build --release -p engine3d-cli ({self.bin})")
 
     def supports(self, case, mode):
-        return case in ("box_glb", "edit100", "views4", "feedback", "studio24", "plate20")
+        return case in ("box_glb", "edit100", "views4", "feedback", "studio24", "plate20", "skin120")
 
     @staticmethod
     def out_name(case: str, n: int | None = None) -> str:
         suffix = "" if n is None else f"_{n}"
-        if case in ("views4", "studio24", "feedback"):
+        if case in ("views4", "studio24", "feedback", "skin120"):
             return f"{case}{suffix}"
         return f"out{suffix}.glb"
 
@@ -201,6 +201,14 @@ class Candidate:
             return [{"version": 1, "scene": scene, "ops": cases.studio24_ops(), "outputs": [{
                 "kind": "render", "cameras": cases.studio24_cameras(), "size": [cases.STUDIO24_SIZE] * 2,
                 "passes": ["color"], "exposure_ev100": cases.STUDIO24_EV, "path": out}]}]
+        if case == "skin120":
+            frames = list(range(cases.SKIN120_FRAMES))
+            outputs = [{"kind": "render", "camera": "cam", "frames": frames, "size": [cases.SKIN120_SIZE] * 2,
+                        "passes": ["color"], "exposure_ev100": 13, "path": out},
+                       {"kind": "render", "camera": "cam", "frames": cases.SKIN120_SAMPLES,
+                        "size": [cases.SKIN120_SIZE] * 2, "passes": ["object_id"], "path": f"{out}_ids"}]
+            outputs += [{"kind": "inspect", "nodes": ["elbow"], "frame": f} for f in cases.SKIN120_SAMPLES]
+            return [{"version": 1, "scene": scene, "ops": cases.skin120_ops(), "outputs": outputs}]
         raise KeyError(case)
 
     @staticmethod
@@ -215,6 +223,14 @@ class Candidate:
             o = responses[0]["outputs"][0]
             return {"images": [(os.path.join(workdir, a["path"]), a.get("camera"), a.get("objects") or [])
                                for a in o["artifacts"]], "render": o.get("render", {})}, None
+        if case == "skin120":
+            o = responses[0]["outputs"]
+            color = [(a["frame"], os.path.join(workdir, a["path"])) for a in o[0]["artifacts"]]
+            ids = [(os.path.join(workdir, a["path"]),
+                    next((x["object_id"] for x in a.get("objects") or [] if x["node"] == "arm"), None))
+                   for a in o[1]["artifacts"]]
+            elbow = [x["inspect"]["nodes"][0] for x in o[2:]]
+            return {"color": color, "ids": ids, "elbow": elbow}, None
         if case == "feedback":
             steps = []
             for r in responses[1:]:
@@ -292,6 +308,8 @@ class Sculta:
         if case == "feedback":
             return ("not equal work: Sculta's preview renderer has no lighting, so a roughness edit "
                     "cannot change its image")
+        if case == "skin120":
+            return "not equal work: Sculta has no animation, rigging or skinning (out of scope in its roadmap)"
         if case == "studio24":
             return "not equal work: Sculta has no shadows, textures in renders or physical exposure"
         if case == "views4":

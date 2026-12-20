@@ -1,7 +1,7 @@
 //! Evaluation: sample tracks at a time and compute world transforms and bounds without
 //! mutating the authoring scene.
 
-use crate::model::{Scene, Track, Trs};
+use crate::model::{Scene, Skin, Track, Trs};
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{self as p, Interpolation, TrackPath};
 use glam::{DMat4, DQuat, DVec3};
@@ -72,6 +72,16 @@ impl Pose {
     /// Evaluate only `ids` and their ancestors. Cost is proportional to the nodes asked
     /// for and their depth, not to the scene size.
     pub fn evaluate_nodes(scene: &Scene, frame: Option<f64>, ids: &[&str]) -> Pose {
+        // Skinned nodes need their joints too.
+        let mut with_joints: Vec<&str> = ids.to_vec();
+        for &id in ids {
+            if let Some(skin) = scene.nodes.get(id).and_then(|n| n.skin.as_ref()) {
+                if let Some(s) = scene.skins.get(skin) {
+                    with_joints.extend(s.joints.iter().map(String::as_str));
+                }
+            }
+        }
+        let ids = &with_joints[..];
         let ticks = frame.map(Scene::frame_to_ticks);
         let mut pose = Pose {
             local: BTreeMap::new(),
@@ -104,11 +114,61 @@ impl Pose {
         pose
     }
 
-    /// Exact world bounds of one node's own mesh.
+    /// Exact world bounds of one node's own mesh (deformed, if it is skinned).
     pub fn node_bounds(&self, scene: &Scene, id: &str) -> Option<Aabb> {
+        if let Some(points) = self.skinned_positions(scene, id) {
+            let mut b = Aabb::EMPTY;
+            for p in points {
+                b = b.union(&Aabb { min: p, max: p });
+            }
+            return Some(b);
+        }
         let node = scene.nodes.get(id)?;
         let mesh = scene.meshes.get(node.mesh.as_ref()?)?;
         Some(mesh.mesh.transformed_bounds(self.world.get(id)?))
+    }
+
+    /// The skin a node draws with, if it has one that matches its mesh.
+    pub fn skin_of<'a>(scene: &'a Scene, id: &str) -> Option<&'a Skin> {
+        let node = scene.nodes.get(id)?;
+        let skin = scene.skins.get(node.skin.as_ref()?)?;
+        let mesh = scene.meshes.get(node.mesh.as_ref()?)?;
+        (mesh.hash == skin.mesh_hash).then_some(&**skin)
+    }
+
+    /// World-space joint matrices `joint_world * inverse_bind` of a skin at this pose.
+    /// Joints that were not evaluated count as the bind pose.
+    pub fn skin_matrices(&self, skin: &Skin) -> Vec<DMat4> {
+        skin.joints
+            .iter()
+            .enumerate()
+            .map(|(j, id)| match self.world.get(id) {
+                Some(w) => *w * skin.inverse_bind(j),
+                None => DMat4::IDENTITY,
+            })
+            .collect()
+    }
+
+    /// World positions of a skinned node's mesh vertices at this pose (linear blend
+    /// skinning), or `None` if the node is not skinned.
+    pub fn skinned_positions(&self, scene: &Scene, id: &str) -> Option<Vec<DVec3>> {
+        let skin = Self::skin_of(scene, id)?;
+        let mesh = &scene.meshes[scene.nodes[id].mesh.as_deref()?].mesh;
+        let mats = self.skin_matrices(skin);
+        Some(
+            mesh.positions
+                .iter()
+                .enumerate()
+                .map(|(v, p)| {
+                    let p = DVec3::from_array(*p);
+                    let (j, w) = (skin.joint_indices[v], skin.weights[v]);
+                    (0..4)
+                        .filter(|&k| w[k] > 0.0)
+                        .map(|k| mats[j[k] as usize].transform_point3(p) * w[k] as f64)
+                        .sum()
+                })
+                .collect(),
+        )
     }
 
     /// Union of world bounds of all effectively visible mesh nodes.
@@ -187,6 +247,7 @@ pub fn inspect(
             children: node.children.clone(),
             mesh: node.mesh.clone(),
             material: node.material.clone(),
+            skin: node.skin.clone(),
             visible,
             world_translation: clean3(t),
             world_rotation: clean4(r.to_array()),
@@ -206,6 +267,7 @@ pub fn inspect(
             lights: scene.lights.len(),
             cameras: scene.cameras.len(),
             tracks: scene.tracks.len(),
+            skins: scene.skins.len(),
         },
         nodes,
         world_bounds: to_bounds(&total),

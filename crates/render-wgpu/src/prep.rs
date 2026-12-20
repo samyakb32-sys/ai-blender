@@ -38,9 +38,22 @@ pub struct Batch {
     pub count: u32,
 }
 
+/// One skinned node, drawn on its own with its joint palette.
+pub struct SkinnedDraw {
+    pub material_key: String,
+    pub mesh_hash: String,
+    /// The skin itself, to upload its per-vertex buffer.
+    pub skin: std::sync::Arc<engine3d_scene::Skin>,
+    /// Index into `FrameDraw::instances`.
+    pub instance: u32,
+    /// Mesh-local joint matrices: inverse(mesh_world) * joint_world * inverse_bind.
+    pub palette: Vec<[[f32; 4]; 4]>,
+}
+
 /// Instances of one frame, grouped into batches, plus the drawn world bounds.
 pub struct FrameDraw {
     pub batches: Vec<Batch>,
+    pub skinned: Vec<SkinnedDraw>,
     pub instances: Vec<Instance>,
     pub bounds: Aabb,
 }
@@ -59,13 +72,23 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     // Group by (texture set, mesh) so each group is one instanced draw; BTreeMap keeps the
     // order stable.
     let mut groups: BTreeMap<(String, &str), Vec<Instance>> = BTreeMap::new();
+    let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
     for (i, id) in draw_ids.iter().enumerate() {
         let node = &scene.nodes[id];
         let asset = &scene.meshes[node.mesh.as_deref().unwrap_or_default()];
         let mat = material_of(scene, id, &default_material);
         let world = pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
-        bounds = bounds.union(&asset.mesh.transformed_bounds(&world));
+        let skin = Pose::skin_of(scene, id)
+            .filter(|s| s.joints.len() <= crate::gpu::PALETTE_JOINTS)
+            .and_then(|_| scene.skins.get(node.skin.as_deref()?).cloned());
+        if skin.is_some() {
+            if let Some(b) = pose.node_bounds(scene, id) {
+                bounds = bounds.union(&b);
+            }
+        } else {
+            bounds = bounds.union(&asset.mesh.transformed_bounds(&world));
+        }
         let m3 = DMat3::from_mat4(world);
         let det = m3.determinant();
         let nm = if det.abs() > 1e-300 {
@@ -76,7 +99,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         let c = mat.base_color;
         let e = mat.emissive;
         let key = (material_key(scene, &mat.textures), asset.hash.as_str());
-        groups.entry(key).or_default().push(Instance {
+        let instance = Instance {
             model: world.as_mat4().to_cols_array_2d(),
             normal: [
                 nm.x_axis.as_vec3().extend(0.0).to_array(),
@@ -93,7 +116,32 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             emissive: [e[0] as f32, e[1] as f32, e[2] as f32, 0.0],
             object_id: i as u32 + 1,
             _pad: [0; 3],
-        });
+        };
+        match skin {
+            Some(skin) => {
+                let inv = if det.abs() > 1e-300 {
+                    world.inverse()
+                } else {
+                    DMat4::IDENTITY
+                };
+                let palette = pose
+                    .skin_matrices(&skin)
+                    .iter()
+                    .map(|m| (inv * *m).as_mat4().to_cols_array_2d())
+                    .collect();
+                skinned.push((
+                    SkinnedDraw {
+                        material_key: key.0,
+                        mesh_hash: asset.hash.clone(),
+                        skin,
+                        instance: 0,
+                        palette,
+                    },
+                    instance,
+                ));
+            }
+            None => groups.entry(key).or_default().push(instance),
+        }
     }
     let mut batches = Vec::with_capacity(groups.len());
     let mut instances = Vec::with_capacity(draw_ids.len());
@@ -106,8 +154,17 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         });
         instances.extend(list);
     }
+    let skinned = skinned
+        .into_iter()
+        .map(|(mut d, inst)| {
+            d.instance = instances.len() as u32;
+            instances.push(inst);
+            d
+        })
+        .collect();
     FrameDraw {
         batches,
+        skinned,
         instances,
         bounds,
     }
@@ -260,6 +317,15 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
         for inst in &draw.instances[b.first as usize..(b.first + b.count) as usize] {
             h.update(bytemuck::cast_slice(&inst.model));
         }
+    }
+    // Skinned casters: their pose is in the palette.
+    for d in &draw.skinned {
+        h.update(d.mesh_hash.as_bytes());
+        h.update(d.skin.weights_hash.as_bytes());
+        h.update(bytemuck::cast_slice(
+            &draw.instances[d.instance as usize].model,
+        ));
+        h.update(bytemuck::cast_slice(&d.palette));
     }
     h.finalize()
 }

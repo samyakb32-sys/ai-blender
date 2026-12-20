@@ -143,12 +143,33 @@ with documented defaults, and measure tokens in the agent suite before adding an
     primitive's `extras.engine3d_face_tags`; other tools ignore it, and re-import restores the tags.
 29. **Import scope.** OBJ: positions, UVs, faces, and `o`/`g` names as tags. Materials (`mtllib`), normals and
     lines are skipped with warnings. STL: binary and ASCII, welded; `scale` is required because STL has no units.
-    glTF: meshes, PNG textures, PBR materials (incl. alpha mask and emissive strength), node hierarchy. Skins,
-    animations, cameras, lights, morph targets, JPEG images and sparse accessors are skipped or refused with a
-    message. `scene.import` turns a mesh's second and later primitives into child nodes, because a node has one
+    glTF: meshes, PNG textures, PBR materials (incl. alpha mask and emissive strength), node hierarchy, skins and
+    animations (stage 5, see 35). Cameras, lights, morph targets, JPEG images and sparse accessors are skipped or
+    refused with a message. `scene.import` turns a mesh's second and later primitives into child nodes, because a node has one
     mesh and one material here.
 30. **Genus** is reported per closed mesh as `(2·components − χ) / 2`, and `null` for open meshes. Volume is the
     signed divergence-theorem volume, also `null` for open meshes.
+31. **Skins follow glTF semantics** (stage 5). The design names the palette formula but not the API. `skin.create`
+    binds one mesh node to a joint list; deformed position = Σ wₖ · joint_worldₖ · inverse_bindₖ · v. After binding,
+    the skinned node's own transform no longer moves the mesh (as in glTF), so export and import need no
+    conversion. Inverse bind matrices come from the rest pose at `skin.create`
+    (inverse(joint_world) × mesh_world), so binding never moves the mesh. A skin stores the mesh's hash; pointing
+    the node at another mesh without unbinding is refused.
+32. **Automatic weights are bone envelopes.** The design does not say how weights are made. Each joint's bone runs
+    from its head to its child joint (a leaf continues its parent's direction and length); weight = 1/distance⁴ to
+    the bone segment, top four kept, normalised. Explicit per-vertex weights are accepted too. Heat-diffusion
+    weights (Blender's default) are later work.
+33. **At most 256 joints per skin.** The palette is a uniform buffer (16 KiB per skinned draw, dynamic offset),
+    which works on downlevel and WebGPU-class adapters; a storage buffer would lift the limit but not run
+    everywhere. Each skinned node is its own draw call (no instancing across skins).
+34. **Joints are protected.** Deleting a node that is (or contains) a joint of a skin fails with `IN_USE`;
+    `skin.delete` first. `node.pattern` refuses skinned nodes (copies would share joints and overlap exactly).
+35. **Import of skins and animation.** glTF shares one skin across primitives and nodes; here a skin belongs to one
+    mesh, so import creates one skin per skinned primitive. Only the first animation clip is imported (the scene has
+    one timeline); the others are named in a warning. Key times are rounded to ticks (1/960 frame). Cubic-spline
+    keys keep their values and drop tangents, with a warning. Morph-weight channels are skipped with a warning.
+36. **Rest pose is the bind pose.** Inspect and renders at no frame show the rest pose, where a skinned mesh is
+    undeformed. There is no separate "pose mode": animation is evaluated per frame and never written back.
 
 ## C. Risks to watch
 

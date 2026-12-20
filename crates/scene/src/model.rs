@@ -163,6 +163,10 @@ pub struct Node {
     pub material: Option<String>,
     pub local: Trs,
     pub visible: bool,
+    /// Skin deforming the mesh. Left out of the canonical form when unset, so scenes
+    /// without skins hash as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -208,6 +212,69 @@ impl Camera {
     }
 }
 
+/// Most joints in one skin.
+pub const MAX_JOINTS: usize = 256;
+
+/// A skin: a mesh bound to joint nodes. Per mesh vertex, up to four joint influences
+/// (unused slots have weight 0, weights sum to 1). The world position of a vertex `v` at
+/// a pose is `sum_k w_k * joint_world[j_k] * inverse_bind[j_k] * v`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skin {
+    /// Hash of the mesh the weights belong to (a node using the skin must have it).
+    pub mesh_hash: String,
+    pub vertex_count: usize,
+    pub joints: Vec<String>,
+    /// Column-major 4x4 per joint.
+    pub inverse_bind: Vec<[f64; 16]>,
+    pub joint_indices: Arc<Vec<[u16; 4]>>,
+    pub weights: Arc<Vec<[f32; 4]>>,
+    /// BLAKE3 of the influences (for the scene hash and GPU caches).
+    pub weights_hash: String,
+}
+
+impl Skin {
+    pub fn new(
+        mesh_hash: String,
+        joints: Vec<String>,
+        inverse_bind: Vec<[f64; 16]>,
+        joint_indices: Vec<[u16; 4]>,
+        weights: Vec<[f32; 4]>,
+    ) -> Self {
+        let mut h = blake3::Hasher::new();
+        for (j, w) in joint_indices.iter().zip(&weights) {
+            for k in 0..4 {
+                h.update(&j[k].to_le_bytes());
+                h.update(&w[k].to_le_bytes());
+            }
+        }
+        Self {
+            mesh_hash,
+            vertex_count: weights.len(),
+            joints,
+            inverse_bind,
+            joint_indices: Arc::new(joint_indices),
+            weights: Arc::new(weights),
+            weights_hash: h.finalize().to_hex()[..32].to_owned(),
+        }
+    }
+
+    pub fn inverse_bind(&self, j: usize) -> DMat4 {
+        DMat4::from_cols_array(&self.inverse_bind[j])
+    }
+}
+
+impl Serialize for Skin {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (
+            &self.mesh_hash,
+            &self.joints,
+            &self.inverse_bind,
+            &self.weights_hash,
+        )
+            .serialize(s)
+    }
+}
+
 /// A keyframe track. Rotation tracks store XYZW quaternions with signs made continuous
 /// (consecutive keys have a non-negative dot product).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -230,6 +297,9 @@ pub struct Scene {
     pub roots: Vec<String>,
     pub lights: BTreeMap<String, Arc<Light>>,
     pub cameras: BTreeMap<String, Arc<Camera>>,
+    /// Left out of the canonical form when empty, so scenes without skins hash as before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skins: BTreeMap<String, Arc<Skin>>,
     /// Keyed by `(node, path)`; path is never `RotationEulerDeg` (converted on input).
     #[serde(serialize_with = "ser_tracks")]
     pub tracks: BTreeMap<(String, TrackPath), Arc<Track>>,
@@ -258,6 +328,7 @@ impl Default for Scene {
             roots: Vec::new(),
             lights: BTreeMap::new(),
             cameras: BTreeMap::new(),
+            skins: BTreeMap::new(),
             tracks: BTreeMap::new(),
         }
     }
@@ -272,6 +343,7 @@ pub enum Kind {
     Node,
     Light,
     Camera,
+    Skin,
 }
 
 impl Kind {
@@ -283,6 +355,7 @@ impl Kind {
             Kind::Node => "node",
             Kind::Light => "light",
             Kind::Camera => "camera",
+            Kind::Skin => "skin",
         }
     }
 }
@@ -301,6 +374,8 @@ impl Scene {
             Some(Kind::Light)
         } else if self.cameras.contains_key(id) {
             Some(Kind::Camera)
+        } else if self.skins.contains_key(id) {
+            Some(Kind::Skin)
         } else {
             None
         }
@@ -314,6 +389,7 @@ impl Scene {
             Kind::Node => self.nodes.keys().map(String::as_str).collect(),
             Kind::Light => self.lights.keys().map(String::as_str).collect(),
             Kind::Camera => self.cameras.keys().map(String::as_str).collect(),
+            Kind::Skin => self.skins.keys().map(String::as_str).collect(),
         }
     }
 
@@ -335,6 +411,15 @@ impl Scene {
             }
         }
         out
+    }
+
+    /// Skins that use `node` as a joint.
+    pub fn skins_using_joint(&self, node: &str) -> Vec<&str> {
+        self.skins
+            .iter()
+            .filter(|(_, s)| s.joints.iter().any(|j| j == node))
+            .map(|(id, _)| id.as_str())
+            .collect()
     }
 
     /// True if the node and all its ancestors are visible.

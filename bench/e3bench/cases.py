@@ -174,6 +174,11 @@ def _checker_png(n: int = 64, cell: int = 8) -> bytes:
 
 def prepare(case: str, workdir: str) -> None:
     """Write any input files a case reads (outside the timer)."""
+    if case == "skin120":
+        path = os.path.join(workdir, SKIN120_GLB)
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(skin120_glb())
     if case == "studio24":
         path = os.path.join(workdir, STUDIO24_TEXTURE)
         if not os.path.exists(path):
@@ -268,6 +273,174 @@ def check_plate20(glb: str, _steps) -> dict:
     return out
 
 
+# skin120: a two-joint skinned tube GLB (written here, independently of the engine's
+# exporter) whose elbow bends 0 -> 90 degrees about Z over frames 0..119 at 30 fps.
+# The engine imports it, renders all 120 frames at 512 x 512, and reports the elbow pose
+# and object-ID masks at three sampled frames. The checks deform the mesh on the CPU
+# (linear blend skinning, numpy) and compare.
+SKIN120_GLB = "skin120.glb"
+SKIN120_SIZE = 512
+SKIN120_FRAMES = 120
+SKIN120_SAMPLES = [0, 60, 119]
+SKIN120_R, SKIN120_SEGS, SKIN120_RINGS = 0.1, 16, 21  # rings every 0.1 m from y = 0 to 2
+SKIN120_CAMERA = {"eye": [0.0, 1.2, 5.0], "target": [-0.3, 1.2, 0.0], "vertical_fov_deg": 40.0}
+SKIN120_PIXEL_TOL = 1.5
+
+
+def skin120_angle(frame: float) -> float:
+    return np.radians(90.0 * frame / (SKIN120_FRAMES - 1))
+
+
+def skin120_mesh():
+    """(positions, triangles, joints, weights) of the tube in mesh space (= world at rest)."""
+    pos, joints, weights = [], [], []
+    for k in range(SKIN120_RINGS):
+        y = 2.0 * k / (SKIN120_RINGS - 1)
+        we = min(1.0, max(0.0, (y - 0.9) / 0.2))  # blend over the elbow, y in [0.9, 1.1]
+        for i in range(SKIN120_SEGS):
+            a = 2 * np.pi * i / SKIN120_SEGS
+            pos.append((SKIN120_R * np.cos(a), y, -SKIN120_R * np.sin(a)))
+            joints.append((0, 1, 0, 0))
+            weights.append((1.0 - we, we, 0.0, 0.0))
+    caps = []
+    for y, k in ((0.0, 0), (2.0, SKIN120_RINGS - 1)):
+        caps.append(len(pos))
+        pos.append((0.0, y, 0.0))
+        joints.append((0, 1, 0, 0))
+        weights.append((1.0, 0.0, 0.0, 0.0) if k == 0 else (0.0, 1.0, 0.0, 0.0))
+    tris = []
+    n = SKIN120_SEGS
+    for k in range(SKIN120_RINGS - 1):
+        for i in range(n):
+            a, b = k * n + i, k * n + (i + 1) % n
+            tris += [(a, b, b + n), (a, b + n, a + n)]
+    top = (SKIN120_RINGS - 1) * n
+    for i in range(n):
+        tris.append((caps[0], (i + 1) % n, i))
+        tris.append((caps[1], top + i, top + (i + 1) % n))
+    return (np.array(pos), np.array(tris, dtype=np.uint32), np.array(joints, dtype=np.uint16),
+            np.array(weights, dtype=np.float32))
+
+
+def skin120_deformed(frame: float) -> np.ndarray:
+    pos, _, _, w = skin120_mesh()
+    a = skin120_angle(frame)
+    c, s = np.cos(a), np.sin(a)
+    rot = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    # Elbow: joint world T(0,1,0) R; inverse bind T(0,-1,0).
+    elbow = (pos - [0, 1, 0]) @ rot.T + [0, 1, 0]
+    return w[:, :1] * pos + w[:, 1:2] * elbow
+
+
+def skin120_glb() -> bytes:
+    import json as _json
+    import struct
+
+    pos, tris, joints, weights = skin120_mesh()
+    t_end = (SKIN120_FRAMES - 1) / 30.0
+    half = np.radians(45.0)
+    blobs = [pos.astype(np.float32).tobytes(), tris.tobytes(), joints.tobytes(), weights.tobytes(),
+             np.array([np.eye(4), np.eye(4) @ np.array([[1, 0, 0, 0], [0, 1, 0, -1], [0, 0, 1, 0], [0, 0, 0, 1]])],
+                      dtype=np.float32).transpose(0, 2, 1).tobytes(),  # column-major
+             np.array([0.0, t_end], dtype=np.float32).tobytes(),
+             np.array([[0, 0, 0, 1], [0, 0, np.sin(half), np.cos(half)]], dtype=np.float32).tobytes()]
+    views, bin_ = [], b""
+    for blob in blobs:
+        bin_ += b"\0" * (-len(bin_) % 4)
+        views.append({"buffer": 0, "byteOffset": len(bin_), "byteLength": len(blob)})
+        bin_ += blob
+    nv = len(pos)
+    acc = [
+        {"bufferView": 0, "componentType": 5126, "count": nv, "type": "VEC3",
+         "min": pos.min(axis=0).astype(np.float32).tolist(), "max": pos.max(axis=0).astype(np.float32).tolist()},
+        {"bufferView": 1, "componentType": 5125, "count": tris.size, "type": "SCALAR"},
+        {"bufferView": 2, "componentType": 5123, "count": nv, "type": "VEC4"},
+        {"bufferView": 3, "componentType": 5126, "count": nv, "type": "VEC4"},
+        {"bufferView": 4, "componentType": 5126, "count": 2, "type": "MAT4"},
+        {"bufferView": 5, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [t_end]},
+        {"bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC4"},
+    ]
+    doc = {
+        "asset": {"version": "2.0", "generator": "e3bench skin120"},
+        "scene": 0, "scenes": [{"nodes": [0, 2]}],
+        "nodes": [{"name": "shoulder", "children": [1]}, {"name": "elbow", "translation": [0, 1, 0]},
+                  {"name": "arm", "mesh": 0, "skin": 0}],
+        "meshes": [{"name": "tube", "primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3},
+                                                     "indices": 1}]}],
+        "skins": [{"joints": [0, 1], "inverseBindMatrices": 4}],
+        "animations": [{"name": "bend", "samplers": [{"input": 5, "output": 6, "interpolation": "LINEAR"}],
+                        "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}]}],
+        "buffers": [{"byteLength": len(bin_)}], "bufferViews": views, "accessors": acc,
+    }
+    js = _json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    bin_ += b"\0" * (-len(bin_) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(bin_), 0x004E4942) + bin_
+    return struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body
+
+
+def skin120_ops() -> list[dict]:
+    return [
+        {"op": "scene.import", "path": SKIN120_GLB},
+        {"op": "mesh.box", "id": "slab", "size": [6, 0.1, 6]},
+        {"op": "node.create", "id": "floor", "mesh": "slab", "translation": [0, -0.05, 0]},
+        {"op": "light.directional", "id": "key", "direction": [0.3, -1, -0.6], "lux": 20000, "shadows": True},
+        {"op": "camera.look_at", "id": "cam", **SKIN120_CAMERA},
+    ]
+
+
+def skin120_project(pts: np.ndarray) -> np.ndarray:
+    """Pinhole projection to pixel coordinates (x right, y down), square image."""
+    eye, target = np.array(SKIN120_CAMERA["eye"]), np.array(SKIN120_CAMERA["target"])
+    f = (target - eye) / np.linalg.norm(target - eye)
+    s = np.cross(f, [0, 1, 0])
+    s /= np.linalg.norm(s)
+    u = np.cross(s, f)
+    d = pts - eye
+    x, y, z = d @ s, d @ u, d @ f
+    k = 1 / np.tan(np.radians(SKIN120_CAMERA["vertical_fov_deg"] / 2))
+    return np.stack([(x * k / z + 1) / 2 * SKIN120_SIZE, (1 - y * k / z) / 2 * SKIN120_SIZE], axis=1)
+
+
+def check_skin120(_prefix: str, info) -> dict:
+    out = {"joint_pose": False, "deformed_landmarks": False, "frame_count": False}
+    if not info:
+        return out
+    out["frame_count"] = [f for f, _ in info["color"]] == list(range(SKIN120_FRAMES)) and all(
+        os.path.exists(p) and png_size(p) == (SKIN120_SIZE, SKIN120_SIZE) for _, p in info["color"])
+    pose_ok = len(info["elbow"]) == len(SKIN120_SAMPLES)
+    for frame, n in zip(SKIN120_SAMPLES, info["elbow"]):
+        h = skin120_angle(frame) / 2
+        q = np.array(n["world_rotation"])
+        pose_ok &= abs(abs(q @ [0, 0, np.sin(h), np.cos(h)]) - 1) < 1e-6
+        pose_ok &= np.allclose(n["world_translation"], [0, 1, 0], atol=1e-9)
+    out["joint_pose"] = bool(pose_ok)
+    # Landmarks: the CPU-deformed silhouette's projected bounds match the object-ID mask,
+    # and the forearm tip centre lands on the arm.
+    marks = len(info["ids"]) == len(SKIN120_SAMPLES)
+    measured = []
+    for frame, (path, arm_id) in zip(SKIN120_SAMPLES, info["ids"]):
+        ids = verify.read_png(path)[:, :, 0]
+        ys, xs = np.nonzero(ids == arm_id)
+        if len(xs) == 0:
+            marks = False
+            continue
+        pts = skin120_project(skin120_deformed(frame))
+        want = [pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()]
+        got = [xs.min(), ys.min(), xs.max() + 1, ys.max() + 1]
+        err = max(abs(a - b) for a, b in zip(want, got))
+        # A forearm axis point 0.3 m below the tip, carried by the elbow alone.
+        an = skin120_angle(frame)
+        axis = np.array([[-0.7 * np.sin(an), 1 + 0.7 * np.cos(an), 0.0]])
+        tip_px = np.clip(skin120_project(axis)[0].astype(int), 0, SKIN120_SIZE - 1)
+        tip_ok = ids[tip_px[1], tip_px[0]] == arm_id
+        measured.append({"frame": frame, "bounds_err_px": float(err), "tip_on_arm": bool(tip_ok)})
+        marks &= err <= SKIN120_PIXEL_TOL and tip_ok
+    out["deformed_landmarks"] = bool(marks)
+    out["_measured"] = measured
+    return out
+
+
 CASES = {
     "box_glb": check_box_glb,
     "edit100": check_edit100,
@@ -275,4 +448,5 @@ CASES = {
     "feedback": check_feedback,
     "studio24": check_studio24,
     "plate20": check_plate20,
+    "skin120": check_skin120,
 }

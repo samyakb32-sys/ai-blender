@@ -1,9 +1,11 @@
 //! glTF 2.0 (JSON + buffers) and GLB reader into a neutral [`Document`].
 //!
-//! Read: triangle primitives (POSITION, TEXCOORD_0, indices), metal/roughness materials
-//! with their five texture slots, PNG images, the node tree with TRS or matrix
-//! transforms. Dropped with a warning: skins, animations, morph targets, cameras,
-//! punctual lights, non-triangle primitives, non-PNG images, second UV sets.
+//! Read: triangle primitives (POSITION, TEXCOORD_0, indices, JOINTS_0/WEIGHTS_0),
+//! metal/roughness materials with their five texture slots, PNG images, the node tree
+//! with TRS or matrix transforms, skins and node TRS animations. Dropped with a warning:
+//! morph targets and their animations, cameras, punctual lights, non-triangle
+//! primitives, non-PNG images, second UV sets, a second set of joint influences.
+//! Cubic-spline animation keys are read as linear (their in/out tangents are dropped).
 //! Face tags written by engine3d's own exporter (primitive `extras`) are restored.
 
 use crate::{Imported, Welder};
@@ -17,6 +19,8 @@ pub const TAGS_EXTRA: &str = "engine3d_face_tags";
 
 #[derive(Debug, Clone, Default)]
 pub struct Document {
+    pub skins: Vec<GSkin>,
+    pub animations: Vec<GAnimation>,
     pub meshes: Vec<GMesh>,
     pub materials: Vec<GMaterial>,
     /// PNG bytes per glTF image; `None` where the image was skipped.
@@ -36,6 +40,43 @@ pub struct GMesh {
 pub struct GPrim {
     pub mesh: Mesh,
     pub material: Option<usize>,
+    /// Per mesh vertex (after welding): `(joint slot in the node's skin, weight)` pairs
+    /// with non-zero weight, if the primitive has JOINTS_0 and WEIGHTS_0.
+    pub skin_weights: Option<Vec<Vec<(u32, f64)>>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GSkin {
+    pub name: Option<String>,
+    /// Node indices.
+    pub joints: Vec<usize>,
+    /// Column-major, one per joint (identity when the file has none).
+    pub inverse_bind: Vec<[f64; 16]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GPath {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+#[derive(Debug, Clone)]
+pub struct GChannel {
+    pub node: usize,
+    pub path: GPath,
+    /// True for STEP, false for LINEAR (and CUBICSPLINE, read as linear).
+    pub step: bool,
+    /// Key times in seconds.
+    pub times: Vec<f64>,
+    /// 3 or 4 values per key.
+    pub values: Vec<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GAnimation {
+    pub name: Option<String>,
+    pub channels: Vec<GChannel>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +102,7 @@ pub struct GImage {
 pub struct GNode {
     pub name: Option<String>,
     pub mesh: Option<usize>,
+    pub skin: Option<usize>,
     pub children: Vec<usize>,
     pub translation: [f64; 3],
     pub rotation: [f64; 4],
@@ -258,9 +300,16 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             }
             morphs |= p["targets"].as_array().is_some_and(|t| !t.is_empty());
             let mesh = r.primitive(p).map_err(|e| format!("mesh {mi}: {e}"))?;
+            if !p["attributes"]["JOINTS_1"].is_null() {
+                warnings.push(format!(
+                    "mesh {mi}: more than 4 joint influences per vertex; only JOINTS_0/WEIGHTS_0 imported"
+                ));
+            }
+            let (mesh, skin_weights) = mesh;
             out.primitives.push(GPrim {
                 mesh,
                 material: p["material"].as_u64().map(|v| v as usize),
+                skin_weights,
             });
         }
         meshes.push(out);
@@ -275,11 +324,12 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
 
     let mut nodes = Vec::new();
-    let (mut cams, mut lights, mut skins) = (0, 0, 0);
+    let (mut cams, mut lights) = (0, 0);
     for n in arr(&doc, "nodes") {
         let mut g = GNode {
             name: n["name"].as_str().map(str::to_owned),
             mesh: n["mesh"].as_u64().map(|v| v as usize),
+            skin: n["skin"].as_u64().map(|v| v as usize),
             children: n["children"]
                 .as_array()
                 .map(|c| {
@@ -315,16 +365,132 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         }
         cams += n.get("camera").is_some() as usize;
         lights += n["extensions"]["KHR_lights_punctual"].is_object() as usize;
-        skins += n.get("skin").is_some() as usize;
         nodes.push(g);
     }
-    for (what, k) in [("camera", cams), ("light", lights), ("skin", skins)] {
+    for (what, k) in [("camera", cams), ("light", lights)] {
         if k > 0 {
             warnings.push(format!("{k} {what} reference(s) not imported"));
         }
     }
-    if !arr(&doc, "animations").is_empty() {
-        warnings.push("animations are not imported yet".into());
+
+    let mut skins = Vec::new();
+    for (si, sk) in arr(&doc, "skins").iter().enumerate() {
+        let joints: Vec<usize> = sk["joints"]
+            .as_array()
+            .map(|j| {
+                j.iter()
+                    .filter_map(Value::as_u64)
+                    .map(|v| v as usize)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if joints.is_empty() || joints.iter().any(|&j| j >= nodes.len()) {
+            return Err(format!("skin {si} has no joints or a missing joint node"));
+        }
+        let inverse_bind = match sk["inverseBindMatrices"].as_u64() {
+            Some(a) => {
+                let (v, c) = r.accessor(a as usize)?;
+                if c != 16 || v.len() != 16 * joints.len() {
+                    return Err(format!(
+                        "skin {si}: inverseBindMatrices must be one MAT4 per joint"
+                    ));
+                }
+                v.chunks_exact(16)
+                    .map(|m| std::array::from_fn(|k| m[k]))
+                    .collect()
+            }
+            None => vec![DMat4::IDENTITY.to_cols_array(); joints.len()],
+        };
+        skins.push(GSkin {
+            name: sk["name"].as_str().map(str::to_owned),
+            joints,
+            inverse_bind,
+        });
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        if node.skin.is_some_and(|s| s >= skins.len()) {
+            return Err(format!("node {i} references a missing skin"));
+        }
+    }
+
+    let mut animations = Vec::new();
+    let (mut morph_channels, mut cubic) = (0, 0);
+    for (ai, an) in arr(&doc, "animations").iter().enumerate() {
+        let samplers = arr(an, "samplers");
+        let mut out = GAnimation {
+            name: an["name"].as_str().map(str::to_owned),
+            channels: Vec::new(),
+        };
+        for ch in arr(an, "channels") {
+            let path = match ch["target"]["path"].as_str() {
+                Some("translation") => GPath::Translation,
+                Some("rotation") => GPath::Rotation,
+                Some("scale") => GPath::Scale,
+                _ => {
+                    morph_channels += 1;
+                    continue;
+                }
+            };
+            let Some(node) = ch["target"]["node"].as_u64().map(|v| v as usize) else {
+                continue;
+            };
+            if node >= nodes.len() {
+                return Err(format!("animation {ai} targets a missing node"));
+            }
+            let smp = ch["sampler"]
+                .as_u64()
+                .and_then(|i| samplers.get(i as usize))
+                .ok_or(format!("animation {ai}: channel without a sampler"))?;
+            let interp = smp["interpolation"].as_str().unwrap_or("LINEAR");
+            let (times, _) = r.accessor(
+                smp["input"]
+                    .as_u64()
+                    .ok_or(format!("animation {ai}: sampler without input"))?
+                    as usize,
+            )?;
+            let (vals, comps) = r.accessor(
+                smp["output"]
+                    .as_u64()
+                    .ok_or(format!("animation {ai}: sampler without output"))?
+                    as usize,
+            )?;
+            let want = if path == GPath::Rotation { 4 } else { 3 };
+            let per_key = if interp == "CUBICSPLINE" { 3 } else { 1 };
+            if comps != want || vals.len() != times.len() * want * per_key || times.is_empty() {
+                return Err(format!(
+                    "animation {ai}: sampler output does not match its input"
+                ));
+            }
+            if times.windows(2).any(|w| w[1] <= w[0]) {
+                return Err(format!("animation {ai}: key times must increase"));
+            }
+            cubic += (per_key == 3) as usize;
+            let values = (0..times.len())
+                .map(|k| {
+                    // Cubic spline keys are (in-tangent, value, out-tangent).
+                    let o = (k * per_key + per_key / 2) * want;
+                    vals[o..o + want].to_vec()
+                })
+                .collect();
+            out.channels.push(GChannel {
+                node,
+                path,
+                step: interp == "STEP",
+                times,
+                values,
+            });
+        }
+        animations.push(out);
+    }
+    if morph_channels > 0 {
+        warnings.push(format!(
+            "{morph_channels} morph-weight animation channel(s) not imported"
+        ));
+    }
+    if cubic > 0 {
+        warnings.push(format!(
+            "{cubic} cubic-spline animation channel(s) read as linear (tangents dropped)"
+        ));
     }
 
     // Validate references and find the roots.
@@ -374,6 +540,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
     roots.dedup();
     Ok(Document {
+        skins,
+        animations,
         meshes,
         materials,
         images,
@@ -486,6 +654,7 @@ impl Reader<'_> {
             "VEC2" => 2,
             "VEC3" => 3,
             "VEC4" => 4,
+            "MAT4" => 16,
             t => return Err(format!("accessor {i}: unsupported type {t:?}")),
         };
         let ct = a["componentType"].as_u64().unwrap_or(0);
@@ -558,7 +727,8 @@ impl Reader<'_> {
         Ok((out, comps))
     }
 
-    fn primitive(&self, p: &Value) -> Result<Mesh, String> {
+    #[allow(clippy::type_complexity)]
+    fn primitive(&self, p: &Value) -> Result<(Mesh, Option<Vec<Vec<(u32, f64)>>>), String> {
         let pos_i = p["attributes"]["POSITION"]
             .as_u64()
             .ok_or("primitive without POSITION")? as usize;
@@ -586,6 +756,20 @@ impl Reader<'_> {
         if idx.iter().any(|&i| i >= nv) {
             return Err("an index is out of range".into());
         }
+        let influences = match (
+            p["attributes"]["JOINTS_0"].as_u64(),
+            p["attributes"]["WEIGHTS_0"].as_u64(),
+        ) {
+            (Some(j), Some(w)) => {
+                let (j, jc) = self.accessor(j as usize)?;
+                let (w, wc) = self.accessor(w as usize)?;
+                if jc != 4 || wc != 4 || j.len() != 4 * nv || w.len() != 4 * nv {
+                    return Err("JOINTS_0 and WEIGHTS_0 must be VEC4 per vertex".into());
+                }
+                Some((j, w))
+            }
+            _ => None,
+        };
         let tags = tag_runs(&p["extras"][TAGS_EXTRA]);
         let mut weld = Welder::default();
         let mut faces = Vec::with_capacity(idx.len() / 3);
@@ -604,10 +788,29 @@ impl Reader<'_> {
             let tag = tags.as_ref().and_then(|t| t.get(ti).cloned().flatten());
             weld.face(&mut faces, &corners, tag.as_deref());
         }
-        Ok(Mesh {
-            positions: weld.positions,
-            faces,
-        })
+        // Influences follow the welded vertex: the first source vertex at each position.
+        let skin_weights = influences.map(|(j, w)| {
+            let mut out: Vec<Option<Vec<(u32, f64)>>> = vec![None; weld.positions.len()];
+            for &v in &idx {
+                let wi = weld.index([pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]]) as usize;
+                if out[wi].is_none() {
+                    out[wi] = Some(
+                        (0..4)
+                            .filter(|&k| w[4 * v + k] > 0.0)
+                            .map(|k| (j[4 * v + k] as u32, w[4 * v + k]))
+                            .collect(),
+                    );
+                }
+            }
+            out.into_iter().map(Option::unwrap_or_default).collect()
+        });
+        Ok((
+            Mesh {
+                positions: weld.positions,
+                faces,
+            },
+            skin_weights,
+        ))
     }
 }
 
@@ -660,7 +863,8 @@ mod tests {
         let d = parse(doc.to_string().as_bytes(), false, &no_files).unwrap();
         assert_eq!(d.roots, vec![0]);
         assert_eq!(d.meshes[0].primitives[0].mesh.tags(), vec!["lid"]);
-        assert!(d.warnings.iter().any(|w| w.contains("animations")));
+        assert_eq!(d.animations.len(), 1);
+        assert!(d.animations[0].channels.is_empty());
         let flat = flatten(&d, &DMat4::IDENTITY);
         let b = flat.mesh.local_bounds();
         assert_eq!(b.min.to_array(), [2.0, 0.0, 0.0]);

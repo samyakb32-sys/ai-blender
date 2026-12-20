@@ -20,8 +20,8 @@ later stages.
 | 2 | Headless wgpu and camera | **Done**: exit test in `crates/render-wgpu/tests/stage2.rs` |
 | 3 | Studio materials, lighting, shadows, ID pass, batch queue | **Done**: exit test in `crates/render-wgpu/tests/stage3.rs` |
 | 4 | Cylinder, bevel, patterns, selectors, booleans, OBJ/STL/glTF import | **Done**: exit test in `crates/runtime/tests/stage4.rs` |
-| 5 | Keyframes, rigid rigs, skins, animated GLB | Next. Keyframes and animated GLB export were done early |
-| 6 | PyO3, MCP, Blender bridge | Planned |
+| 5 | Keyframes, rigid rigs, skins, animated GLB | **Done**: exit test in `crates/render-wgpu/tests/stage5.rs` |
+| 6 | PyO3, MCP, Blender bridge | Next |
 
 ## Build and run
 
@@ -140,7 +140,8 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 `closed_manifold`, `boundary_edges`, `genus`, `volume` and `tags`.
 
 - `mesh.cylinder`: `radius`, `height`, `segments` (3 to 4096) and `axis` (`x`, `y` or `z`;
-  default `y`).
+  default `y`). `rings` (default 1) splits the side into that many bands, so a skin has
+  vertices to bend.
 - `mesh.bevel`: chamfer (`segments: 1`) or round (`segments > 1`) the selected edges by
   `width`. Edge selectors name edges by meaning, not by index:
   - `"top"`: every edge around the faces tagged `top`;
@@ -170,8 +171,9 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
   required. `scene.import` brings in a whole glTF scene: nodes, meshes, materials and PNG
-  textures, under unique prefixed IDs. Anything not imported (skins, animations, cameras,
-  OBJ materials, ...) is listed in `warnings`. Open meshes import with a warning, and a
+  textures, skins and the first animation clip, under unique prefixed IDs. Anything not
+  imported (cameras, lights, morph targets, more clips, OBJ materials, ...) is listed in
+  `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
 
 Boolean kernels (REVIEW.md, decision A4):
@@ -189,6 +191,35 @@ as the pure-Rust build (`E3_DYNAMIC_LIBSTDCXX=1` at build time turns that off). 
 build adds about 0.25 ms to process start, so it is opt-in. `engine3d kernels` prints the
 kernels built in. `E3_CSG_KERNEL=boolmesh` or `manifold` picks one at run time. The kernels triangulate differently, so a scene's hash
 is only stable for a fixed kernel.
+
+## Animation and skinning
+
+Animation is evaluated at an absolute frame without changing the authoring scene. Time is
+integer ticks (960 per frame) at a rational frame rate (30/1 by default).
+
+- `track.set`: keys for one node's `translation`, `scale`, `rotation` (XYZW) or
+  `rotation_euler_deg`, with `step`, `linear` or `slerp` interpolation. Rotations take the
+  shortest path. `track.delete` removes a track.
+- Rigid rigs are plain parent-child nodes: animate the parent and the children follow.
+- `skin.create` binds a mesh node to a list of joint nodes:
+
+  ```json
+  {"op":"skin.create","id":"arm_skin","node":"arm","joints":["shoulder","elbow"]}
+  ```
+
+  Inverse bind matrices are taken from the rest pose, so the mesh does not move when it is
+  bound. `weights` is `"envelope"` (the default: inverse distance to each bone) or one
+  explicit `[[joint_index, weight], ...]` list per mesh vertex. Each vertex keeps its four
+  largest influences, normalised to sum 1. At most 256 joints per skin.
+  The semantics are glTF's: once bound, the skinned node's own transform no longer moves
+  the mesh; the joints do. Inspect reports the deformed `world_bounds`.
+- A joint cannot be deleted while a skin uses it (`IN_USE`); `skin.delete` unbinds.
+  `node.update` with `"skin": null` unbinds one node.
+- The GPU skins vertices in the vertex shader for colour, object-ID and shadow passes. The
+  joint palette is a uniform buffer (works on downlevel adapters).
+- GLB export writes `JOINTS_0`/`WEIGHTS_0`, `skins` and animations. `scene.import` reads them
+  back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
+  warning.
 
 ## Protocol in one example
 
@@ -215,7 +246,7 @@ is only stable for a fixed kernel.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `track.set`,
-  `track.delete`, `history.undo`, `history.redo`. The full contract is in
+  `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 
@@ -230,7 +261,7 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 | `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
 | `crates/import` | OBJ, STL and glTF/GLB readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
-| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, face tags in `extras`) |
+| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`) |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |
 | `crates/render-wgpu` | Headless wgpu renderer: lazy device, mesh cache by content hash, instanced draws, color/ID/depth readback, PNG |
 | `crates/cli` | `engine3d` binary |
@@ -285,6 +316,13 @@ The boolean cache was off for every trial.
 
 The same run measured `edit100` at 4.8x (cold) and 4.1x (warm), and `box_glb` at 1.0x.
 With the pure-Rust fallback kernel, engine3d is slower than Sculta on booleans.
+
+Stage 5 added `skin120`: import a two-joint skinned GLB (written by the harness, not by
+engine3d) and render frames 0 to 119 at 512² with a shadow. The harness deforms the mesh
+itself and checks the joint pose and the deformed silhouette against the object-ID pass
+(within 1.5 px; measured 0.44 px). Median 1.55 s cold and 1.42 s warm on lavapipe, about
+12 ms per frame. Sculta cannot run it (no skinning), so there is no ratio
+([`bench/results/stage5/summary.md`](bench/results/stage5/summary.md)).
 
 Headless Blender has not been measured yet (not installed on the build machine).
 There are no claims against Blender until it is.

@@ -141,6 +141,11 @@
           "const": "EMPTY_RESULT",
           "description": "The operation would produce an empty mesh.",
           "type": "string"
+        },
+        {
+          "const": "IN_USE",
+          "description": "The object is used by another (e.g. a joint of a skin) and cannot be removed.",
+          "type": "string"
         }
       ]
     },
@@ -278,6 +283,12 @@
             "null"
           ]
         },
+        "skin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "topology": {
           "anyOf": [
             {
@@ -300,7 +311,7 @@
               "type": "null"
             }
           ],
-          "description": "Exact world-space bounds of the node's own mesh (not its children)."
+          "description": "Exact world-space bounds of the node's own mesh (not its children); for a skinned\nnode, of the deformed mesh."
         },
         "world_rotation": {
           "items": {
@@ -517,6 +528,12 @@
           "type": "integer"
         },
         "nodes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skins": {
+          "default": 0,
           "format": "uint",
           "minimum": 0,
           "type": "integer"

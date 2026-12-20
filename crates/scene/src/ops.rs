@@ -16,6 +16,8 @@ use std::sync::Arc;
 #[path = "geo_ops.rs"]
 mod geo;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
+#[path = "skin_ops.rs"]
+mod skin_ops;
 
 /// Maximum caller ID length.
 pub const MAX_ID_LEN: usize = 128;
@@ -184,6 +186,8 @@ pub fn apply_op_with(
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,
         Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
+        Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
+        Op::SkinDelete(o) => skin_ops::skin_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;
             let mut m = Material::default();
@@ -262,6 +266,10 @@ pub fn apply_op_with(
             if let Some(parent) = &o.parent {
                 require(scene, &cx, "parent", parent, Kind::Node)?;
             }
+            if let Some(skin) = &o.skin {
+                require(scene, &cx, "skin", skin, Kind::Skin)?;
+                check_skin_mesh(scene, &cx, &o.id, o.mesh.as_deref(), skin)?;
+            }
             let mut local = Trs::default();
             set_trs(
                 &cx,
@@ -278,6 +286,7 @@ pub fn apply_op_with(
                 material: o.material.clone(),
                 local,
                 visible: o.visible.unwrap_or(true),
+                skin: o.skin.clone(),
             };
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
@@ -315,6 +324,21 @@ pub fn apply_op_with(
             )?;
             if let Some(v) = o.visible {
                 n.visible = v;
+            }
+            match &o.skin {
+                Some(Nullable::Set(sk)) => {
+                    require(scene, &cx, "skin", sk, Kind::Skin)?;
+                    n.skin = Some(sk.clone());
+                }
+                Some(Nullable::Clear(())) => n.skin = None,
+                None => {}
+            }
+            if let Some(sk) = n.skin.clone() {
+                let field = if o.skin.is_some() { "skin" } else { "mesh" };
+                check_skin_mesh(scene, &cx, &o.id, n.mesh.as_deref(), &sk).map_err(|mut e| {
+                    e.path = Some(format!("/ops/{}/{field}", cx.index));
+                    e
+                })?;
             }
             let new_parent = match &o.parent {
                 Some(Nullable::Set(pid)) => {
@@ -369,6 +393,29 @@ pub fn apply_op_with(
                     .err(ErrorCode::HasChildren, "id", format!("node '{}' has {} children", o.id, cur.children.len()))
                     .with_id(&o.id)
                     .with_hint("Pass \"recursive\": true to delete the subtree, or reparent the children first."));
+            }
+            // Joints of a skin cannot go while the skin exists.
+            let mut subtree = vec![o.id.clone()];
+            let mut k = 0;
+            while k < subtree.len() {
+                if let Some(n) = scene.nodes.get(&subtree[k]) {
+                    subtree.extend(n.children.iter().cloned());
+                }
+                k += 1;
+            }
+            for id in &subtree {
+                if let Some(skin) = scene.skins_using_joint(id).first() {
+                    return Err(cx
+                        .err(
+                            ErrorCode::InUse,
+                            "id",
+                            format!("node '{id}' is a joint of skin '{skin}'"),
+                        )
+                        .with_id(id)
+                        .with_hint(format!(
+                            "Delete the skin first: {{\"op\":\"skin.delete\",\"id\":\"{skin}\"}}."
+                        )));
+                }
             }
             detach(scene, &o.id, cur.parent.as_deref());
             if let Some(p) = &cur.parent {
@@ -639,6 +686,33 @@ fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, Erro
     }
 }
 
+/// A skinned node's mesh must have the content the skin's weights were made for.
+fn check_skin_mesh(
+    scene: &Scene,
+    cx: &Ctx,
+    node: &str,
+    mesh: Option<&str>,
+    skin: &str,
+) -> Result<(), ErrorInfo> {
+    let want = &scene.skins[skin].mesh_hash;
+    let ok = mesh
+        .and_then(|m| scene.meshes.get(m))
+        .is_some_and(|m| &m.hash == want);
+    if ok {
+        return Ok(());
+    }
+    Err(cx
+        .err(
+            ErrorCode::InvalidValue,
+            "skin",
+            format!("skin '{skin}' was made for a different mesh than node '{node}' has"),
+        )
+        .with_id(node)
+        .with_hint(
+            "A skin's weights belong to one mesh; create a skin for this mesh with skin.create.",
+        ))
+}
+
 fn require(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> Result<(), ErrorInfo> {
     match scene.kind_of(id) {
         Some(k) if k == kind => Ok(()),
@@ -660,7 +734,7 @@ fn unknown(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> ErrorI
         Kind::Material => ErrorCode::UnknownMaterial,
         Kind::Node => ErrorCode::UnknownNode,
         Kind::Camera => ErrorCode::UnknownCamera,
-        Kind::Light => ErrorCode::UnknownId,
+        Kind::Light | Kind::Skin => ErrorCode::UnknownId,
     };
     let mut e = cx
         .err(code, field, format!("no {} named '{id}'", kind.name()))

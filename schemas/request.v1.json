@@ -164,6 +164,15 @@
                 "null"
               ]
             },
+            "rings": {
+              "description": "Bands along the axis, 1..=1024, default 1. Use more for a mesh that bends (skins).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "segments": {
               "description": "Sides around the axis, 3..=1024, default 32.",
               "format": "uint32",
@@ -699,6 +708,13 @@
                 "null"
               ]
             },
+            "skin": {
+              "description": "Skin (from `skin.create`) that deforms this node's mesh. The node's mesh must have the\nsame content as the skin's mesh.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "translation": {
               "description": "Local translation, default `[0,0,0]`.",
               "items": {
@@ -801,6 +817,17 @@
                 "array",
                 "null"
               ]
+            },
+            "skin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set or clear (`null`) the node's skin."
             },
             "translation": {
               "items": {
@@ -1039,6 +1066,66 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose\nbecomes the bind pose (inverse bind matrices are computed so the mesh does not move at\nrest), and `node` gets the skin. Animate the joints with `track.set`.\n\nAs in glTF, a skinned mesh follows its joints only: moving the skinned node itself\nafterwards does not move the mesh. Joint nodes cannot be deleted while a skin uses them.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "joints": {
+              "description": "Joint node IDs, 1..=256. A joint's index in this list is its index in explicit weights.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "node": {
+              "description": "The node whose mesh is bound; it gets `skin` set to this skin.",
+              "type": "string"
+            },
+            "op": {
+              "const": "skin.create",
+              "type": "string"
+            },
+            "weights": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkinWeights"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `\"envelope\"`."
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "joints"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a skin; nodes that used it draw their mesh undeformed again.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "skin.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -1516,6 +1603,36 @@
           "type": "object"
         }
       ]
+    },
+    "SkinWeights": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "format": "double",
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
     },
     "TrackPath": {
       "description": "Animated node property.",
