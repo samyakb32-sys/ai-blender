@@ -250,6 +250,20 @@ IDs. Errors come back as `isError` tool results whose text is the structured pro
 error (code, JSON pointer, hint, candidates). Resources `engine3d://schema/request` and
 `engine3d://schema/response` serve the JSON Schemas.
 
+Results are **brief** by default, to save agent context. A brief result is the protocol response minus:
+- renderer diagnostics, timings and byte counts;
+- nulls, empty lists and documented defaults (identity transforms, `visible: true`, zero
+  counts);
+- echoes of what the agent sent (`request_id`, `scene`, repeated revision and hash);
+- float noise beyond 6 decimals.
+
+Artifact handles and scene hashes are cut to 12 hex digits; `artifact` accepts any unique
+prefix of 12 or more characters. `"detail": "full"` on `apply`, `inspect` or `render` returns
+the raw protocol response. Across the four sessions in the
+[token suite](bench/results/stage6/tokens.md), brief results are 37% smaller. Clients that
+negotiate protocol 2025-06-18 also get each result as `structuredContent`, and every tool
+declares an `outputSchema`.
+
 `crates/mcp/tests/framing.rs` is the agent loop from the exit criterion: the camera starts
 too close, the client reads `clipped` and `projected_bounds`, dollies out and renders again
 until the subject is unclipped and fills 50 to 90 % of the frame, then fetches the full PNG.

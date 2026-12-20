@@ -118,7 +118,7 @@ def test_same_transaction_same_hash_through_every_api(binary, tmp_path, gpu):
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply", "arguments": req}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "apply", "arguments": {**req, "detail": "full"}}},  # full: the exact protocol response
     ]
     replies = [json.loads(l) for l in run(["mcp"] + ([] if gpu else ["--no-gpu"]),
                                           stdin="\n".join(map(json.dumps, msgs)).encode()).splitlines()]

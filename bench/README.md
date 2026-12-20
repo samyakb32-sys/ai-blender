@@ -93,6 +93,11 @@ batch queue. They are only compared with each other.
 An adapter can decline a case with a reason (`unsupported_reason`); the runner lists it
 under N/A and writes a `not_available` record to the raw JSONL.
 
+Agent tokens: `python3 -m bench.e3bench.tokens` replays MCP sessions with `detail: "full"`
+and the default `"brief"`, and reports the tool listing, requests, results and image tokens
+(text estimated at 4 characters per token; images by pixel area). See
+[`results/stage6/tokens.md`](results/stage6/tokens.md).
+
 ## Results
 
 - [Stage 1](results/stage1/summary.md): `box_glb`, `edit100` against Sculta `bdf8553`

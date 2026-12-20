@@ -31,16 +31,19 @@ The design uses raw XYZW quaternion keys. A full turn needs five hand-written qu
 | Quaternions only (design) | One canonical form; maps 1:1 to glTF | Error-prone for agents; more tokens |
 | **Quaternions plus `rotation_euler_deg` / `axis_angle_deg` keys, converted on input** | Agents write `[0,[0,360,0]]`-style keys; engine splits spans >180° so slerp turns the right way | Two input forms to test; stored form is still quaternions |
 
-### A3. MCP transport
+### A3. MCP transport: decided, small synchronous stdio loop
 | Option | Pros | Cons |
 |---|---|---|
 | Rust MCP SDK + Tokio (design) | Spec coverage maintained upstream | Async runtime, bigger binary and slower cold start for a strictly sequential stdio loop |
 | **Small synchronous JSON-RPC stdio loop (Sculta does this)** | Few deps, fast start, trivially testable | We track MCP spec changes ourselves |
 
-Stage 6 shipped the default (`crates/mcp`: about 500 lines, serde_json only). It speaks protocol versions
-2025-06-18, 2025-03-26 and 2024-11-05 over stdio. It has no HTTP transport, notifications to the client,
-progress or cancellation. All of these could be added later without changing the tools. Still open for you
-to confirm.
+Stage 6 shipped the default (`crates/mcp`, serde_json only). It speaks protocol versions 2025-06-18,
+2025-03-26 and 2024-11-05 over stdio, and starts, initialises and exits in 1.3 ms (median of 20). **Decided after
+stage 6 (you left the choice to me): keep the loop, and add typed results.** Clients that negotiate 2025-06-18 get
+`structuredContent` (the same object as the JSON text), and every tool declares an `outputSchema`. The schema
+is deliberately minimal (`{"type": "object"}`), because tool listings cost tokens in every session; the
+field-level contract is the response-schema resource. Not implemented: HTTP transport, server notifications,
+progress, cancellation. Newer spec revisions are negotiated down to 2025-06-18.
 
 ### A4. Boolean kernel (stage 4): decided, Manifold
 **Your decision: Manifold is the default.** Both kernels sit behind the `CsgKernel` trait and pass the same tests:
@@ -59,10 +62,20 @@ takes 29.2 ms warm.
 
 Scene hashes depend on the kernel, so changing the default changes the hashes of scenes with booleans.
 
-### A5. Token cost of the JSON protocol
+### A5. Token cost of the JSON protocol: decided, brief agent results (measured)
 Sculta's README reports ~3.5x fewer agent tokens than `bpy`, largely thanks to its terse pipe language. Verbose JSON can
 lose that. **Default:** keep JSON as the only canonical protocol but make every field except `op`/`id` optional
 with documented defaults, and measure tokens in the agent suite before adding any shorthand syntax.
+
+**Decided after stage 6 (you asked for a custom approach): keep JSON as the only protocol, and shape what agents
+read.** The measurements (`bench/results/stage6/tokens.md`) showed that requests were already small (20 to 160
+tokens per call). The cost was in results: renderer diagnostics, timings, 32-hex IDs, empty lists, defaults and
+echoes. So the MCP server now returns **brief** results by default (`crates/mcp`, `brief()`). It keeps everything
+an agent decides with, and it shortens artifact handles to 12 hex digits, which the artifact store resolves as
+unique prefixes. `detail: "full"` gives the raw response. Across four sessions, results are 37% smaller (33 to
+41% per session). A shorthand input syntax was not added: requests are not where the tokens go. The remaining
+large cost is the tool listing (about 1,230 tokens per session, about 420 of them the op catalogue). Trimming it
+waits for an agent task suite that counts failed calls as well as tokens. The CLI and Python keep full responses.
 
 ## B. Gaps I am filling (recorded assumptions)
 

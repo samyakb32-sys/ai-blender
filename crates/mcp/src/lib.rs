@@ -15,11 +15,18 @@
 //!   embedded resource otherwise), optionally writing it under the output root.
 //!
 //! Resources: `engine3d://schema/request` and `engine3d://schema/response` (JSON Schema).
+//!
+//! Results are brief by default (`detail: "brief"`, REVIEW.md A5): the same JSON as the
+//! protocol minus renderer diagnostics, timings, byte counts, empty fields and float
+//! noise, with 12-hex-digit artifact handles and scene hashes. `detail: "full"` returns
+//! the protocol response unchanged. Clients that negotiate 2025-06-18 also get the result
+//! as `structuredContent`, matching each tool's `outputSchema` (REVIEW.md A3).
 
 use base64::Engine as _;
 use engine3d_runtime::Runtime;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
 
 /// MCP protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -34,13 +41,29 @@ const RPC_INVALID: i64 = -32600;
 const RPC_METHOD: i64 = -32601;
 const RPC_PARAMS: i64 = -32602;
 
+/// First protocol revision with `structuredContent` and `outputSchema`.
+const STRUCTURED_SINCE: &str = "2025-06-18";
+
+/// Hex digits kept in brief artifact handles and scene hashes.
+const SHORT_HEX: usize = 12;
+
 pub struct McpServer {
     rt: Runtime,
+    /// Negotiated protocol revision (the newest until `initialize`).
+    version: Mutex<&'static str>,
 }
 
 impl McpServer {
     pub fn new(rt: Runtime) -> Self {
-        Self { rt }
+        Self {
+            rt,
+            version: Mutex::new(PROTOCOL_VERSIONS[0]),
+        }
+    }
+
+    /// Whether results carry `structuredContent` (the client speaks 2025-06-18 or later).
+    fn structured(&self) -> bool {
+        *self.version.lock().unwrap_or_else(|e| e.into_inner()) >= STRUCTURED_SINCE
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -114,6 +137,7 @@ impl McpServer {
             .iter()
             .find(|v| **v == asked)
             .unwrap_or(&PROTOCOL_VERSIONS[0]);
+        *self.version.lock().unwrap_or_else(|e| e.into_inner()) = version;
         json!({
             "protocolVersion": version,
             "capabilities": {"tools": {}, "resources": {}},
@@ -149,13 +173,21 @@ impl McpServer {
         args.entry("version").or_insert(json!(1));
         args.entry("scene").or_insert(json!("default"));
         let preview = take_preview(&mut args);
+        let detail = match take_detail(&mut args) {
+            Ok(d) => d,
+            Err(e) => return self.error_result(&e),
+        };
         let resp = self.run(Value::Object(args));
         let images = self.previews(&resp["outputs"], preview);
-        result(&resp, &is_failure(&resp), images)
+        self.result(&resp, is_failure(&resp), images, detail)
     }
 
     fn tool_inspect(&self, mut args: Map<String, Value>) -> Value {
         let scene = args.remove("scene").unwrap_or(json!("default"));
+        let detail = match take_detail(&mut args) {
+            Ok(d) => d,
+            Err(e) => return self.error_result(&e),
+        };
         let mut out = json!({"kind": "inspect"});
         for k in ["nodes", "frame"] {
             if let Some(v) = args.remove(k) {
@@ -163,11 +195,13 @@ impl McpServer {
             }
         }
         if let Some(k) = args.keys().next() {
-            return error_result(&format!("unknown argument '{k}' (scene, nodes, frame)"));
+            return self.error_result(&format!(
+                "unknown argument '{k}' (scene, nodes, frame, detail)"
+            ));
         }
         let resp = self.run(json!({"version": 1, "scene": scene, "outputs": [out]}));
         if !resp["ok"].as_bool().unwrap_or(false) {
-            return result(&resp, &true, vec![]);
+            return self.result(&resp, true, vec![], detail);
         }
         let o = &resp["outputs"][0];
         let body = if o["ok"] == true {
@@ -175,35 +209,40 @@ impl McpServer {
         } else {
             o.clone()
         };
-        result(&body, &(o["ok"] != true), vec![])
+        self.result(&body, o["ok"] != true, vec![], detail)
     }
 
     fn tool_render(&self, mut args: Map<String, Value>) -> Value {
         let scene = args.remove("scene").unwrap_or(json!("default"));
         let preview = take_preview(&mut args);
+        let detail = match take_detail(&mut args) {
+            Ok(d) => d,
+            Err(e) => return self.error_result(&e),
+        };
         let mut out = Map::new();
         out.insert("kind".into(), json!("render"));
         out.extend(args);
         let resp = self.run(json!({"version": 1, "scene": scene, "outputs": [Value::Object(out)]}));
         if !resp["ok"].as_bool().unwrap_or(false) {
-            return result(&resp, &true, vec![]);
+            return self.result(&resp, true, vec![], detail);
         }
         let o = &resp["outputs"][0];
         let images = self.previews(&resp["outputs"], preview);
         let mut body = o.clone();
         body["revision"] = resp["revision"].clone();
-        result(&body, &(o["ok"] != true), images)
+        self.result(&body, o["ok"] != true, images, detail)
     }
 
     fn tool_artifact(&self, args: &Map<String, Value>) -> Value {
         let Some(id) = args.get("id").and_then(Value::as_str) else {
-            return error_result("`id` is required");
+            return self.error_result("`id` is required");
         };
         let Some(a) = self.rt.artifact(id) else {
-            return error_result(&format!(
+            return self.error_result(&format!(
                 "no artifact '{id}' (it may have been evicted; render or export again)"
             ));
         };
+        let id = a.id.as_str(); // full ID, also when a short handle was given
         if let Some(rel) = args.get("path").and_then(Value::as_str) {
             return match self
                 .rt
@@ -214,12 +253,13 @@ impl McpServer {
                         .map(|_| p)
                         .map_err(|e| e.to_string())
                 }) {
-                Ok(p) => result(
+                Ok(p) => self.result(
                     &json!({"id": id, "path": p.display().to_string(), "bytes": a.bytes.len()}),
-                    &false,
+                    false,
                     vec![],
+                    Detail::Full,
                 ),
-                Err(e) => error_result(&e),
+                Err(e) => self.error_result(&e),
             };
         }
         let meta = json!({"id": id, "mime": a.mime, "bytes": a.bytes.len()});
@@ -232,16 +272,42 @@ impl McpServer {
                 Some(m) if m > 0 => downscale_png(&a.bytes, m).unwrap_or_else(|| a.bytes.to_vec()),
                 _ => a.bytes.to_vec(),
             };
-            return result(&meta, &false, vec![image(&png)]);
+            return self.result(&meta, false, vec![image(&png)], Detail::Full);
         }
-        json!({"content": [
-            text(&meta),
-            {"type": "resource", "resource": {
-                "uri": format!("engine3d://artifact/{id}"),
-                "mimeType": a.mime,
-                "blob": base64::engine::general_purpose::STANDARD.encode(a.bytes.as_slice()),
-            }}
-        ]})
+        let blob = json!({"type": "resource", "resource": {
+            "uri": format!("engine3d://artifact/{id}"),
+            "mimeType": a.mime,
+            "blob": base64::engine::general_purpose::STANDARD.encode(a.bytes.as_slice()),
+        }});
+        self.result(&meta, false, vec![blob], Detail::Full)
+    }
+
+    /// A tool result: the body as JSON text (brief or full), then `extra` content
+    /// (previews, blobs); with 2025-06-18 clients also `structuredContent`.
+    fn result(&self, body: &Value, is_error: bool, extra: Vec<Value>, detail: Detail) -> Value {
+        let body = match detail {
+            Detail::Brief => brief(body),
+            Detail::Full => body.clone(),
+        };
+        let mut content = vec![text(&body)];
+        content.extend(extra);
+        let mut r = json!({"content": content});
+        if self.structured() {
+            r["structuredContent"] = body;
+        }
+        if is_error {
+            r["isError"] = json!(true);
+        }
+        r
+    }
+
+    fn error_result(&self, message: &str) -> Value {
+        self.result(
+            &json!({"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": message}}),
+            true,
+            vec![],
+            Detail::Full,
+        )
     }
 
     /// Inline previews of the colour images among `outputs`.
@@ -273,8 +339,9 @@ Check with `inspect` (exact world bounds, hierarchy, topology). Look with `rende
 each image reports projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped \
 per node, so you can fix framing by moving the camera (camera.look_at) and rendering again. \
 Units: metres, Y up, 30 fps, IDs shared across kinds. Errors carry a code, a JSON \
-pointer to the bad field, a hint and close-match candidates. Full schema: resource \
-engine3d://schema/request.";
+pointer to the bad field, a hint and close-match candidates. Results are brief by default \
+(no renderer diagnostics or timings, 12-digit artifact handles); pass detail: \"full\" for the \
+whole protocol response. Full schema: resource engine3d://schema/request.";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
     args.remove("preview_edge")
@@ -302,22 +369,106 @@ fn image(png: &[u8]) -> Value {
            "data": base64::engine::general_purpose::STANDARD.encode(png)})
 }
 
-fn result(body: &Value, is_error: &bool, images: Vec<Value>) -> Value {
-    let mut content = vec![text(body)];
-    content.extend(images);
-    let mut r = json!({"content": content});
-    if *is_error {
-        r["isError"] = json!(true);
-    }
-    r
+/// `art_` plus 32 lowercase hex digits: a full artifact ID (never a user's node name).
+fn is_artifact_id(s: &str) -> bool {
+    s.len() == 36
+        && s.starts_with("art_")
+        && s[4..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn error_result(message: &str) -> Value {
-    result(
-        &json!({"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": message}}),
-        &true,
-        vec![],
-    )
+/// How much of a protocol response a tool result shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Agent-sized: see [`brief`].
+    Brief,
+    /// The protocol response, unchanged.
+    Full,
+}
+
+fn take_detail(args: &mut Map<String, Value>) -> Result<Detail, String> {
+    match args.remove("detail") {
+        None => Ok(Detail::Brief),
+        Some(v) if v == "brief" => Ok(Detail::Brief),
+        Some(v) if v == "full" => Ok(Detail::Full),
+        Some(v) => Err(format!("`detail` must be \"brief\" or \"full\", not {v}")),
+    }
+}
+
+/// Keys dropped from brief results: renderer diagnostics, timings and byte counts.
+/// `detail: "full"` keeps them.
+const BRIEF_DROP: [&str; 3] = ["render", "elapsed_ms", "bytes"];
+
+/// The brief form of a protocol response (REVIEW.md A5). It is lossless for an agent's
+/// decisions and drops only what agents rarely read:
+/// - renderer diagnostics (`render`), `elapsed_ms` and `bytes`;
+/// - nulls, empty arrays and objects, and `ok: true` below the top level;
+/// - the `mime` of PNG artifacts (the only image type);
+/// - float noise: numbers are rounded to 6 decimals (1 µm, or 1e-6 px);
+/// - hash width: artifact IDs and `scene_hash` keep 12 hex digits. Artifact handles stay
+///   valid, because the store resolves unique prefixes;
+/// - documented defaults: `visible: true`, identity `world_translation` / `world_rotation`
+///   / `world_scale`, and zero `counts`;
+/// - echoes: the top-level `request_id` and `scene` (the agent sent them), and nested
+///   `revision` / `scene_hash` equal to the top-level ones.
+pub fn brief(v: &Value) -> Value {
+    fn is_default(parent: &str, k: &str, x: &Value) -> bool {
+        match k {
+            "visible" => x == true,
+            "world_translation" => x == &json!([0.0, 0.0, 0.0]) || x == &json!([0, 0, 0]),
+            "world_rotation" => x == &json!([0.0, 0.0, 0.0, 1.0]) || x == &json!([0, 0, 0, 1]),
+            "world_scale" => x == &json!([1.0, 1.0, 1.0]) || x == &json!([1, 1, 1]),
+            _ => parent == "counts" && x.as_f64() == Some(0.0),
+        }
+    }
+    fn walk(v: &Value, key: &str, top: bool, echo: &Map<String, Value>) -> Option<Value> {
+        match v {
+            Value::Null => None,
+            Value::Object(m) => {
+                let mut out = Map::new();
+                for (k, x) in m {
+                    if BRIEF_DROP.contains(&k.as_str())
+                        || (k == "ok" && x == true && !top)
+                        || (k == "mime" && x == "image/png")
+                        || (top && (k == "request_id" || k == "scene"))
+                        || (!top && echo.get(k) == Some(x))
+                        || is_default(key, k, x)
+                    {
+                        continue;
+                    }
+                    if let Some(y) = walk(x, k, false, echo) {
+                        out.insert(k.clone(), y);
+                    }
+                }
+                (top || !out.is_empty()).then_some(Value::Object(out))
+            }
+            Value::Array(a) => {
+                let out: Vec<Value> = a.iter().filter_map(|x| walk(x, key, false, echo)).collect();
+                (!out.is_empty()).then_some(Value::Array(out))
+            }
+            Value::Number(n) if n.is_f64() => {
+                let f = n.as_f64().unwrap_or_default();
+                let r = (f * 1e6).round() / 1e6;
+                Some(if r.fract() == 0.0 && r.abs() < 1e15 {
+                    json!(r as i64)
+                } else {
+                    json!(r)
+                })
+            }
+            Value::String(s) if key == "scene_hash" && s.len() > SHORT_HEX => {
+                Some(json!(s[..SHORT_HEX]))
+            }
+            Value::String(s) if is_artifact_id(s) => Some(json!(s[..4 + SHORT_HEX])),
+            _ => Some(v.clone()),
+        }
+    }
+    // Nested copies of these equal to the top-level value are echoes.
+    let echo: Map<String, Value> = ["revision", "scene_hash"]
+        .iter()
+        .filter_map(|k| v.get(*k).map(|x| ((*k).to_string(), x.clone())))
+        .collect();
+    walk(v, "", true, &echo).unwrap_or_else(|| json!({}))
 }
 
 fn read_resource(params: &Value) -> Result<Value, (i64, String)> {
@@ -383,6 +534,7 @@ fn tools() -> Value {
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},
+        "detail": detail_prop(),
     });
     json!([
         {
@@ -399,8 +551,10 @@ fn tools() -> Value {
                             "description": "{\"kind\":\"inspect\"|\"render\"|\"export\", ...}."},
                 "request_id": {"type": "string", "description": "Makes retries safe."},
                 "base_revision": {"type": "integer", "description": "Fail with REVISION_CONFLICT if the scene moved on."},
-                "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."}
-            }}
+                "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},
+                "detail": detail_prop()
+            }},
+            "outputSchema": output_schema()
         },
         {
             "name": "inspect",
@@ -408,13 +562,16 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "scene": {"type": "string"},
                 "nodes": {"type": "array", "items": {"type": "string"}, "description": "Default: all nodes."},
-                "frame": {"type": "integer", "description": "Evaluate animation at this frame; default rest pose."}
-            }}
+                "frame": {"type": "integer", "description": "Evaluate animation at this frame; default rest pose."},
+                "detail": detail_prop()
+            }},
+            "outputSchema": output_schema()
         },
         {
             "name": "render",
             "description": "Render cameras x frames on the GPU. Returns, per image, projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped for every drawn node, artifact IDs for full-size images, and small inline PNG previews of the colour images.",
-            "inputSchema": {"type": "object", "properties": render_props}
+            "inputSchema": {"type": "object", "properties": render_props},
+            "outputSchema": output_schema()
         },
         {
             "name": "artifact",
@@ -423,9 +580,22 @@ fn tools() -> Value {
                 "id": {"type": "string"},
                 "max_edge": {"type": "integer"},
                 "path": {"type": "string"}
-            }, "required": ["id"]}
+            }, "required": ["id"]},
+            "outputSchema": output_schema()
         }
     ])
+}
+
+fn detail_prop() -> Value {
+    json!({"enum": ["brief", "full"],
+           "description": "Default brief (no diagnostics, defaults or echoes; short handles). full: the raw protocol response."})
+}
+
+/// Every result is a JSON object. The schema stays minimal, because tool listings cost
+/// agent tokens in every session; the field-level contract is the
+/// `engine3d://schema/response` resource.
+fn output_schema() -> Value {
+    json!({"type": "object"})
 }
 
 /// Decode an 8-bit RGB/RGBA/grey PNG, box-filter it so its longest edge is at most
@@ -558,10 +728,13 @@ mod tests {
         );
         let body: Value =
             serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            body["nodes"][0]["world_bounds"]["max"],
-            json!([1.0, 0.5, 0.5])
-        );
+        let max: Vec<f64> = body["nodes"][0]["world_bounds"]["max"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(max, [1.0, 0.5, 0.5]);
         let r = call(
             &s,
             3,
@@ -585,6 +758,125 @@ mod tests {
             call(&s, 5, "tools/call", json!({"name": "draw"}))["error"]["code"],
             RPC_PARAMS
         );
+    }
+
+    #[test]
+    fn brief_drops_noise_and_keeps_decisions() {
+        let full = json!({
+            "ok": true, "revision": 3, "scene_hash": "0262740a0230f347b10f8acf1150d418",
+            "elapsed_ms": 0.010173999999999999, "created": [], "warnings": [], "request_id": null,
+            "outputs": [{"ok": true, "kind": "render", "render": {"adapter": "x", "ms": 50.9},
+                "artifacts": [{"id": "art_eb353494dc26773d555113067eefcc1b", "mime": "image/png",
+                    "bytes": 9411, "pass": "color",
+                    "objects": [{"node": "art_not_an_artifact", "clipped": false, "visible_pixels": 0,
+                                 "projected_bounds": [-150.66100000000003, 1.0, 2.5, 3.0]}]}]}]
+        });
+        assert_eq!(
+            brief(&full),
+            json!({"ok": true, "revision": 3, "scene_hash": "0262740a0230",
+                   "outputs": [{"kind": "render", "artifacts": [{"id": "art_eb353494dc26", "pass": "color",
+                       "objects": [{"node": "art_not_an_artifact", "clipped": false, "visible_pixels": 0,
+                                    "projected_bounds": [-150.661, 1, 2.5, 3]}]}]}]})
+        );
+        // Documented defaults and echoes go; non-default values stay.
+        let insp = json!({"revision": 2, "scene_hash": "aaaaaaaaaaaaaaaa", "scene": "s", "request_id": "r",
+            "outputs": [{"inspect": {"revision": 2, "scene_hash": "aaaaaaaaaaaaaaaa",
+                "counts": {"nodes": 1, "skins": 0},
+                "nodes": [{"id": "n", "visible": true, "world_rotation": [0.0, 0.0, 0.0, 1.0],
+                           "world_scale": [1.0, 1.0, 1.0], "world_translation": [0.0, 2.0, 0.0]},
+                          {"id": "h", "visible": false}]}}]});
+        assert_eq!(
+            brief(&insp),
+            json!({"revision": 2, "scene_hash": "aaaaaaaaaaaa", "outputs": [{"inspect": {
+                "counts": {"nodes": 1},
+                "nodes": [{"id": "n", "world_translation": [0, 2, 0]}, {"id": "h", "visible": false}]}}]})
+        );
+        // Failures keep everything an agent needs to fix the call.
+        let err = json!({"ok": false, "error": {"code": "UNKNOWN_NODE", "path": "/ops/0/id",
+                         "candidates": ["box"], "hint": "h"}, "outputs": []});
+        assert_eq!(brief(&err), json!({"ok": false, "error": err["error"]}));
+    }
+
+    #[test]
+    fn short_handles_resolve_and_structured_content_follows_the_version() {
+        let s = McpServer::new(Runtime::new(Config::default()));
+        call(
+            &s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+        );
+        let r = call(
+            &s,
+            2,
+            "tools/call",
+            json!({"name": "apply", "arguments": {
+            "ops": [{"op": "mesh.box", "id": "b", "size": [1, 1, 1]},
+                    {"op": "node.create", "id": "n", "mesh": "b"}],
+            "outputs": [{"kind": "export", "format": "glb"}]}}),
+        );
+        let sc = &r["result"]["structuredContent"];
+        let handle = sc["outputs"][0]["artifacts"][0]["id"].as_str().unwrap();
+        assert_eq!(handle.len(), 16, "{sc:#}");
+        assert!(sc.get("elapsed_ms").is_none());
+        let text: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(&text, sc, "text and structured content agree");
+        let a = call(
+            &s,
+            3,
+            "tools/call",
+            json!({"name": "artifact", "arguments": {"id": handle}}),
+        );
+        assert!(a["result"].get("isError").is_none(), "{a:#}");
+        assert_eq!(
+            a["result"]["structuredContent"]["mime"],
+            "model/gltf-binary"
+        );
+        // Full detail is the protocol response unchanged.
+        let r = call(
+            &s,
+            4,
+            "tools/call",
+            json!({"name": "inspect", "arguments": {"detail": "full"}}),
+        );
+        assert_eq!(
+            r["result"]["structuredContent"]["scene_hash"]
+                .as_str()
+                .unwrap()
+                .len(),
+            32
+        );
+        let r = call(
+            &s,
+            5,
+            "tools/call",
+            json!({"name": "inspect", "arguments": {"detail": "all"}}),
+        );
+        assert_eq!(r["result"]["isError"], true);
+
+        // A 2025-03-26 client gets no structuredContent.
+        let s = McpServer::new(Runtime::new(Config::default()));
+        call(
+            &s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-03-26",
+            "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+        );
+        let r = call(
+            &s,
+            2,
+            "tools/call",
+            json!({"name": "inspect", "arguments": {}}),
+        );
+        assert!(r["result"].get("structuredContent").is_none());
+        // Every tool declares an output schema.
+        let tools = call(&s, 3, "tools/list", json!({}));
+        for t in tools["result"]["tools"].as_array().unwrap() {
+            assert_eq!(t["outputSchema"]["type"], "object", "{}", t["name"]);
+        }
     }
 
     #[test]
