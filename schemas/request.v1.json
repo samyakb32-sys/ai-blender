@@ -1780,6 +1780,13 @@
                 "null"
               ]
             },
+            "reflections": {
+              "description": "Scene reflections: metal and glossy objects (up to four per frame, the largest and\nshiniest) reflect the other objects and the floor, not just the studio environment.\nDefault on with `quality: \"high\"`, off otherwise.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "size": {
               "description": "Width and height in pixels, default `[512,512]`.",
               "items": {

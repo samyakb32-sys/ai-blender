@@ -135,7 +135,7 @@ class Scene:
         return self.apply(outputs=[out])["outputs"][0]["inspect"]
 
     def render(self, **options: Any) -> list[Json]:
-        """Render (camera/cameras, frames, size, passes, quality, tonemap, ground, ao, ...). Returns the artifact
+        """Render (camera/cameras, frames, size, passes, quality, tonemap, ground, ao, reflections, ...). Returns the artifact
         records; each has ``id``, ``camera``, ``frame``, ``pass`` and ``objects``. Fetch
         bytes with ``engine.artifact(rec["id"])``."""
         return self.apply(outputs=[{"kind": "render", **options}])["outputs"][0]["artifacts"]

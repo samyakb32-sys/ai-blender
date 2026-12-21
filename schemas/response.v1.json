@@ -2335,6 +2335,12 @@
           "format": "double",
           "type": "number"
         },
+        "reflection_probes": {
+          "description": "Reflection probes rendered per frame (`reflections`), at most 4.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "shadow_maps_rendered": {
           "format": "uint",
           "minimum": 0,

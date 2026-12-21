@@ -76,6 +76,8 @@ pub struct RenderJob {
     pub ground: bool,
     /// Screen-space ambient occlusion (contact shadows).
     pub ao: bool,
+    /// Reflection probes: glossy and metal objects reflect the scene.
+    pub reflections: bool,
 }
 
 /// Tone mapper for the colour pass.
@@ -668,6 +670,7 @@ impl Runtime {
             tonemap,
             ground: req.ground.unwrap_or(false),
             ao: req.ao.unwrap_or(high_quality),
+            reflections: req.reflections.unwrap_or(high_quality),
         };
         let out = renderer.render(scene, &job)?;
         result.render = Some(out.stats);

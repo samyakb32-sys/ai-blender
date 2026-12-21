@@ -364,6 +364,13 @@ fn render(
                     draw.instances.push(prep::ground_instance(&draw.bounds));
                     draw.instances.len() as u32 - 1
                 });
+                // Glossy objects get a reflection probe (marks their instances).
+                let probes = if job.reflections {
+                    prep::assign_probes(&mut draw)
+                } else {
+                    Vec::new()
+                };
+                stats.reflection_probes = stats.reflection_probes.max(probes.len());
                 let shadow_fit = match (ground, shadow_dir) {
                     (Some(_), Some(dir)) => prep::with_ground_shadow(
                         &draw.bounds,
@@ -393,6 +400,50 @@ fn render(
                     )?),
                     _ => None,
                 };
+                let shadow_view = if shadow.is_some() {
+                    &gpu.shadow_view
+                } else {
+                    &gpu.shadow_dummy_view
+                };
+                if let (false, Some(inst)) = (probes.is_empty(), &instances) {
+                    let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
+                    let mut enc =
+                        gpu.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("probes"),
+                            });
+                    for (k, probe) in probes.iter().enumerate() {
+                        for f in 0..6 {
+                            let (view_proj, view) =
+                                prep::probe_face(probe.center, f, r * 40.0 + 10.0);
+                            let uniform = prep::frame_uniform(&ViewSetup {
+                                view_proj,
+                                view,
+                                eye: probe.center,
+                                lights: &lights,
+                                exposure,
+                                preset,
+                                shadow,
+                                soft_shadows: false,
+                                tonemap: job.tonemap,
+                                probes: &[],
+                                probe_face_of: Some(probe.object_id),
+                            });
+                            let bg = gpu.frame_bind_group(&uniform, shadow_view, false);
+                            draw_probe_face(
+                                gpu,
+                                &mut enc,
+                                &gpu.probe_faces[k][f],
+                                &bg,
+                                &draw,
+                                inst,
+                                palettes.as_ref(),
+                                ground,
+                            );
+                        }
+                    }
+                    gpu.queue.submit([enc.finish()]);
+                }
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
                     next_slot = (next_slot + 1) % slots;
@@ -412,13 +463,10 @@ fn render(
                         shadow,
                         soft_shadows: job.high_quality,
                         tonemap: job.tonemap,
+                        probes: &probes,
+                        probe_face_of: None,
                     });
-                    let shadow_view = if shadow.is_some() {
-                        &gpu.shadow_view
-                    } else {
-                        &gpu.shadow_dummy_view
-                    };
-                    let frame_bg = gpu.frame_bind_group(&uniform, shadow_view);
+                    let frame_bg = gpu.frame_bind_group(&uniform, shadow_view, !probes.is_empty());
                     let mut enc = gpu
                         .device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -579,7 +627,7 @@ fn shadow_pass(
     }
     let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
     uniform.light_view_proj = matrix.as_mat4().to_cols_array_2d();
-    let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view);
+    let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false);
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -637,6 +685,63 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materi
 }
 
 /// Colour pass (MSAA, resolved) and exact ID/depth pass for one view.
+/// One face of a reflection probe: everything but the probe's own object (the shader
+/// discards it), plus the floor, in linear HDR on a transparent background.
+#[allow(clippy::too_many_arguments)]
+fn draw_probe_face(
+    gpu: &Gpu,
+    enc: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    frame_bg: &wgpu::BindGroup,
+    draw: &FrameDraw,
+    instances: &wgpu::Buffer,
+    palettes: Option<&Palettes>,
+    ground: Option<u32>,
+) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("probe face"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &gpu.probe_depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&gpu.probe_pipeline);
+    pass.set_bind_group(0, frame_bg, &[]);
+    pass.set_vertex_buffer(1, instances.slice(..));
+    draw_batches(gpu, &mut pass, draw, true);
+    if let Some(p) = palettes {
+        pass.set_pipeline(&gpu.probe_skin_pipeline);
+        pass.set_bind_group(0, frame_bg, &[]);
+        draw_skinned(gpu, &mut pass, draw, p, true);
+    }
+    if let Some(g) = ground {
+        pass.set_pipeline(&gpu.probe_pipeline);
+        pass.set_bind_group(0, frame_bg, &[]);
+        if let Some(bg) = gpu.material("") {
+            pass.set_bind_group(1, bg, &[]);
+        }
+        pass.set_vertex_buffer(0, gpu.ground.vertices.slice(..));
+        pass.set_index_buffer(gpu.ground.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_view(
     gpu: &Gpu,

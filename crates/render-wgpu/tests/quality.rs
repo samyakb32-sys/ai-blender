@@ -346,3 +346,61 @@ fn high_quality_shadows_soften_with_distance_from_the_caster() {
         "penumbra grows with height: {low} -> {high}"
     );
 }
+
+#[test]
+fn reflections_show_the_scene_in_metal_and_leave_ids_exact() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A chrome ball with a red wall to its right (+X), seen from the front.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "refl", "ops": [
+            {"op": "material.create", "id": "chrome", "base_color": [0.95, 0.95, 0.95, 1],
+             "metallic": 1, "roughness": 0.05},
+            {"op": "material.create", "id": "red", "base_color": [0.9, 0.02, 0.02, 1]},
+            {"op": "mesh.sphere", "id": "ball", "radius": 0.5},
+            {"op": "mesh.box", "id": "wall", "size": [0.1, 2, 2]},
+            {"op": "node.create", "id": "b", "mesh": "ball", "material": "chrome"},
+            {"op": "node.create", "id": "w", "mesh": "wall", "material": "red",
+             "translation": [1.2, 0, 0]},
+            {"op": "camera.look_at", "id": "cam", "eye": [0, 0, 4], "target": [0, 0, 0]}
+        ]}),
+    );
+    let out = |on: bool| {
+        render(
+            &rt,
+            "refl",
+            json!({"camera": "cam", "size": [128, 128], "reflections": on,
+                   "passes": ["color", "object_id"]}),
+        )
+    };
+    let ((off_o, off), (on_o, on)) = (out(false), out(true));
+    assert_eq!(objects(&off_o), objects(&on_o), "stats unchanged");
+    assert_eq!(decode(&off[1]).3, decode(&on[1]).3, "object IDs exact");
+    assert_eq!(on_o["render"]["reflection_probes"], 1, "{on_o:#}");
+    // Redness of the ball's right half (facing the wall) and left half.
+    let ids = decode(&on[1]).3;
+    let red = |png: &[u8], right: bool| {
+        let (w, _, c, v) = decode(png);
+        let (mut s, mut n) = (0.0, 0.0);
+        for i in 0..ids.len() {
+            let x = i % w as usize;
+            if ids[i] == 1 && (x >= 64) == right {
+                let p = &v[i * c..i * c + 3];
+                s += p[0] as f64 - (p[1] as f64 + p[2] as f64) / 2.0;
+                n += 1.0;
+            }
+        }
+        s / n
+    };
+    let (off_r, on_r, on_l) = (red(&off[0], true), red(&on[0], true), red(&on[0], false));
+    assert!(
+        on_r > off_r + 15.0,
+        "the wall shows in the ball: {off_r} -> {on_r}"
+    );
+    assert!(
+        on_r > on_l + 15.0,
+        "on the side facing it: right {on_r}, left {on_l}"
+    );
+}

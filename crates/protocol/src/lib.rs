@@ -1089,6 +1089,11 @@ pub struct RenderRequest {
     /// the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao: Option<bool>,
+    /// Scene reflections: metal and glossy objects (up to four per frame, the largest and
+    /// shiniest) reflect the other objects and the floor, not just the studio environment.
+    /// Default on with `quality: "high"`, off otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflections: Option<bool>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
@@ -1345,6 +1350,9 @@ pub struct RenderStats {
     pub instances: usize,
     pub shadow_maps_rendered: usize,
     pub shadow_maps_reused: usize,
+    /// Reflection probes rendered per frame (`reflections`), at most 4.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reflection_probes: usize,
     /// Exposure actually used.
     pub exposure_ev100: f64,
     /// Views in flight at once.
@@ -1546,6 +1554,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
 /// JSON Schema of [`Response`], as committed in `schemas/response.v1.json`.
 pub fn response_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Response)).unwrap_or_default()
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

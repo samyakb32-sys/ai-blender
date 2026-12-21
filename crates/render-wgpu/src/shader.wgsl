@@ -26,13 +26,23 @@ struct Frame {
     // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0),
     // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
-    // x: number of lights
+    // x: number of lights; y: object ID a reflection probe face skips (its own object);
+    // z: 1 while rendering a probe face (linear HDR out, no probe lookups)
     counts: vec4<u32>,
+    // Reflection probe centres (xyz); w = 1 when the probe is in use.
+    probes: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// Reflection probes: the scene seen from the centre of up to four glossy objects, linear
+// HDR (exposure applied), alpha 0 where nothing was drawn (the studio environment shows).
+@group(0) @binding(3) var probe0: texture_cube<f32>;
+@group(0) @binding(4) var probe1: texture_cube<f32>;
+@group(0) @binding(5) var probe2: texture_cube<f32>;
+@group(0) @binding(6) var probe3: texture_cube<f32>;
+@group(0) @binding(7) var probe_sampler: sampler;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -357,8 +367,43 @@ struct ColorOut {
     @location(0) color: vec4<f32>,
 };
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
+fn probe_sample(slot: u32, d: vec3<f32>) -> vec4<f32> {
+    // Explicit level: valid in non-uniform control flow.
+    switch slot {
+        case 0u: { return textureSampleLevel(probe0, probe_sampler, d, 0.0); }
+        case 1u: { return textureSampleLevel(probe1, probe_sampler, d, 0.0); }
+        case 2u: { return textureSampleLevel(probe2, probe_sampler, d, 0.0); }
+        default: { return textureSampleLevel(probe3, probe_sampler, d, 0.0); }
+    }
+}
+
+// Reflected radiance from a probe, blurred for roughness with a small cone of taps.
+// Alpha is how much of the cone hit drawn geometry.
+fn probe_reflection(slot: u32, r: vec3<f32>, rough: f32) -> vec4<f32> {
+    if (rough < 0.06) {
+        return probe_sample(slot, r);
+    }
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(r.y) > 0.9);
+    let t = normalize(cross(up, r));
+    let b = cross(r, t);
+    let spread = rough * rough * 1.2;
+    var acc = probe_sample(slot, r) * 2.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        let a = f32(i) * 0.7853982;
+        let ring = select(0.5, 1.0, (i & 1) == 1);
+        let d = normalize(r + (t * cos(a) + b * sin(a)) * spread * ring);
+        acc = acc + probe_sample(slot, d);
+    }
+    return acc / 10.0;
+}
+
+struct Shaded {
+    hdr: vec3<f32>,
+    // Floor coverage after its edge fade (1 elsewhere).
+    alpha: f32,
+};
+
+fn shade(in: VertexOut, front: bool) -> Shaded {
     let s = surface(in, front);
     let n = s.n;
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
@@ -393,13 +438,33 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     }
 
     let r = reflect(-v, n);
-    let irradiance = environment(n, 1.0);
-    let prefiltered = environment(r, s.rough);
+    let irradiance = environment(n, 1.0) * frame.env.x;
+    var prefiltered = environment(r, s.rough) * frame.env.x;
+    let slot = in.object_id >> 16u;
+    if (slot > 0u && frame.counts.z == 0u && s.rough < 0.6) {
+        let p = probe_reflection(slot - 1u, r, s.rough);
+        // Probe texels are premultiplied by coverage: composite over the environment.
+        // Rough reflections fade back to the environment alone.
+        let w = 1.0 - smoothstep(0.3, 0.6, s.rough);
+        prefiltered = mix(prefiltered, p.rgb + prefiltered * (1.0 - p.a), w);
+    }
     let spec_occ = clamp(pow(n_dot_v + s.occlusion, exp2(-16.0 * s.rough - 1.0)) - 1.0 + s.occlusion, 0.0, 1.0);
-    let ambient = (diffuse_color * irradiance * s.occlusion
-                 + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ) * frame.env.x;
+    let ambient = diffuse_color * irradiance * s.occlusion
+                + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ;
 
-    let hdr = direct + ambient + s.emissive;
+    var o: Shaded;
+    o.hdr = direct + ambient + s.emissive;
+    o.alpha = 1.0;
+    if (in.ground > 0.5) {
+        o.alpha = 1.0 - smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);
+    }
+    return o;
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
+    let sh = shade(in, front);
+    let hdr = sh.hdr;
     var out: ColorOut;
     var ldr = aces(hdr);
     if (frame.env.z > 1.5) {
@@ -407,13 +472,21 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     } else if (frame.env.z > 0.5) {
         ldr = pbr_neutral(hdr);
     }
-    if (in.ground > 0.5) {
-        // Fade the floor into the background towards its edge (BACKGROUND in lib.rs).
-        let fade = smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);
-        ldr = mix(ldr, vec3<f32>(0.045, 0.05, 0.06), fade);
-    }
+    // Fade the floor into the background towards its edge (BACKGROUND in lib.rs).
+    ldr = mix(vec3<f32>(0.045, 0.05, 0.06), ldr, sh.alpha);
     out.color = vec4<f32>(ldr, 1.0);
     return out;
+}
+
+// One face of a reflection probe: linear HDR, premultiplied by floor coverage; the
+// probe's own object is left out so it does not reflect its inside.
+@fragment
+fn fs_probe(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if ((in.object_id & 0xffffu) == frame.counts.y && frame.counts.y != 0u) {
+        discard;
+    }
+    let sh = shade(in, front);
+    return vec4<f32>(min(sh.hdr, vec3<f32>(64.0)) * sh.alpha, sh.alpha);
 }
 
 struct IdOut {
@@ -430,7 +503,8 @@ fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
         discard;
     }
     var out: IdOut;
-    out.object_id = in.object_id;
+    // The high bits carry the reflection probe slot; the ID pass keeps the object ID.
+    out.object_id = in.object_id & 0xffffu;
     // The floor keeps id 0 (background) and marks its depth negative: ambient occlusion
     // reads it, and it is cleared before the depth image is written.
     out.depth = select(in.view_depth, -in.view_depth, in.ground > 0.5);

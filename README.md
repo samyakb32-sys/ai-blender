@@ -100,15 +100,16 @@ PNGs on the same machine.
 
 ### Quality options
 
-Defaults favour speed for the check-and-fix loop. Four per-render options buy image
+Defaults favour speed for the check-and-fix loop. Five per-render options buy image
 quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
 |---|---|---|
-| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and a 16-tap Poisson shadow filter |
-| `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set |
+| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
+| `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high`, off with `standard` | ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
+| `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre, about 25 ms for two probes on llvmpipe |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
 edge pixels (an ID is chosen per pixel by majority of its samples), so an agent can frame

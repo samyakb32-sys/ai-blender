@@ -56,6 +56,67 @@ pub struct FrameDraw {
     pub skinned: Vec<SkinnedDraw>,
     pub instances: Vec<Instance>,
     pub bounds: Aabb,
+    /// World bounds of each drawn node, indexed by object ID - 1.
+    pub object_bounds: Vec<Aabb>,
+}
+
+/// A reflection probe: rendered from `center`, used by the object `object_id`.
+#[derive(Debug, Clone, Copy)]
+pub struct Probe {
+    pub center: DVec3,
+    pub object_id: u32,
+}
+
+/// Give up to `MAX_PROBES` of the glossiest, largest objects a reflection probe, and mark
+/// their instances with the slot (object ID bits 16 and up: slot + 1).
+pub fn assign_probes(draw: &mut FrameDraw) -> Vec<Probe> {
+    let mut candidates: Vec<(f64, u32)> = draw
+        .instances
+        .iter()
+        .filter(|i| i.object_id > 0 && i.emissive[3] == 0.0)
+        .filter_map(|i| {
+            let (metal, rough) = (i.params[0] as f64, i.params[1] as f64);
+            if rough >= 0.45 || (metal < 0.5 && rough > 0.3) {
+                return None;
+            }
+            let b = draw.object_bounds.get(i.object_id as usize - 1)?;
+            let size = (b.max - b.min).length();
+            Some((size * (0.5 + metal) * (1.0 - rough), i.object_id))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    candidates.truncate(crate::gpu::MAX_PROBES);
+    let probes: Vec<Probe> = candidates
+        .iter()
+        .map(|&(_, id)| Probe {
+            center: draw.object_bounds[id as usize - 1].center(),
+            object_id: id,
+        })
+        .collect();
+    for inst in &mut draw.instances {
+        if let Some(slot) = probes.iter().position(|p| p.object_id == inst.object_id) {
+            inst.object_id |= (slot as u32 + 1) << 16;
+        }
+    }
+    probes
+}
+
+/// View-projection and eye for face `f` of a cube probe at `center` (wgpu/Vulkan cube
+/// face order +X, -X, +Y, -Y, +Z, -Z). Cube maps are left-handed, so the projection is
+/// mirrored in x.
+pub fn probe_face(center: DVec3, f: usize, far: f64) -> (DMat4, DMat4) {
+    let (dir, up) = [
+        (DVec3::X, DVec3::NEG_Y),
+        (DVec3::NEG_X, DVec3::NEG_Y),
+        (DVec3::Y, DVec3::Z),
+        (DVec3::NEG_Y, DVec3::NEG_Z),
+        (DVec3::Z, DVec3::NEG_Y),
+        (DVec3::NEG_Z, DVec3::NEG_Y),
+    ][f];
+    let view = DMat4::look_at_rh(center, center + dir, up);
+    let proj = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))
+        * DMat4::perspective_rh(std::f64::consts::FRAC_PI_2, 1.0, 0.005, far);
+    (proj * view, view)
 }
 
 pub fn material_of<'a>(scene: &'a Scene, node: &str, default: &'a Material) -> &'a Material {
@@ -74,6 +135,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     let mut groups: BTreeMap<(String, &str), Vec<Instance>> = BTreeMap::new();
     let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
+    let mut object_bounds = Vec::with_capacity(draw_ids.len());
     for (i, id) in draw_ids.iter().enumerate() {
         let node = &scene.nodes[id];
         let asset = &scene.meshes[node.mesh.as_deref().unwrap_or_default()];
@@ -82,13 +144,15 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         let skin = Pose::skin_of(scene, id)
             .filter(|s| s.joints.len() <= crate::gpu::PALETTE_JOINTS)
             .and_then(|_| scene.skins.get(node.skin.as_deref()?).cloned());
-        if skin.is_some() {
-            if let Some(b) = pose.node_bounds(scene, id) {
-                bounds = bounds.union(&b);
-            }
+        let b = if skin.is_some() {
+            pose.node_bounds(scene, id).unwrap_or(Aabb::EMPTY)
         } else {
-            bounds = bounds.union(&asset.mesh.transformed_bounds(&world));
+            asset.mesh.transformed_bounds(&world)
+        };
+        if !b.is_empty() {
+            bounds = bounds.union(&b);
         }
+        object_bounds.push(b);
         let m3 = DMat3::from_mat4(world);
         let det = m3.determinant();
         let nm = if det.abs() > 1e-300 {
@@ -167,6 +231,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         skinned,
         instances,
         bounds,
+        object_bounds,
     }
 }
 
@@ -322,6 +387,10 @@ pub struct ViewSetup<'a> {
     /// 0 none, 1 flat, 2 studio.
     pub preset: u32,
     pub shadow: Option<(DMat4, f64)>,
+    /// Reflection probes in use for this view (empty: none).
+    pub probes: &'a [Probe],
+    /// Rendering a probe face that leaves out this object ID.
+    pub probe_face_of: Option<u32>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
     pub soft_shadows: bool,
     /// Tone mapper.
@@ -366,7 +435,15 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         let zrow = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
         u.env[3] = (1.0 / zrow.length().max(1e-12)) as f32;
     }
-    u.counts = [v.lights.len() as u32, 0, 0, 0];
+    u.counts = [
+        v.lights.len() as u32,
+        v.probe_face_of.unwrap_or(0),
+        v.probe_face_of.is_some() as u32,
+        0,
+    ];
+    for (k, p) in v.probes.iter().enumerate() {
+        u.probes[k] = [p.center.x as f32, p.center.y as f32, p.center.z as f32, 1.0];
+    }
     u
 }
 

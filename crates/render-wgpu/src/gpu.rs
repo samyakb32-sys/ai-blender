@@ -15,6 +15,10 @@ pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const MAX_LIGHTS: usize = 4;
+/// Reflection probes per frame, their face size and format (linear HDR).
+pub const MAX_PROBES: usize = 4;
+pub const PROBE_SIZE: u32 = 128;
+pub const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Joint matrices one skinned draw can read: the uniform binding is 256 x 64 bytes = 16 KiB,
 /// the smallest uniform binding every adapter supports.
 pub const PALETTE_JOINTS: usize = 256;
@@ -64,6 +68,7 @@ pub struct FrameUniform {
     pub env: [f32; 4],
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
+    pub probes: [[f32; 4]; MAX_PROBES],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -108,6 +113,16 @@ pub struct Gpu {
     pub color_skin_pipeline: wgpu::RenderPipeline,
     pub id_skin_pipeline: wgpu::RenderPipeline,
     pub shadow_skin_pipeline: wgpu::RenderPipeline,
+    /// Reflection probe faces: linear HDR, single-sampled.
+    pub probe_pipeline: wgpu::RenderPipeline,
+    pub probe_skin_pipeline: wgpu::RenderPipeline,
+    /// Per probe: the cube view for shading and its six face views to render into.
+    pub probe_cubes: Vec<wgpu::TextureView>,
+    pub probe_faces: Vec<[wgpu::TextureView; 6]>,
+    pub probe_depth: wgpu::TextureView,
+    /// Empty cube (alpha 0) bound while probes are off or being rendered.
+    probe_dummy: wgpu::TextureView,
+    probe_sampler: wgpu::Sampler,
     pub palette_layout: wgpu::BindGroupLayout,
     /// Skin vertex buffers by `mesh hash:weights hash`.
     pub skin_buffers: HashMap<String, wgpu::Buffer>,
@@ -197,15 +212,30 @@ impl Gpu {
             ty: wgpu::BindingType::Sampler(kind),
             count: None,
         };
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let cube = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: float,
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
             entries: &[
                 uniform(0),
                 texture(1, wgpu::TextureSampleType::Depth),
                 sampler(2, wgpu::SamplerBindingType::Comparison),
+                cube(3),
+                cube(4),
+                cube(5),
+                cube(6),
+                sampler(7, wgpu::SamplerBindingType::Filtering),
             ],
         });
-        let float = wgpu::TextureSampleType::Float { filterable: true };
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
@@ -400,6 +430,115 @@ impl Gpu {
             },
         );
 
+        let probe_pipeline = pipeline(
+            "probe",
+            &layout,
+            "vs_main",
+            Some(("fs_probe", &[Some(PROBE_FORMAT.into())])),
+            1,
+            Default::default(),
+        );
+        let probe_skin_pipeline = pipeline(
+            "probe skinned",
+            &skin_layout,
+            "vs_skin",
+            Some(("fs_probe", &[Some(PROBE_FORMAT.into())])),
+            1,
+            Default::default(),
+        );
+        let cube_tex = |size| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("reflection probe"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: PROBE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
+            })
+        };
+        let cube_view = |t: &wgpu::Texture| {
+            t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                ..Default::default()
+            })
+        };
+        let mut probe_cubes = Vec::new();
+        let mut probe_faces = Vec::new();
+        for _ in 0..MAX_PROBES {
+            let t = cube_tex(PROBE_SIZE);
+            probe_cubes.push(cube_view(&t));
+            probe_faces.push(std::array::from_fn(|f| {
+                t.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: f as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            }));
+        }
+        let dummy = cube_tex(1);
+        // Clear the dummy to transparent once so it reads as "nothing drawn".
+        {
+            let mut enc = device.create_command_encoder(&Default::default());
+            for f in 0..6 {
+                let v = dummy.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: f,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                });
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("probe dummy clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &v,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            queue.submit([enc.finish()]);
+        }
+        let probe_dummy = cube_view(&dummy);
+        let probe_depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("probe depth"),
+                size: wgpu::Extent3d {
+                    width: PROBE_SIZE,
+                    height: PROBE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let probe_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("probe"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("material"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -480,6 +619,13 @@ impl Gpu {
             color_skin_pipeline,
             id_skin_pipeline,
             shadow_skin_pipeline,
+            probe_pipeline,
+            probe_skin_pipeline,
+            probe_cubes,
+            probe_faces,
+            probe_depth,
+            probe_dummy,
+            probe_sampler,
             palette_layout,
             skin_buffers: HashMap::new(),
             uniform_align: limits.min_uniform_buffer_offset_alignment as u64,
@@ -511,7 +657,15 @@ impl Gpu {
         &self,
         uniform: &FrameUniform,
         shadow: &wgpu::TextureView,
+        probes: bool,
     ) -> wgpu::BindGroup {
+        let probe = |i: usize| {
+            wgpu::BindingResource::TextureView(if probes {
+                &self.probe_cubes[i]
+            } else {
+                &self.probe_dummy
+            })
+        };
         let buf = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -534,6 +688,26 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: probe(0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: probe(1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: probe(2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: probe(3),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&self.probe_sampler),
                 },
             ],
         })
