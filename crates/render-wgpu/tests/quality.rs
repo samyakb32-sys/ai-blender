@@ -177,7 +177,7 @@ fn ground_is_drawn_lit_and_shadowed_but_is_not_an_object() {
 }
 
 #[test]
-fn neutral_tonemap_keeps_hue_and_bad_values_are_rejected() {
+fn tonemaps_keep_hue_and_bad_values_are_rejected() {
     let Some(rt) = runtime_with(1, Config::default()) else {
         return;
     };
@@ -213,8 +213,20 @@ fn neutral_tonemap_keeps_hue_and_bad_values_are_rejected() {
     // Red stays red under both; neutral keeps it more saturated than ACES.
     let sat = |c: [f64; 3]| c[0] / (c[1] + c[2] + 1.0);
     assert!(sat(cn) > sat(ca), "neutral {cn:?} vs aces {ca:?}");
+    // AgX keeps the hue (red dominant) but desaturates more than either, like Blender.
+    let (_, x) = render(
+        &rt,
+        "t",
+        json!({"camera": "cam", "size": [96, 96], "tonemap": "agx"}),
+    );
+    let cx = mean(&x[0], bounds);
+    assert!(cx[0] > cx[1] && cx[0] > cx[2], "agx keeps red {cx:?}");
+    assert!(
+        sat(cx) < sat(ca),
+        "agx {cx:?} less saturated than aces {ca:?}"
+    );
 
-    for (field, value) in [("quality", "ultra"), ("tonemap", "agx")] {
+    for (field, value) in [("quality", "ultra"), ("tonemap", "filmic")] {
         let mut out = json!({"kind": "render", "camera": "cam"});
         out[field] = json!(value);
         let resp = serde_json::to_value(
@@ -284,4 +296,53 @@ fn ao_darkens_the_contact_and_leaves_ids_and_depth_exact() {
     // Far floor corner unchanged.
     let j = (95 * w + 2) * c;
     assert!((luma(&a[j..j + 3]) - luma(&b[j..j + 3])).abs() <= 1.0);
+}
+
+#[test]
+fn high_quality_shadows_soften_with_distance_from_the_caster() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A slab seen from above, lit at an angle, at two heights over the floor. The higher
+    // it is, the wider its shadow's penumbra (contact-hardening); at `standard` the filter
+    // width is fixed.
+    let penumbra = |height: f64, quality: &str| -> usize {
+        let scene = format!("pcss_{height}_{quality}");
+        apply(
+            &rt,
+            json!({"version": 1, "scene": scene, "ops": [
+                {"op": "mesh.box", "id": "slab", "size": [0.6, 0.05, 0.6]},
+                {"op": "node.create", "id": "s", "mesh": "slab", "translation": [0, height, 0]},
+                {"op": "mesh.box", "id": "foot", "size": [0.02, 0.02, 0.02]},
+                {"op": "node.create", "id": "f", "mesh": "foot", "translation": [3, 0.01, 3]},
+                {"op": "light.directional", "id": "sun", "direction": [1, -1.5, 0]},
+                {"op": "camera.look_at", "id": "cam", "eye": [0.8, 6, 0.01], "target": [0.8, 0, 0]}
+            ]}),
+        );
+        let (_, png) = render(
+            &rt,
+            &scene,
+            json!({"camera": "cam", "size": [160, 160], "ground": true, "quality": quality,
+                   "ao": false, "passes": ["color", "object_id"]}),
+        );
+        let (_, _, c, v) = decode(&png[0]);
+        let ids = decode(&png[1]).3;
+        let l: Vec<f64> = (0..v.len() / c)
+            .map(|i| luma(&v[i * c..i * c + 3]))
+            .collect();
+        let floor: Vec<f64> = (0..l.len())
+            .filter(|&i| ids[i] == 0)
+            .map(|i| l[i])
+            .collect();
+        let lit = floor.iter().cloned().fold(0.0, f64::max);
+        let dark = floor.iter().cloned().fold(f64::MAX, f64::min);
+        let (lo, hi) = (dark + 0.15 * (lit - dark), lit - 0.15 * (lit - dark));
+        // Partial-shadow floor pixels near the shadow (the floor fades out far away).
+        floor.iter().filter(|&&x| x > lo && x < hi).count()
+    };
+    let (low, high) = (penumbra(0.15, "high"), penumbra(1.2, "high"));
+    assert!(
+        high > low * 2,
+        "penumbra grows with height: {low} -> {high}"
+    );
 }

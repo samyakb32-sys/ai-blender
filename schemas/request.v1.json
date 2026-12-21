@@ -1795,7 +1795,7 @@
               ]
             },
             "tonemap": {
-              "description": "`aces` (default): filmic, rolls off and desaturates bright colours. `neutral`\n(Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.",
+              "description": "`aces` (default): filmic, rolls off and desaturates bright colours. `neutral`\n(Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.\n`agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.",
               "type": [
                 "string",
                 "null"

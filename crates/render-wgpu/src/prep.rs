@@ -324,8 +324,8 @@ pub struct ViewSetup<'a> {
     pub shadow: Option<(DMat4, f64)>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
     pub soft_shadows: bool,
-    /// Khronos PBR Neutral tone mapping instead of ACES.
-    pub neutral: bool,
+    /// Tone mapper.
+    pub tonemap: engine3d_runtime::Tonemap,
 }
 
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
@@ -350,13 +350,21 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     u.env = [
         env as f32,
         v.preset as f32,
-        if v.neutral { 1.0 } else { 0.0 },
+        match v.tonemap {
+            engine3d_runtime::Tonemap::Aces => 0.0,
+            engine3d_runtime::Tonemap::Neutral => 1.0,
+            engine3d_runtime::Tonemap::Agx => 2.0,
+        },
         0.0,
     ];
     if let Some((m, texel)) = v.shadow {
         u.light_view_proj = m.as_mat4().to_cols_array_2d();
         let soft = if v.soft_shadows { 1.0 } else { 0.0 };
         u.shadow = [1.0 / SHADOW_SIZE as f32, texel as f32, 1.0, soft];
+        // Depth range of the orthographic shadow map in metres (its z row scales by
+        // 1 / (far - near)), for contact-hardening penumbrae.
+        let zrow = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
+        u.env[3] = (1.0 / zrow.length().max(1e-12)) as f32;
     }
     u.counts = [v.lights.len() as u32, 0, 0, 0];
     u

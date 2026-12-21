@@ -1076,6 +1076,7 @@ pub struct RenderRequest {
     pub quality: Option<String>,
     /// `aces` (default): filmic, rolls off and desaturates bright colours. `neutral`
     /// (Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.
+    /// `agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tonemap: Option<String>,
     /// Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and

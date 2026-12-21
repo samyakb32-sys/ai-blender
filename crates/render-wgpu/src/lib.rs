@@ -411,7 +411,7 @@ fn render(
                         preset,
                         shadow,
                         soft_shadows: job.high_quality,
-                        neutral: job.neutral_tonemap,
+                        tonemap: job.tonemap,
                     });
                     let shadow_view = if shadow.is_some() {
                         &gpu.shadow_view

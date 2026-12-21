@@ -524,7 +524,7 @@ fn tools() -> Value {
         "preset": {"enum": ["studio", "flat", "none"]},
         "quality": {"enum": ["standard", "high"],
                     "description": "high: supersampled edges and soft shadows for final images (~3x slower). Stats are unchanged."},
-        "tonemap": {"enum": ["aces", "neutral"], "description": "neutral keeps base colours as set; aces (default) is filmic."},
+        "tonemap": {"enum": ["aces", "neutral", "agx"], "description": "neutral keeps base colours as set; agx matches Blender's photographic look; aces (default) is filmic."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high."},
         "exposure_ev100": {"type": "number"},

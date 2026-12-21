@@ -20,10 +20,11 @@ struct Frame {
     // rgb: colour * lux * exposure
     light_color: array<vec4<f32>, 4>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
-    // z: tone mapper (0 ACES, 1 Khronos PBR Neutral)
+    // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX),
+    // w: depth range of the shadow map in metres
     env: vec4<f32>,
     // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0),
-    // w: filter (0 3x3 PCF, 1 16-tap Poisson disk)
+    // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
     // x: number of lights
     counts: vec4<u32>,
@@ -176,6 +177,32 @@ fn pbr_neutral(color: vec3<f32>) -> vec3<f32> {
     return clamp(mix(c, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// AgX (Troy Sobotka's view transform, Blender's default since 4.0), in its common
+// minimal form: inset into a wider gamut, log2 encode over 16.5 stops, a sigmoid fitted as
+// a 6th-order polynomial, outset back. Returns linear Rec.709 for the sRGB target.
+fn agx(color: vec3<f32>) -> vec3<f32> {
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104));
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116));
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+    var x = inset * max(color, vec3<f32>(1e-10));
+    x = clamp(log2(x), vec3<f32>(min_ev), vec3<f32>(max_ev));
+    x = (x - min_ev) / (max_ev - min_ev);
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
+        + 0.1191 * x - 0.00232;
+    x = outset * x;
+    // The curve's output is display-encoded (power 2.2); undo it for the sRGB target.
+    return pow(clamp(x, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+}
+
 // Soft box: radiance `power` within roughly `radius2` (1 - cos of the angular radius),
 // blurred into a wider, dimmer lobe as roughness grows (energy roughly kept).
 fn softbox(d: vec3<f32>, c: vec3<f32>, radius2: f32, power: f32, rough: f32) -> f32 {
@@ -216,7 +243,10 @@ fn env_brdf(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
     return f0 * ab.x + ab.y;
 }
 
-fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+// Angular radius of the key light for soft shadows (radians): a large studio sun.
+const SUN_ANGLE: f32 = 0.02;
+
+fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     if (frame.shadow.z < 0.5) {
         return 1.0;
     }
@@ -230,7 +260,10 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     var sum = 0.0;
     let t = frame.shadow.x;
     if (frame.shadow.w > 0.5) {
-        // 16-tap Poisson disk over a 2.5-texel radius: soft, even penumbrae.
+        // Contact-hardening (PCSS) for a light of SUN_ANGLE angular radius: find the mean
+        // depth of the blockers around this point, then widen the filter with the
+        // blocker-to-receiver distance, so a shadow is crisp where an object touches the
+        // surface and softens away from it.
         var disk = array<vec2<f32>, 16>(
             vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
             vec2<f32>(0.345, 0.294), vec2<f32>(-0.916, 0.458), vec2<f32>(-0.815, -0.879),
@@ -238,9 +271,33 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
             vec2<f32>(0.537, -0.474), vec2<f32>(-0.265, -0.419), vec2<f32>(0.792, 0.191),
             vec2<f32>(-0.242, 0.997), vec2<f32>(-0.814, 0.914), vec2<f32>(0.200, 0.786),
             vec2<f32>(0.144, -0.141));
+        let texel_m = frame.shadow.y;
+        let range_m = frame.env.w;
+        let tan_a = tan(SUN_ANGLE);
+        let size = vec2<f32>(textureDimensions(shadow_map));
+        // Per-pixel rotation of the disk turns banding into fine noise the AA smooths.
+        let ang = 6.2831853 * fract(52.9829189 * fract(dot(floor(pos.xy), vec2<f32>(0.06711056, 0.00583715))));
+        let rot = mat2x2<f32>(cos(ang), sin(ang), -sin(ang), cos(ang));
+        let search = clamp(range_m * 0.25 * tan_a / texel_m, 2.0, 24.0);
+        var blockers = 0.0;
+        var depth_sum = 0.0;
+        for (var i = 0; i < 16; i = i + 1) {
+            let suv = uv + rot * disk[i] * t * search;
+            let texel = clamp(vec2<i32>(suv * size), vec2<i32>(0), vec2<i32>(size) - 1);
+            let d = textureLoad(shadow_map, texel, 0);
+            if (d < ndc.z - 0.0005) {
+                blockers = blockers + 1.0;
+                depth_sum = depth_sum + d;
+            }
+        }
+        if (blockers < 0.5) {
+            return 1.0;
+        }
+        let gap_m = max(ndc.z - depth_sum / blockers, 0.0) * range_m;
+        let radius = clamp(gap_m * tan_a / texel_m, 1.0, 24.0);
         for (var i = 0; i < 16; i = i + 1) {
             sum = sum + textureSampleCompareLevel(
-                shadow_map, shadow_sampler, uv + disk[i] * t * 2.5, ndc.z);
+                shadow_map, shadow_sampler, uv + rot * disk[i] * t * radius, ndc.z);
         }
         return sum / 16.0;
     }
@@ -330,7 +387,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
         let diff = (1.0 - f) * diffuse_color / PI;
         var shade = 1.0;
         if (i == 0u) {
-            shade = shadow_factor(in.world_pos, normalize(in.normal));
+            shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }
@@ -344,7 +401,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
 
     let hdr = direct + ambient + s.emissive;
     var out: ColorOut;
-    var ldr = select(aces(hdr), pbr_neutral(hdr), frame.env.z > 0.5);
+    var ldr = aces(hdr);
+    if (frame.env.z > 1.5) {
+        ldr = agx(hdr);
+    } else if (frame.env.z > 0.5) {
+        ldr = pbr_neutral(hdr);
+    }
     if (in.ground > 0.5) {
         // Fade the floor into the background towards its edge (BACKGROUND in lib.rs).
         let fade = smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);

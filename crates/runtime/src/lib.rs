@@ -71,11 +71,24 @@ pub struct RenderJob {
     /// 2x2 supersampling and soft shadows (`quality: "high"`).
     pub high_quality: bool,
     /// Khronos PBR Neutral instead of ACES.
-    pub neutral_tonemap: bool,
+    pub tonemap: Tonemap,
     /// Shadow-catching floor.
     pub ground: bool,
     /// Screen-space ambient occlusion (contact shadows).
     pub ao: bool,
+}
+
+/// Tone mapper for the colour pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tonemap {
+    /// Filmic ACES fit (default).
+    #[default]
+    Aces,
+    /// Khronos PBR Neutral: keeps base colours as set.
+    Neutral,
+    /// AgX, Blender's default view transform since 4.0: photographic, desaturates
+    /// highlights smoothly.
+    Agx,
 }
 
 /// What the renderer produced for one render output.
@@ -608,16 +621,17 @@ impl Runtime {
                 .with_hint("Qualities are standard and high."))
             }
         };
-        let neutral_tonemap = match req.tonemap.as_deref() {
-            None | Some("aces") => false,
-            Some("neutral") => true,
+        let tonemap = match req.tonemap.as_deref() {
+            None | Some("aces") => Tonemap::Aces,
+            Some("neutral") => Tonemap::Neutral,
+            Some("agx") => Tonemap::Agx,
             Some(t) => {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidValue,
                     format!("unknown tonemap '{t}'"),
                 )
                 .with_path("/tonemap")
-                .with_hint("Tone mappers are aces and neutral."))
+                .with_hint("Tone mappers are aces, neutral and agx."))
             }
         };
         if let Some(ev) = req.exposure_ev100 {
@@ -651,7 +665,7 @@ impl Runtime {
             passes,
             exposure_ev100: req.exposure_ev100,
             high_quality,
-            neutral_tonemap,
+            tonemap,
             ground: req.ground.unwrap_or(false),
             ao: req.ao.unwrap_or(high_quality),
         };
