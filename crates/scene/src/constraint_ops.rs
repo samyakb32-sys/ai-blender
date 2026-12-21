@@ -1,56 +1,135 @@
-//! `constraint.rest` and `constraint.delete`, and the check that runs when a batch that
+//! The constraint ops (`constraint.rest`, `.align`, `.offset`, `.attach`, `.inside`,
+//! `.mirror`, `.delete`), and the check that runs when a batch that
 //! leaves constraints in the scene is committed.
 
 use super::{finite, require, suggest, upsert_id, valid_id, Changes, Ctx};
 use crate::constrain::{solve, SolveError};
-use crate::model::{axes_str, Constraint, Kind, Scene};
-use engine3d_protocol::{self as p, BoundsMode, ErrorCode, ErrorInfo, Op, TrackPath};
+use crate::model::{axes_str, Constraint, Kind, Rule, Scene};
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Op, TrackPath};
 use std::sync::Arc;
 
-pub(super) fn constraint_rest(
-    scene: &mut Scene,
-    cx: &Ctx,
-    o: &p::ConstraintRest,
-    ch: &mut Changes,
-) -> Result<(), ErrorInfo> {
-    let existed = upsert_id(scene, cx, &o.id, Kind::Constraint)?;
-    require(scene, cx, "node", &o.node, Kind::Node)?;
-    require(scene, cx, "target", &o.target, Kind::Node)?;
-    if o.slide == Some(true) && o.offset.is_some() {
-        return Err(cx
-            .err(
-                ErrorCode::InvalidValue,
-                "offset",
-                "offset and slide cannot be combined",
-            )
-            .with_hint("With slide the node keeps its own X and Z; place it with node.update."));
+/// The ID of the constraint an op creates or replaces, if it is a constraint op.
+pub(super) fn constraint_op_id(op: &Op) -> Option<&str> {
+    Some(match op {
+        Op::ConstraintRest(o) => &o.id,
+        Op::ConstraintAlign(o) => &o.id,
+        Op::ConstraintOffset(o) => &o.id,
+        Op::ConstraintAttach(o) => &o.id,
+        Op::ConstraintInside(o) => &o.id,
+        Op::ConstraintMirror(o) => &o.id,
+        _ => return None,
+    })
+}
+
+/// `+0.0` turns `-0.0` into `0.0`, so equal definitions hash equally.
+fn num(cx: &Ctx, field: &str, v: f64) -> Result<f64, ErrorInfo> {
+    Ok(finite(cx, field, v)? + 0.0)
+}
+
+fn vec3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = num(cx, &format!("{field}/{i}"), v[i])?;
     }
-    let offset = o.offset.unwrap_or([0.0, 0.0]);
-    for (i, v) in offset.iter().enumerate() {
-        finite(cx, &format!("offset/{i}"), *v)?;
-    }
-    let gap = finite(cx, "gap", o.gap.unwrap_or(0.0))?;
-    if gap < 0.0 {
+    Ok(out)
+}
+
+fn non_negative(cx: &Ctx, field: &str, v: Option<f64>) -> Result<f64, ErrorInfo> {
+    let v = num(cx, field, v.unwrap_or(0.0))?;
+    if v < 0.0 {
         return Err(cx.err(
             ErrorCode::InvalidValue,
-            "gap",
-            "gap must be zero or positive",
+            field,
+            format!("{field} must be zero or positive"),
         ));
     }
-    let c = Constraint::Rest {
-        node: o.node.clone(),
-        target: o.target.clone(),
-        // +0.0 turns -0.0 into 0.0, so equal definitions hash equally.
-        offset: offset.map(|v| v + 0.0),
-        gap: gap + 0.0,
-        slide: o.slide.unwrap_or(false),
-        bounds: o.bounds.unwrap_or(BoundsMode::Auto),
+    Ok(v)
+}
+
+/// Apply any constraint-creating op: validate it and create or replace the definition.
+pub(super) fn constraint_op(
+    scene: &mut Scene,
+    cx: &Ctx,
+    op: &Op,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let (id, node, target, rule) = match op {
+        Op::ConstraintRest(o) => {
+            if o.slide == Some(true) && o.offset.is_some() {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "offset",
+                        "offset and slide cannot be combined",
+                    )
+                    .with_hint(
+                        "With slide the node keeps its own X and Z; place it with node.update.",
+                    ));
+            }
+            let offset = o.offset.unwrap_or([0.0, 0.0]);
+            let rule = Rule::Rest {
+                offset: [
+                    num(cx, "offset/0", offset[0])?,
+                    num(cx, "offset/1", offset[1])?,
+                ],
+                gap: non_negative(cx, "gap", o.gap)?,
+                slide: o.slide.unwrap_or(false),
+                bounds: o.bounds.unwrap_or_default(),
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintAlign(o) => {
+            let face = o.face.unwrap_or_default();
+            let rule = Rule::Align {
+                axis: o.axis,
+                face,
+                to: o.to.unwrap_or(face),
+                offset: num(cx, "offset", o.offset.unwrap_or(0.0))?,
+                bounds: o.bounds.unwrap_or_default(),
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintOffset(o) => {
+            let rule = Rule::Offset {
+                offset: vec3(cx, "offset", o.offset)?,
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintAttach(o) => {
+            let rule = Rule::Attach {
+                point: vec3(cx, "point", o.point.unwrap_or([0.0; 3]))?,
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintInside(o) => {
+            let rule = Rule::Inside {
+                margin: non_negative(cx, "margin", o.margin)?,
+                bounds: o.bounds.unwrap_or_default(),
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintMirror(o) => {
+            let rule = Rule::Mirror {
+                axis: o.axis.unwrap_or_default(),
+                plane: num(cx, "plane", o.plane.unwrap_or(0.0))?,
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        _ => unreachable!("constraint_op called with {}", op.name()),
     };
-    scene.constraints.insert(o.id.clone(), Arc::new(c));
+    let existed = upsert_id(scene, cx, id, Kind::Constraint)?;
+    require(scene, cx, "node", node, Kind::Node)?;
+    require(scene, cx, "target", target, Kind::Node)?;
+    let c = Constraint {
+        node: node.clone(),
+        target: target.clone(),
+        rule,
+    };
+    scene.constraints.insert(id.clone(), Arc::new(c));
     if existed {
-        ch.update(&o.id);
+        ch.update(id);
     } else {
-        ch.create(&o.id);
+        ch.create(id);
     }
     Ok(())
 }
@@ -130,9 +209,7 @@ pub fn finish_batch(
     if after.constraints.is_empty() {
         return Ok(());
     }
-    if let Err(e) = solve(after, None) {
-        return Err(blame(e, ops));
-    }
+    let pose = solve(after, None).map_err(|e| blame(e, ops))?;
     // One warning per driven node, in ID order.
     let mut driven: std::collections::BTreeMap<&str, ([bool; 3], Vec<&str>)> = Default::default();
     for (id, c) in &after.constraints {
@@ -160,13 +237,32 @@ pub fn finish_batch(
         if !changed && !track {
             continue;
         }
+        let clamp_only = ids
+            .iter()
+            .all(|c| matches!(after.constraints[*c].rule, Rule::Inside { .. }));
+        if clamp_only {
+            // The base still places the node; say so only when it was pushed back in.
+            let base = new.local.translation;
+            let solved = pose.local[node].translation;
+            let pushed: Vec<bool> = (0..3)
+                .map(|a| (base[a] - solved[a]).abs() > crate::constrain::EPS)
+                .collect();
+            if changed && pushed.iter().any(|p| *p) {
+                ch.warnings.push(format!(
+                    "CONSTRAINT_MASKED: {node} was clamped by {} to stay inside its target ({} moved back); its base translation is kept and still applies while it fits.",
+                    ids.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "),
+                    axes_str([pushed[0], pushed[1], pushed[2]])
+                ));
+            }
+            continue;
+        }
         let what = if changed {
             "the edit changed its base translation, which is used again if the constraint is deleted"
         } else {
             "its translation track is kept but has no effect on those axes while the constraint holds"
         };
         ch.warnings.push(format!(
-            "CONSTRAINT_MASKED: {node}.{} is driven by {}; {what}. To move it, resend the constraint (e.g. a new offset, or slide: true to drive only the height).",
+            "CONSTRAINT_MASKED: {node}.{} is driven by {}; {what}. To move it, resend the constraint with new values (e.g. an offset), or delete it.",
             axes_str(axes),
             ids.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ")
         ));
@@ -179,8 +275,8 @@ pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
     let mut info = e.info;
     let mut hit: Option<(usize, String)> = None;
     for (i, op) in ops.iter().enumerate().rev() {
-        if let Op::ConstraintRest(o) = op {
-            if info.constraints.contains(&o.id) {
+        if let Some(cid) = constraint_op_id(op) {
+            if info.constraints.iter().any(|c| c == cid) {
                 hit = Some((i, e.field.clone().unwrap_or_else(|| "id".into())));
                 break;
             }

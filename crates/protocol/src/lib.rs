@@ -107,6 +107,16 @@ pub enum Op {
     TrackDelete(TrackDelete),
     #[serde(rename = "constraint.rest")]
     ConstraintRest(ConstraintRest),
+    #[serde(rename = "constraint.align")]
+    ConstraintAlign(ConstraintAlign),
+    #[serde(rename = "constraint.offset")]
+    ConstraintOffset(ConstraintOffset),
+    #[serde(rename = "constraint.attach")]
+    ConstraintAttach(ConstraintAttach),
+    #[serde(rename = "constraint.inside")]
+    ConstraintInside(ConstraintInside),
+    #[serde(rename = "constraint.mirror")]
+    ConstraintMirror(ConstraintMirror),
     #[serde(rename = "constraint.delete")]
     ConstraintDelete(ConstraintDelete),
     /// Restore the state before the last committed edit, as a new revision. Must be the only op.
@@ -148,6 +158,11 @@ impl Op {
             Op::SkinCreate(_) => "skin.create",
             Op::SkinDelete(_) => "skin.delete",
             Op::ConstraintRest(_) => "constraint.rest",
+            Op::ConstraintAlign(_) => "constraint.align",
+            Op::ConstraintOffset(_) => "constraint.offset",
+            Op::ConstraintAttach(_) => "constraint.attach",
+            Op::ConstraintInside(_) => "constraint.inside",
+            Op::ConstraintMirror(_) => "constraint.mirror",
             Op::ConstraintDelete(_) => "constraint.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
@@ -175,12 +190,20 @@ fn one3() -> Vec3 {
 }
 
 /// Coordinate axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Axis {
+    #[default]
     X,
     Y,
     Z,
+}
+
+impl Axis {
+    /// 0, 1 or 2.
+    pub fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// Cylinder centred at the origin along `axis` (default Y). Faces are tagged `top` (the
@@ -840,6 +863,99 @@ pub enum BoundsMode {
     #[serde(rename = "self")]
     Own,
     Subtree,
+}
+
+/// A face of a bounding box along one axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    Min,
+    #[default]
+    Center,
+    Max,
+}
+
+/// Persistent constraint: line up one face (or the centre) of `node`'s box with a face of
+/// `target`'s box along one world axis. Drives only that axis, so different axes can be
+/// aligned by different constraints, e.g. `{"axis":"y","face":"min","to":"max"}` puts the
+/// node's bottom on the target's top without touching X and Z. Creates or replaces it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintAlign {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    pub axis: Axis,
+    /// The node's face: `min`, `center` (default) or `max`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Face>,
+    /// The target's face it lines up with; default: the same as `face`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Face>,
+    /// Metres along the positive world axis, default 0 (also on a `min` face).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    /// Box of each node, as for `constraint.rest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
+}
+
+/// Persistent constraint: `node`'s origin stays at `target`'s origin plus a fixed world
+/// offset (it does not turn with the target; see `constraint.attach` for that).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintOffset {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// World offset in metres.
+    pub offset: Vec3,
+}
+
+/// Persistent constraint: `node`'s origin stays at a point fixed to `target`, given in the
+/// target's local space, so it follows the target's moves, turns and scaling (the node's
+/// own rotation is unchanged; parent it for full inheritance).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintAttach {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// Point in the target's local space, default `[0,0,0]` (its origin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<Vec3>,
+}
+
+/// Persistent constraint: keep `node`'s box inside `target`'s box, `margin` metres from
+/// every side. The node stays where it is placed while it fits and is pushed back in when
+/// it would leave (so it slides along a wall as the container moves).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintInside {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// Clearance in metres from each side, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
+}
+
+/// Persistent constraint: `node`'s origin is `target`'s origin mirrored across the world
+/// plane `axis = plane` (rotation and scale are not mirrored).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintMirror {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// Default `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    /// Position of the mirror plane on that axis, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<f64>,
 }
 
 /// Remove a constraint. The node returns to its own (base) translation.
@@ -1558,7 +1674,7 @@ pub struct InspectReport {
 pub struct ConstraintReport {
     /// The definition as an op you can resend (defaults left out).
     pub op: serde_json::Value,
-    /// World axes it drives: `"y"` or `"xyz"`.
+    /// World axes it drives, e.g. `"y"`, `"xz"` or `"xyz"`.
     pub writes: String,
     pub satisfied: bool,
     /// Largest position error in metres.
@@ -1714,6 +1830,12 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "camera.frame" => r#"{"op":"camera.frame","id":"cam"}"#,
         "constraint.rest" => {
             r#"{"op":"constraint.rest","id":"lamp_on_table","node":"lamp","target":"table"}"#
+        }
+        "constraint.align" => {
+            r#"{"op":"constraint.align","id":"sill","node":"pot","target":"ledge","axis":"y","face":"min","to":"max"}"#
+        }
+        "constraint.attach" => {
+            r#"{"op":"constraint.attach","id":"badge_on_door","node":"badge","target":"door","point":[0.4,0,0]}"#
         }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {

@@ -357,7 +357,8 @@ in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
-constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.delete removes it. \
+constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: face min|center|max to target face), offset (world offset), attach (point in target space), \
+inside (keep box margin m inside target), mirror (reflect in plane axis=plane); constraint.delete removes one. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections and bounced light), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \

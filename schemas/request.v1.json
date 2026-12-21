@@ -72,6 +72,15 @@
       ],
       "type": "string"
     },
+    "Face": {
+      "description": "A face of a bounding box along one axis.",
+      "enum": [
+        "min",
+        "center",
+        "max"
+      ],
+      "type": "string"
+    },
     "Interpolation": {
       "oneOf": [
         {
@@ -1755,6 +1764,242 @@
             },
             "target": {
               "description": "The node it rests on (the driver).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: line up one face (or the centre) of `node`'s box with a face of\n`target`'s box along one world axis. Drives only that axis, so different axes can be\naligned by different constraints, e.g. `{\"axis\":\"y\",\"face\":\"min\",\"to\":\"max\"}` puts the\nnode's bottom on the target's top without touching X and Z. Creates or replaces it.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Box of each node, as for `constraint.rest`."
+            },
+            "face": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Face"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The node's face: `min`, `center` (default) or `max`."
+            },
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "offset": {
+              "description": "Metres along the positive world axis, default 0 (also on a `min` face).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.align",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "to": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Face"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The target's face it lines up with; default: the same as `face`."
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target",
+            "axis"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: `node`'s origin stays at `target`'s origin plus a fixed world\noffset (it does not turn with the target; see `constraint.attach` for that).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "offset": {
+              "description": "World offset in metres.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "op": {
+              "const": "constraint.offset",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target",
+            "offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: `node`'s origin stays at a point fixed to `target`, given in the\ntarget's local space, so it follows the target's moves, turns and scaling (the node's\nown rotation is unchanged; parent it for full inheritance).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.attach",
+              "type": "string"
+            },
+            "point": {
+              "description": "Point in the target's local space, default `[0,0,0]` (its origin).",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: keep `node`'s box inside `target`'s box, `margin` metres from\nevery side. The node stays where it is placed while it fits and is pushed back in when\nit would leave (so it slides along a wall as the container moves).",
+          "properties": {
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "margin": {
+              "description": "Clearance in metres from each side, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.inside",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: `node`'s origin is `target`'s origin mirrored across the world\nplane `axis = plane` (rotation and scale are not mirrored).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `x`."
+            },
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.mirror",
+              "type": "string"
+            },
+            "plane": {
+              "description": "Position of the mirror plane on that axis, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "target": {
               "type": "string"
             }
           },

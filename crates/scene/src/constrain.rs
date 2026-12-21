@@ -6,9 +6,9 @@
 //! The authored (base) transform is never changed: the solve produces a [`Pose`] only.
 
 use crate::eval::{local_at, Pose};
-use crate::model::{axes_str, Constraint, Scene};
+use crate::model::{axes_str, Constraint, Rule, Scene};
 use engine3d_geometry::Aabb;
-use engine3d_protocol::{BoundsMode, ErrorCode, ErrorInfo};
+use engine3d_protocol::{Axis, BoundsMode, ErrorCode, ErrorInfo, Face};
 use glam::{DMat4, DVec3};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -95,9 +95,12 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
     }
     for (cid, c) in &scene.constraints {
         let (f, t) = (c.follower(), c.target());
-        let Constraint::Rest { bounds, .. } = &**c;
+        let mode = c.bounds();
         for (role, field, id) in [("node", "node", f), ("target", "target", t)] {
-            let nodes = box_nodes(scene, id, *bounds);
+            let nodes = match mode {
+                Some(m) => box_nodes(scene, id, m),
+                None => vec![id],
+            };
             if let Some(sk) = nodes
                 .iter()
                 .find(|n| scene.nodes.get(**n).is_some_and(|x| x.skin.is_some()))
@@ -109,7 +112,7 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
                     format!("{role} box of constraint '{cid}' includes skinned node '{sk}'"),
                 )
                 .id(sk)
-                .hint("Constraints do not measure skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent."));
+                .hint("Constraints do not handle skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent."));
             }
             if role == "node" {
                 if let Some(inner) = nodes[1..].iter().find(|n| followers.contains(*n)) {
@@ -272,7 +275,7 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
             let mut p = p0;
             for &cid in cids {
                 let c = &scene.constraints[cid];
-                let want = rest_target(scene, &pose, cid, c, m0, ticks)?;
+                let want = rule_delta(scene, &pose, cid, c, m0, ticks)?;
                 for axis in 0..3 {
                     if c.writes()[axis] {
                         p[axis] = p0[axis] + want[axis];
@@ -396,8 +399,43 @@ fn empty_box(cid: &str, role: &str, id: &str, field: &str, nodes: &[&str]) -> So
     .hint("Give the node a mesh, use bounds \"subtree\" for a group, or constrain a proxy node with a mesh.")
 }
 
-/// World-space delta to apply to the follower's origin for a rest constraint, per axis.
-fn rest_target(
+/// The two boxes a box rule compares: target at the solved pose, follower at its
+/// incoming pose `m0`.
+fn boxes(
+    scene: &Scene,
+    pose: &Pose,
+    cid: &str,
+    c: &Constraint,
+    mode: BoundsMode,
+    m0: DMat4,
+    ticks: Option<f64>,
+) -> Result<(Aabb, Aabb), SolveError> {
+    let tn = box_nodes(scene, &c.target, mode);
+    let bt = pose_bounds(scene, pose, &tn);
+    if bt.is_empty() {
+        return Err(empty_box(cid, "target", &c.target, "target", &tn));
+    }
+    let fnodes = box_nodes(scene, &c.node, mode);
+    let bf = bounds_at(scene, &fnodes, m0, ticks);
+    if bf.is_empty() {
+        return Err(empty_box(cid, "node", &c.node, "node", &fnodes));
+    }
+    Ok((bt, bf))
+}
+
+fn face(b: &Aabb, axis: usize, f: Face) -> f64 {
+    match f {
+        Face::Min => b.min[axis],
+        Face::Center => b.center()[axis],
+        Face::Max => b.max[axis],
+    }
+}
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+/// World-space change to the follower's origin that rule `c` asks for. Only the axes
+/// the rule writes are used.
+fn rule_delta(
     scene: &Scene,
     pose: &Pose,
     cid: &str,
@@ -405,122 +443,306 @@ fn rest_target(
     m0: DMat4,
     ticks: Option<f64>,
 ) -> Result<DVec3, SolveError> {
-    let Constraint::Rest {
-        node,
-        target,
-        offset,
-        gap,
-        slide,
-        bounds,
-    } = c;
-    let tn = box_nodes(scene, target, *bounds);
-    let bt = pose_bounds(scene, pose, &tn);
-    if bt.is_empty() {
-        return Err(empty_box(cid, "target", target, "target", &tn));
-    }
-    let fnodes = box_nodes(scene, node, *bounds);
-    let bf = bounds_at(scene, &fnodes, m0, ticks);
-    if bf.is_empty() {
-        return Err(empty_box(cid, "node", node, "node", &fnodes));
-    }
-    let (ct, cf) = (bt.center(), bf.center());
-    let mut d = DVec3::ZERO;
-    d.y = bt.max.y + gap - bf.min.y;
-    let centre = if *slide {
-        DVec3::new(cf.x, 0.0, cf.z)
-    } else {
-        d.x = ct.x + offset[0] - cf.x;
-        d.z = ct.z + offset[1] - cf.z;
-        DVec3::new(ct.x + offset[0], 0.0, ct.z + offset[1])
-    };
-    for (i, axis) in [(0usize, 0usize), (1, 2)] {
-        let (lo, hi) = (bt.min[axis], bt.max[axis]);
-        let v = centre[axis];
-        if v < lo - EPS || v > hi + EPS {
-            let name = if axis == 0 { "x" } else { "z" };
-            let msg = format!(
-                "'{node}' centre {name}={v:.4} is not over '{target}' (its top spans {name} {lo:.4}..{hi:.4})"
-            );
-            let e = if *slide {
-                SolveError::new(ErrorCode::ConstraintUnreachable, cid, "node", msg)
-                    .id(node)
-                    .cause(node, "translation")
-                    .hint("Move the node back over the target, or delete the constraint first.")
+    let p0 = m0.w_axis.truncate();
+    let target_world = || pose.world[c.target.as_str()];
+    let (node, target) = (c.node.as_str(), c.target.as_str());
+    match &c.rule {
+        Rule::Rest {
+            offset,
+            gap,
+            slide,
+            bounds,
+        } => {
+            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let (ct, cf) = (bt.center(), bf.center());
+            let mut d = DVec3::ZERO;
+            d.y = bt.max.y + gap - bf.min.y;
+            let centre = if *slide {
+                DVec3::new(cf.x, 0.0, cf.z)
             } else {
-                SolveError::new(
-                    ErrorCode::ConstraintUnreachable,
-                    cid,
-                    &format!("offset/{i}"),
-                    msg,
-                )
-                .id(node)
-                .hint(format!(
-                    "Keep offset {name} within ±{:.4} of the target centre.",
-                    (hi - lo) / 2.0
-                ))
+                d.x = ct.x + offset[0] - cf.x;
+                d.z = ct.z + offset[1] - cf.z;
+                DVec3::new(ct.x + offset[0], 0.0, ct.z + offset[1])
             };
-            let mut e = e;
-            e.info.axes = Some(name.to_owned());
-            return Err(e);
+            for (i, axis) in [(0usize, 0usize), (1, 2)] {
+                let (lo, hi) = (bt.min[axis], bt.max[axis]);
+                let v = centre[axis];
+                if v < lo - EPS || v > hi + EPS {
+                    let name = AXES[axis];
+                    let msg = format!(
+                        "'{node}' centre {name}={v:.4} is not over '{target}' (its top spans {name} {lo:.4}..{hi:.4})"
+                    );
+                    let mut e = if *slide {
+                        SolveError::new(ErrorCode::ConstraintUnreachable, cid, "node", msg)
+                            .id(node)
+                            .cause(node, "translation")
+                            .hint("Move the node back over the target, or delete the constraint first.")
+                    } else {
+                        SolveError::new(
+                            ErrorCode::ConstraintUnreachable,
+                            cid,
+                            &format!("offset/{i}"),
+                            msg,
+                        )
+                        .id(node)
+                        .hint(format!(
+                            "Keep offset {name} within ±{:.4} of the target centre.",
+                            (hi - lo) / 2.0
+                        ))
+                    };
+                    e.info.axes = Some(name.to_owned());
+                    return Err(e);
+                }
+            }
+            Ok(d)
+        }
+        Rule::Align {
+            axis,
+            face: f,
+            to,
+            offset,
+            bounds,
+        } => {
+            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let a = axis.index();
+            let mut d = DVec3::ZERO;
+            d[a] = face(&bt, a, *to) + offset - face(&bf, a, *f);
+            Ok(d)
+        }
+        Rule::Offset { offset } => {
+            Ok(target_world().w_axis.truncate() + DVec3::from_array(*offset) - p0)
+        }
+        Rule::Attach { point } => {
+            Ok(target_world().transform_point3(DVec3::from_array(*point)) - p0)
+        }
+        Rule::Mirror { axis, plane } => {
+            let mut p = target_world().w_axis.truncate();
+            let a = axis.index();
+            p[a] = 2.0 * plane - p[a];
+            Ok(p - p0)
+        }
+        Rule::Inside { margin, bounds } => {
+            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let (cf, half) = (bf.center(), (bf.max - bf.min) / 2.0);
+            let mut want = cf;
+            for a in 0..3 {
+                let lo = bt.min[a] + margin + half[a];
+                let hi = bt.max[a] - margin - half[a];
+                if lo > hi + EPS {
+                    let need = 2.0 * (half[a] + margin);
+                    let have = bt.max[a] - bt.min[a];
+                    let name = AXES[a];
+                    let mut e = SolveError::new(
+                        ErrorCode::ConstraintUnreachable,
+                        cid,
+                        "margin",
+                        format!(
+                            "'{node}' does not fit inside '{target}' along {name}: it needs {need:.4} m (its size plus twice the margin) and '{target}' has {have:.4} m"
+                        ),
+                    )
+                    .id(node)
+                    .hint("Make the target larger, the node smaller, or the margin smaller.");
+                    e.info.axes = Some(name.to_owned());
+                    return Err(e);
+                }
+                want[a] = if lo > hi {
+                    (lo + hi) / 2.0
+                } else {
+                    cf[a].clamp(lo, hi)
+                };
+            }
+            Ok(want - cf)
         }
     }
-    Ok(d)
 }
 
 /// How well `pose` meets constraint `c`: `(error_m, gap_m)`.
 pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>) {
-    let Constraint::Rest {
-        node,
-        target,
-        offset,
-        gap,
-        slide,
-        bounds,
-    } = c;
-    let bt = pose_bounds(scene, pose, &box_nodes(scene, target, *bounds));
-    let bf = pose_bounds(scene, pose, &box_nodes(scene, node, *bounds));
-    if bt.is_empty() || bf.is_empty() {
-        return (f64::INFINITY, None);
+    let world = |id: &str| pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
+    let pf = world(&c.node).w_axis.truncate();
+    let pt = world(&c.target);
+    let boxes = |mode: BoundsMode| {
+        let bt = pose_bounds(scene, pose, &box_nodes(scene, &c.target, mode));
+        let bf = pose_bounds(scene, pose, &box_nodes(scene, &c.node, mode));
+        (!bt.is_empty() && !bf.is_empty()).then_some((bt, bf))
+    };
+    let dist = |want: DVec3| (pf - want).abs().max_element();
+    match &c.rule {
+        Rule::Rest {
+            offset,
+            gap,
+            slide,
+            bounds,
+        } => {
+            let Some((bt, bf)) = boxes(*bounds) else {
+                return (f64::INFINITY, None);
+            };
+            let measured = bf.min.y - bt.max.y;
+            let mut err = (measured - gap).abs();
+            let cf = bf.center();
+            if !slide {
+                let ct = bt.center();
+                err = err
+                    .max((cf.x - ct.x - offset[0]).abs())
+                    .max((cf.z - ct.z - offset[1]).abs());
+            }
+            for axis in [0, 2] {
+                err = err
+                    .max(bt.min[axis] - cf[axis])
+                    .max(cf[axis] - bt.max[axis]);
+            }
+            (err.max(0.0), Some(measured))
+        }
+        Rule::Align {
+            axis,
+            face: f,
+            to,
+            offset,
+            bounds,
+        } => {
+            let Some((bt, bf)) = boxes(*bounds) else {
+                return (f64::INFINITY, None);
+            };
+            let a = axis.index();
+            let measured = face(&bf, a, *f) - face(&bt, a, *to);
+            ((measured - offset).abs(), Some(measured))
+        }
+        Rule::Offset { offset } => (
+            dist(pt.w_axis.truncate() + DVec3::from_array(*offset)),
+            None,
+        ),
+        Rule::Attach { point } => (dist(pt.transform_point3(DVec3::from_array(*point))), None),
+        Rule::Mirror { axis, plane } => {
+            let mut p = pt.w_axis.truncate();
+            p[axis.index()] = 2.0 * plane - p[axis.index()];
+            (dist(p), None)
+        }
+        Rule::Inside { margin, bounds } => {
+            let Some((bt, bf)) = boxes(*bounds) else {
+                return (f64::INFINITY, None);
+            };
+            let mut err: f64 = 0.0;
+            for a in 0..3 {
+                let (lo, hi) = (bt.min[a] + margin, bt.max[a] - margin);
+                if hi - lo >= bf.max[a] - bf.min[a] {
+                    err = err.max(lo - bf.min[a]).max(bf.max[a] - hi);
+                } else {
+                    // Too tight on this axis: centred is the best it can be.
+                    err = err.max((bf.center()[a] - bt.center()[a]).abs());
+                }
+            }
+            // Smallest clearance to a wall.
+            let gap = (0..3)
+                .flat_map(|a| [bf.min[a] - bt.min[a], bt.max[a] - bf.max[a]])
+                .fold(f64::INFINITY, f64::min);
+            (err.max(0.0), Some(gap))
+        }
     }
-    let measured = bf.min.y - bt.max.y;
-    let mut err = (measured - gap).abs();
-    let cf = bf.center();
-    if !slide {
-        let ct = bt.center();
-        err = err
-            .max((cf.x - ct.x - offset[0]).abs())
-            .max((cf.z - ct.z - offset[1]).abs());
-    }
-    for axis in [0, 2] {
-        err = err
-            .max(bt.min[axis] - cf[axis])
-            .max(cf[axis] - bt.max[axis]);
-    }
-    (err.max(0.0), Some(measured))
 }
 
 /// The constraint as an op a caller can send again, with defaults left out.
 pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
-    let Constraint::Rest {
-        node,
-        target,
-        offset,
-        gap,
-        slide,
-        bounds,
-    } = c;
-    let mut o = serde_json::json!({"op":"constraint.rest","id":id,"node":node,"target":target});
-    if *offset != [0.0, 0.0] {
-        o["offset"] = serde_json::json!(offset);
-    }
-    if *gap != 0.0 {
-        o["gap"] = serde_json::json!(gap);
-    }
-    if *slide {
-        o["slide"] = serde_json::json!(true);
-    }
-    if *bounds != BoundsMode::Auto {
-        o["bounds"] = serde_json::to_value(bounds).unwrap_or_default();
+    use serde_json::json;
+    let mut o = json!({"op": c.op_name(), "id": id, "node": c.node, "target": c.target});
+    let bounds_of = |o: &mut serde_json::Value, b: &BoundsMode| {
+        if *b != BoundsMode::Auto {
+            o["bounds"] = serde_json::to_value(b).unwrap_or_default();
+        }
+    };
+    match &c.rule {
+        Rule::Rest {
+            offset,
+            gap,
+            slide,
+            bounds,
+        } => {
+            if *offset != [0.0, 0.0] {
+                o["offset"] = json!(offset);
+            }
+            if *gap != 0.0 {
+                o["gap"] = json!(gap);
+            }
+            if *slide {
+                o["slide"] = json!(true);
+            }
+            bounds_of(&mut o, bounds);
+        }
+        Rule::Align {
+            axis,
+            face,
+            to,
+            offset,
+            bounds,
+        } => {
+            o["axis"] = json!(axis);
+            if *face != Face::Center {
+                o["face"] = json!(face);
+            }
+            if to != face {
+                o["to"] = json!(to);
+            }
+            if *offset != 0.0 {
+                o["offset"] = json!(offset);
+            }
+            bounds_of(&mut o, bounds);
+        }
+        Rule::Offset { offset } => o["offset"] = json!(offset),
+        Rule::Attach { point } => {
+            if *point != [0.0; 3] {
+                o["point"] = json!(point);
+            }
+        }
+        Rule::Inside { margin, bounds } => {
+            if *margin != 0.0 {
+                o["margin"] = json!(margin);
+            }
+            bounds_of(&mut o, bounds);
+        }
+        Rule::Mirror { axis, plane } => {
+            if *axis != Axis::X {
+                o["axis"] = json!(axis);
+            }
+            if *plane != 0.0 {
+                o["plane"] = json!(plane);
+            }
+        }
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{apply_op, Changes, Pose, Scene};
+
+    /// Acceptance case 12: an animated base under `inside`, sampled out of order and between
+    /// frames (requests use whole frames, so this is only reachable from Rust).
+    #[test]
+    fn inside_clamps_an_animated_base_at_fractional_frames() {
+        let mut s = Scene::default();
+        let mut ch = Changes::default();
+        for (i, op) in [
+            r#"{"op":"mesh.box","id":"unit"}"#,
+            r#"{"op":"mesh.box","id":"crate","size":[3,3,3]}"#,
+            r#"{"op":"node.create","id":"bin","mesh":"crate"}"#,
+            r#"{"op":"node.create","id":"ball","mesh":"unit"}"#,
+            r#"{"op":"track.set","node":"ball","path":"translation","keys":[[0,[-2,0,0]],[4,[2,0,0]]]}"#,
+            r#"{"op":"constraint.inside","id":"limit","node":"ball","target":"bin"}"#,
+        ]
+        .iter()
+        .enumerate()
+        {
+            apply_op(&mut s, &serde_json::from_str(op).unwrap(), i, &mut ch).unwrap();
+        }
+        for (frame, x) in [
+            (4.0, 1.0),
+            (0.0, -1.0),
+            (1.5, -0.5),
+            (2.0, 0.0),
+            (1.5, -0.5),
+        ] {
+            let pose = Pose::try_evaluate_nodes(&s, Some(frame), &["ball"]).unwrap();
+            let got = pose.world["ball"].w_axis.x;
+            assert!((got - x).abs() < 1e-6, "frame {frame}: {got} != {x}");
+        }
+    }
 }

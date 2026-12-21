@@ -43,8 +43,24 @@ wins.
   9, 13 and 15 with rest in place of the other rules). Example:
   `examples/constraints_dining.jsonl`.
 
+## Built (second slice: translation rules)
+
+- `constraint.align`, `constraint.offset`, `constraint.attach`, `constraint.inside` and
+  `constraint.mirror`, sharing the first slice's ordering, conflict, cycle, blame, report,
+  render and export paths. Box rules (`align`, `inside`) take `bounds`; point rules
+  (`offset`, `attach`, `mirror`) use origins only, so they need no mesh.
+- `align` writes only its axis, so rules on different axes of one node combine (for
+  example `rest` with `slide` plus `align` on X); a second writer of an axis is a conflict.
+- `inside` keeps the node's own (possibly animated) position and clamps it per axis. A box
+  that cannot fit fails with `CONSTRAINT_UNREACHABLE` at `margin`, giving the size needed
+  and the size available. A clamp at commit warns `CONSTRAINT_MASKED ... was clamped`.
+- `mirror` reflects the target's origin only (no rotation flip), so a mirrored chain solves
+  in dependency order, not op order.
+- Tests: `crates/runtime/tests/constraint_rules.rs` (8 cases: acceptance cases 2–6 and 10–11
+  in spirit) and a scene unit test sampling `inside` at fractional frames (case 12).
+
 ## Not built yet
 
-`align`, `offset`, `inside`, `mirror`, `line`, `circle`, `attach`, `look_at` and `frame`;
-camera evaluation and camera baking; `CONSTRAINT_ASPECT`. Acceptance cases 2–7, 10–12 and
-14 depend on these.
+`line`, `circle`, `look_at` and `frame`; camera evaluation and camera baking;
+`CONSTRAINT_ASPECT`; rotation-driving rules (see ChatGPT's orientation design task).
+Acceptance cases 7 and 14 depend on these.

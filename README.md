@@ -374,8 +374,30 @@ uses `slide` and keeps its own X and Z. Right: the table moved, widened and thic
   gets a translation channel sampled at every frame of the key range (`CONSTRAINT_SAMPLED`,
   at most 10,000 frames, else `CONSTRAINT_BAKE_LIMIT`).
 
-This is the first part of the constraints design (`docs/design/CONSTRAINTS.md`); the other
-rules (align, offset, inside, attach, look-at and framing cameras, rows and circles) come next.
+The other translation rules work the same way (same IDs, replace, delete, errors and
+reports). Rules that drive different axes of one node combine; two on the same axis are a
+`CONSTRAINT_CONFLICT`.
+
+| Op | Drives | Places the follower |
+|---|---|---|
+| `constraint.align` | its `axis` only | box `face` (`min`, `center`, `max`) on the target's `to` face, plus `offset` m |
+| `constraint.offset` | X, Y, Z | origin at the target's origin plus a world `offset` (ignores the target's turn and scale) |
+| `constraint.attach` | X, Y, Z | origin at a `point` in the target's local space, so it turns and scales with the target |
+| `constraint.mirror` | X, Y, Z | the target's origin reflected in the plane `axis = plane` (default `x = 0`) |
+| `constraint.inside` | X, Y, Z | its own position, pushed back only as far as needed to keep its box `margin` m inside the target's world-axis box (a turned target's box is larger than its shape); too big to fit is `CONSTRAINT_UNREACHABLE` at `margin` |
+
+![align, rest, mirror, inside and attach before and after the scene changes](docs/images/constraints_rules.png)
+
+*`examples/constraints_rules.jsonl`: right, the cabinet is taller, the right lamp moved in,
+and the crate and the hidden play area moved; the shelf, the mirrored lamp, the tag and the
+marble followed.*
+
+```json
+{"op":"constraint.align","id":"shelf_level","node":"shelf","target":"cabinet","axis":"y","face":"max","to":"max"}
+{"op":"constraint.attach","id":"cup_in_hand","node":"cup","target":"hand","point":[0,0.1,0]}
+```
+
+Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, look-at and framing cameras.
 
 ## Agent front ends
 
@@ -523,7 +545,8 @@ adds one armature node, `<skin>_rig`.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
-  `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
+  `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
+  `constraint.inside`, `constraint.mirror`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

@@ -4,7 +4,7 @@
 //! revision copies no geometry.
 
 use engine3d_geometry::{Aabb, Mesh, TopologyInfo};
-use engine3d_protocol::{Interpolation, TrackPath};
+use engine3d_protocol::{Axis, BoundsMode, Face, Interpolation, TrackPath};
 use glam::{DMat4, DQuat, DVec3};
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -299,47 +299,99 @@ impl Serialize for Skin {
     }
 }
 
-/// A persistent one-way constraint. Stored with every default explicit, so a definition
-/// hashes the same however it was written.
+/// A persistent one-way constraint: `rule` reads `target` and drives some world axes of
+/// `node`'s translation. Stored with every default explicit, so a definition hashes the
+/// same however it was written.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Constraint {
+    pub node: String,
+    pub target: String,
+    #[serde(flatten)]
+    pub rule: Rule,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Constraint {
+pub enum Rule {
     Rest {
-        node: String,
-        target: String,
         /// `[x, z]` offset of the node's centre from the target's centre.
         offset: [f64; 2],
         gap: f64,
         slide: bool,
-        bounds: engine3d_protocol::BoundsMode,
+        bounds: BoundsMode,
+    },
+    Align {
+        axis: Axis,
+        face: Face,
+        to: Face,
+        offset: f64,
+        bounds: BoundsMode,
+    },
+    Offset {
+        offset: [f64; 3],
+    },
+    Attach {
+        point: [f64; 3],
+    },
+    Inside {
+        margin: f64,
+        bounds: BoundsMode,
+    },
+    Mirror {
+        axis: Axis,
+        plane: f64,
     },
 }
 
 impl Constraint {
     /// The node whose translation the constraint drives.
     pub fn follower(&self) -> &str {
-        match self {
-            Constraint::Rest { node, .. } => node,
-        }
+        &self.node
     }
 
     /// The node it reads.
     pub fn target(&self) -> &str {
-        match self {
-            Constraint::Rest { target, .. } => target,
+        &self.target
+    }
+
+    /// The op name, e.g. `"constraint.rest"`.
+    pub fn op_name(&self) -> &'static str {
+        match self.rule {
+            Rule::Rest { .. } => "constraint.rest",
+            Rule::Align { .. } => "constraint.align",
+            Rule::Offset { .. } => "constraint.offset",
+            Rule::Attach { .. } => "constraint.attach",
+            Rule::Inside { .. } => "constraint.inside",
+            Rule::Mirror { .. } => "constraint.mirror",
+        }
+    }
+
+    /// Box mode for rules that measure bounding boxes; `None` for rules that use origins.
+    pub fn bounds(&self) -> Option<BoundsMode> {
+        match self.rule {
+            Rule::Rest { bounds, .. }
+            | Rule::Align { bounds, .. }
+            | Rule::Inside { bounds, .. } => Some(bounds),
+            _ => None,
         }
     }
 
     /// World axes driven, as `[x, y, z]`.
     pub fn writes(&self) -> [bool; 3] {
-        match self {
-            Constraint::Rest { slide, .. } => [!slide, true, !slide],
+        match &self.rule {
+            Rule::Rest { slide, .. } => [!slide, true, !slide],
+            Rule::Align { axis, .. } => {
+                let mut w = [false; 3];
+                w[axis.index()] = true;
+                w
+            }
+            _ => [true; 3],
         }
     }
 
     /// True if `id` is the follower or the target.
     pub fn names(&self, id: &str) -> bool {
-        self.follower() == id || self.target() == id
+        self.node == id || self.target == id
     }
 }
 

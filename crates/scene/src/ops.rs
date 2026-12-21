@@ -194,7 +194,12 @@ pub fn apply_op_with(
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
         Op::SkinDelete(o) => skin_ops::skin_delete(scene, &cx, o, ch)?,
-        Op::ConstraintRest(o) => constraint_ops::constraint_rest(scene, &cx, o, ch)?,
+        Op::ConstraintRest(_)
+        | Op::ConstraintAlign(_)
+        | Op::ConstraintOffset(_)
+        | Op::ConstraintAttach(_)
+        | Op::ConstraintInside(_)
+        | Op::ConstraintMirror(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
         Op::ConstraintDelete(o) => constraint_ops::constraint_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;
