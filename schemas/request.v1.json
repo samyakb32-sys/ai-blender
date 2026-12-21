@@ -80,6 +80,49 @@
         }
       ]
     },
+    "KeyArg": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "int64",
+              "type": "integer"
+            },
+            {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "properties": {
+            "frame": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "value": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "frame",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
     "Nullable": {
       "anyOf": [
         {
@@ -237,7 +280,8 @@
           "description": "Solid boolean of closed meshes into a new mesh: `union` merges base and tools,\n`difference` removes every tool from the base, `intersection` keeps what is inside\nthe base and every tool. Result faces keep the tag (and UVs) of the face they came from.",
           "properties": {
             "base": {
-              "$ref": "#/$defs/Operand"
+              "$ref": "#/$defs/OperandArg",
+              "description": "A mesh ID, or an object placing it."
             },
             "id": {
               "description": "ID of the new mesh.",
@@ -252,7 +296,7 @@
             },
             "tools": {
               "items": {
-                "$ref": "#/$defs/Operand"
+                "$ref": "#/$defs/OperandArg"
               },
               "type": "array"
             }
@@ -1115,6 +1159,92 @@
         },
         {
           "additionalProperties": false,
+          "description": "Perspective camera aimed at the centre of some nodes and pulled back until every\none of them is in view: no need to guess an eye position or render to check.\nCreates or replaces the camera; the result is an ordinary look-at camera.",
+          "properties": {
+            "aspect": {
+              "description": "Width / height of the renders the fit must hold for. Default 1; wider renders\nthen have extra room at the sides.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "Direction from the subject towards the camera. Default `[0,0.5,1]`: in front\n(+Z) and a little above.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "frame": {
+              "description": "Fit the pose at this frame. Default: the rest pose.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "margin": {
+              "description": "Extra room around the subject: 1 touches the frame edge. Default 1.15.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "nodes": {
+              "description": "Nodes to fit, with their descendants. Default: every visible mesh node.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "camera.frame",
+              "type": "string"
+            },
+            "up": {
+              "description": "Default `[0,1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "vertical_fov_deg": {
+              "description": "Default 40.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose\nbecomes the bind pose (inverse bind matrices are computed so the mesh does not move at\nrest), and `node` gets the skin. Animate the joints with `track.set`.\n\nAs in glTF, a skinned mesh follows its joints only: moving the skinned node itself\nafterwards does not move the mesh. Joint nodes cannot be deleted while a skin uses them.",
           "properties": {
             "id": {
@@ -1189,23 +1319,9 @@
               "description": "Default `linear` (translation/scale) or `slerp` (rotation)."
             },
             "keys": {
+              "description": "`[[frame, [value...]], ...]`; `{\"frame\": f, \"value\": [...]}` objects are accepted too.",
               "items": {
-                "maxItems": 2,
-                "minItems": 2,
-                "prefixItems": [
-                  {
-                    "format": "int64",
-                    "type": "integer"
-                  },
-                  {
-                    "items": {
-                      "format": "double",
-                      "type": "number"
-                    },
-                    "type": "array"
-                  }
-                ],
-                "type": "array"
+                "$ref": "#/$defs/KeyArg"
               },
               "type": "array"
             },
@@ -1371,6 +1487,17 @@
         "mesh"
       ],
       "type": "object"
+    },
+    "OperandArg": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Operand"
+        }
+      ],
+      "description": "Schema only: a bare mesh ID or a full operand object."
     },
     "OutputRequest": {
       "description": "Work to run against the committed revision. Outputs fail independently and never\nroll back the edit.",

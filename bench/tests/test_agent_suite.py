@@ -54,8 +54,9 @@ def test_claude_loop_with_a_fake_client():
     fake = FakeClient(task)
     ep = agent.run_episode(task, "claude", "brief", 0, client=fake, model="fake")
     assert ep.success, ep.reasons
-    assert ep.tool_calls == 5 and ep.failed_calls == 1 and ep.turns == 6
-    assert ep.input_tokens == 6 * 150 and ep.cache_read_tokens == 6 * 50 and ep.output_tokens == 6 * 20
+    # One bad call, then the one-call reference (camera.frame + render), then end_turn.
+    assert ep.tool_calls == 2 and ep.failed_calls == 1 and ep.turns == 3
+    assert ep.input_tokens == 3 * 150 and ep.cache_read_tokens == 3 * 50 and ep.output_tokens == 3 * 20
     first = fake.sent[0]
     assert all("detail" not in t["input_schema"]["properties"] for t in first["tools"])
     assert first["fallbacks"] == "default" and first["thinking"] == {"type": "adaptive"}

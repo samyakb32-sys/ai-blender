@@ -89,6 +89,42 @@
       ],
       "type": "object"
     },
+    "CameraReport": {
+      "properties": {
+        "eye": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "target": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "vertical_fov_deg": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "eye",
+        "target",
+        "vertical_fov_deg"
+      ],
+      "type": "object"
+    },
     "ErrorCode": {
       "oneOf": [
         {
@@ -210,6 +246,13 @@
     },
     "InspectReport": {
       "properties": {
+        "cameras": {
+          "description": "Every camera, when no `nodes` filter was given.",
+          "items": {
+            "$ref": "#/$defs/CameraReport"
+          },
+          "type": "array"
+        },
         "counts": {
           "$ref": "#/$defs/SceneCounts"
         },

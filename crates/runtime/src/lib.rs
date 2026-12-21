@@ -848,11 +848,15 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                 if let Err(e) = r {
                     let mut err = ErrorInfo::new(ErrorCode::InvalidOp, e.to_string())
                         .with_path(format!("/{field}/{i}"));
-                    if is_op {
+                    err.hint = Some(if is_op {
                         err.op_index = Some(i);
-                        err.hint =
-                            Some("See schemas/request.v1.json for the fields of each op.".into());
-                    }
+                        p::op_parse_hint(item)
+                    } else {
+                        "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
+                         {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
+                         {\"kind\":\"export\",\"format\":\"glb\",\"path\"?}."
+                            .into()
+                    });
                     return Err(err);
                 }
             }

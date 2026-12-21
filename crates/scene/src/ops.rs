@@ -513,48 +513,20 @@ pub fn apply_op_with(
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
             let eye = finite3(&cx, "eye", o.eye)?;
             let target = finite3(&cx, "target", o.target)?;
-            let up = finite3(&cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?;
-            let fwd = DVec3::from_array(target) - DVec3::from_array(eye);
-            if fwd.length() < 1e-9 {
-                return Err(cx
-                    .err(
-                        ErrorCode::InvalidValue,
-                        "target",
-                        "eye and target must differ",
-                    )
-                    .with_id(&o.id));
-            }
-            if fwd.normalize().cross(DVec3::from_array(up)).length() < 1e-6 {
-                return Err(cx
-                    .err(ErrorCode::InvalidValue, "up", "up is parallel to the view direction")
-                    .with_id(&o.id)
-                    .with_hint("Pick an up vector that is not parallel to target - eye, e.g. [0,0,-1] for a top view."));
-            }
             let fov = finite(&cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
-            if !(0.1..=179.0).contains(&fov) {
-                return Err(cx
-                    .err(
-                        ErrorCode::InvalidValue,
-                        "vertical_fov_deg",
-                        "field of view must be within 0.1..179 degrees",
-                    )
-                    .with_id(&o.id));
-            }
             let near = finite(&cx, "near", o.near.unwrap_or(0.05))?;
             let far = finite(&cx, "far", o.far.unwrap_or(1000.0))?;
-            if near <= 0.0 || far <= near {
-                return Err(cx
-                    .err(ErrorCode::InvalidValue, "near", "need 0 < near < far")
-                    .with_id(&o.id));
+            let cam = make_camera(&cx, &o.id, eye, target, o.up, fov, near, far)?;
+            scene.cameras.insert(o.id.clone(), Arc::new(cam));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
             }
-            let cam = Camera {
-                eye,
-                target,
-                up,
-                vertical_fov_deg: fov,
-                near,
-                far,
-            };
+        }
+        Op::CameraFrame(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
+            let cam = frame_camera(scene, &cx, o)?;
             scene.cameras.insert(o.id.clone(), Arc::new(cam));
             if existed {
                 ch.update(&o.id)
@@ -674,6 +646,188 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
 }
 
 /// For ops that create or replace (lights, cameras): returns whether it existed.
+/// Validate and build a look-at camera (shared by `camera.look_at` and `camera.frame`).
+#[allow(clippy::too_many_arguments)]
+fn make_camera(
+    cx: &Ctx,
+    id: &str,
+    eye: [f64; 3],
+    target: [f64; 3],
+    up: Option<[f64; 3]>,
+    fov: f64,
+    near: f64,
+    far: f64,
+) -> Result<Camera, ErrorInfo> {
+    let up = finite3(cx, "up", up.unwrap_or([0.0, 1.0, 0.0]))?;
+    let fwd = DVec3::from_array(target) - DVec3::from_array(eye);
+    if fwd.length() < 1e-9 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "target",
+                "eye and target must differ",
+            )
+            .with_id(id));
+    }
+    if fwd.normalize().cross(DVec3::from_array(up)).length() < 1e-6 {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "up", "up is parallel to the view direction")
+            .with_id(id)
+            .with_hint("Pick an up vector that is not parallel to the view direction, e.g. [0,0,-1] for a top view."));
+    }
+    if !(0.1..=179.0).contains(&fov) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "vertical_fov_deg",
+                "field of view must be within 0.1..179 degrees",
+            )
+            .with_id(id));
+    }
+    if near <= 0.0 || far <= near {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "near", "need 0 < near < far")
+            .with_id(id));
+    }
+    Ok(Camera {
+        eye,
+        target,
+        up,
+        vertical_fov_deg: fov,
+        near,
+        far,
+    })
+}
+
+/// `camera.frame`: aim at the centre of the subject's bounds and back off along
+/// `direction` until every corner of every node's world box is inside the view.
+fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, ErrorInfo> {
+    let fov = finite(cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
+    if !(1.0..=170.0).contains(&fov) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "vertical_fov_deg",
+                "field of view must be within 1..170 degrees",
+            )
+            .with_id(&o.id));
+    }
+    let aspect = finite(cx, "aspect", o.aspect.unwrap_or(1.0))?;
+    let margin = finite(cx, "margin", o.margin.unwrap_or(1.15))?;
+    if !(0.05..=20.0).contains(&aspect) || !(0.5..=10.0).contains(&margin) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "aspect",
+                "need 0.05 <= aspect <= 20 and 0.5 <= margin <= 10",
+            )
+            .with_id(&o.id));
+    }
+    let dir = DVec3::from_array(finite3(
+        cx,
+        "direction",
+        o.direction.unwrap_or([0.0, 0.5, 1.0]),
+    )?);
+    if dir.length() < 1e-9 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "direction",
+                "direction must be non-zero",
+            )
+            .with_id(&o.id));
+    }
+    let up = DVec3::from_array(finite3(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?);
+    let back = dir.normalize(); // subject -> camera
+    let right = up.cross(back);
+    if right.length() < 1e-6 {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "up", "up is parallel to direction")
+            .with_id(&o.id)
+            .with_hint("Pick an up vector that is not parallel to direction, e.g. [0,0,-1] for a top view."));
+    }
+    let right = right.normalize();
+    let cam_up = back.cross(right);
+
+    // Which nodes: the given ones and their descendants, or every visible node.
+    let mut ids: Vec<&str> = Vec::new();
+    match &o.nodes {
+        Some(list) => {
+            for (i, id) in list.iter().enumerate() {
+                if !scene.nodes.contains_key(id) {
+                    let mut e = unknown(scene, cx, "nodes", id, Kind::Node);
+                    e.path = Some(format!("/ops/{}/nodes/{i}", cx.index));
+                    return Err(e);
+                }
+                let mut stack = vec![id.as_str()];
+                while let Some(c) = stack.pop() {
+                    ids.push(c);
+                    stack.extend(scene.nodes[c].children.iter().map(String::as_str));
+                }
+            }
+        }
+        None => ids = scene.nodes_in_order(),
+    }
+    ids.retain(|id| scene.effectively_visible(id));
+    let pose = crate::eval::Pose::evaluate_nodes(scene, o.frame.map(|f| f as f64), &ids);
+    let boxes: Vec<_> = ids
+        .iter()
+        .filter_map(|id| pose.node_bounds(scene, id))
+        .filter(|b| !b.is_empty())
+        .collect();
+    if boxes.is_empty() {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "nodes",
+                "nothing visible with a mesh to frame",
+            )
+            .with_id(&o.id)
+            .with_hint("Add a mesh node first, or list nodes that have meshes."));
+    }
+    let mut all = boxes[0];
+    for b in &boxes[1..] {
+        all = all.union(b);
+    }
+    let center = (all.min + all.max) * 0.5;
+    let tan_v = (fov.to_radians() * 0.5).tan() / margin;
+    let tan_h = tan_v * aspect;
+    // Camera at center + back * d. A point at offset q from the centre has depth
+    // d - q.back and must satisfy |q.right| <= depth * tan_h and |q.up| <= depth * tan_v.
+    let mut d: f64 = 0.0;
+    let mut nearest = f64::INFINITY;
+    for b in &boxes {
+        for k in 0..8 {
+            let corner = DVec3::new(
+                if k & 1 == 0 { b.min.x } else { b.max.x },
+                if k & 2 == 0 { b.min.y } else { b.max.y },
+                if k & 4 == 0 { b.min.z } else { b.max.z },
+            );
+            let q = corner - center;
+            let z = q.dot(back);
+            d = d.max(q.dot(right).abs() / tan_h + z);
+            d = d.max(q.dot(cam_up).abs() / tan_v + z);
+            nearest = nearest.min(-z);
+        }
+    }
+    let radius = (all.max - all.min).length() * 0.5;
+    let d = d.max(radius * 1e-3).max(1e-3);
+    let near_depth = d + nearest; // depth of the closest corner
+    let near = (near_depth * 0.5).clamp(1e-3, 0.05);
+    let far = (d + radius * 2.0 + 1.0).max(1000.0);
+    let eye = center + back * d;
+    make_camera(
+        cx,
+        &o.id,
+        eye.to_array(),
+        center.to_array(),
+        Some(up.to_array()),
+        fov,
+        near,
+        far,
+    )
+}
+
 fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, ErrorInfo> {
     valid_id(cx, "id", id)?;
     match scene.kind_of(id) {

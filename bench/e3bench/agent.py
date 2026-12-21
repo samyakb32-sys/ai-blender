@@ -382,7 +382,7 @@ TASKS = [
         [apply([
             {"op": "mesh.box", "id": "slab", "size": [0.4, 0.02, 0.3]},
             {"op": "mesh.cylinder", "id": "drill", "radius": 0.01, "height": 0.05, "segments": 32},
-            {"op": "mesh.boolean", "id": "drilled", "operation": "difference", "base": {"mesh": "slab"},
+            {"op": "mesh.boolean", "id": "drilled", "operation": "difference", "base": "slab",
              "tools": [{"mesh": "drill", "pattern": {"kind": "grid", "count": [3, 1, 2], "spacing": [0.1, 0, 0.1]}}]},
             {"op": "node.create", "id": "plate", "mesh": "drilled"},
         ], [{"kind": "inspect", "nodes": ["plate"]}])],
@@ -420,11 +420,9 @@ TASKS = [
         "every object is fully in view, none cut off by the frame edges, and the group fills most of "
         "the frame. Check with a render.",
         check_framing,
-        [("render", {"scene": SCENE, "camera": "cam", "size": [256, 256], "preview_edge": 64}),
-         ("inspect", {"scene": SCENE}),
-         apply([{"op": "camera.look_at", "id": "cam", "eye": [0, 2.2, 5.6], "target": [0, 0.4, 0],
-                 "vertical_fov_deg": 40}]),
-         ("render", {"scene": SCENE, "camera": "cam", "size": [256, 256], "preview_edge": 64})],
+        [("apply", {"scene": SCENE, "ops": [{"op": "camera.frame", "id": "cam"}],
+                    "outputs": [{"kind": "render", "camera": "cam", "size": [256, 256]}],
+                    "preview_edge": 64})],
         setup=[{"op": "mesh.box", "id": "crate", "size": [0.6, 0.6, 0.6]},
                {"op": "mesh.cylinder", "id": "post", "radius": 0.1, "height": 1.4, "segments": 24},
                {"op": "node.create", "id": "left", "mesh": "crate", "translation": [-1.3, 0.3, 0]},

@@ -22,7 +22,7 @@ pub use ops::{apply_op, apply_op_with, quat_from_euler_deg, AssetLoader, Changes
 mod tests {
     use super::*;
     use engine3d_protocol::{ErrorCode, Op};
-    use glam::DQuat;
+    use glam::{DQuat, DVec3};
 
     fn op(json: &str) -> Op {
         serde_json::from_str(json).unwrap()
@@ -107,6 +107,72 @@ mod tests {
         ] {
             assert_eq!(apply_all(&mut s, &[bad]).unwrap_err().code, code, "{bad}");
         }
+    }
+
+    /// `camera.frame` puts every corner of the subject inside the view with the margin,
+    /// and the subject fills a good share of it.
+    #[test]
+    fn camera_frame_fits_the_subject() {
+        let mut s = Scene::default();
+        apply_all(
+            &mut s,
+            &[
+                r#"{"op":"mesh.box","id":"crate","size":[0.6,0.6,0.6]}"#,
+                r#"{"op":"mesh.cylinder","id":"pole","radius":0.05,"height":2.5}"#,
+                r#"{"op":"node.create","id":"l","mesh":"crate","translation":[-1.6,0.3,0]}"#,
+                r#"{"op":"node.create","id":"r","mesh":"crate","translation":[1.6,0.3,0.4]}"#,
+                r#"{"op":"node.create","id":"p","mesh":"pole","translation":[0,1.25,-0.5]}"#,
+                r#"{"op":"camera.frame","id":"cam","direction":[0.3,0.4,1],"aspect":1.5}"#,
+            ],
+        )
+        .unwrap();
+        let c = &s.cameras["cam"];
+        let (eye, target) = (DVec3::from_array(c.eye), DVec3::from_array(c.target));
+        let f = (target - eye).normalize();
+        let r = f.cross(DVec3::Y).normalize();
+        let u = r.cross(f);
+        let tv = (c.vertical_fov_deg.to_radians() / 2.0).tan();
+        let (mut max_x, mut max_y) = (0.0f64, 0.0f64);
+        let pose = crate::eval::Pose::evaluate(&s, None);
+        for id in ["l", "r", "p"] {
+            let b = pose.node_bounds(&s, id).unwrap();
+            for k in 0..8 {
+                let pnt = DVec3::new(
+                    if k & 1 == 0 { b.min.x } else { b.max.x },
+                    if k & 2 == 0 { b.min.y } else { b.max.y },
+                    if k & 4 == 0 { b.min.z } else { b.max.z },
+                );
+                let q = pnt - eye;
+                let depth = q.dot(f);
+                assert!(depth > c.near);
+                max_x = max_x.max((q.dot(r) / depth).abs() / (tv * 1.5));
+                max_y = max_y.max((q.dot(u) / depth).abs() / tv);
+            }
+        }
+        // Inside the frame with the default margin (1/1.15 = 0.87), and tight on one axis.
+        assert!(
+            max_x <= 0.8696 + 1e-9 && max_y <= 0.8696 + 1e-9,
+            "{max_x} {max_y}"
+        );
+        assert!(max_x.max(max_y) > 0.86, "{max_x} {max_y}");
+
+        // Only the pole, and errors for unknown or empty subjects.
+        apply_all(
+            &mut s,
+            &[r#"{"op":"camera.frame","id":"cam","nodes":["p"]}"#],
+        )
+        .unwrap();
+        assert!((s.cameras["cam"].target[1] - 1.25).abs() < 1e-9);
+        let e = apply_all(
+            &mut s,
+            &[r#"{"op":"camera.frame","id":"c2","nodes":["pol"]}"#],
+        )
+        .unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("/ops/0/nodes/0"));
+        assert!(e.candidates.contains(&"p".to_string()));
+        let mut empty = Scene::default();
+        let e = apply_all(&mut empty, &[r#"{"op":"camera.frame","id":"c"}"#]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidValue);
     }
 
     #[test]

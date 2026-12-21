@@ -266,6 +266,16 @@ the raw protocol response. Across the four sessions in the
 negotiate protocol 2025-06-18 also get each result as `structuredContent`, and every tool
 declares an `outputSchema`.
 
+Fewer calls per task: the `apply` description states the shapes agents otherwise guess
+(centred primitives, RGBA colours, the three rotation forms, track key and boolean operand
+shapes, output objects). Common shorthands are accepted and stored in canonical form:
+`mesh.boolean` operands may be a bare mesh ID, and `track.set` keys may be
+`{"frame": f, "value": [...]}`. An op that fails to parse gets its signature and a valid
+example in the error hint. `camera.frame` aims a camera at some nodes (default: all) and
+backs off until every one is in view, so framing is one call instead of render, inspect,
+move, render; `inspect` without a node filter reports each camera's eye, target and field
+of view.
+
 Whether an agent can finish real work this way is measured by the
 [agent task suite](bench/README.md): eight tasks with checkers, run by a scripted agent
 offline and by Claude through the Messages API when credentials are available.
@@ -359,7 +369,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.

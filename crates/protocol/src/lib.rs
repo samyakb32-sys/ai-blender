@@ -85,6 +85,8 @@ pub enum Op {
     LightDirectional(LightDirectional),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "camera.frame")]
+    CameraFrame(CameraFrame),
     #[serde(rename = "skin.create")]
     SkinCreate(SkinCreate),
     #[serde(rename = "skin.delete")]
@@ -121,6 +123,7 @@ impl Op {
             Op::NodeMakeUnique(_) => "node.make_unique",
             Op::LightDirectional(_) => "light.directional",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
             Op::TrackDelete(_) => "track.delete",
             Op::SkinCreate(_) => "skin.create",
@@ -290,7 +293,12 @@ pub struct MeshBoolean {
     /// ID of the new mesh.
     pub id: String,
     pub operation: BooleanOp,
+    /// A mesh ID, or an object placing it.
+    #[serde(deserialize_with = "lenient::operand")]
+    #[schemars(with = "lenient::OperandArg")]
     pub base: Operand,
+    #[serde(deserialize_with = "lenient::operands")]
+    #[schemars(with = "Vec<lenient::OperandArg>")]
     pub tools: Vec<Operand>,
 }
 
@@ -677,6 +685,38 @@ pub struct CameraLookAt {
     pub far: Option<f64>,
 }
 
+/// Perspective camera aimed at the centre of some nodes and pulled back until every
+/// one of them is in view: no need to guess an eye position or render to check.
+/// Creates or replaces the camera; the result is an ordinary look-at camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraFrame {
+    pub id: String,
+    /// Nodes to fit, with their descendants. Default: every visible mesh node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+    /// Direction from the subject towards the camera. Default `[0,0.5,1]`: in front
+    /// (+Z) and a little above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Default `[0,1,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+    /// Default 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fov_deg: Option<f64>,
+    /// Width / height of the renders the fit must hold for. Default 1; wider renders
+    /// then have extra room at the sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f64>,
+    /// Extra room around the subject: 1 touches the frame edge. Default 1.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f64>,
+    /// Fit the pose at this frame. Default: the rest pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+}
+
 /// Animated node property.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -755,6 +795,9 @@ pub struct TrackSet {
     /// Default `linear` (translation/scale) or `slerp` (rotation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interpolation: Option<Interpolation>,
+    /// `[[frame, [value...]], ...]`; `{"frame": f, "value": [...]}` objects are accepted too.
+    #[serde(deserialize_with = "lenient::keys")]
+    #[schemars(with = "Vec<lenient::KeyArg>")]
     pub keys: Vec<(i64, Vec<f64>)>,
 }
 
@@ -768,6 +811,120 @@ pub struct TrackDelete {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryStep {}
+
+/// Shorthands agents commonly write, accepted alongside the canonical forms. Requests
+/// still serialise to the canonical form, so logs and replays stay uniform.
+mod lenient {
+    use super::Operand;
+    use schemars::JsonSchema;
+    use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde::Deserialize;
+    use std::fmt;
+
+    /// Schema only: a bare mesh ID or a full operand object.
+    #[allow(dead_code, clippy::large_enum_variant)]
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    pub enum OperandArg {
+        Mesh(String),
+        Placed(Operand),
+    }
+
+    /// Schema only: `[frame, [value...]]` or `{"frame": f, "value": [...]}`.
+    #[allow(dead_code)]
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    pub enum KeyArg {
+        Pair(i64, Vec<f64>),
+        Object { frame: i64, value: Vec<f64> },
+    }
+
+    struct OperandVisitor;
+    impl<'de> Visitor<'de> for OperandVisitor {
+        type Value = Operand;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a mesh ID string or an operand object {\"mesh\": ID, ...}")
+        }
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Operand, E> {
+            Ok(Operand {
+                mesh: v.to_owned(),
+                translation: None,
+                rotation: None,
+                rotation_euler_deg: None,
+                rotation_axis_angle_deg: None,
+                scale: None,
+                pattern: None,
+                tag: None,
+            })
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Operand, A::Error> {
+            Operand::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    struct LenientOperand(Operand);
+    impl<'de> Deserialize<'de> for LenientOperand {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(OperandVisitor).map(LenientOperand)
+        }
+    }
+
+    pub fn operand<'de, D: Deserializer<'de>>(d: D) -> Result<Operand, D::Error> {
+        d.deserialize_any(OperandVisitor)
+    }
+
+    pub fn operands<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Operand>, D::Error> {
+        let v: Vec<LenientOperand> = Deserialize::deserialize(d)?;
+        Ok(v.into_iter().map(|o| o.0).collect())
+    }
+
+    struct LenientKey(i64, Vec<f64>);
+    impl<'de> Deserialize<'de> for LenientKey {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = LenientKey;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("a key [frame, [value...]] or {\"frame\": f, \"value\": [...]}")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<LenientKey, A::Error> {
+                    let frame = s
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                    let value = s
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                    if s.next_element::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::invalid_length(3, &self));
+                    }
+                    Ok(LenientKey(frame, value))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<LenientKey, A::Error> {
+                    let (mut frame, mut value) = (None, None);
+                    while let Some(k) = m.next_key::<String>()? {
+                        match k.as_str() {
+                            "frame" => frame = Some(m.next_value()?),
+                            "value" => value = Some(m.next_value()?),
+                            other => {
+                                return Err(de::Error::unknown_field(other, &["frame", "value"]))
+                            }
+                        }
+                    }
+                    Ok(LenientKey(
+                        frame.ok_or_else(|| de::Error::missing_field("frame"))?,
+                        value.ok_or_else(|| de::Error::missing_field("value"))?,
+                    ))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    pub fn keys<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(i64, Vec<f64>)>, D::Error> {
+        let v: Vec<LenientKey> = Deserialize::deserialize(d)?;
+        Ok(v.into_iter().map(|k| (k.0, k.1)).collect())
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Outputs
@@ -1080,6 +1237,17 @@ pub struct InspectReport {
     /// World bounds of all visible mesh nodes reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_bounds: Option<Bounds>,
+    /// Every camera, when no `nodes` filter was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<CameraReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraReport {
+    pub id: String,
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub vertical_fov_deg: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
@@ -1154,6 +1322,75 @@ pub fn request_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Request)).unwrap_or_default()
 }
 
+/// `(op name, "name(required, optional?)")` for every op, from the request schema.
+pub fn op_signatures() -> Vec<(String, String)> {
+    let schema = request_schema();
+    let mut out = Vec::new();
+    for v in schema["$defs"]["Op"]["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = v["properties"]["op"]["const"].as_str() else {
+            continue;
+        };
+        let required: Vec<&str> = v["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str())
+            .collect();
+        let fields: Vec<String> = v["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| *k != "op")
+            .map(|(k, _)| {
+                if required.contains(&k.as_str()) {
+                    k.clone()
+                } else {
+                    format!("{k}?")
+                }
+            })
+            .collect();
+        out.push((name.to_owned(), format!("{name}({})", fields.join(", "))));
+    }
+    out
+}
+
+/// A minimal valid example for ops whose nested shapes are easy to get wrong.
+pub fn op_example(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "track.set" => {
+            r#"{"op":"track.set","node":"n","path":"translation","keys":[[0,[0,0,0]],[30,[0,1,0]]]}"#
+        }
+        "mesh.boolean" => {
+            r#"{"op":"mesh.boolean","id":"r","operation":"difference","base":"plate","tools":[{"mesh":"drill","translation":[0.1,0,0]}]}"#
+        }
+        "node.create" => {
+            r#"{"op":"node.create","id":"n","mesh":"box","material":"red","translation":[0,0.5,0]}"#
+        }
+        "material.create" => r#"{"op":"material.create","id":"red","base_color":[1,0,0,1]}"#,
+        "camera.look_at" => {
+            r#"{"op":"camera.look_at","id":"cam","eye":[0,2,5],"target":[0,0.5,0]}"#
+        }
+        "camera.frame" => r#"{"op":"camera.frame","id":"cam"}"#,
+        _ => return None,
+    })
+}
+
+/// Hint for an op that failed to parse: its signature, plus an example where one exists.
+pub fn op_parse_hint(op: &serde_json::Value) -> String {
+    let name = op.get("op").and_then(|v| v.as_str()).unwrap_or_default();
+    match op_signatures().into_iter().find(|(n, _)| n == name) {
+        Some((_, sig)) => match op_example(name) {
+            Some(ex) => format!("Fields: {sig}. Example: {ex}"),
+            None => format!("Fields: {sig}."),
+        },
+        None => "Each op is an object with an \"op\" name, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}.".into(),
+    }
+}
+
 /// JSON Schema of [`Response`], as committed in `schemas/response.v1.json`.
 pub fn response_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Response)).unwrap_or_default()
@@ -1176,6 +1413,57 @@ mod tests {
     fn unknown_fields_are_rejected() {
         let bad = r#"{"op":"mesh.box","id":"a","sise":[1,1,1]}"#;
         assert!(serde_json::from_str::<Op>(bad).is_err());
+    }
+
+    #[test]
+    fn shorthands_parse_to_canonical_form() {
+        let a: Op = serde_json::from_str(
+            r#"{"op":"mesh.boolean","id":"r","operation":"difference","base":"plate",
+                "tools":["drill",{"mesh":"drill","translation":[0.1,0,0]}]}"#,
+        )
+        .unwrap();
+        let Op::MeshBoolean(b) = &a else { panic!() };
+        assert_eq!(b.base.mesh, "plate");
+        assert_eq!(b.tools.len(), 2);
+        assert_eq!(b.tools[1].translation, Some([0.1, 0.0, 0.0]));
+        // Serialises canonically and round-trips.
+        let text = serde_json::to_string(&a).unwrap();
+        assert!(text.contains(r#""base":{"mesh":"plate"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Op>(&text).unwrap(), a);
+
+        let k: Op = serde_json::from_str(
+            r#"{"op":"track.set","node":"n","path":"translation",
+                "keys":[[0,[0,0,0]],{"frame":30,"value":[1,2,3]}]}"#,
+        )
+        .unwrap();
+        let Op::TrackSet(t) = &k else { panic!() };
+        assert_eq!(t.keys, vec![(0, vec![0.0; 3]), (30, vec![1.0, 2.0, 3.0])]);
+        // Typos inside the long forms are still rejected.
+        for bad in [
+            r#"{"op":"track.set","node":"n","path":"scale","keys":[{"frame":0,"val":[1,1,1]}]}"#,
+            r#"{"op":"track.set","node":"n","path":"scale","keys":[[0,[1,1,1],2]]}"#,
+            r#"{"op":"mesh.boolean","id":"r","operation":"union","base":{"mesh":"a","scal":[1,1,1]},"tools":[]}"#,
+        ] {
+            assert!(serde_json::from_str::<Op>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn op_examples_parse_and_signatures_cover_every_op() {
+        let sigs = op_signatures();
+        assert!(sigs.len() > 20);
+        for (name, sig) in &sigs {
+            assert!(sig.starts_with(name.as_str()));
+            if let Some(ex) = op_example(name) {
+                let op: Op = serde_json::from_str(ex).unwrap_or_else(|e| panic!("{ex}: {e}"));
+                assert_eq!(op.name(), name);
+            }
+        }
+        let hint = op_parse_hint(&serde_json::json!({"op": "track.set"}));
+        assert!(
+            hint.contains("keys") && hint.contains("[[0,[0,0,0]]"),
+            "{hint}"
+        );
     }
 
     #[test]

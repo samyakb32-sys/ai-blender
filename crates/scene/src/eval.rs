@@ -271,6 +271,20 @@ pub fn inspect(
         },
         nodes,
         world_bounds: to_bounds(&total),
+        cameras: if req.nodes.is_none() {
+            scene
+                .cameras
+                .iter()
+                .map(|(id, c)| p::CameraReport {
+                    id: id.clone(),
+                    eye: clean3(DVec3::from_array(c.eye)),
+                    target: clean3(DVec3::from_array(c.target)),
+                    vertical_fov_deg: c.vertical_fov_deg,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     })
 }
 

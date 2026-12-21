@@ -337,11 +337,23 @@ const INSTRUCTIONS: &str = "engine3d: a headless 3D scene engine. Scenes persist
 (name them with `scene`). Edit with `apply` (a transaction: all ops succeed or none). \
 Check with `inspect` (exact world bounds, hierarchy, topology). Look with `render`: \
 each image reports projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped \
-per node, so you can fix framing by moving the camera (camera.look_at) and rendering again. \
+per node, so you can fix framing by moving the camera (camera.look_at) and rendering again, or let \
+camera.frame fit the camera for you. \
 Units: metres, Y up, 30 fps, IDs shared across kinds. Errors carry a code, a JSON \
 pointer to the bad field, a hint and close-match candidates. Results are brief by default \
 (no renderer diagnostics or timings, 12-digit artifact handles); pass detail: \"full\" for the \
 whole protocol response. Full schema: resource engine3d://schema/request.";
+
+/// Shapes agents otherwise have to guess, stated once in the `apply` description
+/// (about 120 tokens). Each line answers a failure or question seen in the agent suite.
+pub const CONVENTIONS: &str = "Conventions: primitives are centred on their origin; sizes are full extents. \
+Colours are linear RGBA 0..1. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
+rotation_euler_deg [x,y,z] or rotation_axis_angle_deg [ax,ay,az,deg]. \
+track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis_angle_deg, \
+keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
+{mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
+in view (no eye needed). Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
+{kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
     args.remove("preview_edge")
@@ -486,38 +498,11 @@ fn read_resource(params: &Value) -> Result<Value, (i64, String)> {
 
 /// One line per op: `name(required, optional?)`, from the request schema.
 pub fn op_catalogue() -> String {
-    let schema = serde_json::to_value(engine3d_protocol::request_schema()).unwrap_or_default();
-    let mut lines = Vec::new();
-    for v in schema["$defs"]["Op"]["oneOf"]
-        .as_array()
+    engine3d_protocol::op_signatures()
         .into_iter()
-        .flatten()
-    {
-        let Some(name) = v["properties"]["op"]["const"].as_str() else {
-            continue;
-        };
-        let required: Vec<&str> = v["required"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let fields: Vec<String> = v["properties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| *k != "op")
-            .map(|(k, _)| {
-                if required.contains(&k.as_str()) {
-                    k.clone()
-                } else {
-                    format!("{k}?")
-                }
-            })
-            .collect();
-        lines.push(format!("{name}({})", fields.join(", ")));
-    }
-    lines.join("\n")
+        .map(|(_, sig)| sig)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn tools() -> Value {
@@ -542,7 +527,7 @@ fn tools() -> Value {
             "description": format!(
                 "Apply one transaction to a scene: ops run in order and commit together or not at all; \
                  outputs (inspect, render, export) then run on the new revision. Colour renders come back \
-                 as inline previews. Ops (`?` = optional; see resource engine3d://schema/request):\n{}",
+                 as inline previews.\n{CONVENTIONS}\nOps (`?` = optional):\n{}",
                 op_catalogue()),
             "inputSchema": {"type": "object", "properties": {
                 "scene": {"type": "string", "description": "Scene name (default `default`); created on first use."},
