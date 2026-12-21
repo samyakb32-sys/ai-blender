@@ -1194,7 +1194,7 @@
               "type": "string"
             },
             "margin": {
-              "description": "Extra room around the subject: 1 touches the frame edge. Default 1.15.",
+              "description": "Padding around the subject as a fraction of its size in view: 0 touches the\nframe edge, 0.15 (default) leaves 15% room. Range 0..=4.",
               "format": "double",
               "type": [
                 "number",

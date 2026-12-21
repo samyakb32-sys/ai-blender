@@ -713,16 +713,26 @@ fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, E
             .with_id(&o.id));
     }
     let aspect = finite(cx, "aspect", o.aspect.unwrap_or(1.0))?;
-    let margin = finite(cx, "margin", o.margin.unwrap_or(1.15))?;
-    if !(0.05..=20.0).contains(&aspect) || !(0.5..=10.0).contains(&margin) {
+    if !(0.05..=20.0).contains(&aspect) {
         return Err(cx
             .err(
                 ErrorCode::InvalidValue,
                 "aspect",
-                "need 0.05 <= aspect <= 20 and 0.5 <= margin <= 10",
+                "aspect (width / height) must be within 0.05..20",
             )
             .with_id(&o.id));
     }
+    let padding = finite(cx, "margin", o.margin.unwrap_or(0.15))?;
+    if !(0.0..=4.0).contains(&padding) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "margin",
+                "margin is a padding fraction within 0..4, e.g. 0.1 for 10%",
+            )
+            .with_id(&o.id));
+    }
+    let margin = 1.0 + padding;
     let dir = DVec3::from_array(finite3(
         cx,
         "direction",

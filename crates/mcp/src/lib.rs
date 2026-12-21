@@ -352,7 +352,8 @@ rotation_euler_deg [x,y,z] or rotation_axis_angle_deg [ax,ay,az,deg]. \
 track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis_angle_deg, \
 keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
-in view (no eye needed). Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
+in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; \
+skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {

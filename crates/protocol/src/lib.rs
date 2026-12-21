@@ -709,7 +709,8 @@ pub struct CameraFrame {
     /// then have extra room at the sides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect: Option<f64>,
-    /// Extra room around the subject: 1 touches the frame edge. Default 1.15.
+    /// Padding around the subject as a fraction of its size in view: 0 touches the
+    /// frame edge, 0.15 (default) leaves 15% room. Range 0..=4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margin: Option<f64>,
     /// Fit the pose at this frame. Default: the rest pose.
