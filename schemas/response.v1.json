@@ -176,9 +176,17 @@
       "description": "One constraint and how well the reported pose meets it.",
       "properties": {
         "error_m": {
-          "description": "Largest position error in metres.",
+          "description": "Largest position error in metres (0 for rotation rules).",
           "format": "double",
           "type": "number"
+        },
+        "error_rad": {
+          "description": "Largest angle error in radians, for rotation rules.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "gap_m": {
           "description": "Measured clearance in metres (for `rest`: node bottom minus target top).",
@@ -195,7 +203,7 @@
           "type": "boolean"
         },
         "writes": {
-          "description": "World axes it drives, e.g. `\"y\"`, `\"xz\"` or `\"xyz\"`.",
+          "description": "What it drives: world axes (`\"y\"`, `\"xz\"`, `\"xyz\"`) or a rotation part\n(`\"rotation\"`, `\"tilt\"`, `\"yaw\"`).",
           "type": "string"
         }
       },
@@ -605,6 +613,19 @@
     },
     "NodeReport": {
       "properties": {
+        "base_rotation": {
+          "description": "For a node whose rotation a constraint drives: its authored local rotation (XYZW).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "base_translation": {
           "description": "For a node a constraint drives: its own authored (base) local translation, which\nedits change and which comes back when the constraint is deleted.",
           "items": {
@@ -626,6 +647,19 @@
         },
         "id": {
           "type": "string"
+        },
+        "local_rotation": {
+          "description": "For a node whose rotation a constraint drives: the solved local rotation.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "local_translation": {
           "description": "For a node a constraint drives: the solved local translation at this pose.",
@@ -2583,6 +2617,110 @@
                 "number",
                 "null"
               ]
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn `node` so its forward (local -Z) points at `target`'s origin and its top (+Y)\nleans toward `up`. Drives the whole rotation.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.look_at",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "up": {
+              "description": "World up direction for the roll, default `[0, 1, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tilt `node` so its top (+Y) points along `normal`, given in `target`'s local space\n(so it follows the target's turns and scale). Drives tilt; heading is kept.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "normal": {
+              "description": "Default `[0, 1, 0]`: the target's own up.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.upright",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn `node` about the vertical so its forward (local -Z) faces `target`'s origin.\nDrives heading only: about world +Y, or about the `constraint.upright` normal when the\nnode also has one. Tilt is kept.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.yaw",
+              "type": "string"
             },
             "target": {
               "type": "string"

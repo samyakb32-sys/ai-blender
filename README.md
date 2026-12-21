@@ -397,8 +397,34 @@ marble followed.*
 {"op":"constraint.attach","id":"cup_in_hand","node":"cup","target":"hand","point":[0,0.1,0]}
 ```
 
+Three rules turn a node instead of moving it. Forward is local -Z and top is +Y (orient an
+imported model with a child node if its axes differ).
+
+| Op | Drives | Turns the follower |
+|---|---|---|
+| `constraint.look_at` | rotation | forward at the target's origin, top leaning to `up` (default world +Y) |
+| `constraint.upright` | tilt | top along `normal` (default `[0,1,0]`) in the target's local space, so it follows the target's turns and scale; heading is kept |
+| `constraint.yaw` | yaw | heading toward the target's origin, about world +Y (about the `upright` normal if the node has one); tilt is kept |
+
+`upright` and `yaw` combine (a sign that stands square to a ramp and faces a mark);
+`look_at` with either is a `CONSTRAINT_CONFLICT`. A node can be moved by `offset`, `attach`
+or `mirror` and turned by any rotation rule. A rule that aims from the node's origin
+(`look_at`, `yaw`) cannot share the node with a rule that places it from its turned box
+(`rest`, `align`, `inside`): that is a `CONSTRAINT_CYCLE`, with one exception: `yaw` with
+rules that move only Y, so a chair can rest on the floor (`slide`) and face a table. A
+turned node's parents need equal positive scale (`CONSTRAINT_UNSUPPORTED` otherwise).
+`inspect` adds `error_rad`, `base_rotation` and `local_rotation`; GLB export bakes rotation
+channels with continuous quaternion signs.
+
+![chairs, a lamp and a post turned by yaw, look_at and upright](docs/images/constraints_orientation.png)
+
+*`examples/constraints_orientation.jsonl`: right, the table and ball moved and the ramp tipped
+the other way; the chairs still face the table, the lamp still aims at the ball and the post
+still stands square to the ramp.*
+
 Agents: `docs/agent_constraints_guide.md` maps intents to rules and each error code to its repair.
-Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, look-at and framing cameras.
+Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, aiming spot lights and
+cameras, and framing cameras.
 
 ## Agent front ends
 
@@ -547,7 +573,8 @@ adds one armature node, `<skin>_rig`.
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
-  `constraint.inside`, `constraint.mirror`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
+  `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
+  `constraint.yaw`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

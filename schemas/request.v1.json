@@ -2013,6 +2013,110 @@
         },
         {
           "additionalProperties": false,
+          "description": "Turn `node` so its forward (local -Z) points at `target`'s origin and its top (+Y)\nleans toward `up`. Drives the whole rotation.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.look_at",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "up": {
+              "description": "World up direction for the roll, default `[0, 1, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tilt `node` so its top (+Y) points along `normal`, given in `target`'s local space\n(so it follows the target's turns and scale). Drives tilt; heading is kept.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "normal": {
+              "description": "Default `[0, 1, 0]`: the target's own up.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.upright",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn `node` about the vertical so its forward (local -Z) faces `target`'s origin.\nDrives heading only: about world +Y, or about the `constraint.upright` normal when the\nnode also has one. Tilt is kept.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.yaw",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Remove a constraint. The node returns to its own (base) translation.",
           "properties": {
             "id": {

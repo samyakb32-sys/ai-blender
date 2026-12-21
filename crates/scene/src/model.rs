@@ -341,6 +341,13 @@ pub enum Rule {
         axis: Axis,
         plane: f64,
     },
+    LookAt {
+        up: [f64; 3],
+    },
+    Upright {
+        normal: [f64; 3],
+    },
+    Yaw,
 }
 
 impl Constraint {
@@ -363,6 +370,9 @@ impl Constraint {
             Rule::Attach { .. } => "constraint.attach",
             Rule::Inside { .. } => "constraint.inside",
             Rule::Mirror { .. } => "constraint.mirror",
+            Rule::LookAt { .. } => "constraint.look_at",
+            Rule::Upright { .. } => "constraint.upright",
+            Rule::Yaw => "constraint.yaw",
         }
     }
 
@@ -385,7 +395,35 @@ impl Constraint {
                 w[axis.index()] = true;
                 w
             }
+            Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => [false; 3],
             _ => [true; 3],
+        }
+    }
+
+    /// Rotation parts driven, as `[tilt, yaw]` (`look_at` drives both).
+    pub fn turns(&self) -> [bool; 2] {
+        match &self.rule {
+            Rule::LookAt { .. } => [true, true],
+            Rule::Upright { .. } => [true, false],
+            Rule::Yaw => [false, true],
+            _ => [false, false],
+        }
+    }
+
+    /// True for rotation rules that read the follower's own origin (so they must run
+    /// before anything that moves it from its rotated box).
+    pub fn reads_origin(&self) -> bool {
+        matches!(self.rule, Rule::LookAt { .. } | Rule::Yaw)
+    }
+
+    /// What it drives, for reports: `"xyz"`, `"y"`, `"rotation"`, `"tilt"` or `"yaw"`.
+    pub fn writes_str(&self) -> String {
+        let t = self.turns();
+        match t {
+            [true, true] => "rotation".into(),
+            [true, false] => "tilt".into(),
+            [false, true] => "yaw".into(),
+            _ => axes_str(self.writes()),
         }
     }
 

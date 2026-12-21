@@ -117,6 +117,12 @@ pub enum Op {
     ConstraintInside(ConstraintInside),
     #[serde(rename = "constraint.mirror")]
     ConstraintMirror(ConstraintMirror),
+    #[serde(rename = "constraint.look_at")]
+    ConstraintLookAt(ConstraintLookAt),
+    #[serde(rename = "constraint.upright")]
+    ConstraintUpright(ConstraintUpright),
+    #[serde(rename = "constraint.yaw")]
+    ConstraintYaw(ConstraintYaw),
     #[serde(rename = "constraint.delete")]
     ConstraintDelete(ConstraintDelete),
     /// Restore the state before the last committed edit, as a new revision. Must be the only op.
@@ -163,6 +169,9 @@ impl Op {
             Op::ConstraintAttach(_) => "constraint.attach",
             Op::ConstraintInside(_) => "constraint.inside",
             Op::ConstraintMirror(_) => "constraint.mirror",
+            Op::ConstraintLookAt(_) => "constraint.look_at",
+            Op::ConstraintUpright(_) => "constraint.upright",
+            Op::ConstraintYaw(_) => "constraint.yaw",
             Op::ConstraintDelete(_) => "constraint.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
@@ -958,6 +967,43 @@ pub struct ConstraintMirror {
     pub plane: Option<f64>,
 }
 
+/// Turn `node` so its forward (local -Z) points at `target`'s origin and its top (+Y)
+/// leans toward `up`. Drives the whole rotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintLookAt {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// World up direction for the roll, default `[0, 1, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+}
+
+/// Tilt `node` so its top (+Y) points along `normal`, given in `target`'s local space
+/// (so it follows the target's turns and scale). Drives tilt; heading is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintUpright {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+    /// Default `[0, 1, 0]`: the target's own up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<Vec3>,
+}
+
+/// Turn `node` about the vertical so its forward (local -Z) faces `target`'s origin.
+/// Drives heading only: about world +Y, or about the `constraint.upright` normal when the
+/// node also has one. Tilt is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintYaw {
+    pub id: String,
+    pub node: String,
+    pub target: String,
+}
+
 /// Remove a constraint. The node returns to its own (base) translation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1674,11 +1720,15 @@ pub struct InspectReport {
 pub struct ConstraintReport {
     /// The definition as an op you can resend (defaults left out).
     pub op: serde_json::Value,
-    /// World axes it drives, e.g. `"y"`, `"xz"` or `"xyz"`.
+    /// What it drives: world axes (`"y"`, `"xz"`, `"xyz"`) or a rotation part
+    /// (`"rotation"`, `"tilt"`, `"yaw"`).
     pub writes: String,
     pub satisfied: bool,
-    /// Largest position error in metres.
+    /// Largest position error in metres (0 for rotation rules).
     pub error_m: f64,
+    /// Largest angle error in radians, for rotation rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_rad: Option<f64>,
     /// Measured clearance in metres (for `rest`: node bottom minus target top).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_m: Option<f64>,
@@ -1740,6 +1790,12 @@ pub struct NodeReport {
     /// For a node a constraint drives: the solved local translation at this pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_translation: Option<Vec3>,
+    /// For a node whose rotation a constraint drives: its authored local rotation (XYZW).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_rotation: Option<Quat>,
+    /// For a node whose rotation a constraint drives: the solved local rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_rotation: Option<Quat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

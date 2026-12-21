@@ -1,5 +1,5 @@
 //! Persistent one-way constraints. A constraint reads its target's solved pose and drives
-//! some world axes of its follower's translation. There is no iteration: nodes are solved
+//! some world axes of its follower's translation, or part of its rotation. There is no iteration: nodes are solved
 //! once each, in a dependency order that puts every parent and every target first, so a
 //! solve is deterministic and costs one pass over the scene.
 //!
@@ -9,12 +9,38 @@ use crate::eval::{local_at, Pose};
 use crate::model::{axes_str, Constraint, Rule, Scene};
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{Axis, BoundsMode, ErrorCode, ErrorInfo, Face};
-use glam::{DMat4, DVec3};
+use glam::{DMat3, DMat4, DQuat, DVec3};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Positional tolerance in metres.
 pub const EPS: f64 = 1e-6;
+
+/// Angular tolerance in radians.
+pub const EPS_RAD: f64 = 1e-6;
+
+/// Names of the five drivable parts of a node: three world axes, tilt and heading.
+fn slots_str(s: [bool; 5]) -> String {
+    let mut out = axes_str([s[0], s[1], s[2]]);
+    let turn = match (s[3], s[4]) {
+        (true, true) => "rotation",
+        (true, false) => "tilt",
+        (false, true) => "yaw",
+        _ => "",
+    };
+    if !turn.is_empty() {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(turn);
+    }
+    out
+}
+
+fn slots(c: &Constraint) -> [bool; 5] {
+    let (w, t) = (c.writes(), c.turns());
+    [w[0], w[1], w[2], t[0], t[1]]
+}
 
 /// A failed solve. `info` has no path yet: the caller points it at the request field that
 /// caused it, using `field` (inside the constraint's op) or `cause` (a node field).
@@ -132,14 +158,14 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
             }
         }
         edges.insert((t, f), Some(cid));
-        let w = c.writes();
+        let w = slots(c);
         for (axis, on) in w.iter().enumerate() {
             if !on {
                 continue;
             }
             if let Some(prev) = writer.insert((f, axis), cid) {
-                let pw = scene.constraints[prev].writes();
-                let both = axes_str([0, 1, 2].map(|a| w[a] && pw[a]));
+                let pw = slots(&scene.constraints[prev]);
+                let both = slots_str([0, 1, 2, 3, 4].map(|a| w[a] && pw[a]));
                 let mut e = SolveError::new(
                     ErrorCode::ConstraintConflict,
                     cid,
@@ -147,7 +173,7 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
                     format!("constraints '{prev}' and '{cid}' both drive {f}.{both}"),
                 )
                 .id(f)
-                .hint(format!("An axis of a node can have one driver. Delete or replace '{prev}', or constrain a different node."));
+                .hint(format!("Each axis, and each part of a rotation (tilt, yaw), can have one driver. Delete or replace '{prev}', or constrain a different node. look_at drives the whole rotation; upright (tilt) and yaw can be combined."));
                 e.info.constraints = vec![prev.to_owned(), cid.to_owned()];
                 e.info.axes = Some(both);
                 return Err(e);
@@ -155,6 +181,7 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         }
         driven.entry(f).or_default().push(cid);
     }
+    aim_box_cycles(scene, &driven)?;
 
     // Kahn's algorithm, smallest ID first, so the order never depends on hashing.
     let mut indeg: BTreeMap<&str, usize> = scene.nodes.keys().map(|k| (k.as_str(), 0)).collect();
@@ -183,6 +210,53 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         return Err(cycle_error(&indeg, &edges));
     }
     Ok(Plan { order, driven })
+}
+
+/// A rule that aims from a node's origin cannot share the node with a rule that places
+/// that origin from the node's turned box: each would need the other's result first.
+/// Yaw about world +Y is the exception for rules that move only Y (a chair resting on a
+/// floor can still face a table), since moving along the turning axis keeps the heading.
+fn aim_box_cycles(scene: &Scene, driven: &BTreeMap<&str, Vec<&str>>) -> Result<(), SolveError> {
+    for (&f, cids) in driven {
+        let has_upright = cids
+            .iter()
+            .any(|c| matches!(scene.constraints[*c].rule, Rule::Upright { .. }));
+        for &r in cids {
+            let rc = &scene.constraints[r];
+            if !rc.reads_origin() {
+                continue;
+            }
+            for &b in cids {
+                let bc = &scene.constraints[b];
+                if bc.bounds().is_none() {
+                    continue;
+                }
+                let w = bc.writes();
+                let ok = matches!(rc.rule, Rule::Yaw) && !has_upright && !w[0] && !w[2];
+                if ok {
+                    continue;
+                }
+                let mut e = SolveError::new(
+                    ErrorCode::ConstraintCycle,
+                    if b > r { b } else { r },
+                    "node",
+                    format!(
+                        "'{r}' turns '{f}' from its origin, and '{b}' moves that origin from the turned box: each needs the other first"
+                    ),
+                )
+                .id(f)
+                .hint("Place a parent node with the box rule (bounds \"self\") and turn a child of it, or place the node with offset, attach or mirror instead.");
+                e.info.constraints = if b < r {
+                    vec![b.to_owned(), r.to_owned()]
+                } else {
+                    vec![r.to_owned(), b.to_owned()]
+                };
+                e.info.cycle = vec![f.to_owned(), f.to_owned()];
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every vertex left after Kahn's algorithm has a predecessor that is also left, so
@@ -273,9 +347,54 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
             let m0 = parent_world * trs.matrix();
             let p0 = m0.w_axis.truncate();
             let mut p = p0;
-            for &cid in cids {
+            // Origins first (they never read the node's rotation), then the rotation (which
+            // may aim from that origin), then rules that read the turned box.
+            let moves = |box_rule: bool| {
+                cids.iter().copied().filter(move |c| {
+                    let c = &scene.constraints[*c];
+                    c.writes() != [false; 3] && c.bounds().is_some() == box_rule
+                })
+            };
+            for cid in moves(false) {
                 let c = &scene.constraints[cid];
                 let want = rule_delta(scene, &pose, cid, c, m0, ticks)?;
+                for axis in 0..3 {
+                    if c.writes()[axis] {
+                        p[axis] = p0[axis] + want[axis];
+                    }
+                }
+            }
+            let turns: Vec<&str> = cids
+                .iter()
+                .copied()
+                .filter(|c| scene.constraints[*c].turns() != [false, false])
+                .collect();
+            let mut m_box = m0;
+            let mut want_rot = None;
+            if !turns.is_empty() {
+                let prot = similarity(node, id, parent_world, &turns)?;
+                if trs.scale.iter().any(|s| *s <= 0.0) {
+                    let mut e = SolveError::new(
+                        ErrorCode::ConstraintUnsupported,
+                        turns[0],
+                        "node",
+                        format!("'{id}' has a zero or negative scale, so its forward and top are not defined"),
+                    )
+                    .id(id)
+                    .cause(id, "scale")
+                    .hint("Use positive scales on a turned node; mirror the mesh on a child node instead.");
+                    e.info.constraints = turns.iter().map(|s| (*s).to_owned()).collect();
+                    return Err(e);
+                }
+                let q0 = (prot * DQuat::from_array(trs.rotation)).normalize();
+                let q = orient(scene, &pose, &turns, p, q0)?;
+                trs.rotation = canon((prot.inverse() * q).normalize()).to_array();
+                m_box = parent_world * trs.matrix();
+                want_rot = Some(q);
+            }
+            for cid in moves(true) {
+                let c = &scene.constraints[cid];
+                let want = rule_delta(scene, &pose, cid, c, m_box, ticks)?;
                 for axis in 0..3 {
                     if c.writes()[axis] {
                         p[axis] = p0[axis] + want[axis];
@@ -293,7 +412,11 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
             trs.translation = local_t.to_array();
             let world = parent_world * trs.matrix();
             let got = world.w_axis.truncate();
-            let err = (got - p).abs().max_element();
+            let mut err = (got - p).abs().max_element();
+            if let Some(q) = want_rot {
+                // Angle errors count as metres at 1 m, within the same tolerance.
+                err = err.max(rot_error(world, q));
+            }
             if !got.is_finite() || err > EPS {
                 let mut e = SolveError::new(
                     ErrorCode::ConstraintResidual,
@@ -312,6 +435,195 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
         pose.local.insert(id.to_owned(), trs);
     }
     Ok(pose)
+}
+
+/// Rotation part of a parent that turned children can be solved under: equal positive
+/// scale on every axis, no shear and no mirroring.
+fn similarity(
+    node: &crate::model::Node,
+    id: &str,
+    parent_world: DMat4,
+    turns: &[&str],
+) -> Result<DQuat, SolveError> {
+    let cols = [
+        parent_world.x_axis,
+        parent_world.y_axis,
+        parent_world.z_axis,
+    ]
+    .map(|c| c.truncate());
+    let l = cols.map(|c| c.length());
+    let n = cols.map(|c| c.normalize_or_zero());
+    let uniform = l[0] > 0.0
+        && l.iter()
+            .all(|x| x.is_finite() && (x - l[0]).abs() <= 1e-9 * l[0])
+        && n[0].dot(n[1]).abs() <= 1e-9
+        && n[0].dot(n[2]).abs() <= 1e-9
+        && n[1].dot(n[2]).abs() <= 1e-9
+        && parent_world.determinant() > 0.0;
+    if !uniform {
+        let mut e = SolveError::new(
+            ErrorCode::ConstraintUnsupported,
+            turns[0],
+            "node",
+            format!("'{id}' is turned by a constraint, but its parent's world transform has unequal or negative scale, so no local rotation gives the wanted world rotation"),
+        )
+        .id(id)
+        .hint("Keep equal positive scale on every axis of a turned node's parents: put non-uniform scale on a child mesh node, or reparent the node.");
+        e.info.constraints = turns.iter().map(|s| (*s).to_owned()).collect();
+        if let Some(par) = &node.parent {
+            e = e.cause(par, "scale");
+        }
+        return Err(e);
+    }
+    Ok(DQuat::from_mat3(&DMat3::from_cols(n[0], n[1], n[2])).normalize())
+}
+
+/// Same rotation with a non-negative W, so equal rotations store and hash equally.
+fn canon(q: DQuat) -> DQuat {
+    if q.w < 0.0 {
+        -q
+    } else {
+        q
+    }
+}
+
+fn angle(a: DVec3, b: DVec3) -> f64 {
+    a.cross(b).length().atan2(a.dot(b))
+}
+
+fn project(v: DVec3, u: DVec3) -> DVec3 {
+    v - u * v.dot(u)
+}
+
+/// World rotation with forward (-Z) `f` and top (+Y) `u`, both unit and orthogonal.
+fn from_frame(f: DVec3, u: DVec3) -> DQuat {
+    DQuat::from_mat3(&DMat3::from_cols(f.cross(u), u, -f)).normalize()
+}
+
+/// Largest angle between the axes of `world` and of rotation `q`.
+fn rot_error(world: DMat4, q: DQuat) -> f64 {
+    let cols = [world.x_axis, world.y_axis, world.z_axis].map(|c| c.truncate().normalize_or_zero());
+    [DVec3::X, DVec3::Y, DVec3::Z]
+        .iter()
+        .zip(cols)
+        .map(|(axis, c)| angle(c, q * *axis))
+        .fold(0.0, f64::max)
+}
+
+/// The world-space top (+Y) an `upright` rule asks for.
+fn upright_axis(
+    pose: &Pose,
+    cid: &str,
+    c: &Constraint,
+    normal: [f64; 3],
+) -> Result<DVec3, SolveError> {
+    let m = pose.world[c.target.as_str()];
+    let a = DMat3::from_cols(
+        m.x_axis.truncate(),
+        m.y_axis.truncate(),
+        m.z_axis.truncate(),
+    );
+    let u = a.inverse().transpose() * DVec3::from_array(normal);
+    if a.determinant().abs() <= 1e-12 || !u.is_finite() || u.length() < 1e-12 {
+        return Err(SolveError::new(
+            ErrorCode::ConstraintSingular,
+            cid,
+            "target",
+            format!(
+                "'{}' has a zero scale, so its surface normal is not defined",
+                c.target
+            ),
+        )
+        .id(&c.target)
+        .cause(&c.target, "scale")
+        .hint("Give the target a nonzero scale on every axis."));
+    }
+    Ok(u.normalize())
+}
+
+/// Sampled heading kept by `upright` alone, or yaw's starting heading: the node's forward
+/// projected flat against `u`; when it points along `u`, the one its right side implies.
+fn kept_forward(q0: DQuat, u: DVec3) -> DVec3 {
+    let f = project(q0 * DVec3::NEG_Z, u);
+    if f.length() >= 1e-6 {
+        f.normalize()
+    } else {
+        u.cross(project(q0 * DVec3::X, u).normalize())
+    }
+}
+
+/// The world rotation that the rotation rules `cids` of one node ask for, given the node's
+/// solved origin `p` and sampled world rotation `q0`.
+fn orient(
+    scene: &Scene,
+    pose: &Pose,
+    cids: &[&str],
+    p: DVec3,
+    q0: DQuat,
+) -> Result<DQuat, SolveError> {
+    let rule = |pick: fn(&Rule) -> bool| {
+        cids.iter()
+            .map(|c| (*c, &*scene.constraints[*c]))
+            .find(|(_, c)| pick(&c.rule))
+    };
+    let toward = |cid: &str, c: &Constraint, u: Option<DVec3>| -> Result<DVec3, SolveError> {
+        let t = pose.world[c.target.as_str()].w_axis.truncate();
+        let d = match u {
+            Some(u) => project(t - p, u),
+            None => t - p,
+        };
+        if d.length() < 1e-6 {
+            let msg = if u.is_some() {
+                format!("'{}' is straight above or below '{}' (or at it), so there is no heading to face", c.target, c.node)
+            } else {
+                format!(
+                    "'{}' is at the origin of '{}', so there is no direction to aim",
+                    c.target, c.node
+                )
+            };
+            return Err(SolveError::new(ErrorCode::ConstraintUnreachable, cid, "target", msg)
+                .id(&c.node)
+                .hint("Move the target away from the node, or aim at a marker node placed in front of it."));
+        }
+        Ok(d.normalize())
+    };
+    if let Some((cid, c)) = rule(|r| matches!(r, Rule::LookAt { .. })) {
+        let Rule::LookAt { up } = &c.rule else {
+            unreachable!()
+        };
+        let f = toward(cid, c, None)?;
+        let r = f.cross(DVec3::from_array(*up).normalize());
+        if r.length() < 1e-6 {
+            return Err(SolveError::new(
+                ErrorCode::ConstraintUnreachable,
+                cid,
+                "up",
+                format!("'{}' aims along its up direction, so its roll is not defined", c.node),
+            )
+            .id(&c.node)
+            .hint("Give an up direction that is not parallel to the aim, e.g. [0,0,1] for a node looking straight down."));
+        }
+        let r = r.normalize();
+        return Ok(from_frame(f, r.cross(f)));
+    }
+    let upright = rule(|r| matches!(r, Rule::Upright { .. }));
+    let yaw = rule(|r| matches!(r, Rule::Yaw));
+    if let Some((cid, c)) = upright {
+        let Rule::Upright { normal } = &c.rule else {
+            unreachable!()
+        };
+        let u = upright_axis(pose, cid, c, *normal)?;
+        let f = match yaw {
+            Some((ycid, yc)) => toward(ycid, yc, Some(u))?,
+            None => kept_forward(q0, u),
+        };
+        return Ok(from_frame(f, u));
+    }
+    let (ycid, yc) = yaw.expect("a turned node has a rotation rule");
+    let f0 = kept_forward(q0, DVec3::Y);
+    let f = toward(ycid, yc, Some(DVec3::Y))?;
+    let a = f0.cross(f).dot(DVec3::Y).atan2(f0.dot(f));
+    Ok((DQuat::from_axis_angle(DVec3::Y, a) * q0).normalize())
 }
 
 /// Convert a desired world origin into the local translation under `parent`.
@@ -553,11 +865,67 @@ fn rule_delta(
             }
             Ok(want - cf)
         }
+        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => Ok(DVec3::ZERO),
     }
 }
 
-/// How well `pose` meets constraint `c`: `(error_m, gap_m)`.
-pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>) {
+/// How well `pose` meets constraint `c`: `(error_m, gap_m, error_rad)`.
+pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>, Option<f64>) {
+    if c.turns() != [false, false] {
+        return (0.0, None, Some(measure_turn(scene, pose, c)));
+    }
+    let (e, g) = measure_move(scene, pose, c);
+    (e, g, None)
+}
+
+/// Angle error of a rotation rule at `pose` (infinite when its aim is undefined).
+fn measure_turn(scene: &Scene, pose: &Pose, c: &Constraint) -> f64 {
+    let Some(m) = pose.world.get(c.node.as_str()).copied() else {
+        return f64::INFINITY;
+    };
+    let p = m.w_axis.truncate();
+    let top = m.y_axis.truncate().normalize_or_zero();
+    let fwd = -m.z_axis.truncate().normalize_or_zero();
+    let t = pose.world[c.target.as_str()].w_axis.truncate();
+    let upright = |node: &str| {
+        scene.constraints.iter().find_map(|(id, k)| match &k.rule {
+            Rule::Upright { normal } if k.node == node => upright_axis(pose, id, k, *normal).ok(),
+            _ => None,
+        })
+    };
+    match &c.rule {
+        Rule::LookAt { up } => {
+            let f = (t - p).normalize_or_zero();
+            let r = f.cross(DVec3::from_array(*up).normalize());
+            if f == DVec3::ZERO || r.length() < 1e-6 {
+                return f64::INFINITY;
+            }
+            let u = r.normalize().cross(f);
+            angle(fwd, f).max(angle(top, u))
+        }
+        Rule::Upright { normal } => match upright_axis(pose, "", c, *normal) {
+            Ok(u) => angle(top, u),
+            Err(_) => f64::INFINITY,
+        },
+        Rule::Yaw => {
+            let u = upright(&c.node).unwrap_or(DVec3::Y);
+            let want = project(t - p, u);
+            let have = project(fwd, u);
+            if want.length() < 1e-6 {
+                return f64::INFINITY;
+            }
+            if have.length() < 1e-6 {
+                // Facing along the axis: compare the right side instead.
+                let r = m.x_axis.truncate().normalize_or_zero();
+                return angle(project(r, u), want.normalize().cross(u));
+            }
+            angle(have, want)
+        }
+        _ => 0.0,
+    }
+}
+
+fn measure_move(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>) {
     let world = |id: &str| pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
     let pf = world(&c.node).w_axis.truncate();
     let pt = world(&c.target);
@@ -637,6 +1005,7 @@ pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>)
                 .fold(f64::INFINITY, f64::min);
             (err.max(0.0), Some(gap))
         }
+        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => (0.0, None),
     }
 }
 
@@ -706,6 +1075,17 @@ pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
                 o["plane"] = json!(plane);
             }
         }
+        Rule::LookAt { up } => {
+            if *up != [0.0, 1.0, 0.0] {
+                o["up"] = json!(up);
+            }
+        }
+        Rule::Upright { normal } => {
+            if *normal != [0.0, 1.0, 0.0] {
+                o["normal"] = json!(normal);
+            }
+        }
+        Rule::Yaw => {}
     }
     o
 }

@@ -1,6 +1,6 @@
 # Placing objects that follow edits
 
-Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror and delete (see the tool schema for fields). Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
+Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror, look_at, upright, yaw and delete (see the tool schema for fields). Forward is local −Z, top +Y. Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
 
 | Intent | Choose | Frequent mistake and repair |
 |---|---|---|
@@ -11,6 +11,9 @@ Use metres, Y up and integer frames. Available: rest, align, offset, attach, ins
 | Follow a socket | constraint.attach | point uses target local coordinates. Use parenting for inherited orientation. |
 | Limit travel | constraint.inside | Margin applies on both sides. Use a hidden guide for an abstract boundary. |
 | Reflect a position | constraint.mirror | plane is a signed world coordinate. Rotation stays authored. |
+| Aim at something | constraint.look_at | Owns the whole rotation. Not with upright or yaw. Not with rest, align or inside on the same node: place a parent and aim a child. |
+| Stand square to a surface | constraint.upright | normal is in the target's local space. Combine with yaw to set heading too. |
+| Face something while level | constraint.yaw | Turns about world +Y. Works with a sliding rest (chairs on a floor), not with X or Z box rules. |
 
 Example for an existing book and shelf
 
@@ -25,7 +28,7 @@ Read inspect.constraints, writes, satisfied and error_m alongside world_translat
 | INVALID_VALUE / WRONG_KIND | Follow path and hint, check axis, vector size and endpoint kind. |
 | UNKNOWN_NODE / UNKNOWN_CONSTRAINT / DUPLICATE_ID | Inspect IDs, correct spelling or allocate a fresh ID. |
 | IN_USE | Retarget or delete listed relations before deleting endpoints. |
-| PARENT_CYCLE / CONSTRAINT_CYCLE | Break the reported loop, including subtree dependencies. |
+| PARENT_CYCLE / CONSTRAINT_CYCLE | Break the reported loop, including subtree dependencies. A cycle of one node ([n, n]) means an aim plus a box rule on it: place a parent, aim a child. |
 | CONSTRAINT_CONFLICT | Give each world axis one writer. Use sliding rest with X or Z align. |
 | CONSTRAINT_BOUNDS | Supply a mesh or choose a populated subtree. |
 | CONSTRAINT_UNSUPPORTED | Use an unskinned proxy or move driven descendants outside the follower box. |

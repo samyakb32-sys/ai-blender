@@ -247,8 +247,18 @@ pub fn inspect(
             }
             e
         })?;
-    let driven: std::collections::BTreeSet<&str> =
-        scene.constraints.values().map(|c| c.follower()).collect();
+    let driven: std::collections::BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.writes() != [false; 3])
+        .map(|c| c.follower())
+        .collect();
+    let turned: std::collections::BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.turns() != [false, false])
+        .map(|c| c.follower())
+        .collect();
     let mut total = Aabb::EMPTY;
     let mut nodes = Vec::with_capacity(ids.len());
     for id in ids {
@@ -283,7 +293,8 @@ pub fn inspect(
             skin: node.skin.clone(),
             visible,
             world_translation: clean3(t),
-            world_rotation: clean4(r.to_array()),
+            // One sign per rotation (W >= 0), so equal rotations read equally.
+            world_rotation: clean4((if r.w < 0.0 { -r } else { r }).to_array()),
             world_scale: clean3(s),
             world_bounds: bounds.as_ref().and_then(to_bounds),
             topology,
@@ -293,6 +304,10 @@ pub fn inspect(
             local_translation: driven
                 .contains(id)
                 .then(|| pose.local[id].translation.map(clean)),
+            base_rotation: turned.contains(id).then(|| node.local.rotation.map(clean)),
+            local_rotation: turned
+                .contains(id)
+                .then(|| pose.local[id].rotation.map(clean)),
         });
     }
     Ok(p::InspectReport {
@@ -332,13 +347,15 @@ pub fn inspect(
                 Some(ids) => ids.iter().any(|n| c.names(n)),
             })
             .map(|(id, c)| {
-                let (err, gap) = crate::constrain::measure(scene, &pose, c);
+                let (err, gap, rad) = crate::constrain::measure(scene, &pose, c);
                 p::ConstraintReport {
                     op: crate::constrain::to_op(id, c),
-                    writes: crate::model::axes_str(c.writes()),
-                    satisfied: err <= crate::constrain::EPS,
+                    writes: c.writes_str(),
+                    satisfied: err <= crate::constrain::EPS
+                        && rad.is_none_or(|r| r <= crate::constrain::EPS_RAD),
                     error_m: clean(err),
                     gap_m: gap.map(clean),
+                    error_rad: rad.map(clean),
                 }
             })
             .collect(),

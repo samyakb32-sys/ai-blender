@@ -110,8 +110,8 @@ impl Builder {
 pub const MAX_BAKE_FRAMES: i64 = 10_000;
 
 /// Export the scene at its rest pose (plus tracks as animations if requested) to GLB.
-/// Constraints are exported as their result: driven nodes get their solved translation,
-/// and, when animating, a translation channel sampled at every frame.
+/// Constraints are exported as their result: driven nodes get their solved translation or
+/// rotation, and, when animating, a channel for each sampled at every frame.
 pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo> {
     let mut warnings = Vec::new();
     let solved = if scene.constraints.is_empty() {
@@ -124,10 +124,20 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         ));
         Some(Pose::try_evaluate_nodes(scene, None, &[])?)
     };
-    let driven: std::collections::BTreeSet<&str> =
-        scene.constraints.values().map(|c| c.follower()).collect();
+    let driven: std::collections::BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.writes() != [false; 3])
+        .map(|c| c.follower())
+        .collect();
+    let turned: std::collections::BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.turns() != [false, false])
+        .map(|c| c.follower())
+        .collect();
     let baked = match (&solved, opts.animation && !scene.tracks.is_empty()) {
-        (Some(_), true) => Some(bake(scene, &driven, &mut warnings)?),
+        (Some(_), true) => Some(bake(scene, &driven, &turned, &mut warnings)?),
         _ => None,
     };
     let mut b = Builder {
@@ -245,8 +255,13 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     for id in &order {
         let node = &scene.nodes[*id];
         let mut t = node.local;
-        if let Some(pose) = solved.as_ref().filter(|_| driven.contains(id)) {
-            t.translation = pose.local[*id].translation;
+        if let Some(pose) = solved.as_ref() {
+            if driven.contains(id) {
+                t.translation = pose.local[*id].translation;
+            }
+            if turned.contains(id) {
+                t.rotation = pose.local[*id].rotation;
+            }
         }
         let mut n = json!({"name": id});
         if t.translation != [0.0; 3] {
@@ -442,9 +457,13 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         let mut samplers = Vec::new();
         let mut channels = Vec::new();
         for ((node, path), track) in &scene.tracks {
-            if *path == engine3d_protocol::TrackPath::Translation && driven.contains(node.as_str())
-            {
-                continue; // replaced by the baked channel below
+            let replaced = match path {
+                engine3d_protocol::TrackPath::Translation => driven.contains(node.as_str()),
+                engine3d_protocol::TrackPath::Rotation => turned.contains(node.as_str()),
+                _ => false,
+            };
+            if replaced {
+                continue; // replaced by a baked channel below
             }
             let times: Vec<f32> = track
                 .keys
@@ -473,10 +492,15 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         }
         if let Some((times, per_node)) = &baked {
             let input = b.floats(times, "SCALAR", 1, None, true);
-            for (node, values) in per_node {
-                let output = b.floats(values, "VEC3", 3, None, false);
+            for (node, path, values) in per_node {
+                let (ty, width) = if *path == "rotation" {
+                    ("VEC4", 4)
+                } else {
+                    ("VEC3", 3)
+                };
+                let output = b.floats(values, ty, width, None, false);
                 samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
-                channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": "translation"}}));
+                channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": path}}));
             }
         }
         animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
@@ -569,14 +593,16 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     })
 }
 
-/// Baked translation of every driven node at each whole frame across the tracks' keys:
-/// `(times in seconds, [(node, xyz per frame)])`.
+/// Baked translation of every moved node and rotation of every turned node at each whole
+/// frame across the tracks' keys: `(times in seconds, [(node, path, values per frame)])`.
+/// Quaternion signs are kept continuous so linear blending takes the short way.
 #[allow(clippy::type_complexity)]
 fn bake(
     scene: &Scene,
     driven: &std::collections::BTreeSet<&str>,
+    turned: &std::collections::BTreeSet<&str>,
     warnings: &mut Vec<String>,
-) -> Result<(Vec<f32>, Vec<(String, Vec<f32>)>), ErrorInfo> {
+) -> Result<(Vec<f32>, Vec<(String, &'static str, Vec<f32>)>), ErrorInfo> {
     let tpf = engine3d_scene::TICKS_PER_FRAME;
     let ticks = scene
         .tracks
@@ -596,9 +622,22 @@ fn bake(
         return Err(e);
     }
     let mut times = Vec::with_capacity(count as usize);
-    let mut per_node: Vec<(String, Vec<f32>)> = driven
+    let mut per_node: Vec<(String, &'static str, Vec<f32>)> = driven
         .iter()
-        .map(|n| ((*n).to_owned(), Vec::with_capacity(3 * count as usize)))
+        .map(|n| {
+            (
+                (*n).to_owned(),
+                "translation",
+                Vec::with_capacity(3 * count as usize),
+            )
+        })
+        .chain(turned.iter().map(|n| {
+            (
+                (*n).to_owned(),
+                "rotation",
+                Vec::with_capacity(4 * count as usize),
+            )
+        }))
         .collect();
     for f in f0..=f1 {
         let pose = Pose::try_evaluate_nodes(scene, Some(f as f64), &[]).map_err(|mut e| {
@@ -606,13 +645,30 @@ fn bake(
             e
         })?;
         times.push(scene.ticks_to_seconds(f * tpf) as f32);
-        for (n, v) in &mut per_node {
-            v.extend(pose.local[n.as_str()].translation.map(|x| x as f32));
+        for (n, path, v) in &mut per_node {
+            let local = &pose.local[n.as_str()];
+            if *path == "rotation" {
+                let mut q = local.rotation;
+                if let [.., a, b, c, d] = v.as_slice() {
+                    let dot =
+                        q[0] * *a as f64 + q[1] * *b as f64 + q[2] * *c as f64 + q[3] * *d as f64;
+                    if dot < 0.0 {
+                        q = q.map(|x| -x);
+                    }
+                }
+                v.extend(q.map(|x| x as f32));
+            } else {
+                v.extend(local.translation.map(|x| x as f32));
+            }
         }
     }
     warnings.push(format!(
         "CONSTRAINT_SAMPLED: constrained motion of {} baked at whole frames {f0}..{f1}; motion between frames is linear",
-        per_node.iter().map(|(n, _)| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+        per_node
+            .iter()
+            .map(|(n, path, _)| format!("'{n}' ({path})"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     Ok((times, per_node))
 }

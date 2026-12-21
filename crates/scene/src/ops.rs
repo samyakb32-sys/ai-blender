@@ -199,7 +199,10 @@ pub fn apply_op_with(
         | Op::ConstraintOffset(_)
         | Op::ConstraintAttach(_)
         | Op::ConstraintInside(_)
-        | Op::ConstraintMirror(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
+        | Op::ConstraintMirror(_)
+        | Op::ConstraintLookAt(_)
+        | Op::ConstraintUpright(_)
+        | Op::ConstraintYaw(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
         Op::ConstraintDelete(o) => constraint_ops::constraint_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;

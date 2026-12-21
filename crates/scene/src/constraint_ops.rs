@@ -1,5 +1,5 @@
 //! The constraint ops (`constraint.rest`, `.align`, `.offset`, `.attach`, `.inside`,
-//! `.mirror`, `.delete`), and the check that runs when a batch that
+//! `.mirror`, `.look_at`, `.upright`, `.yaw`, `.delete`), and the check that runs when a batch that
 //! leaves constraints in the scene is committed.
 
 use super::{finite, require, suggest, upsert_id, valid_id, Changes, Ctx};
@@ -17,6 +17,9 @@ pub(super) fn constraint_op_id(op: &Op) -> Option<&str> {
         Op::ConstraintAttach(o) => &o.id,
         Op::ConstraintInside(o) => &o.id,
         Op::ConstraintMirror(o) => &o.id,
+        Op::ConstraintLookAt(o) => &o.id,
+        Op::ConstraintUpright(o) => &o.id,
+        Op::ConstraintYaw(o) => &o.id,
         _ => return None,
     })
 }
@@ -32,6 +35,19 @@ fn vec3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
         out[i] = num(cx, &format!("{field}/{i}"), v[i])?;
     }
     Ok(out)
+}
+
+/// A direction: finite and not (nearly) zero.
+fn direction(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
+    let v = vec3(cx, field, v)?;
+    if v.iter().map(|x| x * x).sum::<f64>().sqrt() < 1e-9 {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("{field} must be a nonzero direction"),
+        ));
+    }
+    Ok(v)
 }
 
 fn non_negative(cx: &Ctx, field: &str, v: Option<f64>) -> Result<f64, ErrorInfo> {
@@ -115,6 +131,19 @@ pub(super) fn constraint_op(
             };
             (&o.id, &o.node, &o.target, rule)
         }
+        Op::ConstraintLookAt(o) => {
+            let rule = Rule::LookAt {
+                up: direction(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?,
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintUpright(o) => {
+            let rule = Rule::Upright {
+                normal: direction(cx, "normal", o.normal.unwrap_or([0.0, 1.0, 0.0]))?,
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
+        Op::ConstraintYaw(o) => (&o.id, &o.node, &o.target, Rule::Yaw),
         _ => unreachable!("constraint_op called with {}", op.name()),
     };
     let existed = upsert_id(scene, cx, id, Kind::Constraint)?;
@@ -212,7 +241,12 @@ pub fn finish_batch(
     let pose = solve(after, None).map_err(|e| blame(e, ops))?;
     // One warning per driven node, in ID order.
     let mut driven: std::collections::BTreeMap<&str, ([bool; 3], Vec<&str>)> = Default::default();
-    for (id, c) in &after.constraints {
+    masked_rotations(before, after, ch);
+    for (id, c) in after
+        .constraints
+        .iter()
+        .filter(|(_, c)| c.writes() != [false; 3])
+    {
         let d = driven.entry(c.follower()).or_default();
         for (a, w) in c.writes().iter().enumerate() {
             d.0[a] |= w;
@@ -228,7 +262,10 @@ pub fn finish_batch(
         let changed =
             (0..3).any(|a| axes[a] && old.local.translation[a] != new.local.translation[a]);
         let key = (node.to_owned(), TrackPath::Translation);
-        let was_driven = before.constraints.values().any(|c| c.follower() == node);
+        let was_driven = before
+            .constraints
+            .values()
+            .any(|c| c.follower() == node && c.writes() != [false; 3]);
         let track = match (before.tracks.get(&key), after.tracks.get(&key)) {
             (_, None) => false,
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b) || !was_driven,
@@ -268,6 +305,55 @@ pub fn finish_batch(
         ));
     }
     Ok(())
+}
+
+/// Warn when an edit sets the rotation of a node whose whole rotation is driven (`look_at`,
+/// or `upright` with `yaw`). With one of those alone the authored rotation still supplies
+/// the other part, so editing it is not masked.
+fn masked_rotations(before: &Scene, after: &Scene, ch: &mut Changes) {
+    let mut turned: std::collections::BTreeMap<&str, ([bool; 2], Vec<&str>)> = Default::default();
+    for (id, c) in &after.constraints {
+        let t = c.turns();
+        if t != [false, false] {
+            let d = turned.entry(c.follower()).or_default();
+            d.0 = [d.0[0] || t[0], d.0[1] || t[1]];
+            d.1.push(id);
+        }
+    }
+    let fully = |s: &Scene, node: &str| {
+        let mut t = [false; 2];
+        for c in s.constraints.values().filter(|c| c.follower() == node) {
+            t = [t[0] || c.turns()[0], t[1] || c.turns()[1]];
+        }
+        t == [true, true]
+    };
+    for (node, (t, ids)) in turned {
+        let Some(old) = before.nodes.get(node) else {
+            continue;
+        };
+        if t != [true, true] {
+            continue;
+        }
+        let changed = old.local.rotation != after.nodes[node].local.rotation;
+        let key = (node.to_owned(), TrackPath::Rotation);
+        let track = match (before.tracks.get(&key), after.tracks.get(&key)) {
+            (_, None) => false,
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b) || !fully(before, node),
+            (None, Some(_)) => true,
+        };
+        if !changed && !track {
+            continue;
+        }
+        let what = if changed {
+            "the edit changed its base rotation, which is used again if the constraint is deleted"
+        } else {
+            "its rotation track is kept but has no effect while the constraint holds"
+        };
+        ch.warnings.push(format!(
+            "CONSTRAINT_MASKED: {node}.rotation is driven by {}; {what}. To turn it, move the target or resend the constraint (e.g. a new up), or delete it.",
+            ids.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ")
+        ));
+    }
 }
 
 /// Point a solve error at the latest op in the request that caused it.
