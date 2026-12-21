@@ -108,6 +108,8 @@ impl Builder {
 
 /// Most frames baked per constrained export.
 pub const MAX_BAKE_FRAMES: i64 = 10_000;
+/// Most baked channel samples (channels x frames) one export may hold.
+pub const MAX_BAKE_SAMPLES: u64 = 1_000_000;
 
 /// Export the scene at its rest pose (plus tracks as animations if requested) to GLB.
 /// Constraints are exported as their result: driven nodes get their solved translation or
@@ -641,6 +643,26 @@ fn bake(
         )
         .with_path("/animation")
         .with_hint("Shorten the animation's key range, or export with \"animation\": false.");
+        e.constraints = scene.constraints.keys().cloned().collect();
+        return Err(e);
+    }
+    // One channel per moved or turned node, two per camera (translation and rotation).
+    let channels = driven.len()
+        + turned.len()
+        + aimed
+            .iter()
+            .map(|n| if scene.cameras.contains_key(*n) { 2 } else { 1 })
+            .sum::<usize>();
+    let samples = (channels as u128) * (count as u128);
+    if samples > MAX_BAKE_SAMPLES as u128 {
+        let mut e = ErrorInfo::new(
+            ErrorCode::ConstraintBakeLimit,
+            format!(
+                "baking constraints needs {samples} channel samples ({channels} channels x {count} frames); the limit is {MAX_BAKE_SAMPLES}"
+            ),
+        )
+        .with_path("/animation")
+        .with_hint("Shorten the animation's key range, constrain fewer nodes, or export with \"animation\": false.");
         e.constraints = scene.constraints.keys().cloned().collect();
         return Err(e);
     }

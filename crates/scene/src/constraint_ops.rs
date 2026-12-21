@@ -100,7 +100,8 @@ pub(super) fn constraint_op(
             let rule = Rule::Circle {
                 nodes: o.nodes.clone(),
                 radius,
-                start_deg: num(cx, "start_deg", o.start_deg.unwrap_or(0.0))?,
+                // One stored form per ring: 370 and 10 are the same start.
+                start_deg: num(cx, "start_deg", o.start_deg.unwrap_or(0.0))?.rem_euclid(360.0),
             };
             (&o.id, &o.nodes[0], &o.target, rule)
         }

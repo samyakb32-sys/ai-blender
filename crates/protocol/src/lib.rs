@@ -1852,7 +1852,21 @@ pub struct CameraReport {
     pub id: String,
     pub eye: Vec3,
     pub target: Vec3,
+    /// Solved up vector (unit, at right angles to the view direction).
+    pub up: Vec3,
     pub vertical_fov_deg: f64,
+    /// The eye, target and up the agent authored, present only when a constraint
+    /// drives this camera (then `eye`, `target` and `up` are the solved values).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<CameraBase>,
+}
+
+/// A constrained camera's authored placement, before constraints.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraBase {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]

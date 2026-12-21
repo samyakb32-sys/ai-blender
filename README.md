@@ -512,8 +512,8 @@ shapes, output objects). Common shorthands are accepted and stored in canonical 
 `{"frame": f, "value": [...]}`. An op that fails to parse gets its signature and a valid
 example in the error hint. `camera.frame` aims a camera at some nodes (default: all) and
 backs off until every one is in view, so framing is one call instead of render, inspect,
-move, render; `inspect` without a node filter reports each camera's eye, target and field
-of view.
+move, render; `inspect` without a node filter reports each camera's eye, target, up and field
+of view, plus the authored `base` placement when a constraint drives it.
 
 Whether an agent can finish real work this way is measured by the
 [agent task suite](bench/README.md): eight tasks with checkers, run by a scripted agent

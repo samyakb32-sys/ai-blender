@@ -31,7 +31,7 @@ wins.
 | 18 | SPEC.md: `line` measures each member's own box | `line` takes `bounds` like the other box rules (default `auto`), so a meshless chair or book group can stand in a row | Same reason as decision 1. The row centre is still the target's origin, as the spec says. |
 | 19 | SPEC.md: line widths use the members' sampled rotation | Row members cannot also be turned by `look_at`, `upright` or `yaw` (`CONSTRAINT_UNSUPPORTED`, hint: row the parents, turn children) | Each member's place depends on the others' widths. A turned member would be measured one way for its own place and another way for its neighbours'. Rejecting it keeps the row exact. `circle` reads only origins, so `circle` plus `yaw` works (chairs round a table facing it). |
 | 20 | Conflict path | A conflict now points at the field that owns the axis in each op: `axis` for `align` (SPEC case 7), `nodes/<i>` for a row or ring member, `node` otherwise | The path should name what to change. |
-| 10 | Owner questions in spec section 7 | `rest` keeps its name and promises a level bounding box. A driven-axis edit warns (no strict mode yet). Delete exposes the base pose, with no keep-pose option yet. Proposed GLB budget accepted (10,000 frames). Next: the other translation rules, then cameras. | These are the spec's proposals. Nothing has shown a need to change them. |
+| 10 | Owner questions in spec section 7 | `rest` keeps its name and promises a level bounding box. A driven-axis edit warns (no strict mode yet). Delete exposes the base pose, with no keep-pose option yet. Proposed GLB budget accepted (10,000 frames and 1,000,000 channel samples, a camera counting two). Next: the other translation rules, then cameras. | These are the spec's proposals. Nothing has shown a need to change them. |
 
 ## Built (first slice)
 
@@ -129,6 +129,17 @@ wins.
   7 and the row part of 15 on the design's dining.json and books.json, plus the member
   checks, ring spacing with yaw, width edges and the bake). Example:
   `examples/constraints_groups.jsonl`.
+
+## Gap fixes (after the review in constraints/GAPS.md)
+
+- `start_deg` is stored as `start_deg mod 360`, so 10, 370 and −350 hash the same.
+- The GLB bake also fails `CONSTRAINT_BAKE_LIMIT` above 1,000,000 channel samples
+  (channels × frames; a camera is two channels), checked before anything is allocated.
+- Inspect cameras report the solved `up`, and a constrained camera adds `base` with the
+  authored `eye`, `target` and `up`.
+- SPEC §6 cases 10, 11, 14 and the mesh-clear part of 15 are tests:
+  `crates/runtime/tests/constraint_acceptance.rs`, plus the case-10 render in
+  `crates/render-wgpu/tests/views.rs`.
 
 ## Shared data files (verified)
 

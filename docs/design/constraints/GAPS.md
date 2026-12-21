@@ -1,5 +1,10 @@
 # Constraint gaps: built system vs. SPEC, FRAMING and ORIENTATION
 
+> **Update:** recommended steps 1–4 are done. Cases 10, 11, 14 and 15 are tests in
+> `crates/runtime/tests/constraint_acceptance.rs` (case 10's render in
+> `crates/render-wgpu/tests/views.rs`); deviations 1 and 6 and missing item 1 are
+> fixed. Deviations 2–5 still need a decision.
+
 Review of what is built (commits 7d49bc2 … 76b057e) against
 [SPEC.md](SPEC.md), [FRAMING.md](FRAMING.md) and [ORIENTATION.md](ORIENTATION.md).
 Each item says how it was checked: **run** (a request was applied with the

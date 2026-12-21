@@ -124,3 +124,31 @@ fn narrower_render_than_the_frame_aspect_warns() {
         "{out:#}"
     );
 }
+
+/// SPEC §6 case 10, render half: a 256 x 512 render of follow.json warns
+/// CONSTRAINT_ASPECT and leaves the solved pose as it was.
+#[test]
+fn follow_json_tall_render_warns_and_keeps_the_pose() {
+    let Some(rt) = runtime() else { return };
+    let path = format!(
+        "{}/../../docs/design/constraints/follow.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut req: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    req["outputs"] = json!([
+        {"kind":"inspect","frame":30},
+        {"kind":"render","camera":"cam","frames":[30],"size":[256,512]},
+        {"kind":"inspect","frame":30}
+    ]);
+    let resp = apply(&rt, req);
+    let out = &resp["outputs"][1];
+    assert_eq!(out["ok"], true, "{out:#}");
+    assert!(
+        out["warnings"].to_string().contains("CONSTRAINT_ASPECT"),
+        "{out:#}"
+    );
+    assert_eq!(
+        resp["outputs"][0]["inspect"]["cameras"],
+        resp["outputs"][2]["inspect"]["cameras"]
+    );
+}

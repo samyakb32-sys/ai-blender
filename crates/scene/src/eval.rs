@@ -1,7 +1,7 @@
 //! Evaluation: sample tracks at a time and compute world transforms and bounds without
 //! mutating the authoring scene.
 
-use crate::model::{Scene, Skin, Track, Trs};
+use crate::model::{Follower, Scene, Skin, Track, Trs};
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{self as p, Interpolation, TrackPath};
 use glam::{DMat4, DQuat, DVec3};
@@ -342,11 +342,28 @@ pub fn inspect(
             solved
                 .cameras
                 .iter()
-                .map(|(id, c)| p::CameraReport {
-                    id: id.clone(),
-                    eye: clean3(DVec3::from_array(c.eye)),
-                    target: clean3(DVec3::from_array(c.target)),
-                    vertical_fov_deg: c.vertical_fov_deg,
+                .map(|(id, c)| {
+                    let driven = scene
+                        .constraints
+                        .values()
+                        .any(|k| k.on == Follower::Camera && k.node == *id);
+                    let base = scene
+                        .cameras
+                        .get(id)
+                        .filter(|_| driven)
+                        .map(|b| p::CameraBase {
+                            eye: clean3(DVec3::from_array(b.eye)),
+                            target: clean3(DVec3::from_array(b.target)),
+                            up: clean3(DVec3::from_array(b.up)),
+                        });
+                    p::CameraReport {
+                        id: id.clone(),
+                        eye: clean3(DVec3::from_array(c.eye)),
+                        target: clean3(DVec3::from_array(c.target)),
+                        up: clean3(solved_up(c)),
+                        vertical_fov_deg: c.vertical_fov_deg,
+                        base,
+                    }
                 })
                 .collect()
         } else {
@@ -414,6 +431,18 @@ fn clean(v: f64) -> f64 {
         0.0
     } else {
         v
+    }
+}
+
+/// The camera's true up: `up` made perpendicular to the view direction.
+fn solved_up(c: &crate::model::Camera) -> DVec3 {
+    let back = (DVec3::from_array(c.eye) - DVec3::from_array(c.target)).normalize_or_zero();
+    let right = DVec3::from_array(c.up).cross(back).normalize_or_zero();
+    let up = back.cross(right);
+    if up.length_squared() > 0.5 {
+        up
+    } else {
+        DVec3::from_array(c.up)
     }
 }
 

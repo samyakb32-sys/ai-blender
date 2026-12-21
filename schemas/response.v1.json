@@ -114,8 +114,57 @@
       ],
       "type": "string"
     },
+    "CameraBase": {
+      "description": "A constrained camera's authored placement, before constraints.",
+      "properties": {
+        "eye": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "target": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "up": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "eye",
+        "target",
+        "up"
+      ],
+      "type": "object"
+    },
     "CameraReport": {
       "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraBase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The eye, target and up the agent authored, present only when a constraint\ndrives this camera (then `eye`, `target` and `up` are the solved values)."
+        },
         "eye": {
           "items": {
             "format": "double",
@@ -137,6 +186,16 @@
           "minItems": 3,
           "type": "array"
         },
+        "up": {
+          "description": "Solved up vector (unit, at right angles to the view direction).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
         "vertical_fov_deg": {
           "format": "double",
           "type": "number"
@@ -146,6 +205,7 @@
         "id",
         "eye",
         "target",
+        "up",
         "vertical_fov_deg"
       ],
       "type": "object"
