@@ -141,4 +141,8 @@ wins.
 
 ## Not built yet
 
+A full gap review against the spec, with what was run to check each item, is in
+[constraints/GAPS.md](constraints/GAPS.md).
+
+
 Constraints that target a camera or light (they are only followers).
