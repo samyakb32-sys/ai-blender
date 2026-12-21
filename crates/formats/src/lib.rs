@@ -349,18 +349,42 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "camera"}));
     }
 
-    // Directional lights: they shine along local -Z.
+    // Lights: directional ones shine along local -Z (intensity in lux); point lights sit at
+    // the node's translation (intensity in candela = lumens / 4 pi).
     let mut lights: Vec<Value> = Vec::new();
     for (id, light) in &scene.lights {
-        let Light::Directional {
-            direction,
-            lux,
-            color,
-            shadows: _,
-        } = light.as_ref();
-        lights.push(json!({"name": id, "type": "directional", "color": color, "intensity": lux}));
-        let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
-        nodes.push(json!({"name": id, "rotation": r.to_array(), "extensions": {"KHR_lights_punctual": {"light": lights.len() - 1}}}));
+        let node = match light.as_ref() {
+            Light::Directional {
+                direction,
+                lux,
+                color,
+                shadows: _,
+            } => {
+                lights.push(
+                    json!({"name": id, "type": "directional", "color": color, "intensity": lux}),
+                );
+                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
+                json!({"name": id, "rotation": r.to_array()})
+            }
+            Light::Point {
+                position,
+                lumens,
+                color,
+                range,
+                shadows: _,
+            } => {
+                let mut l = json!({"name": id, "type": "point", "color": color,
+                    "intensity": lumens / (4.0 * std::f64::consts::PI)});
+                if let Some(r) = range {
+                    l["range"] = json!(r);
+                }
+                lights.push(l);
+                json!({"name": id, "translation": position})
+            }
+        };
+        let mut node = node;
+        node["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
+        nodes.push(node);
         scene_roots.push(nodes.len() - 1);
         side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"}));
     }
@@ -539,6 +563,7 @@ mod tests {
             r#"{"op":"node.create","id":"w2","mesh":"wheel","material":"rubber","parent":"car","translation":[-1,0,0]}"#,
             r#"{"op":"camera.look_at","id":"cam","eye":[3,2,4],"target":[0,0,0]}"#,
             r#"{"op":"light.directional","id":"sun"}"#,
+            r#"{"op":"light.point","id":"bulb","position":[0,2,0],"lumens":1600,"range":5}"#,
             r#"{"op":"track.set","node":"car","path":"translation","keys":[[0,[0,0,0]],[30,[1,0,0]]]}"#,
         ]);
         let out = export_glb(&s, GlbOptions::default());
@@ -549,7 +574,23 @@ mod tests {
             1,
             "both wheels share one glTF mesh"
         );
-        assert_eq!(doc["nodes"].as_array().unwrap().len(), 5);
+        assert_eq!(doc["nodes"].as_array().unwrap().len(), 6);
+        // The point light: candela = lumens / 4 pi, at the node's translation.
+        let lights = doc["extensions"]["KHR_lights_punctual"]["lights"]
+            .as_array()
+            .unwrap();
+        let bulb = lights.iter().find(|l| l["name"] == "bulb").unwrap();
+        assert_eq!(bulb["type"], "point");
+        assert_eq!(bulb["range"], 5.0);
+        let cd = bulb["intensity"].as_f64().unwrap();
+        assert!((cd - 1600.0 / (4.0 * std::f64::consts::PI)).abs() < 1e-9);
+        let node = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "bulb")
+            .unwrap();
+        assert_eq!(node["translation"], json!([0.0, 2.0, 0.0]));
         assert_eq!(doc["nodes"][0]["children"], json!([1, 2]));
         assert_eq!(
             doc["animations"][0]["channels"][0]["target"]["path"],

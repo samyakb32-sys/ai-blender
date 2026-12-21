@@ -1238,6 +1238,71 @@
         },
         {
           "additionalProperties": false,
+          "description": "Point light (a bulb): shines in every direction from `position`, falling off with the\nsquare of the distance. Creates or replaces the light.",
+          "properties": {
+            "color": {
+              "description": "Linear RGB tint, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lumens": {
+              "description": "Luminous power in lumens, default 800 (a 60 W incandescent bulb). A 100 W bulb is\nabout 1600; a bright studio lamp 10000 or more.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.point",
+              "type": "string"
+            },
+            "position": {
+              "description": "World-space position in metres.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "range": {
+              "description": "Distance in metres beyond which the light has no effect (it fades to zero smoothly\nbefore it). Default: unlimited.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "shadows": {
+              "description": "Default true. The strongest point light with shadows on casts them.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "position"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.",
           "properties": {
             "eye": {

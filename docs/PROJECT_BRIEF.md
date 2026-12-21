@@ -60,7 +60,7 @@ transaction: all apply or none do. Outputs run on the committed revision.
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
-`material.create/update`, `texture.create`, `light.directional`, `camera.look_at`,
+`material.create/update`, `texture.create`, `light.directional`, `light.point`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
 `history.undo/redo`.
 
@@ -106,8 +106,8 @@ accuracy: Cycles' bounced light is stronger and reaches further, and it sees sur
 off screen.
 
 Known gaps against Blender: no ray tracing (no glass, no exact reflections or bounced light;
-probes and screen-space bounce approximate them), only directional lights (no point, spot or area lights), one shadowed
-light, no screen-space reflections, no bloom, no sorted transparency.
+probes and screen-space bounce approximate them), sun and point lights only (no spot or area
+lights; at most four lights, one sun and one point light casting shadows), no screen-space reflections, no bloom, no sorted transparency.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

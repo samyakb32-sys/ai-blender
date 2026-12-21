@@ -89,6 +89,8 @@ pub enum Op {
     NodePattern(NodePattern),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
+    #[serde(rename = "light.point")]
+    LightPoint(LightPoint),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
     #[serde(rename = "camera.frame")]
@@ -131,6 +133,7 @@ impl Op {
             Op::NodeDelete(_) => "node.delete",
             Op::NodeMakeUnique(_) => "node.make_unique",
             Op::LightDirectional(_) => "light.directional",
+            Op::LightPoint(_) => "light.point",
             Op::CameraLookAt(_) => "camera.look_at",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
@@ -725,6 +728,30 @@ pub struct LightDirectional {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Vec3>,
     /// Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
+/// Point light (a bulb): shines in every direction from `position`, falling off with the
+/// square of the distance. Creates or replaces the light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightPoint {
+    pub id: String,
+    /// World-space position in metres.
+    pub position: Vec3,
+    /// Luminous power in lumens, default 800 (a 60 W incandescent bulb). A 100 W bulb is
+    /// about 1600; a bright studio lamp 10000 or more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lumens: Option<f64>,
+    /// Linear RGB tint, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
+    /// Distance in metres beyond which the light has no effect (it fades to zero smoothly
+    /// before it). Default: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<f64>,
+    /// Default true. The strongest point light with shadows on casts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
 }
@@ -1514,6 +1541,7 @@ pub fn op_signatures() -> Vec<(String, String)> {
 /// A minimal valid example for ops whose nested shapes are easy to get wrong.
 pub fn op_example(name: &str) -> Option<&'static str> {
     Some(match name {
+        "light.point" => r#"{"op":"light.point","id":"lamp","position":[0,2.5,0],"lumens":1600}"#,
         "track.set" => {
             r#"{"op":"track.set","node":"n","path":"translation","keys":[[0,[0,0,0]],[30,[0,1,0]]]}"#
         }

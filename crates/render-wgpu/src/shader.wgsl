@@ -1,8 +1,9 @@
 // Stage 3 forward shader.
 //
 // Metallic-roughness PBR: Lambert diffuse plus GGX specular with height-correlated Smith
-// visibility and Schlick Fresnel, for up to four directional lights (the first may cast
-// a shadow, filtered with 3x3 PCF). Image-based light comes from an analytic studio
+// visibility and Schlick Fresnel, for up to four directional or point lights (the first
+// may cast a sun shadow, filtered with 3x3 PCF or PCSS; one point light may cast shadows
+// through a cube map). Image-based light comes from an analytic studio
 // environment: a sky/ground gradient with two soft boxes whose lobes widen with
 // roughness, combined with the analytic split-sum approximation (Karis 2014).
 // Lighting is physical (lux, cd/m2) and pre-multiplied by exposure on the CPU; the
@@ -15,9 +16,9 @@ struct Frame {
     view: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
-    // xyz: direction the light travels (unit)
+    // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz
     light_dir: array<vec4<f32>, 4>,
-    // rgb: colour * lux * exposure
+    // rgb: colour * lux (point: candela) * exposure; w: point light range (0: unlimited)
     light_color: array<vec4<f32>, 4>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
     // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX),
@@ -27,10 +28,13 @@ struct Frame {
     // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
     // x: number of lights; y: object ID a reflection probe face skips (its own object);
-    // z: 1 while rendering a probe face (linear HDR out, no probe lookups)
+    // z: 1 while rendering a probe face (linear HDR out, no probe lookups);
+    // w: index + 1 of the point light with the cube shadow map (0: none)
     counts: vec4<u32>,
     // Reflection probe centres (xyz); w = 1 when the probe is in use.
     probes: array<vec4<f32>, 4>,
+    // Point light cube shadow: near, far, face size in texels, 1 when in use.
+    point_shadow: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,6 +47,8 @@ struct Frame {
 @group(0) @binding(5) var probe2: texture_cube<f32>;
 @group(0) @binding(6) var probe3: texture_cube<f32>;
 @group(0) @binding(7) var probe_sampler: sampler;
+// Point light shadow: depth of the nearest caster along each direction from the light.
+@group(0) @binding(8) var point_shadow_map: texture_depth_cube;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -320,6 +326,37 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     return sum / 9.0;
 }
 
+// Cube shadow for the point light at `light_pos`: 8 taps on a small disc perpendicular to
+// the light ray, each compared at the depth its cube face stores.
+fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>) -> f32 {
+    let near = frame.point_shadow.x;
+    let far = frame.point_shadow.y;
+    // World size of one texel at this distance (a face spans 90 degrees).
+    let texel = 2.0 * distance(world_pos, light_pos) / frame.point_shadow.z;
+    let v = world_pos + n * texel * 1.5 - light_pos;
+    let axis = normalize(v);
+    var helper = vec3<f32>(0.0, 1.0, 0.0);
+    if (abs(axis.y) > 0.9) {
+        helper = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let t1 = normalize(cross(axis, helper));
+    let t2 = cross(axis, t1);
+    var disk = array<vec2<f32>, 8>(
+        vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
+        vec2<f32>(0.345, 0.294), vec2<f32>(-0.916, 0.458), vec2<f32>(-0.383, 0.277),
+        vec2<f32>(0.975, 0.756), vec2<f32>(0.200, 0.786));
+    var sum = 0.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        let d = v + (t1 * disk[i].x + t2 * disk[i].y) * texel * 1.5;
+        let a = abs(d);
+        let major = max(a.x, max(a.y, a.z));
+        // Depth a perspective face with these planes stores at that view distance.
+        let ref_depth = min(far / (far - near) * (1.0 - near / max(major, near)), 1.0);
+        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, ref_depth);
+    }
+    return sum / 8.0;
+}
+
 struct Surface {
     base: vec4<f32>,
     n: vec3<f32>,
@@ -415,7 +452,22 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
 
     var direct = vec3<f32>(0.0);
     for (var i = 0u; i < frame.counts.x; i = i + 1u) {
-        let l = -frame.light_dir[i].xyz;
+        let ld = frame.light_dir[i];
+        var l = -ld.xyz;
+        var atten = 1.0;
+        if (ld.w > 0.5) {
+            // Point light: inverse square, with glTF's smooth window to zero at `range`.
+            let to_light = ld.xyz - in.world_pos;
+            let d2 = max(dot(to_light, to_light), 1e-6);
+            l = to_light * inverseSqrt(d2);
+            atten = 1.0 / d2;
+            let range = frame.light_color[i].w;
+            if (range > 0.0) {
+                let q = d2 / (range * range);
+                let win = clamp(1.0 - q * q, 0.0, 1.0);
+                atten = atten * win * win;
+            }
+        }
         let n_dot_l = dot(n, l);
         if (n_dot_l <= 0.0) {
             continue;
@@ -430,9 +482,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
         let spec = d * vis * f;
         let diff = (1.0 - f) * diffuse_color / PI;
-        var shade = 1.0;
-        if (i == 0u) {
+        var shade = atten;
+        if (i == 0u && ld.w < 0.5) {
             shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
+        }
+        if (i + 1u == frame.counts.w) {
+            shade = shade * point_shadow_factor(in.world_pos, normalize(in.normal), ld.xyz);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }

@@ -15,6 +15,8 @@ pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const MAX_LIGHTS: usize = 4;
+/// Face size of the point light cube shadow map.
+pub const POINT_SHADOW_SIZE: u32 = 512;
 /// Reflection probes per frame, their face size and format (linear HDR).
 pub const MAX_PROBES: usize = 4;
 pub const PROBE_SIZE: u32 = 128;
@@ -69,6 +71,8 @@ pub struct FrameUniform {
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
     pub probes: [[f32; 4]; MAX_PROBES],
+    /// Point light cube shadow: near, far, face size, 1 when in use.
+    pub point_shadow: [f32; 4],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -134,6 +138,11 @@ pub struct Gpu {
     pub shadow_view: wgpu::TextureView,
     /// Dummy shadow map bound when the shadow map is being written.
     pub shadow_dummy_view: wgpu::TextureView,
+    /// Point light cube shadow map: as a cube for sampling, per face for drawing.
+    point_shadow_cube: wgpu::TextureView,
+    pub point_shadow_faces: [wgpu::TextureView; 6],
+    point_shadow_dummy: wgpu::TextureView,
+    point_shadow_key: std::sync::Mutex<Option<blake3::Hash>>,
     white: GpuTexture,
     flat_normal: GpuTexture,
     pub meshes: HashMap<String, GpuMesh>,
@@ -234,6 +243,16 @@ impl Gpu {
                 cube(5),
                 cube(6),
                 sampler(7, wgpu::SamplerBindingType::Filtering),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -576,6 +595,35 @@ impl Gpu {
         };
         let shadow_view = shadow_tex(SHADOW_SIZE).create_view(&Default::default());
         let shadow_dummy_view = shadow_tex(1).create_view(&Default::default());
+        let point_tex = |size| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("point shadow"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 6,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
+            })
+        };
+        let point = point_tex(POINT_SHADOW_SIZE);
+        let point_shadow_cube = cube_view(&point);
+        let point_shadow_faces = std::array::from_fn(|f| {
+            point.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: f as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let point_shadow_dummy = cube_view(&point_tex(1));
 
         let ground = {
             let v = |x: f32, z: f32| Vertex {
@@ -635,6 +683,10 @@ impl Gpu {
             shadow_sampler,
             shadow_view,
             shadow_dummy_view,
+            point_shadow_cube,
+            point_shadow_faces,
+            point_shadow_dummy,
+            point_shadow_key: std::sync::Mutex::new(None),
             meshes: HashMap::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
@@ -658,6 +710,7 @@ impl Gpu {
         uniform: &FrameUniform,
         shadow: &wgpu::TextureView,
         probes: bool,
+        point_shadow: bool,
     ) -> wgpu::BindGroup {
         let probe = |i: usize| {
             wgpu::BindingResource::TextureView(if probes {
@@ -708,6 +761,14 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: wgpu::BindingResource::Sampler(&self.probe_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(if point_shadow {
+                        &self.point_shadow_cube
+                    } else {
+                        &self.point_shadow_dummy
+                    }),
                 },
             ],
         })
@@ -896,6 +957,21 @@ impl Gpu {
 
     pub fn set_shadow_key(&self, key: blake3::Hash) {
         *self.shadow_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+    }
+
+    pub fn point_shadow_key_matches(&self, key: &blake3::Hash) -> bool {
+        *self
+            .point_shadow_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            == Some(*key)
+    }
+
+    pub fn set_point_shadow_key(&self, key: blake3::Hash) {
+        *self
+            .point_shadow_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(key);
     }
 
     pub fn material(&self, key: &str) -> Option<&wgpu::BindGroup> {

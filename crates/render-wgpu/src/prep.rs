@@ -7,7 +7,9 @@ use engine3d_geometry::Aabb;
 use engine3d_scene::{Light, Material, Pose, Scene};
 use glam::{DMat3, DMat4, DVec3};
 
-use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, SHADOW_SIZE};
+use crate::gpu::{
+    material_key, FrameUniform, Instance, MAX_LIGHTS, POINT_SHADOW_SIZE, SHADOW_SIZE,
+};
 
 /// Illuminance of the light added to scenes that have none.
 pub const DEFAULT_LUX: f64 = 10_000.0;
@@ -121,9 +123,15 @@ pub fn assign_probes(draw: &mut FrameDraw) -> Vec<Probe> {
 }
 
 /// View-projection and eye for face `f` of a cube probe at `center` (wgpu/Vulkan cube
-/// face order +X, -X, +Y, -Y, +Z, -Z). Cube maps are left-handed, so the projection is
-/// mirrored in x.
+/// face order +X, -X, +Y, -Y, +Z, -Z), with the classic OpenGL face up vectors. wgpu
+/// stores clip-space +y in the top row where OpenGL stores it in the bottom one, so the
+/// projection flips y to match the cube's texel layout.
 pub fn probe_face(center: DVec3, f: usize, far: f64) -> (DMat4, DMat4) {
+    cube_face(center, f, 0.005, far)
+}
+
+/// View-projection and view of cube face `f` seen from `center`, with these depth planes.
+pub fn cube_face(center: DVec3, f: usize, near: f64, far: f64) -> (DMat4, DMat4) {
     let (dir, up) = [
         (DVec3::X, DVec3::NEG_Y),
         (DVec3::NEG_X, DVec3::NEG_Y),
@@ -133,8 +141,8 @@ pub fn probe_face(center: DVec3, f: usize, far: f64) -> (DMat4, DMat4) {
         (DVec3::NEG_Z, DVec3::NEG_Y),
     ][f];
     let view = DMat4::look_at_rh(center, center + dir, up);
-    let proj = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))
-        * DMat4::perspective_rh(std::f64::consts::FRAC_PI_2, 1.0, 0.005, far);
+    let proj = DMat4::from_scale(DVec3::new(1.0, -1.0, 1.0))
+        * DMat4::perspective_rh(std::f64::consts::FRAC_PI_2, 1.0, near, far);
     (proj * view, view)
 }
 
@@ -254,22 +262,59 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     }
 }
 
-/// A directional light ready for the shader.
+/// A light ready for the shader.
 #[derive(Clone, Copy, Debug)]
-pub struct DirLight {
-    /// Unit direction the light travels.
-    pub dir: DVec3,
+pub struct RenderLight {
+    pub kind: LightKind,
     pub color: [f64; 3],
-    pub lux: f64,
+    /// Lux for a directional light, candela for a point light.
+    pub intensity: f64,
+    /// Point lights: cut-off distance in metres.
+    pub range: Option<f64>,
     pub shadows: bool,
+    /// Illuminance it gives the scene, in lux: for a point light, at the scene's centre
+    /// (no closer than a quarter of the scene's radius). Ranks lights and sets exposure.
+    pub key_lux: f64,
 }
 
-/// Lights in shader order: the shadow caster (strongest light with shadows on) first,
-/// then the rest by illuminance, at most four. Scenes without lights get a default key
-/// light from above, front and left, casting shadows.
-pub fn lights(scene: &Scene) -> (Vec<DirLight>, Vec<String>) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightKind {
+    /// Unit direction the light travels.
+    Directional(DVec3),
+    /// Position in world space.
+    Point(DVec3),
+}
+
+impl RenderLight {
+    pub fn sun_dir(&self) -> Option<DVec3> {
+        match self.kind {
+            LightKind::Directional(d) => Some(d),
+            LightKind::Point(_) => None,
+        }
+    }
+    pub fn point_pos(&self) -> Option<DVec3> {
+        match self.kind {
+            LightKind::Point(p) => Some(p),
+            LightKind::Directional(_) => None,
+        }
+    }
+}
+
+/// Lights in shader order, at most four by `key_lux`, except that the strongest
+/// directional light with shadows goes first (it owns the shadow map). `bounds` is the
+/// scene's extent, to rank point lights. Scenes without lights get a default key light
+/// from above, front and left, casting shadows.
+pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut all: Vec<DirLight> = scene
+    let (center, radius) = if bounds.is_empty() {
+        (DVec3::ZERO, 1.0)
+    } else {
+        (
+            bounds.center(),
+            ((bounds.max - bounds.min).length() * 0.5).max(1e-3),
+        )
+    };
+    let mut all: Vec<RenderLight> = scene
         .lights
         .values()
         .map(|l| match &**l {
@@ -278,42 +323,100 @@ pub fn lights(scene: &Scene) -> (Vec<DirLight>, Vec<String>) {
                 lux,
                 color,
                 shadows,
-            } => DirLight {
-                dir: DVec3::from_array(*direction).normalize_or(DVec3::NEG_Y),
+            } => RenderLight {
+                kind: LightKind::Directional(
+                    DVec3::from_array(*direction).normalize_or(DVec3::NEG_Y),
+                ),
                 color: *color,
-                lux: *lux,
+                intensity: *lux,
+                range: None,
                 shadows: *shadows,
+                key_lux: *lux,
             },
+            Light::Point {
+                position,
+                lumens,
+                color,
+                range,
+                shadows,
+            } => {
+                let pos = DVec3::from_array(*position);
+                let cd = lumens / (4.0 * std::f64::consts::PI);
+                let d2 = pos.distance_squared(center).max((0.25 * radius).powi(2));
+                RenderLight {
+                    kind: LightKind::Point(pos),
+                    color: *color,
+                    intensity: cd,
+                    range: *range,
+                    shadows: *shadows,
+                    key_lux: cd / d2,
+                }
+            }
         })
-        .filter(|l| l.lux > 0.0)
+        .filter(|l| l.intensity > 0.0)
         .collect();
-    all.sort_by(|a, b| b.lux.total_cmp(&a.lux));
-    if let Some(i) = all.iter().position(|l| l.shadows) {
+    all.sort_by(|a, b| b.key_lux.total_cmp(&a.key_lux));
+    if let Some(i) = all.iter().position(|l| l.shadows && l.sun_dir().is_some()) {
         let caster = all.remove(i);
         all.insert(0, caster);
     }
     if all.len() > MAX_LIGHTS {
         warnings.push(format!(
-            "{} lights; the renderer uses the {MAX_LIGHTS} strongest (shadow caster first)",
+            "{} lights; the renderer uses the {MAX_LIGHTS} strongest (sun shadow caster first)",
             all.len()
         ));
         all.truncate(MAX_LIGHTS);
     }
     if all.is_empty() {
-        all.push(DirLight {
-            dir: DVec3::new(0.45, -0.8, -0.4).normalize(),
+        all.push(RenderLight {
+            kind: LightKind::Directional(DVec3::new(0.45, -0.8, -0.4).normalize()),
             color: [1.0, 0.98, 0.95],
-            lux: DEFAULT_LUX,
+            intensity: DEFAULT_LUX,
+            range: None,
             shadows: true,
+            key_lux: DEFAULT_LUX,
         });
+    }
+    if all
+        .iter()
+        .filter(|l| l.shadows && l.point_pos().is_some())
+        .count()
+        > 1
+    {
+        warnings.push(
+            "only the strongest point light with shadows casts them; turn shadows off on the \
+             others to silence this"
+                .into(),
+        );
     }
     (all, warnings)
 }
 
+/// Index of the point light that gets the cube shadow map.
+pub fn point_shadow_light(lights: &[RenderLight]) -> Option<usize> {
+    lights
+        .iter()
+        .position(|l| l.shadows && l.point_pos().is_some())
+}
+
+/// Near and far planes of a point light's cube shadow map: far reaches the farthest
+/// corner of `bounds`.
+pub fn point_shadow_planes(pos: DVec3, bounds: &Aabb) -> (f64, f64) {
+    let far = bounds
+        .corners()
+        .iter()
+        .map(|c| c.distance(pos))
+        .fold(0.0, f64::max)
+        * 1.05
+        + 1e-3;
+    let radius = ((bounds.max - bounds.min).length() * 0.5).max(1e-3);
+    ((0.005 * radius).clamp(1e-3, 0.5).min(far * 0.5), far)
+}
+
 /// Auto exposure (EV100, rounded to 3 decimals so passing it back reproduces the image):
 /// a white Lambert surface facing the strongest light renders at `AUTO_WHITE`.
-pub fn auto_ev100(lights: &[DirLight]) -> f64 {
-    let key = lights.iter().map(|l| l.lux).fold(1.0, f64::max);
+pub fn auto_ev100(lights: &[RenderLight]) -> f64 {
+    let key = lights.iter().map(|l| l.key_lux).fold(1.0, f64::max);
     // L = E / pi, exposure = 1 / (1.2 * 2^EV)  =>  2^EV = E / (1.2 * pi * AUTO_WHITE)
     let ev = (key / (1.2 * std::f64::consts::PI * AUTO_WHITE)).log2();
     (ev * 1000.0).round() / 1000.0
@@ -401,7 +504,7 @@ pub struct ViewSetup<'a> {
     pub view_proj: DMat4,
     pub view: DMat4,
     pub eye: DVec3,
-    pub lights: &'a [DirLight],
+    pub lights: &'a [RenderLight],
     pub exposure: f64,
     /// 0 none, 1 flat, 2 studio.
     pub preset: u32,
@@ -414,6 +517,8 @@ pub struct ViewSetup<'a> {
     pub soft_shadows: bool,
     /// Tone mapper.
     pub tonemap: engine3d_runtime::Tonemap,
+    /// Cube shadow map in use: (index into `lights`, near, far).
+    pub point_shadow: Option<(usize, f64, f64)>,
 }
 
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
@@ -422,18 +527,21 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     u.view = v.view.as_mat4().to_cols_array_2d();
     u.camera_pos = v.eye.as_vec3().extend(1.0).to_array();
     for (i, l) in v.lights.iter().enumerate() {
-        u.light_dir[i] = l.dir.as_vec3().extend(0.0).to_array();
-        let s = l.lux * v.exposure;
+        u.light_dir[i] = match l.kind {
+            LightKind::Directional(d) => d.as_vec3().extend(0.0).to_array(),
+            LightKind::Point(p) => p.as_vec3().extend(1.0).to_array(),
+        };
+        let s = l.intensity * v.exposure;
         u.light_color[i] = [
             (l.color[0] * s) as f32,
             (l.color[1] * s) as f32,
             (l.color[2] * s) as f32,
-            0.0,
+            l.range.unwrap_or(0.0) as f32,
         ];
     }
     // Environment luminance follows the key light: 0.3 of a white surface's luminance
     // under it, so the surround fills shadows without flattening the key.
-    let key = v.lights.iter().map(|l| l.lux).fold(0.0, f64::max);
+    let key = v.lights.iter().map(|l| l.key_lux).fold(0.0, f64::max);
     let env = 0.3 * key / std::f64::consts::PI * v.exposure;
     u.env = [
         env as f32,
@@ -458,8 +566,11 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         v.lights.len() as u32,
         v.probe_face_of.unwrap_or(0),
         v.probe_face_of.is_some() as u32,
-        0,
+        v.point_shadow.map_or(0, |(i, ..)| i as u32 + 1),
     ];
+    if let Some((_, near, far)) = v.point_shadow {
+        u.point_shadow = [near as f32, far as f32, POINT_SHADOW_SIZE as f32, 1.0];
+    }
     for (k, p) in v.probes.iter().enumerate() {
         u.probes[k] = [p.center.x as f32, p.center.y as f32, p.center.z as f32, 1.0];
     }
@@ -511,11 +622,13 @@ mod tests {
 
     #[test]
     fn auto_exposure_tracks_the_key_light() {
-        let l = |lux| DirLight {
-            dir: DVec3::NEG_Y,
+        let l = |lux| RenderLight {
+            kind: LightKind::Directional(DVec3::NEG_Y),
             color: [1.0; 3],
-            lux,
+            intensity: lux,
+            range: None,
             shadows: false,
+            key_lux: lux,
         };
         let ev = auto_ev100(&[l(12_000.0)]);
         let white = 12_000.0 / std::f64::consts::PI * exposure(ev);

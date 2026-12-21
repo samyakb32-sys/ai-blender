@@ -66,7 +66,7 @@ camera × frame × pass, in that order:
 
 | Pass | Format | Content |
 |---|---|---|
-| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional lights, studio environment, shadow, 4x MSAA, physical exposure, ACES tone mapping |
+| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional or point lights, studio environment, sun and point-light shadows, 4x MSAA, physical exposure, ACES tone mapping |
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
@@ -97,6 +97,28 @@ PNGs on the same machine.
   used is reported, so an agent can pin it for a sequence.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
+
+### Lights
+
+Two kinds, up to four lights in all (more are dropped, strongest first, with a warning):
+
+- `light.directional`: the sun. `direction`, `lux` (default 10000). The strongest sun with
+  `shadows` on uses the 2048² shadow map.
+- `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
+  in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
+  The strongest point light with `shadows` on (the default) gets a cube shadow map (six
+  512² faces, re-drawn only when the light or a caster moves).
+
+With no lights the renderer adds a default sun. The studio environment always adds soft
+fill; render with `"preset": "none"` for a night or interior look lit by the scene's own
+lights alone. Auto exposure ranks a point light by the illuminance it gives the centre of
+the scene.
+
+```json
+{"op": "light.point", "id": "bulb", "position": [0, 1.6, 0.2], "lumens": 1600}
+```
+
+![A 1600 lm bulb over a box and a ball, preset none, quality high, AgX](docs/images/point_light.png)
 
 ### Quality options
 
@@ -430,7 +452,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.

@@ -512,6 +512,42 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::LightPoint(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            let position = finite3(&cx, "position", o.position)?;
+            let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
+            if lumens < 0.0 {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "lumens", "lumens must be >= 0")
+                    .with_id(&o.id));
+            }
+            let range = match o.range {
+                Some(r) => {
+                    let r = finite(&cx, "range", r)?;
+                    if r <= 0.0 {
+                        return Err(cx
+                            .err(ErrorCode::InvalidValue, "range", "range must be > 0")
+                            .with_id(&o.id));
+                    }
+                    Some(r)
+                }
+                None => None,
+            };
+            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let light = Light::Point {
+                position,
+                lumens,
+                color,
+                range,
+                shadows: o.shadows.unwrap_or(true),
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
         Op::CameraLookAt(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
             let eye = finite3(&cx, "eye", o.eye)?;

@@ -109,7 +109,8 @@ It is weaker than Cycles at the very bottom, where Cycles also gathers light fro
 surface the camera cannot see and from more than one bounce. Its cost is within run-to-run
 noise (4 warm runs each: 341-350 ms with it, 328-365 ms without).
 
-Still missing: glass and refraction; point, spot and area lights; exact reflections
+Still missing: glass and refraction; spot and area lights (point lights have since been added,
+with cube-map shadows); exact reflections
 (probes are approximate: an object does not reflect itself, and flat mirrors are not
 exact); and bounced light from surfaces off screen.
 

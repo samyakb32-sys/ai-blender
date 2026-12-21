@@ -179,6 +179,16 @@ pub enum Light {
         color: [f64; 3],
         shadows: bool,
     },
+    Point {
+        position: [f64; 3],
+        /// Luminous power; intensity in candela is lumens / (4 pi).
+        lumens: f64,
+        color: [f64; 3],
+        /// Cut-off distance in metres; `None` is unlimited.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        range: Option<f64>,
+        shadows: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
