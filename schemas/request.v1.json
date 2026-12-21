@@ -1572,6 +1572,13 @@
                 "null"
               ]
             },
+            "ground": {
+              "description": "Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and\nfades into the background, so objects read as standing on something. Not counted\nas an object. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "inline": {
               "default": false,
               "description": "Include the PNG bytes as base64 in the response (small previews only).",
@@ -1605,6 +1612,13 @@
                 "null"
               ]
             },
+            "quality": {
+              "description": "`standard` (default): 4x MSAA, 3x3 shadow filter; the speed the benchmarks report.\n`high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap\nshadow filter, for final images; costs about 4x the pixel work. Stats\n(`projected_bounds`, `visible_pixels`) are identical at either quality.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "size": {
               "description": "Width and height in pixels, default `[512,512]`.",
               "items": {
@@ -1616,6 +1630,13 @@
               "minItems": 2,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "tonemap": {
+              "description": "`aces` (default): filmic, rolls off and desaturates bright colours. `neutral`\n(Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.",
+              "type": [
+                "string",
                 "null"
               ]
             }

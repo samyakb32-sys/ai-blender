@@ -1,0 +1,228 @@
+//! Render quality options: `quality: "high"` (supersampling, soft shadows), `tonemap`
+//! and `ground`. They change the picture, never the stats agents act on.
+//!
+//! GPU handling as in stage2.rs: `SKIPPED` without an adapter unless `E3_REQUIRE_GPU=1`.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use engine3d_render_wgpu::GpuRenderer;
+use engine3d_runtime::{Config, Runtime};
+use serde_json::{json, Value};
+
+fn runtime_with(slots: usize, config: Config) -> Option<Runtime> {
+    let r = Arc::new(GpuRenderer::with_slots(slots));
+    if let Err(e) = r.init() {
+        if std::env::var("E3_REQUIRE_GPU").is_ok_and(|v| v == "1") {
+            panic!("E3_REQUIRE_GPU=1 but no GPU: {}", e.message);
+        }
+        eprintln!("SKIPPED: no GPU adapter ({})", e.message);
+        return None;
+    }
+    Some(Runtime::new(config).with_renderer(r))
+}
+
+fn apply(rt: &Runtime, req: Value) -> Value {
+    let resp = serde_json::to_value(rt.apply_value(req)).unwrap();
+    assert_eq!(resp["ok"], true, "request failed: {resp:#}");
+    resp
+}
+
+/// Run one render output on the scene and return (output JSON, PNG bytes per image).
+fn render(rt: &Runtime, scene: &str, out: Value) -> (Value, Vec<Vec<u8>>) {
+    let mut out = out;
+    out["kind"] = json!("render");
+    let resp = apply(
+        rt,
+        json!({"version": 1, "scene": scene, "ops": [], "outputs": [out]}),
+    );
+    let o = resp["outputs"][0].clone();
+    assert_eq!(o["ok"], true, "render failed: {o:#}");
+    let pngs = o["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            rt.artifact(a["id"].as_str().unwrap())
+                .unwrap()
+                .bytes
+                .to_vec()
+        })
+        .collect();
+    (o, pngs)
+}
+
+/// Decode to (width, height, channels, samples widened to u16).
+fn decode(bytes: &[u8]) -> (u32, u32, usize, Vec<u16>) {
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    let samples = match info.bit_depth {
+        png::BitDepth::Sixteen => buf
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect(),
+        _ => buf.iter().map(|&b| b as u16).collect(),
+    };
+    (info.width, info.height, info.color_type.samples(), samples)
+}
+
+fn luma(rgb: &[u16]) -> f64 {
+    0.2126 * rgb[0] as f64 + 0.7152 * rgb[1] as f64 + 0.0722 * rgb[2] as f64
+}
+
+/// A red box standing at y = 0 with nothing under it.
+fn scene(rt: &Runtime, name: &str) {
+    apply(
+        rt,
+        json!({"version": 1, "scene": name, "ops": [
+            {"op": "material.create", "id": "red", "base_color": [0.8, 0.05, 0.04, 1]},
+            {"op": "mesh.box", "id": "cube", "size": [1, 1, 1]},
+            {"op": "node.create", "id": "box", "mesh": "cube", "material": "red",
+             "translation": [0, 0.5, 0], "rotation_euler_deg": [0, 25, 0]},
+            {"op": "camera.frame", "id": "cam", "direction": [0.3, 0.6, 1], "margin": 0.6}
+        ]}),
+    );
+}
+
+fn objects(o: &Value) -> Vec<(String, u64, Value)> {
+    o["artifacts"][0]["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["node"].as_str().unwrap().to_owned(),
+                x["visible_pixels"].as_u64().unwrap(),
+                x["projected_bounds"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn high_quality_smooths_edges_and_keeps_stats() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    scene(&rt, "q");
+    let (std_o, std_png) = render(&rt, "q", json!({"camera": "cam", "size": [128, 96]}));
+    let (hi_o, hi_png) = render(
+        &rt,
+        "q",
+        json!({"camera": "cam", "size": [128, 96], "quality": "high"}),
+    );
+    let (w, h, _, a) = decode(&std_png[0]);
+    let (w2, h2, _, b) = decode(&hi_png[0]);
+    assert_eq!((w, h), (w2, h2), "same output size");
+    // Same objects, same projected bounds, pixel counts within edge pixels.
+    let (so, ho) = (objects(&std_o), objects(&hi_o));
+    assert_eq!(so.len(), ho.len());
+    for (s, q) in so.iter().zip(&ho) {
+        assert_eq!((&s.0, &s.2), (&q.0, &q.2));
+        let diff = s.1.abs_diff(q.1) as f64 / s.1 as f64;
+        assert!(diff < 0.03, "{} pixels {} vs {}", s.0, s.1, q.1);
+    }
+    // More distinct shades: the edges carry more coverage levels.
+    let shades = |v: &[u16]| {
+        v.chunks_exact(3)
+            .map(|p| (p[0], p[1], p[2]))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    };
+    assert!(shades(&b) > shades(&a), "{} vs {}", shades(&b), shades(&a));
+}
+
+#[test]
+fn ground_is_drawn_lit_and_shadowed_but_is_not_an_object() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    scene(&rt, "g");
+    let size = json!([96, 96]);
+    let (plain, plain_png) = render(
+        &rt,
+        "g",
+        json!({"camera": "cam", "size": size, "passes": ["color", "object_id"]}),
+    );
+    let (ground, ground_png) = render(
+        &rt,
+        "g",
+        json!({"camera": "cam", "size": size, "passes": ["color", "object_id"], "ground": true}),
+    );
+    assert_eq!(
+        objects(&plain),
+        objects(&ground),
+        "the floor is not an object"
+    );
+    assert_eq!(
+        decode(&plain_png[1]).3,
+        decode(&ground_png[1]).3,
+        "object IDs unchanged"
+    );
+    // Just below the box in the image: background without ground, lit floor with it.
+    let b = &objects(&plain)[0].2;
+    let (x, y) = (
+        ((b[0].as_f64().unwrap() + b[2].as_f64().unwrap()) / 2.0) as usize,
+        (b[3].as_f64().unwrap() as usize + 4).min(95),
+    );
+    let px = |png: &[u8]| {
+        let (w, _, c, v) = decode(png);
+        let i = (y * w as usize + x) * c;
+        luma(&v[i..i + 3])
+    };
+    let (bg, floor) = (px(&plain_png[0]), px(&ground_png[0]));
+    assert!(floor > bg + 40.0, "floor {floor} vs background {bg}");
+}
+
+#[test]
+fn neutral_tonemap_keeps_hue_and_bad_values_are_rejected() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    scene(&rt, "t");
+    let mean = |png: &[u8], obj: &Value| {
+        // Mean colour over the box's projected bounds centre region.
+        let (w, _, c, v) = decode(png);
+        let b: Vec<usize> = obj
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap() as usize)
+            .collect();
+        let (cx, cy) = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
+        let mut s = [0.0; 3];
+        for y in cy - 2..cy + 2 {
+            for x in cx - 2..cx + 2 {
+                for k in 0..3 {
+                    s[k] += v[(y * w as usize + x) * c + k] as f64;
+                }
+            }
+        }
+        s
+    };
+    let (ao, a) = render(&rt, "t", json!({"camera": "cam", "size": [96, 96]}));
+    let (_, n) = render(
+        &rt,
+        "t",
+        json!({"camera": "cam", "size": [96, 96], "tonemap": "neutral"}),
+    );
+    let bounds = &objects(&ao)[0].2;
+    let (ca, cn) = (mean(&a[0], bounds), mean(&n[0], bounds));
+    // Red stays red under both; neutral keeps it more saturated than ACES.
+    let sat = |c: [f64; 3]| c[0] / (c[1] + c[2] + 1.0);
+    assert!(sat(cn) > sat(ca), "neutral {cn:?} vs aces {ca:?}");
+
+    for (field, value) in [("quality", "ultra"), ("tonemap", "agx")] {
+        let mut out = json!({"kind": "render", "camera": "cam"});
+        out[field] = json!(value);
+        let resp = serde_json::to_value(
+            rt.apply_value(json!({"version": 1, "scene": "t", "ops": [], "outputs": [out]})),
+        )
+        .unwrap();
+        let err = &resp["outputs"][0]["error"];
+        assert_eq!(err["code"], "INVALID_VALUE", "{resp:#}");
+        assert_eq!(err["path"], format!("/outputs/0/{field}"), "{resp:#}");
+    }
+}

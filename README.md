@@ -98,6 +98,28 @@ PNGs on the same machine.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
 
+### Quality options
+
+Defaults favour speed for the check-and-fix loop. Three per-render options buy image
+quality for final pictures without slowing the defaults:
+
+| Option | Default | Alternative |
+|---|---|---|
+| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and a 16-tap Poisson shadow filter |
+| `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set |
+| `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
+
+`projected_bounds` are identical at either setting, and `visible_pixels` match to within
+edge pixels (an ID is chosen per pixel by majority of its samples), so an agent can frame
+at `standard` and render the final image at `high`. The floor is never an object and never
+written to the object-ID or depth pass. Measured on the CI software rasteriser (llvmpipe),
+8 frames at 512x512: `standard` 160 ms, `high` 477 ms, `high` + `ground` + `neutral`
+606 ms, `standard` + `ground` 178 ms (median of 3). Tests: `crates/render-wgpu/tests/quality.rs`.
+
+| `standard` | `high`, `ground`, `neutral` |
+|---|---|
+| ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
 ### Textures
 
 Images become textures with `texture.create`, then go in material slots:

@@ -266,6 +266,52 @@ pub fn shadow_matrix(dir: DVec3, bounds: &Aabb) -> (DMat4, f64) {
     (proj * view, (r - l).max(t - b) / SHADOW_SIZE as f64)
 }
 
+/// Height of the `ground: true` floor: y = 0, or under the lowest object if it is lower.
+pub fn ground_height(bounds: &Aabb) -> f64 {
+    bounds.min.y.min(0.0)
+}
+
+/// The floor instance: a quad six times the subject's radius around it, object ID 0
+/// (background) and `emissive.w = 1` so the shader fades its edge into the background.
+pub fn ground_instance(bounds: &Aabb) -> Instance {
+    let c = bounds.center();
+    let r = ((bounds.max - bounds.min).length() * 0.5).max(0.5) * 6.0;
+    let y = ground_height(bounds);
+    let model = DMat4::from_scale_rotation_translation(
+        DVec3::new(r, 1.0, r),
+        glam::DQuat::IDENTITY,
+        DVec3::new(c.x, y, c.z),
+    );
+    let nm = DMat3::from_mat4(model).inverse().transpose();
+    Instance {
+        model: model.as_mat4().to_cols_array_2d(),
+        normal: [
+            nm.x_axis.as_vec3().extend(0.0).to_array(),
+            nm.y_axis.as_vec3().extend(0.0).to_array(),
+            nm.z_axis.as_vec3().extend(0.0).to_array(),
+        ],
+        base_color: [0.42, 0.42, 0.43, 1.0],
+        params: [0.0, 0.85, 1.0, -1.0],
+        emissive: [0.0, 0.0, 0.0, 1.0],
+        object_id: 0,
+        _pad: [0; 3],
+    }
+}
+
+/// `bounds` grown by the shadow it casts along `dir` onto the floor at `floor_y`, so the
+/// shadow map covers the shadow on the ground too.
+pub fn with_ground_shadow(bounds: &Aabb, dir: DVec3, floor_y: f64) -> Aabb {
+    let mut out = *bounds;
+    if dir.y < -1e-3 {
+        for c in bounds.corners() {
+            let t = (c.y - floor_y) / -dir.y;
+            let p = c + dir * t;
+            out = out.union(&Aabb { min: p, max: p });
+        }
+    }
+    out
+}
+
 /// Inputs for one view's uniform.
 pub struct ViewSetup<'a> {
     pub view_proj: DMat4,
@@ -276,6 +322,10 @@ pub struct ViewSetup<'a> {
     /// 0 none, 1 flat, 2 studio.
     pub preset: u32,
     pub shadow: Option<(DMat4, f64)>,
+    /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
+    pub soft_shadows: bool,
+    /// Khronos PBR Neutral tone mapping instead of ACES.
+    pub neutral: bool,
 }
 
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
@@ -297,10 +347,16 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     // under it, so the surround fills shadows without flattening the key.
     let key = v.lights.iter().map(|l| l.lux).fold(0.0, f64::max);
     let env = 0.3 * key / std::f64::consts::PI * v.exposure;
-    u.env = [env as f32, v.preset as f32, 0.0, 0.0];
+    u.env = [
+        env as f32,
+        v.preset as f32,
+        if v.neutral { 1.0 } else { 0.0 },
+        0.0,
+    ];
     if let Some((m, texel)) = v.shadow {
         u.light_view_proj = m.as_mat4().to_cols_array_2d();
-        u.shadow = [1.0 / SHADOW_SIZE as f32, texel as f32, 1.0, 0.0];
+        let soft = if v.soft_shadows { 1.0 } else { 0.0 };
+        u.shadow = [1.0 / SHADOW_SIZE as f32, texel as f32, 1.0, soft];
     }
     u.counts = [v.lights.len() as u32, 0, 0, 0];
     u

@@ -128,6 +128,8 @@ pub struct Gpu {
     shadow_key: std::sync::Mutex<Option<blake3::Hash>>,
     pub max_dim: u32,
     pub samples: u32,
+    /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
+    pub ground: GpuMesh,
 }
 
 impl Gpu {
@@ -436,6 +438,29 @@ impl Gpu {
         let shadow_view = shadow_tex(SHADOW_SIZE).create_view(&Default::default());
         let shadow_dummy_view = shadow_tex(1).create_view(&Default::default());
 
+        let ground = {
+            let v = |x: f32, z: f32| Vertex {
+                position: [x, 0.0, z],
+                normal: [0.0, 1.0, 0.0],
+                uv: [(x + 1.0) * 0.5, (z + 1.0) * 0.5],
+            };
+            let verts = [v(-1.0, -1.0), v(-1.0, 1.0), v(1.0, 1.0), v(1.0, -1.0)];
+            let idx: [u32; 6] = [0, 1, 2, 0, 2, 3];
+            GpuMesh {
+                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ground vertices"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ground indices"),
+                    contents: bytemuck::cast_slice(&idx),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
+                index_count: 6,
+                source_vertex: Vec::new(),
+            }
+        };
         let mut gpu = Gpu {
             adapter: AdapterSummary {
                 name: info.name.clone(),
@@ -470,6 +495,7 @@ impl Gpu {
             shadow_key: std::sync::Mutex::new(None),
             max_dim: limits.max_texture_dimension_2d,
             samples,
+            ground,
         };
         // Warm the default material so the first draw does not pay for it.
         gpu.material_bind_group(

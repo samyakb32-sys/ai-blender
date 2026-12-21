@@ -353,7 +353,8 @@ track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis
 keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; \
-skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
+skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
+For final images render with quality:\"high\", ground:true, tonemap:\"neutral\"; check work at the defaults. Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
@@ -517,6 +518,10 @@ fn tools() -> Value {
         "passes": {"type": "array", "items": {"enum": ["color", "object_id", "depth"]},
                    "description": "Default [\"color\"]. object_id and depth are lossless 16-bit PNG artifacts."},
         "preset": {"enum": ["studio", "flat", "none"]},
+        "quality": {"enum": ["standard", "high"],
+                    "description": "high: supersampled edges and soft shadows for final images (~3x slower). Stats are unchanged."},
+        "tonemap": {"enum": ["aces", "neutral"], "description": "neutral keeps base colours as set; aces (default) is filmic."},
+        "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

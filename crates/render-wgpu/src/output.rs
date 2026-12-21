@@ -182,6 +182,94 @@ impl Readback {
         .map_err(|e| format!("PNG encode: {e}"))
     }
 
+    /// Box-filter an image rendered `f` times larger in each direction down to its output
+    /// size. Colour is averaged in linear light. Each output pixel's object ID is the ID
+    /// covering most of its samples (ties: the nearest), and its depth that object's
+    /// nearest sample, so ID and depth stay exact values, never blends.
+    pub fn downsample(self, f: u32) -> Readback {
+        if f <= 1 {
+            return self;
+        }
+        let (w, h) = (self.w / f, self.h / f);
+        let lut: Vec<f32> = (0..256)
+            .map(|i| {
+                let c = i as f32 / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            })
+            .collect();
+        let to_srgb = |l: f32| -> u8 {
+            let c = if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        };
+        let n = (f * f) as f32;
+        let mut color = Vec::with_capacity((w * h * 4) as usize);
+        let mut ids = Vec::with_capacity((w * h) as usize);
+        let mut depth = Vec::with_capacity((w * h) as usize);
+        let mut samples: Vec<(u32, f32)> = Vec::with_capacity((f * f) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0f32; 4];
+                samples.clear();
+                for sy in 0..f {
+                    for sx in 0..f {
+                        let i = ((y * f + sy) * self.w + x * f + sx) as usize;
+                        for (c, s) in sum.iter_mut().enumerate() {
+                            *s += if c < 3 {
+                                lut[self.color[i * 4 + c] as usize]
+                            } else {
+                                self.color[i * 4 + c] as f32 / 255.0
+                            };
+                        }
+                        samples.push((self.ids[i], self.depth[i]));
+                    }
+                }
+                color.extend_from_slice(&[
+                    to_srgb(sum[0] / n),
+                    to_srgb(sum[1] / n),
+                    to_srgb(sum[2] / n),
+                    (sum[3] / n * 255.0 + 0.5) as u8,
+                ]);
+                // Majority ID; ties go to the nearest sample (background counts as far).
+                let near = |d: f32| if d > 0.0 { d } else { f32::INFINITY };
+                let mut best = (0usize, f32::INFINITY, 0u32, 0f32);
+                for &(id, _) in samples.iter() {
+                    let count = samples.iter().filter(|s| s.0 == id).count();
+                    let d = samples
+                        .iter()
+                        .filter(|s| s.0 == id)
+                        .map(|s| near(s.1))
+                        .fold(f32::INFINITY, f32::min);
+                    if count > best.0 || (count == best.0 && d < best.1) {
+                        let raw = samples
+                            .iter()
+                            .filter(|s| s.0 == id)
+                            .map(|s| s.1)
+                            .find(|&v| near(v) == d)
+                            .unwrap_or(0.0);
+                        best = (count, d, id, raw);
+                    }
+                }
+                ids.push(best.2);
+                depth.push(best.3);
+            }
+        }
+        Readback {
+            w,
+            h,
+            color,
+            ids,
+            depth,
+        }
+    }
+
     /// Fill in visible pixel counts from the ID plane.
     pub fn count_pixels(&self, objects: &mut [VisibleObject]) {
         let mut counts = vec![0u64; objects.len() + 1];

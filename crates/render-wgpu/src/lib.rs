@@ -240,8 +240,14 @@ fn render(
     let (nc, nf) = (cameras.len(), job.frames.len());
     let total = nc * nf;
     let slots = slots.min(total).max(1);
+    // `quality: "high"` renders at twice the size and box-filters down after readback.
+    let ss = if job.high_quality && w * 2 <= gpu.max_dim && h * 2 <= gpu.max_dim {
+        2
+    } else {
+        1
+    };
     let targets: Vec<Targets> = (0..slots)
-        .map(|_| Targets::new(&gpu.device, w, h, gpu.samples))
+        .map(|_| Targets::new(&gpu.device, w * ss, h * ss, gpu.samples))
         .collect();
     let mut stats = RenderStats {
         adapter: gpu.adapter.name.clone(),
@@ -318,7 +324,7 @@ fn render(
                 .recv()
                 .map_err(|_| gpu_err("GPU readback was dropped"))?
                 .map_err(|e| gpu_err(format!("GPU readback failed: {e}")))?;
-            let readback = t.take().map_err(gpu_err)?;
+            let readback = t.take().map_err(gpu_err)?.downsample(ss);
             let mut objects = p.objects;
             readback.count_pixels(&mut objects);
             let _ = job_tx.send(EncodeJob {
@@ -335,8 +341,21 @@ fn render(
             for (fi, &frame) in job.frames.iter().enumerate() {
                 let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
-                let draw = prep::frame_draw(scene, &pose, &draw_ids);
+                let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
                 stats.draw_calls = draw.batches.len() + draw.skinned.len();
+                // The floor goes last in the instance buffer; only the colour pass draws it.
+                let ground = (job.ground && !draw.bounds.is_empty()).then(|| {
+                    draw.instances.push(prep::ground_instance(&draw.bounds));
+                    draw.instances.len() as u32 - 1
+                });
+                let shadow_fit = match (ground, shadow_dir) {
+                    (Some(_), Some(dir)) => prep::with_ground_shadow(
+                        &draw.bounds,
+                        dir,
+                        prep::ground_height(&draw.bounds),
+                    ),
+                    _ => draw.bounds,
+                };
                 let instances = (!draw.instances.is_empty()).then(|| {
                     gpu.device
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -350,6 +369,7 @@ fn render(
                     (Some(dir), Some(inst)) => Some(shadow_pass(
                         gpu,
                         dir,
+                        &shadow_fit,
                         &draw,
                         inst,
                         palettes.as_ref(),
@@ -374,6 +394,8 @@ fn render(
                         exposure,
                         preset,
                         shadow,
+                        soft_shadows: job.high_quality,
+                        neutral: job.neutral_tonemap,
                     });
                     let shadow_view = if shadow.is_some() {
                         &gpu.shadow_view
@@ -392,6 +414,7 @@ fn render(
                         &draw,
                         instances.as_ref(),
                         palettes.as_ref(),
+                        ground,
                     );
                     t.copy_out(&mut enc);
                     let submission = gpu.queue.submit([enc.finish()]);
@@ -520,12 +543,13 @@ fn draw_skinned(
 fn shadow_pass(
     gpu: &Gpu,
     dir: DVec3,
+    fit: &engine3d_geometry::Aabb,
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
     stats: &mut RenderStats,
 ) -> Result<(glam::DMat4, f64), ErrorInfo> {
-    let (matrix, texel) = prep::shadow_matrix(dir, &draw.bounds);
+    let (matrix, texel) = prep::shadow_matrix(dir, fit);
     let key = prep::shadow_key(dir, &matrix, draw);
     if gpu.shadow_key_matches(&key) {
         stats.shadow_maps_reused += 1;
@@ -591,6 +615,7 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materi
 }
 
 /// Colour pass (MSAA, resolved) and exact ID/depth pass for one view.
+#[allow(clippy::too_many_arguments)]
 fn draw_view(
     gpu: &Gpu,
     enc: &mut wgpu::CommandEncoder,
@@ -599,6 +624,7 @@ fn draw_view(
     draw: &FrameDraw,
     instances: Option<&wgpu::Buffer>,
     palettes: Option<&Palettes>,
+    ground: Option<u32>,
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -659,7 +685,9 @@ fn draw_view(
             &t.depth_view,
         ),
     ];
-    for (pipeline, skin_pipeline, attachments, depth_view) in passes {
+    for (pass_index, (pipeline, skin_pipeline, attachments, depth_view)) in
+        passes.into_iter().enumerate()
+    {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &attachments,
@@ -677,6 +705,16 @@ fn draw_view(
                 pass.set_pipeline(skin_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 draw_skinned(gpu, &mut pass, draw, p, true);
+            }
+            if let (Some(g), 0) = (ground, pass_index) {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                if let Some(bg) = gpu.material("") {
+                    pass.set_bind_group(1, bg, &[]);
+                }
+                pass.set_vertex_buffer(0, gpu.ground.vertices.slice(..));
+                pass.set_index_buffer(gpu.ground.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
             }
         }
     }

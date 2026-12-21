@@ -68,6 +68,12 @@ pub struct RenderJob {
     pub passes: Vec<String>,
     /// Fixed exposure; `None` lets the renderer choose and report it.
     pub exposure_ev100: Option<f64>,
+    /// 2x2 supersampling and soft shadows (`quality: "high"`).
+    pub high_quality: bool,
+    /// Khronos PBR Neutral instead of ACES.
+    pub neutral_tonemap: bool,
+    /// Shadow-catching floor.
+    pub ground: bool,
 }
 
 /// What the renderer produced for one render output.
@@ -584,6 +590,30 @@ impl Runtime {
             .with_path("/preset")
             .with_hint("Presets are studio, flat and none."));
         }
+        let high_quality = match req.quality.as_deref() {
+            None | Some("standard") => false,
+            Some("high") => true,
+            Some(q) => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidValue,
+                    format!("unknown quality '{q}'"),
+                )
+                .with_path("/quality")
+                .with_hint("Qualities are standard and high."))
+            }
+        };
+        let neutral_tonemap = match req.tonemap.as_deref() {
+            None | Some("aces") => false,
+            Some("neutral") => true,
+            Some(t) => {
+                return Err(ErrorInfo::new(
+                    ErrorCode::InvalidValue,
+                    format!("unknown tonemap '{t}'"),
+                )
+                .with_path("/tonemap")
+                .with_hint("Tone mappers are aces and neutral."))
+            }
+        };
         if let Some(ev) = req.exposure_ev100 {
             if !ev.is_finite() || !(-10.0..=30.0).contains(&ev) {
                 return Err(ErrorInfo::new(
@@ -614,6 +644,9 @@ impl Runtime {
             preset,
             passes,
             exposure_ev100: req.exposure_ev100,
+            high_quality,
+            neutral_tonemap,
+            ground: req.ground.unwrap_or(false),
         };
         let out = renderer.render(scene, &job)?;
         result.render = Some(out.stats);

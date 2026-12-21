@@ -986,6 +986,21 @@ pub struct RenderRequest {
     /// `render.exposure_ev100`; pass it back to match exposure across requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure_ev100: Option<f64>,
+    /// `standard` (default): 4x MSAA, 3x3 shadow filter; the speed the benchmarks report.
+    /// `high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap
+    /// shadow filter, for final images; costs about 4x the pixel work. Stats
+    /// (`projected_bounds`, `visible_pixels`) are identical at either quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    /// `aces` (default): filmic, rolls off and desaturates bright colours. `neutral`
+    /// (Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tonemap: Option<String>,
+    /// Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and
+    /// fades into the background, so objects read as standing on something. Not counted
+    /// as an object. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<bool>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,

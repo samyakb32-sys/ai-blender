@@ -19,9 +19,11 @@ struct Frame {
     light_dir: array<vec4<f32>, 4>,
     // rgb: colour * lux * exposure
     light_color: array<vec4<f32>, 4>,
-    // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio)
+    // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
+    // z: tone mapper (0 ACES, 1 Khronos PBR Neutral)
     env: vec4<f32>,
-    // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0)
+    // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0),
+    // w: filter (0 3x3 PCF, 1 16-tap Poisson disk)
     shadow: vec4<f32>,
     // x: number of lights
     counts: vec4<u32>,
@@ -70,6 +72,8 @@ struct VertexOut {
     @location(5) emissive: vec3<f32>,
     @location(6) @interpolate(flat) object_id: u32,
     @location(7) view_depth: f32,
+    // 1 for the ground floor (fades into the background at its edge), else 0.
+    @location(8) @interpolate(flat) ground: f32,
 };
 
 // Joint palette of one skinned draw, in mesh-local space:
@@ -123,6 +127,7 @@ fn shade_vertex(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, inst: Ins
     out.emissive = inst.emissive.xyz;
     out.object_id = inst.object_id;
     out.view_depth = -(frame.view * world).z;
+    out.ground = inst.emissive.w;
     return out;
 }
 
@@ -149,6 +154,26 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
     let d = 0.59;
     let e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Khronos PBR Neutral: keeps base colours as authored up to ~0.8 and compresses only
+// highlights, desaturating them towards white.
+fn pbr_neutral(color: vec3<f32>) -> vec3<f32> {
+    let start = 0.76;
+    let desat = 0.15;
+    var c = color;
+    let x = min(c.r, min(c.g, c.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    c = c - offset;
+    let peak = max(c.r, max(c.g, c.b));
+    if (peak < start) {
+        return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = 1.0 - start;
+    let new_peak = 1.0 - d * d / (peak + d - start);
+    c = c * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desat * (peak - new_peak) + 1.0);
+    return clamp(mix(c, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Soft box: radiance `power` within roughly `radius2` (1 - cos of the angular radius),
@@ -204,6 +229,21 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     var sum = 0.0;
     let t = frame.shadow.x;
+    if (frame.shadow.w > 0.5) {
+        // 16-tap Poisson disk over a 2.5-texel radius: soft, even penumbrae.
+        var disk = array<vec2<f32>, 16>(
+            vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
+            vec2<f32>(0.345, 0.294), vec2<f32>(-0.916, 0.458), vec2<f32>(-0.815, -0.879),
+            vec2<f32>(-0.383, 0.277), vec2<f32>(0.975, 0.756), vec2<f32>(0.443, -0.975),
+            vec2<f32>(0.537, -0.474), vec2<f32>(-0.265, -0.419), vec2<f32>(0.792, 0.191),
+            vec2<f32>(-0.242, 0.997), vec2<f32>(-0.814, 0.914), vec2<f32>(0.200, 0.786),
+            vec2<f32>(0.144, -0.141));
+        for (var i = 0; i < 16; i = i + 1) {
+            sum = sum + textureSampleCompareLevel(
+                shadow_map, shadow_sampler, uv + disk[i] * t * 2.5, ndc.z);
+        }
+        return sum / 16.0;
+    }
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             sum = sum + textureSampleCompareLevel(
@@ -304,7 +344,13 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
 
     let hdr = direct + ambient + s.emissive;
     var out: ColorOut;
-    out.color = vec4<f32>(aces(hdr), 1.0);
+    var ldr = select(aces(hdr), pbr_neutral(hdr), frame.env.z > 0.5);
+    if (in.ground > 0.5) {
+        // Fade the floor into the background towards its edge (BACKGROUND in lib.rs).
+        let fade = smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);
+        ldr = mix(ldr, vec3<f32>(0.045, 0.05, 0.06), fade);
+    }
+    out.color = vec4<f32>(ldr, 1.0);
     return out;
 }
 
