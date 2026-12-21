@@ -335,7 +335,8 @@ impl McpServer {
 
 const INSTRUCTIONS: &str = "engine3d: a headless 3D scene engine. Scenes persist across calls \
 (name them with `scene`). Edit with `apply` (a transaction: all ops succeed or none). \
-Check with `inspect` (exact world bounds, hierarchy, topology). Look with `render`: \
+Check with `inspect` (exact world bounds, hierarchy, topology) and the `check` output \
+(scene problems with fix ops). Look with `render`: \
 each image reports projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped \
 per node, so you can fix framing by moving the camera (camera.look_at) and rendering again, or let \
 camera.frame fit the camera for you. \
@@ -354,7 +355,9 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
-For final images render with quality:\"high\", ground:true, tonemap:\"neutral\"; check work at the defaults. Outputs: {kind:inspect, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
+For final images render with quality:\"high\", ground:true, tonemap:\"neutral\"; check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
+objects with ready-to-apply fix ops. \
+Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
@@ -539,7 +542,7 @@ fn tools() -> Value {
                 "scene": {"type": "string", "description": "Scene name (default `default`); created on first use."},
                 "ops": {"type": "array", "items": {"type": "object"}, "description": "Edits, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}."},
                 "outputs": {"type": "array", "items": {"type": "object"},
-                            "description": "{\"kind\":\"inspect\"|\"render\"|\"export\", ...}."},
+                            "description": "{\"kind\":\"inspect\"|\"check\"|\"render\"|\"export\", ...}."},
                 "request_id": {"type": "string", "description": "Makes retries safe."},
                 "base_revision": {"type": "integer", "description": "Fail with REVISION_CONFLICT if the scene moved on."},
                 "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

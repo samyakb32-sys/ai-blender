@@ -62,6 +62,23 @@
       ],
       "type": "object"
     },
+    "Axis": {
+      "description": "Coordinate axis.",
+      "enum": [
+        "x",
+        "y",
+        "z"
+      ],
+      "type": "string"
+    },
+    "BooleanOp": {
+      "enum": [
+        "union",
+        "difference",
+        "intersection"
+      ],
+      "type": "string"
+    },
     "Bounds": {
       "properties": {
         "max": {
@@ -124,6 +141,69 @@
         "vertical_fov_deg"
       ],
       "type": "object"
+    },
+    "CheckReport": {
+      "properties": {
+        "issues": {
+          "description": "Most severe first. Empty when nothing was found.",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "nodes_checked": {
+          "description": "Mesh nodes looked at.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nodes_checked",
+        "issues"
+      ],
+      "type": "object"
+    },
+    "EdgeSelector": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "between": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "between"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "parallel": {
+              "$ref": "#/$defs/Axis"
+            }
+          },
+          "required": [
+            "parallel"
+          ],
+          "type": "object"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/EdgeSelector"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- an array: the union of its selectors.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
     },
     "ErrorCode": {
       "oneOf": [
@@ -297,6 +377,99 @@
       ],
       "type": "object"
     },
+    "Interpolation": {
+      "oneOf": [
+        {
+          "enum": [
+            "step",
+            "linear"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "slerp",
+          "description": "Shortest-path quaternion interpolation (rotation only).",
+          "type": "string"
+        }
+      ]
+    },
+    "Issue": {
+      "properties": {
+        "code": {
+          "description": "`FLOATING`, `BELOW_FLOOR`, `INTERSECTING`, `COINCIDENT`, `TINY`, `OPEN_MESH` or\n`DEFAULT_MATERIAL`.",
+          "type": "string"
+        },
+        "fix": {
+          "description": "Ops that fix it, ready to send to `apply` (only when the fix is unambiguous).",
+          "items": {
+            "$ref": "#/$defs/Op"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "nodes",
+        "message"
+      ],
+      "type": "object"
+    },
+    "KeyArg": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "int64",
+              "type": "integer"
+            },
+            {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "properties": {
+            "frame": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "value": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "frame",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
     "NodeReport": {
       "properties": {
         "children": {
@@ -393,6 +566,1382 @@
       ],
       "type": "object"
     },
+    "Nullable": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Value that may be explicitly cleared with JSON `null`."
+    },
+    "Op": {
+      "description": "A scene edit. The `op` field selects the variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Axis-aligned box mesh centred on its local origin. Faces are tagged\n`top`, `bottom`, `left` (-X), `right` (+X), `front` (+Z) and `back` (-Z).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.box",
+              "type": "string"
+            },
+            "size": {
+              "default": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "description": "Full extents in metres along X, Y and Z. Default `[1,1,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cylinder centred at the origin along `axis` (default Y). Faces are tagged `top` (the\n+axis cap), `bottom` and `side`. The first side vertex is at +X (for the Y axis).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "height": {
+              "description": "Full height, default 1 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.cylinder",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Default 0.5 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rings": {
+              "description": "Bands along the axis, 1..=1024, default 1. Use more for a mesh that bends (skins).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "segments": {
+              "description": "Sides around the axis, 3..=1024, default 32.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged.",
+          "properties": {
+            "edges": {
+              "$ref": "#/$defs/EdgeSelector"
+            },
+            "id": {
+              "description": "ID of the new mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.bevel",
+              "type": "string"
+            },
+            "segments": {
+              "description": "1 = flat chamfer (default); more gives a rounder profile (max 16).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "Mesh to bevel. It must be convex (bevel before booleans).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Distance from the original edge to where the bevel meets each face, in metres.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "edges",
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Solid boolean of closed meshes into a new mesh: `union` merges base and tools,\n`difference` removes every tool from the base, `intersection` keeps what is inside\nthe base and every tool. Result faces keep the tag (and UVs) of the face they came from.",
+          "properties": {
+            "base": {
+              "$ref": "#/$defs/OperandArg",
+              "description": "A mesh ID, or an object placing it."
+            },
+            "id": {
+              "description": "ID of the new mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.boolean",
+              "type": "string"
+            },
+            "operation": {
+              "$ref": "#/$defs/BooleanOp"
+            },
+            "tools": {
+              "items": {
+                "$ref": "#/$defs/OperandArg"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "operation",
+            "base",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node\ntransforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "`obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.import",
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scale": {
+              "description": "Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);\ndefault 1 for the other formats.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "up": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The file's up axis: `y` (default) or `z` (converted to Y-up)."
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs\nare `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,\ncameras and lights are skipped with a warning.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "`gltf` or `glb`. Default: from the path's extension, else `glb`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "scene.import",
+              "type": "string"
+            },
+            "parent": {
+              "description": "Existing node to parent the imported roots under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "description": "Prefix for every new ID, default empty.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sidecar": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sidecar"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bridge sidecar for this file (as written by `export` with `sidecar: true` or by the\nBlender bridge): its node and skin IDs replace the glTF names."
+            },
+            "sidecar_path": {
+              "description": "Sidecar file under the asset root, instead of `sidecar`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An image resource for material texture slots. Give exactly one of `path` (a PNG under\nthe runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
+          "properties": {
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "texture.create",
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the\nconfigured asset root.",
+          "properties": {
+            "alpha_cutoff": {
+              "description": "If set, fragments with alpha below this are discarded (glTF `MASK`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "base_color": {
+              "description": "Linear RGBA. Default `[0.8,0.8,0.8,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "base_color_texture": {
+              "description": "Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed\n(G = roughness, B = metallic); `roughness` is a single-channel map read from R.\nTexture values multiply the matching factors.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "double_sided": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "emissive": {
+              "description": "Linear RGB emission, default black.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "emissive_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "metallic": {
+              "description": "0..1, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metallic_roughness_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "normal_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "occlusion_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "material.create",
+              "type": "string"
+            },
+            "roughness": {
+              "description": "0..1, default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "roughness_texture": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change some fields of an existing material. Omitted fields keep their value.",
+          "properties": {
+            "alpha_cutoff": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "base_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "base_color_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Texture IDs; `null` clears a slot."
+            },
+            "double_sided": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "emissive": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "emissive_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "metallic": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metallic_roughness_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "normal_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "occlusion_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "const": "material.update",
+              "type": "string"
+            },
+            "roughness": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "roughness_texture": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A node in the transform hierarchy, optionally drawing a mesh with a material.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mesh": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "node.create",
+              "type": "string"
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rotation": {
+              "description": "Local rotation as XYZW quaternion (normalised on input), default identity.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_axis_angle_deg": {
+              "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "description": "Local rotation as XYZ Euler degrees (applied X, then Y, then Z). Alternative to `rotation`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "scale": {
+              "description": "Local scale, default `[1,1,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "skin": {
+              "description": "Skin (from `skin.create`) that deforms this node's mesh. The node's mesh must have the\nsame content as the skin's mesh.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "translation": {
+              "description": "Local translation, default `[0,0,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "visible": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change an existing node. Omitted fields are unchanged; `parent`, `mesh` and\n`material` accept `null` to clear them.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mesh": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "const": "node.update",
+              "type": "string"
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rotation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_axis_angle_deg": {
+              "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "scale": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "skin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set or clear (`null`) the node's skin."
+            },
+            "translation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "visible": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete a node. A node with children needs `recursive: true`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.delete",
+              "type": "string"
+            },
+            "recursive": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Give a node its own copy of its shared mesh (and material, if `material` is given),\nso later edits to the copy do not affect other nodes.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "description": "Optional ID for a copied material.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mesh": {
+              "description": "ID for the copied mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "node.make_unique",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "mesh"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Copy a node into a pattern. Copies share its mesh and material, have the same\nparent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.pattern",
+              "type": "string"
+            },
+            "pattern": {
+              "$ref": "#/$defs/Pattern"
+            },
+            "prefix": {
+              "description": "Default: the node's ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Directional (sun) light. Shines along `direction`.",
+          "properties": {
+            "color": {
+              "description": "Linear RGB tint, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "World-space direction the light travels, default `[-1,-2,-1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lux": {
+              "description": "Illuminance in lux, default 10000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.directional",
+              "type": "string"
+            },
+            "shadows": {
+              "description": "Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.",
+          "properties": {
+            "eye": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "far": {
+              "description": "Default 1000 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "near": {
+              "description": "Default 0.05 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "camera.look_at",
+              "type": "string"
+            },
+            "target": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "up": {
+              "description": "Default `[0,1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "vertical_fov_deg": {
+              "description": "Default 40.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "eye",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Perspective camera aimed at the centre of some nodes and pulled back until every\none of them is in view: no need to guess an eye position or render to check.\nCreates or replaces the camera; the result is an ordinary look-at camera.",
+          "properties": {
+            "aspect": {
+              "description": "Width / height of the renders the fit must hold for. Default 1; wider renders\nthen have extra room at the sides.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "Direction from the subject towards the camera. Default `[0,0.5,1]`: in front\n(+Z) and a little above.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "frame": {
+              "description": "Fit the pose at this frame. Default: the rest pose.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "margin": {
+              "description": "Padding around the subject as a fraction of its size in view: 0 touches the\nframe edge, 0.15 (default) leaves 15% room. Range 0..=4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "nodes": {
+              "description": "Nodes to fit, with their descendants. Default: every visible mesh node.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "camera.frame",
+              "type": "string"
+            },
+            "up": {
+              "description": "Default `[0,1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "vertical_fov_deg": {
+              "description": "Default 40.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose\nbecomes the bind pose (inverse bind matrices are computed so the mesh does not move at\nrest), and `node` gets the skin. Animate the joints with `track.set`.\n\nAs in glTF, a skinned mesh follows its joints only: moving the skinned node itself\nafterwards does not move the mesh. Joint nodes cannot be deleted while a skin uses them.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "joints": {
+              "description": "Joint node IDs, 1..=256. A joint's index in this list is its index in explicit weights.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "node": {
+              "description": "The node whose mesh is bound; it gets `skin` set to this skin.",
+              "type": "string"
+            },
+            "op": {
+              "const": "skin.create",
+              "type": "string"
+            },
+            "weights": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkinWeights"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `\"envelope\"`."
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "joints"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a skin; nodes that used it draw their mesh undeformed again.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "skin.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create or replace a keyframe track. Keys are `[frame, value]` pairs with integer\nframes at the scene frame rate (30 fps by default).",
+          "properties": {
+            "interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Interpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `linear` (translation/scale) or `slerp` (rotation)."
+            },
+            "keys": {
+              "description": "`[[frame, [value...]], ...]`; `{\"frame\": f, \"value\": [...]}` objects are accepted too.",
+              "items": {
+                "$ref": "#/$defs/KeyArg"
+              },
+              "type": "array"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "track.set",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/TrackPath"
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "path",
+            "keys"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "track.delete",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/TrackPath"
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Restore the state before the last committed edit, as a new revision. Must be the only op.",
+          "properties": {
+            "op": {
+              "const": "history.undo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Re-apply the last undone edit, as a new revision. Must be the only op.",
+          "properties": {
+            "op": {
+              "const": "history.redo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Operand": {
+      "additionalProperties": false,
+      "description": "One input of `mesh.boolean`: a mesh, placed in the result's frame.",
+      "properties": {
+        "mesh": {
+          "type": "string"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pattern"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Repeat this operand (e.g. a grid of hole cutters)."
+        },
+        "rotation": {
+          "description": "XYZW quaternion.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rotation_axis_angle_deg": {
+          "description": "Rotation as `[axis_x, axis_y, axis_z, degrees]`: a turn about an axis (any length,\nnon-zero), right-handed. Alternative to `rotation` and `rotation_euler_deg`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "rotation_euler_deg": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scale": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tag": {
+          "description": "Tag for the result faces that come from this operand (default: keep its tags).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "translation": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mesh"
+      ],
+      "type": "object"
+    },
+    "OperandArg": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Operand"
+        }
+      ],
+      "description": "Schema only: a bare mesh ID or a full operand object."
+    },
     "OutputResult": {
       "description": "Result of one output. Exactly one of the payload fields is set when `ok`.",
       "properties": {
@@ -401,6 +1950,16 @@
             "$ref": "#/$defs/ArtifactRef"
           },
           "type": "array"
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "error": {
           "anyOf": [
@@ -451,6 +2010,131 @@
         "kind"
       ],
       "type": "object"
+    },
+    "Pattern": {
+      "description": "Repeats an operand or node: instance `i` is the operand (or node) placed by its own\ntransform, then moved by the pattern's i-th offset or rotation, in the parent frame.\nInstance 0 of a linear or radial pattern is the original itself. Total instances are\nlimited to 10,000.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`count` copies, each `step` further along.",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "linear",
+              "type": "string"
+            },
+            "step": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "count",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`count[0] x count[1] x count[2]` copies on a grid of `spacing`. With `centered`\n(default true) the grid is centred on the original position.",
+          "properties": {
+            "centered": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "count": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "kind": {
+              "const": "grid",
+              "type": "string"
+            },
+            "spacing": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "count",
+            "spacing"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`count` copies rotated about `axis` (default Y) through `center` (default origin),\nevenly over `total_deg` (default 360; with less than 360 the last copy lands on it).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "radial",
+              "type": "string"
+            },
+            "total_deg": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "RenderStats": {
       "description": "Renderer work for one render output. Cache counters show reuse across requests: a\nmaterial or camera edit uploads no geometry.",
@@ -597,6 +2281,184 @@
       ],
       "type": "object"
     },
+    "Severity": {
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "Almost certainly wrong (e.g. two objects in the same place).",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Probably wrong (e.g. an object floating or sunk into the floor).",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Worth knowing, often intended (e.g. parts that overlap a little).",
+          "type": "string"
+        }
+      ]
+    },
+    "Sidecar": {
+      "description": "What a GLB cannot carry for itself, kept next to it when a scene crosses tools:\nstable engine IDs per glTF index, the original parents, frame rate and range, units,\nand the data each side dropped. Unknown keys are kept for the other side and ignored.",
+      "properties": {
+        "dropped": {
+          "default": [],
+          "description": "Data the writer could not put into the GLB.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "engine3d_sidecar": {
+          "description": "Format version, 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fps": {
+          "description": "Frames per second as `[numerator, denominator]`.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frame_range": {
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "generator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SidecarNode"
+          },
+          "type": "array"
+        },
+        "skins": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SidecarSkin"
+          },
+          "type": "array"
+        },
+        "unit_scale": {
+          "description": "Metres per file unit (the GLB is always metres; other values are reported).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine3d_sidecar"
+      ],
+      "type": "object"
+    },
+    "SidecarNode": {
+      "properties": {
+        "gltf_node": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "joint": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`node`, `camera`, `light`, or a writer-specific kind such as `armature`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "description": "Engine parent ID (`null` for a root).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "gltf_node",
+        "id"
+      ],
+      "type": "object"
+    },
+    "SidecarSkin": {
+      "properties": {
+        "gltf_skin": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "gltf_skin",
+        "id"
+      ],
+      "type": "object"
+    },
+    "SkinWeights": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "format": "double",
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
+    },
     "Topology": {
       "properties": {
         "boundary_edges": {
@@ -656,6 +2518,33 @@
         "boundary_edges"
       ],
       "type": "object"
+    },
+    "TrackPath": {
+      "description": "Animated node property.",
+      "oneOf": [
+        {
+          "enum": [
+            "translation",
+            "scale"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rotation",
+          "description": "Keys are XYZW quaternions.",
+          "type": "string"
+        },
+        {
+          "const": "rotation_euler_deg",
+          "description": "Keys are XYZ Euler degrees; stored as a quaternion rotation track, with extra keys\ninserted so no span turns more than 90 degrees (a full turn keeps its direction).",
+          "type": "string"
+        },
+        {
+          "const": "rotation_axis_angle_deg",
+          "description": "Keys are `[axis_x, axis_y, axis_z, degrees]`; stored as a quaternion rotation track.\nBetween keys with the same axis the angle is interpolated, split so no span turns\nmore than 90 degrees (720 about Y spins twice); between different axes, slerp.",
+          "type": "string"
+        }
+      ]
     },
     "VisibleObject": {
       "description": "What a render shows of one node: how many pixels, where, and whether it is clipped.",

@@ -120,6 +120,17 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
 
+### Scene check
+
+Output `{"kind": "check"}` (optionally `nodes`, `frame`) reviews the scene for problems that
+are easy to miss in a render: objects floating above or sunk into the floor (y = 0), objects
+passing through each other (exact intersection volume for closed meshes; boxes need no
+boolean kernel), duplicates in the same place, invisible (< 1 mm) nodes, open meshes and
+default materials. Issues come most severe first (`error`, `warning`, `info`), and where the
+remedy is unambiguous they carry `fix`: ops ready to send back to `apply`, e.g. lowering a
+floating group together or lifting a crate sunk into a table top to rest on it. Animated
+nodes are not judged for leaving the floor. Agent suite task `tidy` measures it.
+
 ### Textures
 
 Images become textures with `texture.create`, then go in material slots:
@@ -386,7 +397,7 @@ adds one armature node, `<skin>_rig`.
   `REVISION_CONFLICT`.
 - `{"op":"history.undo"}` and `history.redo` restore earlier state under a new revision.
   The `scene_hash` matches the restored state.
-- Outputs (`inspect`, `export`, `render`) run on the committed revision and fail on
+- Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,

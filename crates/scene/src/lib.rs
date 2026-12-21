@@ -7,10 +7,12 @@
 //!
 //! This crate never depends on GPU, Python or MCP code.
 
+pub mod check;
 pub mod eval;
 pub mod model;
 pub mod ops;
 
+pub use check::check;
 pub use eval::{inspect, sample, Pose};
 pub use model::{
     Camera, Kind, Light, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track, Trs,
@@ -173,6 +175,88 @@ mod tests {
         let mut empty = Scene::default();
         let e = apply_all(&mut empty, &[r#"{"op":"camera.frame","id":"c"}"#]).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidValue);
+    }
+
+    fn codes(s: &Scene) -> Vec<(String, Vec<String>)> {
+        crate::check(s, &Default::default())
+            .unwrap()
+            .issues
+            .into_iter()
+            .map(|i| (i.code, i.nodes))
+            .collect()
+    }
+
+    /// `check` finds each kind of problem, its fixes remove them, and a well-built scene
+    /// (legs touching a table top, crates on the floor) is clean.
+    #[test]
+    fn check_finds_problems_and_its_fixes_work() {
+        let mut s = Scene::default();
+        apply_all(&mut s, &[
+            r#"{"op":"material.create","id":"wood"}"#,
+            r#"{"op":"mesh.box","id":"top_m","size":[1.2,0.05,0.8]}"#,
+            r#"{"op":"mesh.box","id":"leg_m","size":[0.05,0.7,0.05]}"#,
+            r#"{"op":"mesh.box","id":"box","size":[0.4,0.4,0.4]}"#,
+            r#"{"op":"node.create","id":"top","mesh":"top_m","material":"wood","translation":[0,0.725,0]}"#,
+            r#"{"op":"node.create","id":"leg1","mesh":"leg_m","material":"wood","translation":[0.55,0.35,0.35]}"#,
+            r#"{"op":"node.create","id":"leg2","mesh":"leg_m","material":"wood","translation":[-0.55,0.35,-0.35]}"#,
+            r#"{"op":"node.create","id":"floor_crate","mesh":"box","material":"wood","translation":[2,0.2,0]}"#,
+        ])
+        .unwrap();
+        assert_eq!(codes(&s), vec![], "a well-built scene is clean");
+
+        apply_all(&mut s, &[
+            r#"{"op":"node.create","id":"sunk_in","mesh":"box","material":"wood","translation":[0,0.85,0]}"#,
+            r#"{"op":"node.create","id":"float","mesh":"box","material":"wood","translation":[-2,0.5,0]}"#,
+            r#"{"op":"node.create","id":"under","mesh":"box","material":"wood","translation":[-3,0,0]}"#,
+            r#"{"op":"node.create","id":"dup","mesh":"box","translation":[2,0.2,0]}"#,
+        ])
+        .unwrap();
+        let report = crate::check(&s, &Default::default()).unwrap();
+        let found: Vec<(&str, Vec<&str>)> = report
+            .issues
+            .iter()
+            .map(|i| {
+                (
+                    i.code.as_str(),
+                    i.nodes.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("COINCIDENT", vec!["floor_crate", "dup"]),
+                ("INTERSECTING", vec!["top", "sunk_in"]),
+                ("FLOATING", vec!["float"]),
+                ("BELOW_FLOOR", vec!["under"]),
+                ("DEFAULT_MATERIAL", vec!["dup"]),
+            ]
+        );
+        assert_eq!(
+            report.issues[0].severity,
+            engine3d_protocol::Severity::Error
+        );
+        // Apply every suggested fix, delete the duplicate: nothing left.
+        let mut ch = Changes::default();
+        for (i, op) in report.issues.iter().flat_map(|i| &i.fix).enumerate() {
+            apply_op(&mut s, op, i, &mut ch).unwrap();
+        }
+        apply_all(&mut s, &[r#"{"op":"node.delete","id":"dup"}"#]).unwrap();
+        assert_eq!(codes(&s), vec![]);
+        let pose = Pose::evaluate(&s, None);
+        assert!((pose.node_bounds(&s, "sunk_in").unwrap().min.y - 0.75).abs() < 1e-9);
+
+        // Animated nodes may leave the floor; tiny and open meshes are reported.
+        apply_all(&mut s, &[
+            r#"{"op":"node.create","id":"jump","mesh":"box","material":"wood","translation":[5,1,0]}"#,
+            r#"{"op":"track.set","node":"jump","path":"translation","keys":[[0,[5,1,0]],[10,[5,2,0]]]}"#,
+            r#"{"op":"node.create","id":"speck","mesh":"box","material":"wood","translation":[9,0.2,0],"scale":[0.001,0.001,0.001]}"#,
+        ])
+        .unwrap();
+        assert_eq!(
+            codes(&s),
+            vec![("TINY".to_owned(), vec!["speck".to_owned()])]
+        );
     }
 
     #[test]

@@ -469,6 +469,7 @@ impl Runtime {
             ok: true,
             kind: out.kind().to_owned(),
             inspect: None,
+            check: None,
             artifacts: vec![],
             render: None,
             error: None,
@@ -480,6 +481,9 @@ impl Runtime {
                     result.inspect = Some(rep);
                 })
             }
+            OutputRequest::Check(req) => engine3d_scene::check(scene, req).map(|rep| {
+                result.check = Some(rep);
+            }),
             OutputRequest::Export(req) => self.export(scene, req, &mut result),
             OutputRequest::Render(req) => self.render(scene, req, &mut result),
         };
@@ -887,7 +891,7 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                     } else {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb\",\"path\"?}."
+                         {\"kind\":\"export\",\"format\":\"glb\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);

@@ -939,6 +939,7 @@ pub enum OutputRequest {
     Inspect(InspectRequest),
     Render(RenderRequest),
     Export(ExportRequest),
+    Check(CheckRequest),
 }
 
 impl OutputRequest {
@@ -947,6 +948,7 @@ impl OutputRequest {
             OutputRequest::Inspect(_) => "inspect",
             OutputRequest::Render(_) => "render",
             OutputRequest::Export(_) => "export",
+            OutputRequest::Check(_) => "check",
         }
     }
 }
@@ -958,6 +960,21 @@ pub struct InspectRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<String>>,
     /// Evaluate animation at this frame; default: rest pose (no tracks applied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+}
+
+/// Review the scene for problems that are hard to see: objects floating above or sunk
+/// into the floor (y = 0), objects passing through each other, duplicates on top of each
+/// other, invisible or open meshes, default materials. Each issue names its nodes and,
+/// where the remedy is unambiguous, carries the ops that fix it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRequest {
+    /// Nodes to check (with their descendants); default all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+    /// Check the pose at this frame; default the rest pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
 }
@@ -1167,6 +1184,8 @@ pub struct OutputResult {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect: Option<InspectReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<ArtifactRef>,
     /// For renders: what the renderer did and reused.
@@ -1176,6 +1195,40 @@ pub struct OutputResult {
     pub error: Option<ErrorInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckReport {
+    /// Mesh nodes looked at.
+    pub nodes_checked: usize,
+    /// Most severe first. Empty when nothing was found.
+    pub issues: Vec<Issue>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Almost certainly wrong (e.g. two objects in the same place).
+    Error,
+    /// Probably wrong (e.g. an object floating or sunk into the floor).
+    Warning,
+    /// Worth knowing, often intended (e.g. parts that overlap a little).
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Issue {
+    /// `FLOATING`, `BELOW_FLOOR`, `INTERSECTING`, `COINCIDENT`, `TINY`, `OPEN_MESH` or
+    /// `DEFAULT_MATERIAL`.
+    pub code: String,
+    pub severity: Severity,
+    pub nodes: Vec<String>,
+    pub message: String,
+    /// Ops that fix it, ready to send to `apply` (only when the fix is unambiguous).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fix: Vec<Op>,
 }
 
 /// A produced file (image, export). `id` is content-addressed and immutable.

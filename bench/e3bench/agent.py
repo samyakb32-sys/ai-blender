@@ -326,6 +326,37 @@ def check_crate(mcp: Mcp) -> list[str]:
     return why
 
 
+def check_tidy(mcp: Mcp) -> list[str]:
+    """Judged from bounds alone, independently of the engine's own `check` output."""
+    ns = {k: v for k, v in nodes_of(mcp).items() if v.get("mesh")}
+    if len(ns) != 8:
+        return [f"{len(ns)} mesh nodes, want the original 8 (nothing deleted or added)"]
+    bx = {k: bounds(v) for k, v in ns.items()}
+    why = []
+    for k, (lo, hi) in bx.items():
+        if lo[1] < -0.003:
+            why.append(f"`{k}` reaches {-lo[1]:.3f} m below the floor")
+    names = sorted(bx)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            (alo, ahi), (blo, bhi) = bx[a], bx[b]
+            if all(min(ahi[d], bhi[d]) - max(alo[d], blo[d]) > 0.003 for d in range(3)):
+                why.append(f"`{a}` and `{b}` pass through each other")
+    for k, (lo, hi) in bx.items():
+        on_floor = abs(lo[1]) <= 0.003
+        on_top = any(
+            abs(lo[1] - bhi[1]) <= 0.003
+            and min(hi[0], bhi[0]) > max(lo[0], blo[0]) and min(hi[2], bhi[2]) > max(lo[2], blo[2])
+            for o, (blo, bhi) in bx.items() if o != k)
+        if not (on_floor or on_top):
+            why.append(f"`{k}` is not resting on the floor or on another object (bottom at y {lo[1]:.3f})")
+    for k, (x, z) in TIDY_START.items():
+        lo, hi = bx[k]
+        if abs((lo[0] + hi[0]) / 2 - x) > 0.01 or abs((lo[2] + hi[2]) / 2 - z) > 0.01:
+            why.append(f"`{k}` moved sideways; only its height needed fixing")
+    return why
+
+
 def check_roundtrip(mcp: Mcp) -> list[str]:
     path = Path(mcp.workdir) / "chair.glb"
     if not path.exists():
@@ -355,6 +386,19 @@ TABLE_SETUP = [
     {"op": "node.create", "id": "leg_c", "mesh": "leg_mesh", "translation": [-0.225, 0.35, 0.125]},
     {"op": "node.create", "id": "leg_d", "mesh": "leg_mesh", "translation": [0.825, 0.35, 0.125]},
 ]
+
+TIDY_SETUP = TABLE_SETUP + [
+    {"op": "material.create", "id": "paint", "base_color": [0.6, 0.2, 0.1, 1]},
+    {"op": "mesh.box", "id": "box40", "size": [0.4, 0.4, 0.4]},
+    {"op": "mesh.box", "id": "box30", "size": [0.3, 0.3, 0.3]},
+    {"op": "mesh.cylinder", "id": "drum", "radius": 0.25, "height": 0.6},
+    # Sunk 0.1 m into the table top; hanging in the air; half under the floor.
+    {"op": "node.create", "id": "crate_01", "mesh": "box40", "material": "paint", "translation": [0.3, 0.85, -0.2]},
+    {"op": "node.create", "id": "lamp", "mesh": "box30", "material": "paint", "translation": [2, 0.6, 0]},
+    {"op": "node.create", "id": "barrel", "mesh": "drum", "material": "paint", "translation": [-1.5, 0, 0.5]},
+]
+TIDY_START = {"crate_01": (0.3, -0.2), "lamp": (2, 0), "barrel": (-1.5, 0.5)}
+
 
 TASKS = [
     Task(
@@ -458,6 +502,20 @@ TASKS = [
                [{"kind": "inspect", "nodes": ["crate_01"]}])],
         setup=TABLE_SETUP + [{"op": "mesh.box", "id": "box40", "size": [0.4, 0.4, 0.4]},
                              {"op": "node.create", "id": "crate_01", "mesh": "box40", "translation": [2, 0.2, 1]}],
+    ),
+    Task(
+        "tidy",
+        f"Scene `{SCENE}` was assembled carelessly: some objects float in the air, sink into the "
+        "floor (y = 0) or sink into other objects. Fix it so every object rests on the floor or on "
+        "another object and nothing passes through anything else. Keep every object, and keep "
+        "each one where it is horizontally.",
+        check_tidy,
+        [apply(outputs=[{"kind": "check"}]),
+         apply([{"op": "node.update", "id": "crate_01", "translation": [0.3, 0.95, -0.2]},
+                {"op": "node.update", "id": "lamp", "translation": [2, 0.15, 0]},
+                {"op": "node.update", "id": "barrel", "translation": [-1.5, 0.3, 0.5]}],
+               [{"kind": "check"}])],
+        setup=TIDY_SETUP,
     ),
     Task(
         "roundtrip",

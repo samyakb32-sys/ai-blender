@@ -1686,6 +1686,38 @@
             "format"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Review the scene for problems that are hard to see: objects floating above or sunk\ninto the floor (y = 0), objects passing through each other, duplicates on top of each\nother, invisible or open meshes, default materials. Each issue names its nodes and,\nwhere the remedy is unambiguous, carries the ops that fix it.",
+          "properties": {
+            "frame": {
+              "description": "Check the pose at this frame; default the rest pose.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "check",
+              "type": "string"
+            },
+            "nodes": {
+              "description": "Nodes to check (with their descendants); default all.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
