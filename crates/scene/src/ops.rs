@@ -548,6 +548,91 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::LightSpot(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            let position = finite3(&cx, "position", o.position)?;
+            let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
+            if lumens < 0.0 {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "lumens", "lumens must be >= 0")
+                    .with_id(&o.id));
+            }
+            let range = match o.range {
+                Some(r) => {
+                    let r = finite(&cx, "range", r)?;
+                    if r <= 0.0 {
+                        return Err(cx
+                            .err(ErrorCode::InvalidValue, "range", "range must be > 0")
+                            .with_id(&o.id));
+                    }
+                    Some(r)
+                }
+                None => None,
+            };
+            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let dir = match (o.direction, o.target) {
+                (Some(_), Some(_)) => {
+                    return Err(cx
+                        .err(
+                            ErrorCode::InvalidValue,
+                            "target",
+                            "give direction or target, not both",
+                        )
+                        .with_id(&o.id))
+                }
+                (Some(d), None) => DVec3::from_array(finite3(&cx, "direction", d)?),
+                (None, Some(t)) => {
+                    DVec3::from_array(finite3(&cx, "target", t)?) - DVec3::from_array(position)
+                }
+                (None, None) => DVec3::NEG_Y,
+            };
+            if dir.length() < 1e-12 {
+                let field = if o.target.is_some() {
+                    "target"
+                } else {
+                    "direction"
+                };
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        field,
+                        "the spot must point somewhere: direction is zero or target equals position",
+                    )
+                    .with_id(&o.id));
+            }
+            let angle_deg = finite(&cx, "angle_deg", o.angle_deg.unwrap_or(45.0))?;
+            if angle_deg <= 0.0 || angle_deg >= 180.0 {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "angle_deg",
+                        "angle_deg must be between 0 and 180",
+                    )
+                    .with_id(&o.id));
+            }
+            let blend = finite(&cx, "blend", o.blend.unwrap_or(0.15))?;
+            if !(0.0..=1.0).contains(&blend) {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "blend", "blend must be in 0..1")
+                    .with_id(&o.id));
+            }
+            let light = Light::Spot {
+                position,
+                direction: dir.normalize().to_array(),
+                lumens,
+                color,
+                range,
+                angle_deg,
+                blend,
+                shadows: o.shadows.unwrap_or(true),
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
         Op::CameraLookAt(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
             let eye = finite3(&cx, "eye", o.eye)?;

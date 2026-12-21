@@ -381,6 +381,28 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
                 lights.push(l);
                 json!({"name": id, "translation": position})
             }
+            Light::Spot {
+                position,
+                direction,
+                lumens,
+                color,
+                range,
+                angle_deg,
+                blend,
+                shadows: _,
+            } => {
+                let outer = (angle_deg * 0.5).to_radians();
+                let mut l = json!({"name": id, "type": "spot", "color": color,
+                    "intensity": lumens / (4.0 * std::f64::consts::PI),
+                    "spot": {"innerConeAngle": outer * (1.0 - blend), "outerConeAngle": outer}});
+                if let Some(r) = range {
+                    l["range"] = json!(r);
+                }
+                lights.push(l);
+                // Spots shine along local -Z, like directional lights.
+                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
+                json!({"name": id, "translation": position, "rotation": r.to_array()})
+            }
         };
         let mut node = node;
         node["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
@@ -564,6 +586,7 @@ mod tests {
             r#"{"op":"camera.look_at","id":"cam","eye":[3,2,4],"target":[0,0,0]}"#,
             r#"{"op":"light.directional","id":"sun"}"#,
             r#"{"op":"light.point","id":"bulb","position":[0,2,0],"lumens":1600,"range":5}"#,
+            r#"{"op":"light.spot","id":"spot","position":[1,2,0],"target":[1,0,0],"angle_deg":60,"blend":0.5}"#,
             r#"{"op":"track.set","node":"car","path":"translation","keys":[[0,[0,0,0]],[30,[1,0,0]]]}"#,
         ]);
         let out = export_glb(&s, GlbOptions::default());
@@ -574,7 +597,7 @@ mod tests {
             1,
             "both wheels share one glTF mesh"
         );
-        assert_eq!(doc["nodes"].as_array().unwrap().len(), 6);
+        assert_eq!(doc["nodes"].as_array().unwrap().len(), 7);
         // The point light: candela = lumens / 4 pi, at the node's translation.
         let lights = doc["extensions"]["KHR_lights_punctual"]["lights"]
             .as_array()
@@ -591,6 +614,21 @@ mod tests {
             .find(|n| n["name"] == "bulb")
             .unwrap();
         assert_eq!(node["translation"], json!([0.0, 2.0, 0.0]));
+        // The spot: half-angles in radians, inner = (1 - blend) * outer, aimed along -Z.
+        let spot = lights.iter().find(|l| l["name"] == "spot").unwrap();
+        let outer = spot["spot"]["outerConeAngle"].as_f64().unwrap();
+        let inner = spot["spot"]["innerConeAngle"].as_f64().unwrap();
+        assert!((outer - 30f64.to_radians()).abs() < 1e-9);
+        assert!((inner - outer * 0.5).abs() < 1e-9);
+        let node = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "spot")
+            .unwrap();
+        let q: Vec<f64> = serde_json::from_value(node["rotation"].clone()).unwrap();
+        let aim = DQuat::from_xyzw(q[0], q[1], q[2], q[3]) * DVec3::NEG_Z;
+        assert!((aim - DVec3::NEG_Y).length() < 1e-9, "{aim}");
         assert_eq!(doc["nodes"][0]["children"], json!([1, 2]));
         assert_eq!(
             doc["animations"][0]["channels"][0]["target"]["path"],

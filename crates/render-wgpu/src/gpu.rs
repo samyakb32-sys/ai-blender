@@ -73,6 +73,10 @@ pub struct FrameUniform {
     pub probes: [[f32; 4]; MAX_PROBES],
     /// Point light cube shadow: near, far, face size, 1 when in use.
     pub point_shadow: [f32; 4],
+    /// Spot lights: cone axis (unit, xyz) and cosine of the outer half-angle (w).
+    pub light_axis: [[f32; 4]; MAX_LIGHTS],
+    /// Spot lights: cosine of the inner half-angle, per light.
+    pub light_inner: [f32; MAX_LIGHTS],
 }
 
 /// Per draw vertex: four joint indices and four weights.

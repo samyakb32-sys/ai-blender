@@ -1303,6 +1303,113 @@
         },
         {
           "additionalProperties": false,
+          "description": "Spot light: a point light masked to a cone. Aim it with `direction` or `target` (not\nboth; default straight down). Creates or replaces the light.",
+          "properties": {
+            "angle_deg": {
+              "description": "Full cone angle in degrees (0 < angle < 180), default 45.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "blend": {
+              "description": "Softness of the cone's edge, 0 (hard) to 1, default 0.15.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Linear RGB tint, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "Direction the cone points, default `[0,-1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lumens": {
+              "description": "Luminous power in lumens as for a bare bulb, default 800; the cone masks it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.spot",
+              "type": "string"
+            },
+            "position": {
+              "description": "World-space position in metres.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "range": {
+              "description": "Distance in metres beyond which the light has no effect. Default: unlimited.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "shadows": {
+              "description": "Default true. Shares the cube shadow map with point lights: the strongest point or\nspot light with shadows on casts them.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "target": {
+              "description": "Point to aim at, instead of `direction`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "position"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.",
           "properties": {
             "eye": {

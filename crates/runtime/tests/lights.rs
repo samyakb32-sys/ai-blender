@@ -1,4 +1,4 @@
-//! The `light.point` op: defaults, replacement, and bad values as errors with paths.
+//! The `light.point` and `light.spot` ops: defaults, replacement, and bad values as errors with paths.
 
 use engine3d_runtime::{Config, Runtime};
 use serde_json::json;
@@ -18,6 +18,22 @@ fn bad_point_light_values_are_errors() {
         (
             json!({"op":"light.point","id":"l","position":[0,1,0],"color":[1,-1,1]}),
             "/ops/0/color",
+        ),
+        (
+            json!({"op":"light.spot","id":"l","position":[0,1,0],"direction":[0,-1,0],"target":[0,0,0]}),
+            "/ops/0/target",
+        ),
+        (
+            json!({"op":"light.spot","id":"l","position":[0,1,0],"target":[0,1,0]}),
+            "/ops/0/target",
+        ),
+        (
+            json!({"op":"light.spot","id":"l","position":[0,1,0],"angle_deg":180}),
+            "/ops/0/angle_deg",
+        ),
+        (
+            json!({"op":"light.spot","id":"l","position":[0,1,0],"blend":1.5}),
+            "/ops/0/blend",
         ),
     ] {
         let r = rt.apply_value(json!({"version":1,"scene":"e","ops":[op]}));

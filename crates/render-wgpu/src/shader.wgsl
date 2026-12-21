@@ -1,9 +1,9 @@
 // Stage 3 forward shader.
 //
 // Metallic-roughness PBR: Lambert diffuse plus GGX specular with height-correlated Smith
-// visibility and Schlick Fresnel, for up to four directional or point lights (the first
-// may cast a sun shadow, filtered with 3x3 PCF or PCSS; one point light may cast shadows
-// through a cube map). Image-based light comes from an analytic studio
+// visibility and Schlick Fresnel, for up to four directional, point or spot lights (the
+// first may cast a sun shadow, filtered with 3x3 PCF or PCSS; one point or spot light may
+// cast shadows through a cube map). Image-based light comes from an analytic studio
 // environment: a sky/ground gradient with two soft boxes whose lobes widen with
 // roughness, combined with the analytic split-sum approximation (Karis 2014).
 // Lighting is physical (lux, cd/m2) and pre-multiplied by exposure on the CPU; the
@@ -16,7 +16,8 @@ struct Frame {
     view: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
-    // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz
+    // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
+    // w = 2: spot light at xyz (cone in light_axis, light_inner)
     light_dir: array<vec4<f32>, 4>,
     // rgb: colour * lux (point: candela) * exposure; w: point light range (0: unlimited)
     light_color: array<vec4<f32>, 4>,
@@ -35,6 +36,10 @@ struct Frame {
     probes: array<vec4<f32>, 4>,
     // Point light cube shadow: near, far, face size in texels, 1 when in use.
     point_shadow: vec4<f32>,
+    // Spot lights: cone axis (xyz) and cosine of the outer half-angle (w).
+    light_axis: array<vec4<f32>, 4>,
+    // Spot lights: cosine of the inner half-angle.
+    light_inner: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -466,6 +471,13 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 let q = d2 / (range * range);
                 let win = clamp(1.0 - q * q, 0.0, 1.0);
                 atten = atten * win * win;
+            }
+            if (ld.w > 1.5) {
+                // Spot cone, as glTF: squared linear ramp from the outer to the inner cone.
+                let axis = frame.light_axis[i];
+                let c = dot(-l, axis.xyz);
+                let t = clamp((c - axis.w) / max(frame.light_inner[i] - axis.w, 1e-4), 0.0, 1.0);
+                atten = atten * t * t;
             }
         }
         let n_dot_l = dot(n, l);

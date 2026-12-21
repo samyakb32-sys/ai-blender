@@ -219,3 +219,38 @@ fn reflections_show_what_is_below_in_the_lower_half() {
         "green below shows low in the ball: lower {low}, upper {high}"
     );
 }
+
+#[test]
+fn spot_light_lights_only_its_cone() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // Straight down from 2 m over (-1, 0, 0), 40 degree cone: lit radius 2 * tan(20) =
+    // 0.73 m. Floor 0.4 m from the centre is inside, 1.2 m outside.
+    floor_scene(
+        &rt,
+        "spot",
+        json!({"op": "light.spot", "id": "s", "position": [-1, 2, 0], "angle_deg": 40,
+               "blend": 0.1, "lumens": 4000, "shadows": false}),
+    );
+    let img = floor_render(&rt, "spot");
+    let (centre, inside, outside) = (
+        at(&img, px(-1.0), 64),
+        at(&img, px(-1.4), 64),
+        at(&img, px(-2.2), 64),
+    );
+    assert!(
+        centre > 30.0 && inside > 30.0,
+        "cone lit: {centre} {inside}"
+    );
+    assert!(outside < 1.0, "outside the cone: {outside}");
+    // Aimed with target instead: the same cone off to the side.
+    floor_scene(
+        &rt,
+        "aimed",
+        json!({"op": "light.spot", "id": "s", "position": [-1, 2, 0], "target": [-2.5, 0, 0],
+               "angle_deg": 40, "lumens": 4000, "shadows": false}),
+    );
+    let img = floor_render(&rt, "aimed");
+    assert!(at(&img, px(-2.5), 64) > 10.0 * at(&img, px(-1.0), 64).max(0.1));
+}

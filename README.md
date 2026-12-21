@@ -66,7 +66,7 @@ camera × frame × pass, in that order:
 
 | Pass | Format | Content |
 |---|---|---|
-| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional or point lights, studio environment, sun and point-light shadows, 4x MSAA, physical exposure, ACES tone mapping |
+| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional, point or spot lights, studio environment, sun and point/spot shadows, 4x MSAA, physical exposure, ACES tone mapping |
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
@@ -100,14 +100,19 @@ PNGs on the same machine.
 
 ### Lights
 
-Two kinds, up to four lights in all (more are dropped, strongest first, with a warning):
+Three kinds, up to four lights in all (more are dropped, strongest first, with a warning):
 
 - `light.directional`: the sun. `direction`, `lux` (default 10000). The strongest sun with
   `shadows` on uses the 2048² shadow map.
 - `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
   in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
   The strongest point light with `shadows` on (the default) gets a cube shadow map (six
-  512² faces, re-drawn only when the light or a caster moves).
+  512² faces, re-drawn only when the light or a caster moves: about 7 ms a frame on
+  llvmpipe at 640x400 when it is).
+- `light.spot`: a point light masked to a cone, aimed with `direction` (default straight
+  down) or `target`. `angle_deg` is the full cone (default 45), `blend` the edge softness
+  0..1 (default 0.15), as in Blender; `lumens`, `range` and `shadows` as for points. Point
+  and spot lights share the one cube shadow map.
 
 With no lights the renderer adds a default sun. The studio environment always adds soft
 fill; render with `"preset": "none"` for a night or interior look lit by the scene's own
@@ -118,7 +123,17 @@ the scene.
 {"op": "light.point", "id": "bulb", "position": [0, 1.6, 0.2], "lumens": 1600}
 ```
 
-![A 1600 lm bulb over a box and a ball, preset none, quality high, AgX](docs/images/point_light.png)
+```json
+{"op": "light.spot", "id": "key", "position": [2, 2.5, 1], "target": [0.4, 0, 0.2], "angle_deg": 40, "lumens": 6000}
+```
+
+| Point light (1600 lm) | Spot light (6000 lm, 40°) |
+|---|---|
+| ![A bulb over a box and a ball](docs/images/point_light.png) | ![A spot aimed at the ball](docs/images/spot_light.png) |
+
+Both: `"preset": "none"`, `quality: "high"`, `tonemap: "agx"`. GLB export writes them as
+`KHR_lights_punctual` point and spot lights (candela = lumens / 4π), which Blender imports
+with the same cone, blend and aim.
 
 ### Quality options
 
@@ -452,7 +467,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.

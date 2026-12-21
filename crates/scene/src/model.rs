@@ -189,6 +189,20 @@ pub enum Light {
         range: Option<f64>,
         shadows: bool,
     },
+    Spot {
+        position: [f64; 3],
+        /// Unit direction the cone points.
+        direction: [f64; 3],
+        lumens: f64,
+        color: [f64; 3],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        range: Option<f64>,
+        /// Full cone angle in degrees.
+        angle_deg: f64,
+        /// Edge softness 0..1: the inner cone's half-angle is (1 - blend) of the outer.
+        blend: f64,
+        shadows: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

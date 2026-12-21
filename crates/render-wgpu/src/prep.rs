@@ -283,18 +283,27 @@ pub enum LightKind {
     Directional(DVec3),
     /// Position in world space.
     Point(DVec3),
+    /// Position, unit direction of the cone's axis, and cosines of the outer and inner
+    /// half-angles.
+    Spot {
+        pos: DVec3,
+        dir: DVec3,
+        cos_outer: f64,
+        cos_inner: f64,
+    },
 }
 
 impl RenderLight {
     pub fn sun_dir(&self) -> Option<DVec3> {
         match self.kind {
             LightKind::Directional(d) => Some(d),
-            LightKind::Point(_) => None,
+            LightKind::Point(_) | LightKind::Spot { .. } => None,
         }
     }
+    /// Position of a point or spot light (they share the cube shadow map).
     pub fn point_pos(&self) -> Option<DVec3> {
         match self.kind {
-            LightKind::Point(p) => Some(p),
+            LightKind::Point(p) | LightKind::Spot { pos: p, .. } => Some(p),
             LightKind::Directional(_) => None,
         }
     }
@@ -352,6 +361,34 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                     key_lux: cd / d2,
                 }
             }
+            Light::Spot {
+                position,
+                direction,
+                lumens,
+                color,
+                range,
+                angle_deg,
+                blend,
+                shadows,
+            } => {
+                let pos = DVec3::from_array(*position);
+                let cd = lumens / (4.0 * std::f64::consts::PI);
+                let d2 = pos.distance_squared(center).max((0.25 * radius).powi(2));
+                let outer = (angle_deg * 0.5).to_radians();
+                RenderLight {
+                    kind: LightKind::Spot {
+                        pos,
+                        dir: DVec3::from_array(*direction).normalize_or(DVec3::NEG_Y),
+                        cos_outer: outer.cos(),
+                        cos_inner: (outer * (1.0 - blend)).cos(),
+                    },
+                    color: *color,
+                    intensity: cd,
+                    range: *range,
+                    shadows: *shadows,
+                    key_lux: cd / d2,
+                }
+            }
         })
         .filter(|l| l.intensity > 0.0)
         .collect();
@@ -384,15 +421,15 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
         > 1
     {
         warnings.push(
-            "only the strongest point light with shadows casts them; turn shadows off on the \
-             others to silence this"
+            "only the strongest point or spot light with shadows casts them; turn shadows off \
+             on the others to silence this"
                 .into(),
         );
     }
     (all, warnings)
 }
 
-/// Index of the point light that gets the cube shadow map.
+/// Index of the point or spot light that gets the cube shadow map.
 pub fn point_shadow_light(lights: &[RenderLight]) -> Option<usize> {
     lights
         .iter()
@@ -530,6 +567,16 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         u.light_dir[i] = match l.kind {
             LightKind::Directional(d) => d.as_vec3().extend(0.0).to_array(),
             LightKind::Point(p) => p.as_vec3().extend(1.0).to_array(),
+            LightKind::Spot {
+                pos,
+                dir,
+                cos_outer,
+                cos_inner,
+            } => {
+                u.light_axis[i] = dir.as_vec3().extend(cos_outer as f32).to_array();
+                u.light_inner[i] = cos_inner as f32;
+                pos.as_vec3().extend(2.0).to_array()
+            }
         };
         let s = l.intensity * v.exposure;
         u.light_color[i] = [

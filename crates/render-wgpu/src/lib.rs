@@ -4,8 +4,8 @@
 //! returns PNG images of three passes:
 //!
 //! - `color`: 8-bit sRGB RGB, 4x MSAA where supported. Metallic-roughness PBR (GGX) with
-//!   up to four directional or point lights (the strongest sun with shadows uses a shadow
-//!   map, the strongest point light with shadows a cube shadow map), a built-in studio environment for
+//!   up to four directional, point or spot lights (the strongest sun with shadows uses a
+//!   shadow map, the strongest point or spot light with shadows a cube shadow map), a built-in studio environment for
 //!   diffuse and specular image-based light, textures, physical exposure (EV100) and
 //!   ACES tone mapping.
 //! - `object_id`: 16-bit greyscale, single-sampled so values are exact. 0 is background,

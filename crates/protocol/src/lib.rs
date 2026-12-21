@@ -91,6 +91,8 @@ pub enum Op {
     LightDirectional(LightDirectional),
     #[serde(rename = "light.point")]
     LightPoint(LightPoint),
+    #[serde(rename = "light.spot")]
+    LightSpot(LightSpot),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
     #[serde(rename = "camera.frame")]
@@ -134,6 +136,7 @@ impl Op {
             Op::NodeMakeUnique(_) => "node.make_unique",
             Op::LightDirectional(_) => "light.directional",
             Op::LightPoint(_) => "light.point",
+            Op::LightSpot(_) => "light.spot",
             Op::CameraLookAt(_) => "camera.look_at",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
@@ -752,6 +755,41 @@ pub struct LightPoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<f64>,
     /// Default true. The strongest point light with shadows on casts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
+/// Spot light: a point light masked to a cone. Aim it with `direction` or `target` (not
+/// both; default straight down). Creates or replaces the light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightSpot {
+    pub id: String,
+    /// World-space position in metres.
+    pub position: Vec3,
+    /// Direction the cone points, default `[0,-1,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Point to aim at, instead of `direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Vec3>,
+    /// Luminous power in lumens as for a bare bulb, default 800; the cone masks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lumens: Option<f64>,
+    /// Full cone angle in degrees (0 < angle < 180), default 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f64>,
+    /// Softness of the cone's edge, 0 (hard) to 1, default 0.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<f64>,
+    /// Linear RGB tint, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
+    /// Distance in metres beyond which the light has no effect. Default: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<f64>,
+    /// Default true. Shares the cube shadow map with point lights: the strongest point or
+    /// spot light with shadows on casts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
 }
@@ -1541,6 +1579,9 @@ pub fn op_signatures() -> Vec<(String, String)> {
 /// A minimal valid example for ops whose nested shapes are easy to get wrong.
 pub fn op_example(name: &str) -> Option<&'static str> {
     Some(match name {
+        "light.spot" => {
+            r#"{"op":"light.spot","id":"key","position":[2,3,2],"target":[0,0.5,0],"angle_deg":40,"lumens":3000}"#
+        }
         "light.point" => r#"{"op":"light.point","id":"lamp","position":[0,2.5,0],"lumens":1600}"#,
         "track.set" => {
             r#"{"op":"track.set","node":"n","path":"translation","keys":[[0,[0,0,0]],[30,[0,1,0]]]}"#
