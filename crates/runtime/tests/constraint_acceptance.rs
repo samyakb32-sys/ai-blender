@@ -114,6 +114,7 @@ fn case11_an_unreachable_frame_fails_only_that_output() {
         ]}),
     );
     assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "CONSTRAINT_UNREACHABLE", "{v:#}");
     assert_eq!(v["error"]["path"], "/ops/3/up", "{v:#}");
 }
 

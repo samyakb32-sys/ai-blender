@@ -101,7 +101,7 @@ pub(super) fn constraint_op(
                 nodes: o.nodes.clone(),
                 radius,
                 // One stored form per ring: 370 and 10 are the same start.
-                start_deg: num(cx, "start_deg", o.start_deg.unwrap_or(0.0))?.rem_euclid(360.0),
+                start_deg: turn_deg(num(cx, "start_deg", o.start_deg.unwrap_or(0.0))?),
             };
             (&o.id, &o.nodes[0], &o.target, rule)
         }
@@ -398,8 +398,8 @@ pub fn finish_batch(
     if after.constraints.is_empty() {
         return Ok(());
     }
-    let pose = solve(after, None).map_err(|e| blame(e, ops))?;
-    crate::constrain::solve_views(after, &pose).map_err(|e| blame(e, ops))?;
+    let pose = solve(after, None).map_err(|e| blame(e, ops, after))?;
+    crate::constrain::solve_views(after, &pose).map_err(|e| blame(e, ops, after))?;
     masked_views(before, after, ch);
     // One warning per driven node, in ID order.
     let mut driven: std::collections::BTreeMap<&str, ([bool; 3], Vec<&str>)> = Default::default();
@@ -555,7 +555,7 @@ fn masked_views(before: &Scene, after: &Scene, ch: &mut Changes) {
 }
 
 /// Point a solve error at the latest op in the request that caused it.
-pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
+pub fn blame(e: SolveError, ops: &[Op], scene: &Scene) -> ErrorInfo {
     let mut info = e.info;
     let mut hit: Option<(usize, String)> = None;
     for (i, op) in ops.iter().enumerate().rev() {
@@ -579,6 +579,9 @@ pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
             break;
         }
     }
+    if hit.is_none() {
+        hit = nearest_edit(&info.constraints, ops, scene);
+    }
     if let Some((i, field)) = hit {
         info.op_index = Some(i);
         info.path = Some(if field.is_empty() {
@@ -588,6 +591,69 @@ pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
         });
     }
     info
+}
+
+/// An angle in degrees as one stored form in [0, 360): `rem_euclid` of a tiny negative
+/// value rounds up to exactly 360, which is the same direction as 0.
+fn turn_deg(d: f64) -> f64 {
+    let t = d.rem_euclid(360.0);
+    if t >= 360.0 {
+        0.0
+    } else {
+        t
+    }
+}
+
+/// Last resort: the latest op that edits a node one of `cids` moves or reads (a scale,
+/// mesh, rotation or skin change, or a new child in a measured subtree). Points at the
+/// op's one edited field when it has exactly one, else at the whole op.
+fn nearest_edit(cids: &[String], ops: &[Op], scene: &Scene) -> Option<(usize, String)> {
+    let named: Vec<&str> = cids
+        .iter()
+        .filter_map(|c| scene.constraints.get(c))
+        .flat_map(|c| {
+            let mut v = c.followers();
+            v.push(c.target());
+            v
+        })
+        .collect();
+    // Ancestors count too: a parent's scale or rotation moves what it carries.
+    let mut nodes: Vec<&str> = Vec::new();
+    for n in named {
+        let mut cur = Some(n);
+        while let Some(id) = cur {
+            nodes.push(id);
+            cur = scene.nodes.get(id).and_then(|x| x.parent.as_deref());
+        }
+    }
+    for (i, op) in ops.iter().enumerate().rev() {
+        let Ok(serde_json::Value::Object(o)) = serde_json::to_value(op) else {
+            continue;
+        };
+        let hits = |k: &str| {
+            o.get(k)
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| nodes.contains(&v))
+        };
+        if hits("parent") {
+            return Some((i, "parent".into()));
+        }
+        if hits("node") {
+            return Some((i, "node".into()));
+        }
+        if hits("id") {
+            let edited: Vec<&String> = o
+                .keys()
+                .filter(|k| !matches!(k.as_str(), "op" | "id"))
+                .collect();
+            let field = match edited.as_slice() {
+                [one] => (*one).clone(),
+                _ => String::new(),
+            };
+            return Some((i, field));
+        }
+    }
+    None
 }
 
 /// If `op` sets `field` of node `node`, the field to point at ("" for the whole op).

@@ -153,6 +153,10 @@ fn benchmark_tasks_pass_with_reference_solutions() {
                 found,
                 "{id} {stage}: relation {rel} not found in {inspect:#}"
             );
+            assert_eq!(
+                r["outputs"][1]["ok"], true,
+                "{id} {stage}: check failed: {r:#}"
+            );
             let issues = r["outputs"][1]["check"]["issues"]
                 .as_array()
                 .cloned()

@@ -501,14 +501,35 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
                 m_box = parent_world * trs.matrix();
                 want_rot = Some(q);
             }
-            for cid in moves(true) {
-                let c = &scene.constraints[cid];
-                let want = rule_delta(scene, &pose, cid, c, id, m_box, ticks)?;
-                for axis in 0..3 {
-                    if c.writes()[axis] {
-                        p[axis] = p0[axis] + want[axis];
+            // Box rules measure the node where the origin rules put it. Each writes its own
+            // axes, so a second pass changes nothing they solved, but it lets a rule that also
+            // reads other axes (a sliding rest's "centre over the target") see where the
+            // other box rules moved the node, and fails if that is no longer met.
+            let boxed: Vec<&str> = moves(true).collect();
+            for _ in 0..if boxed.len() > 1 { 2 } else { 1 } {
+                for cid in &boxed {
+                    let c = &scene.constraints[*cid];
+                    let mut m = m_box;
+                    m.w_axis = p.extend(1.0);
+                    let want = rule_delta(scene, &pose, cid, c, id, m, ticks)?;
+                    for axis in 0..3 {
+                        if c.writes()[axis] {
+                            p[axis] += want[axis];
+                        }
                     }
                 }
+            }
+            if !p.is_finite() {
+                let mut e = SolveError::new(
+                    ErrorCode::ConstraintUnreachable,
+                    cids[0],
+                    "node",
+                    format!("the position the constraints give '{id}' is not a finite number"),
+                )
+                .id(id)
+                .hint("Use coordinates and offsets well inside ±1e15 m; scenes are in metres.");
+                e.info.constraints = cids.iter().map(|s| (*s).to_owned()).collect();
+                return Err(e);
             }
             let local_t = to_local(parent_world, p).map_err(|mut e| {
                 e.info.constraints = cids.iter().map(|s| (*s).to_owned()).collect();
@@ -633,7 +654,10 @@ fn upright_axis(
         m.z_axis.truncate(),
     );
     let u = a.inverse().transpose() * DVec3::from_array(normal);
-    if a.determinant().abs() <= 1e-12 || !u.is_finite() || u.length() < 1e-12 {
+    // Relative to the axis lengths, as in `to_local`: a tiny but even scale is fine.
+    let norm = a.x_axis.length() * a.y_axis.length() * a.z_axis.length();
+    let flat = norm == 0.0 || !norm.is_finite() || (a.determinant() / norm).abs() <= 1e-12;
+    if flat || !u.is_finite() || u.length() == 0.0 {
         return Err(SolveError::new(
             ErrorCode::ConstraintSingular,
             cid,

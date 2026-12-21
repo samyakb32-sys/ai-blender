@@ -35,7 +35,7 @@ Read inspect.constraints, writes, satisfied and error_m alongside world_translat
 | PARENT_CYCLE / CONSTRAINT_CYCLE | Break the reported loop, including subtree dependencies. A cycle of one node ([n, n]) means an aim plus a box rule on it: place a parent, aim a child. |
 | CONSTRAINT_CONFLICT | Give each world axis one writer. Use sliding rest with X or Z align. |
 | CONSTRAINT_BOUNDS | Supply a mesh or choose a populated subtree. |
-| CONSTRAINT_UNSUPPORTED | Use an unskinned proxy or move driven descendants outside the follower box. |
+| CONSTRAINT_UNSUPPORTED | Skinned node: constrain a joint, an unskinned parent or a marker (`constraint.frame` may target a skinned node). Turned row member: line up parent nodes and turn a child of each. Turned node under an uneven or negative parent scale: make the parent's scale even and positive. Subtree box holding another driven node: move that node out of the subtree or use `bounds: "self"`. Row member inside another member: members must be separate nodes, so drop the inner one. |
 | CONSTRAINT_UNREACHABLE | Reduce margin, enlarge the target or move the centre inside the footprint. |
 | CONSTRAINT_SINGULAR / CONSTRAINT_RESIDUAL | Repair parent scales, reduce extreme coordinates and inspect the failed frame. |
-| CONSTRAINT_BAKE_LIMIT | Shorten the key range to at most 10,000 frames or export without animation. |
+| CONSTRAINT_BAKE_LIMIT | Keep the key range to at most 10,000 frames and channels × frames to at most 1,000,000 (a camera counts two): shorten the range, drive fewer nodes, or export without animation. |

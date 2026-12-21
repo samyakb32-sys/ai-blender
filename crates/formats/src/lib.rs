@@ -537,7 +537,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             .flat_map(|t| t.keys.iter().map(|k| k.0));
         let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
         let f = |t: i64| t.div_euclid(engine3d_scene::TICKS_PER_FRAME);
-        [f(lo), f(hi + engine3d_scene::TICKS_PER_FRAME - 1)]
+        [f(lo), ceil_frame(hi)]
     });
     let sidecar = json!({
         "engine3d_sidecar": 1,
@@ -617,6 +617,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     })
 }
 
+/// The first whole frame at or after `ticks`, without overflowing near `i64::MAX`.
+fn ceil_frame(ticks: i64) -> i64 {
+    let tpf = engine3d_scene::TICKS_PER_FRAME;
+    ticks.div_euclid(tpf) + i64::from(ticks.rem_euclid(tpf) != 0)
+}
+
 /// Baked translation of every moved node and rotation of every turned node at each whole
 /// frame across the tracks' keys: `(times in seconds, [(node, path, values per frame)])`.
 /// Quaternion signs are kept continuous so linear blending takes the short way.
@@ -634,8 +640,9 @@ fn bake(
         .values()
         .flat_map(|t| t.keys.iter().map(|k| k.0));
     let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
-    let (f0, f1) = (lo.div_euclid(tpf), (hi + tpf - 1).div_euclid(tpf));
-    let count = f1 - f0 + 1;
+    let (f0, f1) = (lo.div_euclid(tpf), ceil_frame(hi));
+    // In i128: keys near the i64 limits must not wrap into a small or negative count.
+    let count = (f1 as i128 - f0 as i128 + 1).min(i64::MAX as i128) as i64;
     if count > MAX_BAKE_FRAMES {
         let mut e = ErrorInfo::new(
             ErrorCode::ConstraintBakeLimit,

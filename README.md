@@ -359,10 +359,12 @@ uses `slide` and keeps its own X and Z. Right: the table moved, widened and thic
   `local_translation`.
 - Errors point at the field that caused them, wherever it is in the request:
   `CONSTRAINT_UNREACHABLE` (`/ops/0/offset/0`), `CONSTRAINT_BOUNDS` (no mesh to measure,
-  e.g. `/ops/0/mesh` after clearing one), `CONSTRAINT_CONFLICT` (two drivers of one axis,
+  e.g. `/ops/0/mesh` after clearing one with `bounds: "self"`; the default `auto` falls back to the
+  node's subtree), `CONSTRAINT_CONFLICT` (two drivers of one axis,
   with both IDs and the `axes`), `CONSTRAINT_CYCLE` (with the `cycle` walk, such as
   `["a","b","a"]`, including loops closed by reparenting), `CONSTRAINT_SINGULAR`,
-  `CONSTRAINT_UNSUPPORTED` (skinned nodes, for now) and `UNKNOWN_CONSTRAINT`. Deleting a node
+  `CONSTRAINT_UNSUPPORTED` (a skinned node; a turned row member; a turned node under an
+  unevenly or negatively scaled parent; a subtree box that holds another driven node) and `UNKNOWN_CONSTRAINT`. Deleting a node
   a constraint names fails with `IN_USE` and a hint to delete the constraint first.
 - The edit is checked at its rest pose. An animated frame that cannot be met fails only the
   output that asks for it (with `frame` and a path like `/outputs/0/frame`). Renders check
@@ -372,7 +374,8 @@ uses `slide` and keeps its own X and Z. Right: the table moved, widened and thic
   constraint places or reads.
 - GLB export writes the solved pose (`CONSTRAINT_BAKED`); with animation, each driven node
   gets a translation channel sampled at every frame of the key range (`CONSTRAINT_SAMPLED`,
-  at most 10,000 frames, else `CONSTRAINT_BAKE_LIMIT`).
+  at most 10,000 frames and 1,000,000 channel samples (channels × frames, a camera counting
+  two), else `CONSTRAINT_BAKE_LIMIT`).
 
 The other translation rules work the same way (same IDs, replace, delete, errors and
 reports). Rules that drive different axes of one node combine; two on the same axis are a
@@ -460,8 +463,8 @@ the car framed; bottom, a fixed wide camera at the same frames, with the spot's 
 light following the car.*
 
 Agents: `docs/agent_constraints_guide.md` maps intents to rules and each error code to its repair.
-Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, aiming spot lights and
-cameras, and framing cameras.
+Not built yet (`docs/design/CONSTRAINTS.md`): constraints that target a camera or light, a
+strict mode that fails instead of warning, and keeping the pose when a constraint is deleted.
 
 ## Agent front ends
 

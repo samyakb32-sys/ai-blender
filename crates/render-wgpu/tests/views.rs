@@ -152,3 +152,39 @@ fn follow_json_tall_render_warns_and_keeps_the_pose() {
         resp["outputs"][2]["inspect"]["cameras"]
     );
 }
+
+/// A repeated frame keeps its place in camera x frame x pass order when per-frame
+/// renders are merged (it used to be grouped with the first copy of that frame).
+#[test]
+fn repeated_frames_keep_their_order() {
+    let Some(rt) = runtime() else { return };
+    scene(&rt);
+    let resp = apply(
+        &rt,
+        json!({"version":1,"scene":"s","ops":[],"outputs":[{
+            "kind":"render","cameras":["rig","fixed"],"frames":[0,5,0],"passes":["color","depth"],"size":[32,32]}]}),
+    );
+    let out = &resp["outputs"][0];
+    assert_eq!(out["ok"], true, "{out:#}");
+    let got: Vec<(String, i64, String)> = out["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["camera"].as_str().unwrap().to_owned(),
+                a["frame"].as_i64().unwrap(),
+                a["pass"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let mut want = Vec::new();
+    for c in ["rig", "fixed"] {
+        for f in [0, 5, 0] {
+            for p in ["color", "depth"] {
+                want.push((c.to_owned(), f, p.to_owned()));
+            }
+        }
+    }
+    assert_eq!(got, want);
+}

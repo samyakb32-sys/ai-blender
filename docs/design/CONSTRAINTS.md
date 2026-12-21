@@ -16,11 +16,12 @@ wins.
 | 2 | `rest` drives X, Y and Z | Keep X, Y and Z as the default. Add `slide: true`, which drives Y only and keeps the node's own X and Z | Following the table is the useful default. Without `slide`, an agent that moves a resting object gets only a warning. With `slide`, `node.update` moves the object across the top. The centre must stay over the top in both modes. |
 | 3 | New `CONSTRAINT_IN_USE` | Reuse `IN_USE`, with `constraints` and a `constraint.delete` hint | Agents already handle `IN_USE` (skin joints). One code with one meaning is easier to handle. |
 | 4 | `CONSTRAINT_CYCLE` for loops closed by reparenting | Kept as specified. `PARENT_CYCLE` stays for pure parent loops | A loop that runs through a constraint needs the constraint walk. |
-| 5 | `constraint.frame` versus `camera.frame` | Open until camera constraints are built. They will share one fit function, and authored clipping stays fixed | Today's `camera.frame` sets near and far itself. Same inputs should give the same pose. |
+| 5 | `constraint.frame` versus `camera.frame` | Resolved in the fourth slice: both share one fit (`framing.rs`), and authored clipping stays fixed | Today's `camera.frame` sets near and far itself. Same inputs should give the same pose. |
 | 6 | Warnings as objects | String warnings with a `CODE: ` prefix (`CONSTRAINT_MASKED: ...`) | `warnings` is `Vec<String>` in protocol v1. Changing that would break every client. |
 | 7 | Fractional frames in acceptance case 12 | Fractional samples are internal (`Pose::try_evaluate_nodes`). Requests use whole frames | Output `frame` and `frames` are integers in protocol v1. |
 | 8 | Masked warning on any translation edit | Warn only when an edit changes a driven axis's value, or when a translation track becomes masked | `node.update` takes a whole vector, so moving a sliding book in X and Z resends its unchanged Y. |
-| 9 | Point and directional lights have no dependencies | The same applies to spot lights, which arrived after the spec. A `look_at` for spot lights is a good next rule | Light targets are applied once today. |
+| 9 | Point and directional lights have no dependencies | The same applies to spot lights, which arrived after the spec. Resolved: spot lights are aimed by `constraint.look_at` with `light` (decision 16) | Light targets are applied once today. |
+| 10 | Owner questions in spec section 7 | `rest` keeps its name and promises a level bounding box. A driven-axis edit warns (no strict mode yet). Delete exposes the base pose, with no keep-pose option yet. Proposed GLB budget accepted (10,000 frames and 1,000,000 channel samples, a camera counting two). | These are the spec's proposals. Nothing has shown a need to change them. |
 | 11 | ORIENTATION.md: point lights in `look_at` get an aim that inspect reports but nothing uses | Point lights will be rejected with `WRONG_KIND` (owner decision) | An aim with no visible effect misleads agents. A spot light is the light that has a direction. |
 | 12 | ORIENTATION.md: a dependency graph per quantity (origin, rotation, box) | One vertex per node (owner decision). Inside a node: origin rules, then rotation, then box rules. An aim from the origin plus a box rule on the same node is rejected as a cycle, as the proposal also does | The split graph only adds rare cases (B offset from A while A aims at B), at the cost of a larger solver. It can be added later if scenes need it. |
 | 13 | ORIENTATION.md: `yaw` alone turns about the node's sampled top | About world +Y | Moving along the turning axis keeps the heading, so a chair can rest on the floor (`slide`) and yaw to a table without a cycle. Tilt is still kept: the heading change is applied on top of the sampled rotation. |
@@ -35,7 +36,6 @@ wins.
 | 22 | Conflict `causes` list existing constraints first, then in op order | Constraint ID order | Deterministic without storing a creation counter in the model, the hash and the history. The error path and per-cause fields already name the new op. |
 | 23 | Cycle tie-break by kind (node, width, camera); width edges named in the walk | Tie-break by ID only; the walk names nodes and the constraints that link them | Cameras and lights are solved after all nodes, so they can never be in a loop and the kind order changes nothing. |
 | 24 | `CONSTRAINT_IN_USE`; member errors at `nodes/k` | Unchanged (decision 3, decision 20) | Recorded again after the gap review: one `IN_USE` code across the engine, and the path names the member to change. |
-| 10 | Owner questions in spec section 7 | `rest` keeps its name and promises a level bounding box. A driven-axis edit warns (no strict mode yet). Delete exposes the base pose, with no keep-pose option yet. Proposed GLB budget accepted (10,000 frames and 1,000,000 channel samples, a camera counting two). Next: the other translation rules, then cameras. | These are the spec's proposals. Nothing has shown a need to change them. |
 
 ## Built (first slice)
 
@@ -67,7 +67,8 @@ wins.
   example `rest` with `slide` plus `align` on X); a second writer of an axis is a conflict.
 - `inside` keeps the node's own (possibly animated) position and clamps it per axis. A box
   that cannot fit fails with `CONSTRAINT_UNREACHABLE` at `margin`, giving the size needed
-  and the size available. A clamp at commit warns `CONSTRAINT_MASKED ... was clamped`.
+  and the size available. An edit whose new position is clamped warns `CONSTRAINT_MASKED ... was clamped`; creating
+  the rule on a node that is already outside clamps it without a warning.
 - `mirror` reflects the target's origin only (no rotation flip), so a mirrored chain solves
   in dependency order, not op order.
 - Tests: `crates/runtime/tests/constraint_rules.rs` (8 cases: acceptance cases 2–6 and 10–11
@@ -159,5 +160,7 @@ wins.
 A full gap review against the spec, with what was run to check each item, is in
 [constraints/GAPS.md](constraints/GAPS.md).
 
-
-Constraints that target a camera or light (they are only followers).
+- Constraints that target a camera or light (they are only followers; naming one as a
+  target is `WRONG_KIND` at `target`).
+- A strict mode that fails instead of warning `CONSTRAINT_MASKED`.
+- Keeping the solved pose when a constraint is deleted (the base pose shows again).

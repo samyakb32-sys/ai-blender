@@ -391,10 +391,14 @@ fn follower_fields_and_conflicts() {
         "s",
         json!([{"op":"constraint.look_at","id":"a","camera":"n","target":"t"}]),
     );
-    assert!(
-        e["path"] == "/ops/0/camera",
-        "a node named as camera is refused at camera: {e:#}"
+    assert_eq!(e["code"], "WRONG_KIND", "{e:#}");
+    assert_eq!(e["path"], "/ops/0/camera", "{e:#}");
+    let e = err(
+        &rt,
+        "s",
+        json!([{"op":"constraint.look_at","id":"a","node":"c","target":"t"}]),
     );
+    assert_eq!(e["code"], "WRONG_KIND", "a camera named as node: {e:#}");
     // Two aims on one camera conflict.
     let e = err(
         &rt,
@@ -405,6 +409,8 @@ fn follower_fields_and_conflicts() {
         ]),
     );
     assert_eq!(e["code"], "CONSTRAINT_CONFLICT", "{e:#}");
+    assert_eq!(e["constraints"], json!(["a", "b"]), "{e:#}");
+    assert_eq!(e["path"], "/ops/1/camera", "{e:#}");
 }
 
 #[test]

@@ -114,6 +114,12 @@ fn a_lamp_rests_on_its_table_and_follows_it() {
             .all(|i| i["code"] != "FLOATING" && i["code"] != "BELOW_FLOOR"),
         "{issues:#?}"
     );
+    assert!(
+        issues
+            .iter()
+            .all(|i| i["fix"].as_array().is_none_or(|f| f.is_empty())),
+        "{issues:#?}"
+    );
 
     // Moving and stretching the table carries the lamp.
     ok(
@@ -227,6 +233,7 @@ fn errors_point_at_the_field_that_caused_them() {
     assert_eq!(e["axes"], "xyz");
 
     // Unknown constraint, with a suggestion.
+    let settled = inspect(&rt, "e")["scene_hash"].clone();
     let e = err(&rt, "e", json!([{"op":"constraint.delete","id":"suport"}]));
     assert_eq!(e["code"], "UNKNOWN_CONSTRAINT");
     assert_eq!(e["candidates"], json!(["support"]));
@@ -239,8 +246,9 @@ fn errors_point_at_the_field_that_caused_them() {
     );
     assert_eq!(e["code"], "DUPLICATE_ID");
 
-    // Failed requests change nothing.
+    // Failed requests change nothing: the revision count and the scene itself.
     let after = inspect(&rt, "e");
+    assert_eq!(after["scene_hash"], settled);
     assert_eq!(
         after["revision"].as_u64().unwrap(),
         before["revision"].as_u64().unwrap() + 1

@@ -667,6 +667,18 @@ impl Runtime {
                 .with_path("/exposure_ev100"));
             }
         }
+        // Checked before solving, so an oversized request is refused without solving
+        // every frame first.
+        let count = cameras.len() * frames.len() * passes.len();
+        if count == 0 || count > self.config.max_images_per_request {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!(
+                    "a render may produce 1..{} images, this one asks for {count}",
+                    self.config.max_images_per_request
+                ),
+            ));
+        }
         // Every frame must solve before anything is rendered, so a failed frame leaves
         // no partial set of images. Constrained cameras and spot lights are kept per frame.
         let aims = scene.constraints.values().any(|c| !c.on_node());
@@ -705,16 +717,6 @@ impl Runtime {
                 }
             }
         }
-        let count = cameras.len() * frames.len() * passes.len();
-        if count == 0 || count > self.config.max_images_per_request {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidValue,
-                format!(
-                    "a render may produce 1..{} images, this one asks for {count}",
-                    self.config.max_images_per_request
-                ),
-            ));
-        }
         let Some(renderer) = &self.renderer else {
             return Err(ErrorInfo::new(ErrorCode::GpuUnavailable, "this runtime has no renderer")
                 .with_hint("Start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
@@ -738,12 +740,15 @@ impl Runtime {
         } else {
             // One render per frame, each with its frame's cameras and lights.
             let mut all: Option<RenderOutput> = None;
-            for (&f, v) in job.frames.iter().zip(&views) {
+            // Each image's place in the frame list, so a repeated frame keeps its slot.
+            let mut slot: Vec<usize> = Vec::new();
+            for (j, (&f, v)) in job.frames.iter().zip(&views).enumerate() {
                 let one = RenderJob {
                     frames: vec![f],
                     ..job.clone()
                 };
                 let out = renderer.render(&v.apply(scene), &one)?;
+                slot.extend(std::iter::repeat_n(j, out.images.len()));
                 all = Some(match all {
                     None => out,
                     Some(mut a) => {
@@ -761,8 +766,9 @@ impl Runtime {
             let mut all = all.expect("at least one frame");
             // Back to camera x frame x pass order (the sort is stable, so passes keep theirs).
             let rank = |c: &str| job.cameras.iter().position(|x| x == c);
-            let at = |f: i64| job.frames.iter().position(|x| *x == f);
-            all.images.sort_by_key(|i| (rank(&i.camera), at(i.frame)));
+            let mut tagged: Vec<_> = slot.into_iter().zip(all.images).collect();
+            tagged.sort_by_key(|(j, i)| (rank(&i.camera), *j));
+            all.images = tagged.into_iter().map(|(_, i)| i).collect();
             all
         };
         result.render = Some(out.stats);

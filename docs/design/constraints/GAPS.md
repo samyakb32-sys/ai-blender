@@ -20,10 +20,10 @@ source, not run).
 |---|---|---|
 | 1, 2, 7, 15 (row part) | pass | test: `constraint_groups.rs` |
 | 3–6, 8, 9, 12, 13 | pass | test: `constraints.rs`, `constraint_rules.rs`, `constraint_files.rs` (cases2.json) |
-| 10 follow.json seek order | pass: frames 60, 0, 30, 30 give eye X = 2, −2, 0, 0 and z = 2.5784609691; 256×512 render warns CONSTRAINT_ASPECT | run, **no test** |
-| 11 frame-only failure | pass: commit ok, render fails CONSTRAINT_UNREACHABLE at `/outputs/1/frames/1` with no artifacts, frame-2 inspect looks along +Z; `up` [0,0,1] fails at `/ops/i/up` | run, **no test** (the existing test uses a node, not a camera) |
-| 14 follow.json GLB | pass: animation=false exports; last key 10000 fails CONSTRAINT_BAKE_LIMIT at `/outputs/0/animation` | run, **no test**; channel tick counts and per-tick basis not decoded |
-| 15 mesh-clear part | differs by design: with the default `bounds` auto, clearing `table.mesh` makes the lamp rest on the table's child post, so the request succeeds. With `bounds: "self"` it fails CONSTRAINT_BOUNDS at `/ops/i/mesh` as SPEC says | run, **no test** (consequence of CONSTRAINTS.md decision 1) |
+| 10 follow.json seek order | pass: frames 60, 0, 30, 30 give eye X = 2, −2, 0, 0 and z = 2.5784609691; 256×512 render warns CONSTRAINT_ASPECT | test: `constraint_acceptance.rs` (render half in `render-wgpu/tests/views.rs`) |
+| 11 frame-only failure | pass: commit ok, render fails CONSTRAINT_UNREACHABLE at `/outputs/1/frames/1` with no artifacts, frame-2 inspect looks along +Z; `up` [0,0,1] fails at `/ops/i/up` | test: `constraint_acceptance.rs` |
+| 14 follow.json GLB | pass: animation=false exports; last key 10000 fails CONSTRAINT_BAKE_LIMIT at `/outputs/0/animation` | test: `constraint_acceptance.rs`, decoding all 61 ticks |
+| 15 mesh-clear part | differs by design: with the default `bounds` auto, clearing `table.mesh` makes the lamp rest on the table's child post, so the request succeeds. With `bounds: "self"` it fails CONSTRAINT_BOUNDS at `/ops/i/mesh` as SPEC says | test: `constraint_acceptance.rs` (consequence of CONSTRAINTS.md decision 1) |
 
 ## Deviations (built, but not as specified)
 
@@ -77,3 +77,24 @@ source, not run).
    either change the code or record it as a decision in CONSTRAINTS.md.
 6. Constraints targeting cameras/lights, strict mode: only when a task needs
    them.
+
+## Review fixes
+
+Four reviewers each read one part of the whole constraint diff (solver; ops and
+validation; inspect, render and GLB; docs and tests) and reproduced what they found. Each
+fix below has a regression test in `crates/runtime/tests/constraint_review.rs` unless noted.
+
+| Finding | Fix |
+|---|---|
+| A sliding `rest` checked "centre over the target" at the node's base X/Z, ignoring where a `circle`, `line` or `align` on the same node had moved it. Chairs in a ring over a floor were refused; a node aligned off the floor was accepted while left floating | Box rules measure the node at the origin the earlier rules chose, and run a second pass so the slide check sees the final X/Z |
+| An edit that broke an existing constraint (a target's `scale` or `mesh`, `skin.create`, a new child in a measured subtree) failed with no `path` | `blame` falls back to the latest op that edits a node the constraint moves or reads, or one of its parents, pointing at the single edited field |
+| `upright` refused a target with a tiny even scale (5e-5) as "zero scale" | Same relative test as the parent check |
+| `start_deg` −1e-14 was stored as 360 | Stored in [0, 360) exactly |
+| Positions that overflow to infinity were reported as a singular parent on a node with no parent | `CONSTRAINT_UNREACHABLE`: "the position … is not a finite number" |
+| Key ranges near the `i64` limit wrapped in the bake count, giving a nonsense sample count | Frame range computed without overflow; the 10,000-frame error reports the real range |
+| A repeated render frame (`[0,5,0]`) with an aimed camera or spot came back grouped as 0, 0, 5 | Images keep their slot in the frame list (GPU test in `render-wgpu/tests/views.rs`) |
+| A huge render solved every frame before the image-count check refused it | Count is checked first (the renderer check stays after the solve, so a frame failure is still reported without a GPU) |
+| Docs: stale "still to come" list, bake budget missing from README and the agent guide, `CONSTRAINT_UNSUPPORTED` causes incomplete, stale decision rows, the clamp-warning and mesh-clear wording, an example claim | Corrected |
+
+Left as is: negative key frames export negative glTF sampler times (glTF wants ≥ 0). This
+predates constraints and applies to authored tracks too.
