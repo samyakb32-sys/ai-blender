@@ -356,7 +356,7 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
-For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO and scene reflections), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
+For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections and bounced light), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
 objects with ready-to-apply fix ops; fix error and warning issues, info is advisory. \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
@@ -528,6 +528,7 @@ fn tools() -> Value {
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high."},
         "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene. Default on with quality high."},
+        "bounce": {"type": "boolean", "description": "Approximate bounced light: nearby lit surfaces tint each other. Default on with quality high."},
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

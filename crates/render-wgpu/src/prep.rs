@@ -60,6 +60,25 @@ pub struct FrameDraw {
     pub object_bounds: Vec<Aabb>,
 }
 
+/// Linear diffuse colour (base colour x (1 - metallic)) indexed by object ID; index 0 is
+/// the floor. IDs with no instance are white.
+pub fn diffuse_albedo(draw: &FrameDraw) -> Vec<[f32; 3]> {
+    let mut out = vec![[1.0f32; 3]; draw.object_bounds.len() + 1];
+    out[0] = [0.42, 0.42, 0.43];
+    for i in &draw.instances {
+        let id = (i.object_id & 0xffff) as usize;
+        if let Some(a) = out.get_mut(id) {
+            let k = 1.0 - i.params[0].clamp(0.0, 1.0);
+            *a = [
+                i.base_color[0] * k,
+                i.base_color[1] * k,
+                i.base_color[2] * k,
+            ];
+        }
+    }
+    out
+}
+
 /// A reflection probe: rendered from `center`, used by the object `object_id`.
 #[derive(Debug, Clone, Copy)]
 pub struct Probe {

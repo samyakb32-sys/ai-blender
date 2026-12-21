@@ -1697,6 +1697,13 @@
                 "null"
               ]
             },
+            "bounce": {
+              "description": "Approximate bounced light: surfaces pick up light, tinted by their own colour, from\nlit surfaces near them (a red wall tints a white floor). Screen-space, one bounce.\nDefault on with `quality: \"high\"`, off otherwise.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "camera": {
               "description": "One camera ID.",
               "type": [

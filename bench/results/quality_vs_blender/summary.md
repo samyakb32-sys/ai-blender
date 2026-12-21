@@ -57,7 +57,7 @@ doing much more work. engine3d also ran on a software GPU (lavapipe). Blender st
 
 ## Update: after fixing the gaps
 
-Three of the four gaps above now have opt-in fixes, all on by default with `quality:"high"`
+All four gaps above now have opt-in fixes (the fourth, bounced light, is approximate), all on by default with `quality:"high"`
 except the tone mapper, which is chosen with `tonemap:"agx"`:
 
 - **Scene reflections** (`reflections`): up to four reflective objects get a 128² cube map
@@ -91,9 +91,27 @@ Time for `high` + agx with reflections (2 probes) on this scene: **0.33 s** warm
 (3 runs: 320, 332, 331 ms), against 0.29 s for the old `high`. Eevee took 10.7 s and Cycles
 12.1 s on the same machine (see the caveats above).
 
-Still missing: **bounced light** (colour bleeding), which only Cycles shows here. Also no
-glass/refraction, no point, spot or area lights, and probe reflections are approximate:
-an object does not reflect itself, and flat mirrors are not exact.
+**Bounced light** (`bounce`, on by default with `high`): screen-space, one bounce. Lit
+surfaces near a point send their colour back to it, tinted by the point's own material
+colour. The cup now warms where it faces the wooden table, as in Cycles:
+
+![Bounce off, bounce on, Cycles](bounce.png)
+
+Warmth of the cup (mean red minus blue, sRGB levels), top half / lower middle / bottom:
+
+| | Top | Lower middle | Bottom |
+|---|---:|---:|---:|
+| engine3d, bounce off | 0.6 | 1.2 | 1.1 |
+| engine3d, bounce on | 2.2 | 8.7 | 5.9 |
+| Cycles | 3.9 | 9.7 | 12.3 |
+
+It is weaker than Cycles at the very bottom, where Cycles also gathers light from table
+surface the camera cannot see and from more than one bounce. Its cost is within run-to-run
+noise (4 warm runs each: 341-350 ms with it, 328-365 ms without).
+
+Still missing: glass and refraction; point, spot and area lights; exact reflections
+(probes are approximate: an object does not reflect itself, and flat mirrors are not
+exact); and bounced light from surfaces off screen.
 
 ## Verdict
 

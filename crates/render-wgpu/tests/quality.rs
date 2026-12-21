@@ -404,3 +404,65 @@ fn reflections_show_the_scene_in_metal_and_leave_ids_exact() {
         "on the side facing it: right {on_r}, left {on_l}"
     );
 }
+
+#[test]
+fn bounce_tints_surfaces_facing_a_lit_colour_and_leaves_ids_exact() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A white box with a bright red wall to its right (+X), sun from the front.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "bounce", "ops": [
+            {"op": "material.create", "id": "white", "base_color": [0.85, 0.85, 0.85, 1]},
+            {"op": "material.create", "id": "red", "base_color": [0.9, 0.02, 0.02, 1]},
+            {"op": "mesh.box", "id": "cube", "size": [1, 1, 1]},
+            {"op": "mesh.box", "id": "wall", "size": [0.1, 2, 2]},
+            {"op": "node.create", "id": "c", "mesh": "cube", "material": "white",
+             "rotation_euler_deg": [0, 35, 0]},
+            {"op": "node.create", "id": "w", "mesh": "wall", "material": "red",
+             "translation": [0.9, 0, 0]},
+            {"op": "camera.look_at", "id": "cam", "eye": [-1, 1, 4], "target": [0, 0, 0]}
+        ]}),
+    );
+    let out = |on: bool| {
+        render(
+            &rt,
+            "bounce",
+            json!({"camera": "cam", "size": [128, 128], "bounce": on, "ao": false,
+                   "passes": ["color", "object_id", "depth"]}),
+        )
+    };
+    let ((off_o, off), (on_o, on)) = (out(false), out(true));
+    assert_eq!(objects(&off_o), objects(&on_o), "stats unchanged");
+    assert_eq!(decode(&off[1]).3, decode(&on[1]).3, "object IDs exact");
+    assert_eq!(decode(&off[2]).3, decode(&on[2]).3, "depth exact");
+    // Redness of the box: the right half faces the wall.
+    let ids = decode(&on[1]).3;
+    let red = |png: &[u8]| {
+        let (w, _, c, v) = decode(png);
+        let x0 = (0..ids.len())
+            .filter(|&i| ids[i] == 1)
+            .map(|i| i % w as usize)
+            .max()
+            .unwrap();
+        let (mut s, mut n) = (0.0, 0.0);
+        for i in 0..ids.len() {
+            if ids[i] == 1 && i % w as usize + 12 > x0 {
+                let p = &v[i * c..i * c + 3];
+                s += p[0] as f64 - (p[1] as f64 + p[2] as f64) / 2.0;
+                n += 1.0;
+            }
+        }
+        s / n
+    };
+    let (r_off, r_on) = (red(&off[0]), red(&on[0]));
+    assert!(
+        r_off.abs() < 4.0,
+        "white box is grey without bounce: {r_off}"
+    );
+    assert!(
+        r_on > r_off + 6.0,
+        "the red wall tints the box: {r_off} -> {r_on}"
+    );
+}

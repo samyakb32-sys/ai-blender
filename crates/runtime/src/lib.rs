@@ -78,6 +78,8 @@ pub struct RenderJob {
     pub ao: bool,
     /// Reflection probes: glossy and metal objects reflect the scene.
     pub reflections: bool,
+    /// Screen-space one-bounce indirect light.
+    pub bounce: bool,
 }
 
 /// Tone mapper for the colour pass.
@@ -671,6 +673,7 @@ impl Runtime {
             ground: req.ground.unwrap_or(false),
             ao: req.ao.unwrap_or(high_quality),
             reflections: req.reflections.unwrap_or(high_quality),
+            bounce: req.bounce.unwrap_or(high_quality),
         };
         let out = renderer.render(scene, &job)?;
         result.render = Some(out.stats);

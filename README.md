@@ -100,7 +100,7 @@ PNGs on the same machine.
 
 ### Quality options
 
-Defaults favour speed for the check-and-fix loop. Five per-render options buy image
+Defaults favour speed for the check-and-fix loop. Six per-render options buy image
 quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
@@ -109,6 +109,7 @@ quality for final pictures without slowing the defaults:
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high`, off with `standard` | ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
+| `bounce` | on with `high`, off with `standard` | approximate one-bounce indirect light: lit surfaces tint the surfaces facing them (a wooden table warms the bottom of a white cup). Screen-space, so only visible surfaces bounce; within run-to-run noise in cost |
 | `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre, about 25 ms for two probes on llvmpipe |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within

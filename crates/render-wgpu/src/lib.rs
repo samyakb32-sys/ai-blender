@@ -371,6 +371,8 @@ fn render(
                     Vec::new()
                 };
                 stats.reflection_probes = stats.reflection_probes.max(probes.len());
+                // Diffuse colour per object ID (0: the floor), for bounced light.
+                let albedo = job.bounce.then(|| Arc::new(prep::diffuse_albedo(&draw)));
                 let shadow_fit = match (ground, shadow_dir) {
                     (Some(_), Some(dir)) => prep::with_ground_shadow(
                         &draw.bounds,
@@ -485,11 +487,16 @@ fn render(
                     let mapped = t.start_map();
                     let objects =
                         output::projected_objects(scene, &pose, &draw_ids, view_proj, w, h);
-                    let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
-                        tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
-                        aspect: aspect as f32,
-                        radius: ao::radius_for((draw.bounds.max - draw.bounds.min).length() * 0.5),
-                    });
+                    let ao =
+                        ((job.ao || job.bounce) && !draw.bounds.is_empty()).then(|| ao::AoParams {
+                            tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
+                            aspect: aspect as f32,
+                            radius: ao::radius_for(
+                                (draw.bounds.max - draw.bounds.min).length() * 0.5,
+                            ),
+                            occlusion: job.ao,
+                            albedo: albedo.clone(),
+                        });
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
                         ao,

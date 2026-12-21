@@ -9,11 +9,19 @@
 //! distance over `radius`. A depth-aware 5x5 blur removes the 4x4 rotation pattern, and
 //! the result scales the colour in linear space. Only `color` changes: `object_id` and
 //! `depth` stay exact.
+//!
+//! The same taps give an approximate one-bounce indirect light ("bounce"): each tap that
+//! lies above the surface and faces it sends its own (already lit) colour back, weighted by
+//! both cosines and the same distance falloff. The sum is tinted by the receiving object's
+//! diffuse colour (from its material, by object ID) and added in linear space. Only what is
+//! on screen can bounce, so light from hidden or off-screen surfaces is missing.
+
+use std::sync::Arc;
 
 use crate::output::Readback;
 
 /// Camera and scale for one view.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct AoParams {
     /// tan(vertical fov / 2).
     pub tan_v: f32,
@@ -21,9 +29,15 @@ pub struct AoParams {
     pub aspect: f32,
     /// World-space reach in metres: occluders further than this have no effect.
     pub radius: f32,
+    /// Darken by occlusion (the `ao` option).
+    pub occlusion: bool,
+    /// Diffuse colour per object ID (0: the floor): enables bounced light.
+    pub albedo: Option<Arc<Vec<[f32; 3]>>>,
 }
 
 const TAPS: usize = 12;
+/// Scale of bounced light.
+const BOUNCE: f32 = 6.0;
 /// How dark a fully enclosed point gets (0 none, 1 black).
 const STRENGTH: f32 = 3.0;
 
@@ -140,20 +154,34 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             })
         })
         .collect();
+    let lut: Vec<f32> = (0..256)
+        .map(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect();
+    let bounce = p.albedo.is_some();
     let bias = 0.01 * p.radius;
-    let occlusion = |i: usize| -> f32 {
+    // Per pixel: occlusion factor, then incoming bounced light (linear RGB).
+    const NONE: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+    let occlusion = |i: usize| -> [f32; 4] {
         if !valid(i) {
-            return 1.0;
+            return NONE;
         }
         let d = depth(i);
         let px = p.radius / (d * p.tan_v) * (h as f32 * 0.5);
         if px < 1.0 {
-            return 1.0;
+            return NONE;
         }
         let px = px.min(max_px);
         let (x, y) = (i % w, i / w);
         let (c, n) = (pos[i], normals[i]);
         let mut sum = 0.0;
+        let mut light = [0.0f32; 3];
         for &(ox, oy) in &taps[(x & 3) * 4 + (y & 3)] {
             let qx = x as f32 + ox * px;
             let qy = y as f32 + oy * px;
@@ -171,24 +199,31 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             }
             let cos = (dot(v, n) - bias) / vv.sqrt();
             if cos > 0.0 {
-                sum += cos * (1.0 - vv / r2);
+                let fall = 1.0 - vv / r2;
+                sum += cos * fall;
+                if bounce {
+                    // The tap's surface must face back toward this point.
+                    let cos_j = -dot(v, normals[j]) / vv.sqrt();
+                    if cos_j > 0.0 {
+                        let wt = cos * cos_j * fall;
+                        for (ch, l) in light.iter_mut().enumerate() {
+                            *l += wt * lut[rb.color[j * 4 + ch] as usize];
+                        }
+                    }
+                }
             }
         }
-        (1.0 - STRENGTH * sum / TAPS as f32).clamp(0.0, 1.0)
+        let ao = if p.occlusion {
+            (1.0 - STRENGTH * sum / TAPS as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let k = BOUNCE / TAPS as f32;
+        [ao, light[0] * k, light[1] * k, light[2] * k]
     };
     let raw = par_map(w * h, occlusion);
 
-    // Depth-aware 5x5 blur, then scale linear colour.
-    let lut: Vec<f32> = (0..256)
-        .map(|i| {
-            let c = i as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        })
-        .collect();
+    // Depth-aware 5x5 blur, then scale linear colour and add bounced light.
     let to_srgb = |l: f32| -> u8 {
         let c = if l <= 0.0031308 {
             l * 12.92
@@ -199,11 +234,11 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
     };
     let blurred = par_map(w * h, |i| {
         if !valid(i) {
-            return 1.0;
+            return NONE;
         }
         let (x, y) = (i % w, i / w);
         let d = depth(i);
-        let (mut acc, mut wsum) = (0.0, 0.0);
+        let (mut acc, mut wsum) = ([0.0f32; 4], 0.0);
         for yy in y.saturating_sub(2)..(y + 3).min(h) {
             for xx in x.saturating_sub(2)..(x + 3).min(w) {
                 let j = yy * w + xx;
@@ -212,23 +247,32 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
                 }
                 let rel = (depth(j) - d).abs() / (0.02 * d + 1e-6);
                 let wt = 1.0 / (1.0 + rel * rel);
-                acc += raw[j] * wt;
+                for (a, r) in acc.iter_mut().zip(raw[j]) {
+                    *a += r * wt;
+                }
                 wsum += wt;
             }
         }
         if wsum > 0.0 {
-            acc / wsum
+            acc.map(|a| a / wsum)
         } else {
-            1.0
+            NONE
         }
     });
-    for (i, &ao) in blurred.iter().enumerate() {
-        if ao >= 0.999 {
+    for (i, px) in blurred.iter().enumerate() {
+        let ao = px[0];
+        let lit = px[1] + px[2] + px[3] > 1e-4;
+        if ao >= 0.999 && !lit {
             continue;
         }
+        let alb = p
+            .albedo
+            .as_ref()
+            .and_then(|a| a.get((rb.ids[i] & 0xffff) as usize).copied())
+            .unwrap_or([0.0; 3]);
         for ch in 0..3 {
             let k = i * 4 + ch;
-            rb.color[k] = to_srgb(lut[rb.color[k] as usize] * ao);
+            rb.color[k] = to_srgb(lut[rb.color[k] as usize] * ao + alb[ch] * px[ch + 1]);
         }
     }
 }
@@ -277,6 +321,8 @@ mod tests {
                 tan_v,
                 aspect: 1.0,
                 radius: 1.0,
+                occlusion: true,
+                albedo: None,
             },
         );
         let at = |px: usize, py: usize| rb.color[(py * w + px) * 4];

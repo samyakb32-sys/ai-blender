@@ -1094,6 +1094,11 @@ pub struct RenderRequest {
     /// Default on with `quality: "high"`, off otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflections: Option<bool>,
+    /// Approximate bounced light: surfaces pick up light, tinted by their own colour, from
+    /// lit surfaces near them (a red wall tints a white floor). Screen-space, one bounce.
+    /// Default on with `quality: "high"`, off otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<bool>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
