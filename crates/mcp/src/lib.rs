@@ -526,6 +526,7 @@ fn tools() -> Value {
                     "description": "high: supersampled edges and soft shadows for final images (~3x slower). Stats are unchanged."},
         "tonemap": {"enum": ["aces", "neutral"], "description": "neutral keeps base colours as set; aces (default) is filmic."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
+        "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high."},
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

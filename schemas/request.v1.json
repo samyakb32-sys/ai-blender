@@ -1690,6 +1690,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "ao": {
+              "description": "Ambient occlusion: darkens creases, inside corners and the floor where objects touch\nit (contact shadows). Default on with `quality: \"high\"`, off otherwise. Changes only\nthe colour pass.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "camera": {
               "description": "One camera ID.",
               "type": [

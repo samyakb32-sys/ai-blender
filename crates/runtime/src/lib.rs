@@ -74,6 +74,8 @@ pub struct RenderJob {
     pub neutral_tonemap: bool,
     /// Shadow-catching floor.
     pub ground: bool,
+    /// Screen-space ambient occlusion (contact shadows).
+    pub ao: bool,
 }
 
 /// What the renderer produced for one render output.
@@ -651,6 +653,7 @@ impl Runtime {
             high_quality,
             neutral_tonemap,
             ground: req.ground.unwrap_or(false),
+            ao: req.ao.unwrap_or(high_quality),
         };
         let out = renderer.render(scene, &job)?;
         result.render = Some(out.stats);

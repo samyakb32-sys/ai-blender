@@ -20,6 +20,7 @@
 //! 2, `E3_RENDER_SLOTS` overrides) so GPU work, readback and PNG encoding (on worker
 //! threads) overlap. Responses report what was reused in `RenderStats`.
 
+mod ao;
 mod gpu;
 mod output;
 mod prep;
@@ -134,6 +135,7 @@ impl RenderBackend for GpuRenderer {
 /// A submitted view waiting for its readback.
 struct Pending {
     index: usize,
+    ao: Option<ao::AoParams>,
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -142,7 +144,9 @@ struct Pending {
 /// Work for an encoder thread.
 struct EncodeJob {
     index: usize,
+    /// Full-size readback, before ambient occlusion and downsampling.
     readback: Readback,
+    ao: Option<ao::AoParams>,
     objects: Vec<VisibleObject>,
 }
 
@@ -283,12 +287,24 @@ fn render(
                 let next = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 let Ok(EncodeJob {
                     index,
-                    readback,
+                    mut readback,
+                    ao,
                     mut objects,
                 }) = next
                 else {
                     break;
                 };
+                if let Some(params) = &ao {
+                    ao::apply(&mut readback, params);
+                }
+                // The floor's negative depths only feed ambient occlusion.
+                for d in &mut readback.depth {
+                    if *d < 0.0 {
+                        *d = 0.0;
+                    }
+                }
+                let readback = readback.downsample(ss);
+                readback.count_pixels(&mut objects);
                 let (ci, fi) = (index / nf, index % nf);
                 let images = passes
                     .iter()
@@ -324,13 +340,12 @@ fn render(
                 .recv()
                 .map_err(|_| gpu_err("GPU readback was dropped"))?
                 .map_err(|e| gpu_err(format!("GPU readback failed: {e}")))?;
-            let readback = t.take().map_err(gpu_err)?.downsample(ss);
-            let mut objects = p.objects;
-            readback.count_pixels(&mut objects);
+            let readback = t.take().map_err(gpu_err)?;
             let _ = job_tx.send(EncodeJob {
                 index: p.index,
                 readback,
-                objects,
+                ao: p.ao,
+                objects: p.objects,
             });
             Ok(())
         };
@@ -343,7 +358,8 @@ fn render(
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
                 let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
                 stats.draw_calls = draw.batches.len() + draw.skinned.len();
-                // The floor goes last in the instance buffer; only the colour pass draws it.
+                // The floor goes last in the instance buffer. The ID pass draws it as id 0
+                // with negative depth, for ambient occlusion only.
                 let ground = (job.ground && !draw.bounds.is_empty()).then(|| {
                     draw.instances.push(prep::ground_instance(&draw.bounds));
                     draw.instances.len() as u32 - 1
@@ -421,8 +437,14 @@ fn render(
                     let mapped = t.start_map();
                     let objects =
                         output::projected_objects(scene, &pose, &draw_ids, view_proj, w, h);
+                    let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
+                        tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
+                        aspect: aspect as f32,
+                        radius: ao::radius_for((draw.bounds.max - draw.bounds.min).length() * 0.5),
+                    });
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
+                        ao,
                         submission,
                         mapped,
                         objects,
@@ -685,9 +707,7 @@ fn draw_view(
             &t.depth_view,
         ),
     ];
-    for (pass_index, (pipeline, skin_pipeline, attachments, depth_view)) in
-        passes.into_iter().enumerate()
-    {
+    for (pipeline, skin_pipeline, attachments, depth_view) in passes {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &attachments,
@@ -706,7 +726,7 @@ fn draw_view(
                 pass.set_bind_group(0, frame_bg, &[]);
                 draw_skinned(gpu, &mut pass, draw, p, true);
             }
-            if let (Some(g), 0) = (ground, pass_index) {
+            if let Some(g) = ground {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 if let Some(bg) = gpu.material("") {

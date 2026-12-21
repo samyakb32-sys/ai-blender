@@ -369,6 +369,8 @@ fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
     }
     var out: IdOut;
     out.object_id = in.object_id;
-    out.depth = in.view_depth;
+    // The floor keeps id 0 (background) and marks its depth negative: ambient occlusion
+    // reads it, and it is cleared before the depth image is written.
+    out.depth = select(in.view_depth, -in.view_depth, in.ground > 0.5);
     return out;
 }

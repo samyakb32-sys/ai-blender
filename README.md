@@ -100,7 +100,7 @@ PNGs on the same machine.
 
 ### Quality options
 
-Defaults favour speed for the check-and-fix loop. Three per-render options buy image
+Defaults favour speed for the check-and-fix loop. Four per-render options buy image
 quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
@@ -108,6 +108,7 @@ quality for final pictures without slowing the defaults:
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and a 16-tap Poisson shadow filter |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
+| `ao` | on with `high`, off with `standard` | ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
 edge pixels (an ID is chosen per pixel by majority of its samples), so an agent can frame
@@ -119,6 +120,14 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | `standard` | `high`, `ground`, `neutral` |
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
+Ambient occlusion is screen-space, computed on the CPU from the read-back depth before
+downsampling: 12 taps per pixel on a rotated spiral within a world radius of a quarter of
+the scene's bounding radius, then a depth-aware 5x5 blur. It only darkens the colour pass:
+object IDs, depth and stats are exact either way. It adds about 110 ms to one 800x400
+`high` frame on a 4-core machine (160 → 275 ms with llvmpipe, median of 2). Left without, right with:
+
+![Contact shadows off (left) and on (right)](docs/images/ao_compare.png)
 
 ### Scene check
 

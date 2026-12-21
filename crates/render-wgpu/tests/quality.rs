@@ -226,3 +226,62 @@ fn neutral_tonemap_keeps_hue_and_bad_values_are_rejected() {
         assert_eq!(err["path"], format!("/outputs/0/{field}"), "{resp:#}");
     }
 }
+
+#[test]
+fn ao_darkens_the_contact_and_leaves_ids_and_depth_exact() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    scene(&rt, "ao");
+    let base = json!({"camera": "cam", "size": [96, 96], "ground": true,
+                      "passes": ["color", "object_id", "depth"]});
+    let mut with = base.clone();
+    with["ao"] = json!(true);
+    let (off, off_png) = render(&rt, "ao", base);
+    let (on, on_png) = render(&rt, "ao", with);
+    assert_eq!(objects(&off), objects(&on), "stats unchanged");
+    assert_eq!(
+        decode(&off_png[1]).3,
+        decode(&on_png[1]).3,
+        "object IDs exact"
+    );
+    let (d_off, d_on) = (decode(&off_png[2]).3, decode(&on_png[2]).3);
+    assert_eq!(d_off, d_on, "depth exact (the floor stays 0)");
+
+    let (w, _, c, a) = decode(&off_png[0]);
+    let b = decode(&on_png[0]).3;
+    let w = w as usize;
+    // Darkening only, and only on drawn pixels (floor or box), never on background.
+    let mut darker = 0;
+    for i in 0..a.len() / c {
+        let (la, lb) = (luma(&a[i * c..i * c + 3]), luma(&b[i * c..i * c + 3]));
+        assert!(lb <= la + 1.0, "ao never brightens (pixel {i})");
+        if lb < la - 3.0 {
+            darker += 1;
+        }
+    }
+    assert!(darker > 30, "some pixels darken: {darker}");
+    // The strongest darkening on the floor (id 0) lies right next to the box.
+    let ids = decode(&on_png[1]).3;
+    let (mut best, mut at) = (0.0, 0);
+    for i in 0..a.len() / c {
+        let drop = luma(&a[i * c..i * c + 3]) - luma(&b[i * c..i * c + 3]);
+        if ids[i] == 0 && drop > best {
+            (best, at) = (drop, i);
+        }
+    }
+    assert!(best > 4.0, "floor darkens by {best}");
+    let (x, y) = ((at % w) as i64, (at / w) as i64);
+    let near_box = (-4..=4).any(|dy| {
+        (-4..=4).any(|dx| {
+            let (xx, yy) = (x + dx, y + dy);
+            (0..w as i64).contains(&xx)
+                && (0..96).contains(&yy)
+                && ids[(yy * w as i64 + xx) as usize] != 0
+        })
+    });
+    assert!(near_box, "darkest floor pixel ({x},{y}) is beside the box");
+    // Far floor corner unchanged.
+    let j = (95 * w + 2) * c;
+    assert!((luma(&a[j..j + 3]) - luma(&b[j..j + 3])).abs() <= 1.0);
+}

@@ -1083,6 +1083,11 @@ pub struct RenderRequest {
     /// as an object. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<bool>,
+    /// Ambient occlusion: darkens creases, inside corners and the floor where objects touch
+    /// it (contact shadows). Default on with `quality: "high"`, off otherwise. Changes only
+    /// the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao: Option<bool>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
