@@ -21,6 +21,8 @@ pub(super) fn constraint_op_id(op: &Op) -> Option<&str> {
         Op::ConstraintUpright(o) => &o.id,
         Op::ConstraintYaw(o) => &o.id,
         Op::ConstraintFrame(o) => &o.id,
+        Op::ConstraintLine(o) => &o.id,
+        Op::ConstraintCircle(o) => &o.id,
         _ => return None,
     })
 }
@@ -71,7 +73,37 @@ pub(super) fn constraint_op(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let mut on = Follower::Node;
+    let mut grouped = false;
     let (id, node, target, rule) = match op {
+        Op::ConstraintLine(o) => {
+            members(scene, cx, &o.nodes)?;
+            grouped = true;
+            let rule = Rule::Line {
+                nodes: o.nodes.clone(),
+                axis: o.axis.unwrap_or_default(),
+                gap: non_negative(cx, "gap", o.gap)?,
+                bounds: o.bounds.unwrap_or_default(),
+            };
+            (&o.id, &o.nodes[0], &o.target, rule)
+        }
+        Op::ConstraintCircle(o) => {
+            members(scene, cx, &o.nodes)?;
+            grouped = true;
+            let radius = num(cx, "radius", o.radius)?;
+            if radius <= 0.0 {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    "radius",
+                    "radius must be positive (metres from the target's origin)",
+                ));
+            }
+            let rule = Rule::Circle {
+                nodes: o.nodes.clone(),
+                radius,
+                start_deg: num(cx, "start_deg", o.start_deg.unwrap_or(0.0))?,
+            };
+            (&o.id, &o.nodes[0], &o.target, rule)
+        }
         Op::ConstraintRest(o) => {
             if o.slide == Some(true) && o.offset.is_some() {
                 return Err(cx
@@ -221,7 +253,9 @@ pub(super) fn constraint_op(
         Follower::Camera => Kind::Camera,
         Follower::Light => Kind::Light,
     };
-    require(scene, cx, on.field(), node, kind)?;
+    if !grouped {
+        require(scene, cx, on.field(), node, kind)?;
+    }
     if on == Follower::Light {
         not_aimable(scene, cx, node)?;
     }
@@ -237,6 +271,36 @@ pub(super) fn constraint_op(
         ch.update(id);
     } else {
         ch.create(id);
+    }
+    Ok(())
+}
+
+/// The members of a `line` or `circle`: two or more distinct existing nodes.
+fn members(scene: &Scene, cx: &Ctx, nodes: &[String]) -> Result<(), ErrorInfo> {
+    if nodes.len() < 2 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                "nodes",
+                format!(
+                    "a row or ring needs at least two nodes, got {}",
+                    nodes.len()
+                ),
+            )
+            .with_hint("Place a single node with constraint.align or constraint.offset."));
+    }
+    for (i, n) in nodes.iter().enumerate() {
+        require(scene, cx, &format!("nodes/{i}"), n, Kind::Node)?;
+        if let Some(j) = nodes[..i].iter().position(|m| m == n) {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    &format!("nodes/{i}"),
+                    format!("'{n}' is listed twice (nodes/{j} and nodes/{i})"),
+                )
+                .with_id(n)
+                .with_hint("List each member once."));
+        }
     }
     Ok(())
 }
@@ -344,11 +408,13 @@ pub fn finish_batch(
         .iter()
         .filter(|(_, c)| c.writes() != [false; 3])
     {
-        let d = driven.entry(c.follower()).or_default();
-        for (a, w) in c.writes().iter().enumerate() {
-            d.0[a] |= w;
+        for f in c.followers() {
+            let d = driven.entry(f).or_default();
+            for (a, w) in c.writes().iter().enumerate() {
+                d.0[a] |= w;
+            }
+            d.1.push(id);
         }
-        d.1.push(id);
     }
     for (node, (axes, ids)) in driven {
         // A new node's first placement is not an edit of a driven value.
@@ -362,7 +428,7 @@ pub fn finish_batch(
         let was_driven = before
             .constraints
             .values()
-            .any(|c| c.follower() == node && c.writes() != [false; 3]);
+            .any(|c| c.followers().contains(&node) && c.writes() != [false; 3]);
         let track = match (before.tracks.get(&key), after.tracks.get(&key)) {
             (_, None) => false,
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b) || !was_driven,
@@ -494,7 +560,16 @@ pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
     for (i, op) in ops.iter().enumerate().rev() {
         if let Some(cid) = constraint_op_id(op) {
             if info.constraints.iter().any(|c| c == cid) {
-                hit = Some((i, e.field.clone().unwrap_or_else(|| "id".into())));
+                let own = e
+                    .fields
+                    .iter()
+                    .find(|(c, _)| c == cid)
+                    .map(|(_, f)| f.clone());
+                hit = Some((
+                    i,
+                    own.or_else(|| e.field.clone())
+                        .unwrap_or_else(|| "id".into()),
+                ));
                 break;
             }
         }

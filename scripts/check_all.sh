@@ -52,6 +52,7 @@ run example_constraints example examples/constraints_dining.jsonl IN_USE
 run example_constraint_rules example examples/constraints_rules.jsonl CONSTRAINT_UNREACHABLE
 run example_constraint_orientation example examples/constraints_orientation.jsonl CONSTRAINT_CYCLE
 run example_constraint_cameras example examples/constraints_cameras.jsonl WRONG_KIND
+run example_constraint_groups example examples/constraints_groups.jsonl INVALID_VALUE
 run example_turntable bash -c "mkdir -p '$D/out/tt' && ./target/release/engine3d apply docs/design/turntable.json --out '$D/out/tt'"
 run example_stage6_mcp bash -c "./target/release/engine3d mcp --out '$D/out/mcp' < examples/stage6_mcp.jsonl > '$D/out/mcp.jsonl' && \
   $PY -c \"import json; rs=[json.loads(l) for l in open('$D/out/mcp.jsonl')]; assert len(rs) == 10 and all('error' not in r for r in rs), rs\""

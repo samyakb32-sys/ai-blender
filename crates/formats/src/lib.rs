@@ -142,7 +142,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .constraints
         .values()
         .filter(|c| c.on_node() && c.writes() != [false; 3])
-        .map(|c| c.follower())
+        .flat_map(|c| c.followers())
         .collect();
     let turned: std::collections::BTreeSet<&str> = scene
         .constraints

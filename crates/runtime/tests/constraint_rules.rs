@@ -268,7 +268,7 @@ fn rules_on_different_axes_combine_and_on_the_same_axis_conflict() {
         ]),
     );
     assert_eq!(e["code"], "CONSTRAINT_CONFLICT");
-    assert_eq!(e["path"], "/ops/1/node");
+    assert_eq!(e["path"], "/ops/1/axis");
     assert_eq!(e["constraints"], json!(["edge", "on"]));
     assert_eq!(e["axes"], "y");
     // The failed request left the shelf where it was.

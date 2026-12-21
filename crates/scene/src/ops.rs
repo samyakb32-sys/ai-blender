@@ -203,7 +203,9 @@ pub fn apply_op_with(
         | Op::ConstraintLookAt(_)
         | Op::ConstraintUpright(_)
         | Op::ConstraintYaw(_)
-        | Op::ConstraintFrame(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
+        | Op::ConstraintFrame(_)
+        | Op::ConstraintLine(_)
+        | Op::ConstraintCircle(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
         Op::ConstraintDelete(o) => constraint_ops::constraint_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;

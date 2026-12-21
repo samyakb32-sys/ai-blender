@@ -2707,6 +2707,110 @@
         },
         {
           "additionalProperties": false,
+          "description": "Persistent constraint: `nodes` stand in a row along one world `axis`, in the order given,\nface to face with `gap` metres between neighbours, the row centred on `target`'s origin.\nDrives that axis of every member; the other axes stay free (carry them with a parent or\nanother rule). Members are measured with their own (unturned) boxes.",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `x`."
+            },
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Box of each member, as for `constraint.rest`."
+            },
+            "gap": {
+              "description": "Clear space between neighbouring boxes in metres, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "nodes": {
+              "description": "Two or more distinct nodes, first at the low end of the row. None may be an\nancestor of another.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "constraint.line",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "nodes",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: the origins of `nodes` sit evenly around `target`'s origin on a\nhorizontal circle of `radius`, the first at `start_deg` (0 is +X; positive turns toward\n-Z, so 90 is -Z). Drives X and Z; heights and rotations stay the members' own (add\n`constraint.yaw` to face them inward).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "nodes": {
+              "description": "Two or more distinct nodes, in order around the circle.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "constraint.circle",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Metres, positive.",
+              "format": "double",
+              "type": "number"
+            },
+            "start_deg": {
+              "description": "Angle of the first member in degrees, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "nodes",
+            "target",
+            "radius"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target\nand top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,\ndrives where it looks) or `light` (a spot light's direction; point and directional\nlights have no direction to aim).",
           "properties": {
             "camera": {

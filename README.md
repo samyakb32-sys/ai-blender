@@ -385,6 +385,8 @@ reports). Rules that drive different axes of one node combine; two on the same a
 | `constraint.attach` | X, Y, Z | origin at a `point` in the target's local space, so it turns and scales with the target |
 | `constraint.mirror` | X, Y, Z | the target's origin reflected in the plane `axis = plane` (default `x = 0`) |
 | `constraint.inside` | X, Y, Z | its own position, pushed back only as far as needed to keep its box `margin` m inside the target's world-axis box (a turned target's box is larger than its shape); too big to fit is `CONSTRAINT_UNREACHABLE` at `margin` |
+| `constraint.line` | its `axis` (default X), for every member | `nodes` face to face in the order given, `gap` m apart, the row centred on the target's origin |
+| `constraint.circle` | X, Z of every member | origins evenly round the target's origin at `radius`, the first at `start_deg` (0 = +X, 90 = -Z) |
 
 ![align, rest, mirror, inside and attach before and after the scene changes](docs/images/constraints_rules.png)
 
@@ -421,6 +423,22 @@ channels with continuous quaternion signs.
 *`examples/constraints_orientation.jsonl`: right, the table and ball moved and the ramp tipped
 the other way; the chairs still face the table, the lamp still aims at the ball and the post
 still stands square to the ramp.*
+
+Two rules place a group at once. `constraint.line` stands `nodes` in a row along one axis
+(face to face, with `gap` between neighbours, centred on the target), and keeps it even
+when a member is resized or the list is reordered. `constraint.circle` puts their origins
+evenly round the target at `radius`; with `constraint.yaw` on each, chairs face the table.
+
+```json
+{"op":"constraint.line","id":"row","nodes":["a","b","c"],"target":"shelf","gap":0.02}
+{"op":"constraint.circle","id":"ring","nodes":["n","e","s","w"],"target":"table","radius":1.1}
+```
+
+![six chairs round a table and a row of books, before and after edits](docs/images/constraints_groups.png)
+
+*`examples/constraints_groups.jsonl`: right, the table moved and grew with a larger ring,
+the cabinet moved and one book doubled in width; the chairs still face the table and the
+books still stand evenly spaced.*
 
 Cameras and spot lights follow nodes too. `constraint.frame` keeps a node (or, by `bounds`,
 its group) in view of a camera at every frame, using the camera's own lens and clips;
@@ -593,7 +611,7 @@ adds one armature node, `<skin>_rig`.
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
-  `constraint.yaw`, `constraint.frame`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
+  `constraint.yaw`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

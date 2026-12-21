@@ -117,6 +117,10 @@ pub enum Op {
     ConstraintInside(ConstraintInside),
     #[serde(rename = "constraint.mirror")]
     ConstraintMirror(ConstraintMirror),
+    #[serde(rename = "constraint.line")]
+    ConstraintLine(ConstraintLine),
+    #[serde(rename = "constraint.circle")]
+    ConstraintCircle(ConstraintCircle),
     #[serde(rename = "constraint.look_at")]
     ConstraintLookAt(ConstraintLookAt),
     #[serde(rename = "constraint.upright")]
@@ -175,6 +179,8 @@ impl Op {
             Op::ConstraintUpright(_) => "constraint.upright",
             Op::ConstraintYaw(_) => "constraint.yaw",
             Op::ConstraintFrame(_) => "constraint.frame",
+            Op::ConstraintLine(_) => "constraint.line",
+            Op::ConstraintCircle(_) => "constraint.circle",
             Op::ConstraintDelete(_) => "constraint.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
@@ -910,6 +916,47 @@ pub struct ConstraintAlign {
     /// Box of each node, as for `constraint.rest`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<BoundsMode>,
+}
+
+/// Persistent constraint: `nodes` stand in a row along one world `axis`, in the order given,
+/// face to face with `gap` metres between neighbours, the row centred on `target`'s origin.
+/// Drives that axis of every member; the other axes stay free (carry them with a parent or
+/// another rule). Members are measured with their own (unturned) boxes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintLine {
+    pub id: String,
+    /// Two or more distinct nodes, first at the low end of the row. None may be an
+    /// ancestor of another.
+    pub nodes: Vec<String>,
+    pub target: String,
+    /// Default `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    /// Clear space between neighbouring boxes in metres, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// Box of each member, as for `constraint.rest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
+}
+
+/// Persistent constraint: the origins of `nodes` sit evenly around `target`'s origin on a
+/// horizontal circle of `radius`, the first at `start_deg` (0 is +X; positive turns toward
+/// -Z, so 90 is -Z). Drives X and Z; heights and rotations stay the members' own (add
+/// `constraint.yaw` to face them inward).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintCircle {
+    pub id: String,
+    /// Two or more distinct nodes, in order around the circle.
+    pub nodes: Vec<String>,
+    pub target: String,
+    /// Metres, positive.
+    pub radius: f64,
+    /// Angle of the first member in degrees, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_deg: Option<f64>,
 }
 
 /// Persistent constraint: `node`'s origin stays at `target`'s origin plus a fixed world

@@ -358,7 +358,8 @@ Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: face min|center|max to target face), offset (world offset), attach (point in target space), \
-inside (keep box margin m inside target), mirror (reflect in plane axis=plane); \
+inside (keep box margin m inside target), mirror (reflect in plane axis=plane), \
+line (nodes:[...] face to face along axis with gap, centred on target), circle (nodes:[...] evenly round target at radius, start_deg 0 = +X); \
 look_at (aim forward -Z at target; with camera or light instead of node it aims a camera or spot light), upright (top along normal in target space), yaw (face target, turning about +Y); \
 constraint.frame keeps target in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \

@@ -51,6 +51,8 @@ pub struct SolveError {
     pub field: Option<String>,
     /// Node fields that feed the failure, e.g. `("table", "mesh")`.
     pub causes: Vec<(String, &'static str)>,
+    /// The field to blame in each named constraint's op, where it differs from `field`.
+    pub fields: Vec<(String, String)>,
 }
 
 impl SolveError {
@@ -61,6 +63,7 @@ impl SolveError {
             info,
             field: Some(field.to_owned()),
             causes: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -115,7 +118,7 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         .constraints
         .values()
         .filter(|c| c.on_node())
-        .map(|c| c.follower())
+        .flat_map(|c| c.followers())
         .collect();
     // Edges `from -> to` with the constraint that adds them (None for parenting).
     let mut edges: BTreeMap<(&str, &str), Option<&str>> = BTreeMap::new();
@@ -127,67 +130,85 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
     // Cameras and lights are read by nothing, so they are solved after every node
     // (`solve_views`) and take no part in the order.
     for (cid, c) in scene.constraints.iter().filter(|(_, c)| c.on_node()) {
-        let (f, t) = (c.follower(), c.target());
+        if let Rule::Line { nodes, .. } = &c.rule {
+            line_members(scene, cid, nodes, &mut edges)?;
+        }
+        let t = c.target();
         let mode = c.bounds();
-        for (role, field, id) in [("node", "node", f), ("target", "target", t)] {
-            let nodes = match mode {
-                Some(m) => box_nodes(scene, id, m),
-                None => vec![id],
-            };
-            if let Some(sk) = nodes
-                .iter()
-                .find(|n| scene.nodes.get(**n).is_some_and(|x| x.skin.is_some()))
-            {
-                return Err(SolveError::new(
-                    ErrorCode::ConstraintUnsupported,
-                    cid,
-                    field,
-                    format!("{role} box of constraint '{cid}' includes skinned node '{sk}'"),
-                )
-                .id(sk)
-                .hint("Constraints do not handle skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent."));
-            }
-            if role == "node" {
-                if let Some(inner) = nodes[1..].iter().find(|n| followers.contains(*n)) {
+        // A row is centred on its target's origin: only its members are measured.
+        let target_mode = if matches!(c.rule, Rule::Line { .. }) {
+            None
+        } else {
+            mode
+        };
+        for f in c.followers() {
+            let ffield = c.follower_field(f);
+            for (role, field, id, m) in [
+                ("node", ffield.as_str(), f, mode),
+                ("target", "target", t, target_mode),
+            ] {
+                let nodes = match m {
+                    Some(m) => box_nodes(scene, id, m),
+                    None => vec![id],
+                };
+                if let Some(sk) = nodes
+                    .iter()
+                    .find(|n| scene.nodes.get(**n).is_some_and(|x| x.skin.is_some()))
+                {
                     return Err(SolveError::new(
                         ErrorCode::ConstraintUnsupported,
                         cid,
-                        "bounds",
-                        format!("'{f}' is measured with its subtree, which contains '{inner}', and '{inner}' is driven by another constraint"),
+                        field,
+                        format!("{role} box of constraint '{cid}' includes skinned node '{sk}'"),
                     )
-                    .id(inner)
-                    .hint("Use bounds \"self\", or constrain the parent only."));
+                    .id(sk)
+                    .hint("Constraints do not handle skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent."));
                 }
-            } else {
-                for n in nodes {
-                    edges.entry((n, f)).or_insert(Some(cid));
+                if role == "node" {
+                    if let Some(inner) = nodes[1..].iter().find(|n| followers.contains(*n)) {
+                        return Err(SolveError::new(
+                            ErrorCode::ConstraintUnsupported,
+                            cid,
+                            "bounds",
+                            format!("'{f}' is measured with its subtree, which contains '{inner}', and '{inner}' is driven by another constraint"),
+                        )
+                        .id(inner)
+                        .hint("Use bounds \"self\", or constrain the parent only."));
+                    }
+                } else {
+                    for n in nodes {
+                        edges.entry((n, f)).or_insert(Some(cid));
+                    }
                 }
             }
-        }
-        edges.insert((t, f), Some(cid));
-        let w = slots(c);
-        for (axis, on) in w.iter().enumerate() {
-            if !on {
-                continue;
+            edges.insert((t, f), Some(cid));
+            let w = slots(c);
+            for (axis, on) in w.iter().enumerate() {
+                if !on {
+                    continue;
+                }
+                if let Some(prev) = writer.insert((f, axis), cid) {
+                    let pc = &scene.constraints[prev];
+                    let pw = slots(pc);
+                    let both = slots_str([0, 1, 2, 3, 4].map(|a| w[a] && pw[a]));
+                    let mut e = SolveError::new(
+                        ErrorCode::ConstraintConflict,
+                        cid,
+                        &conflict_field(c, f),
+                        format!("constraints '{prev}' and '{cid}' both drive {f}.{both}"),
+                    )
+                    .id(f)
+                    .hint(format!("Each axis, and each part of a rotation (tilt, yaw), can have one driver. Delete or replace '{prev}', or constrain a different node. look_at drives the whole rotation; upright (tilt) and yaw can be combined."));
+                    e.fields.push((prev.to_owned(), conflict_field(pc, f)));
+                    e.info.constraints = vec![prev.to_owned(), cid.to_owned()];
+                    e.info.axes = Some(both);
+                    return Err(e);
+                }
             }
-            if let Some(prev) = writer.insert((f, axis), cid) {
-                let pw = slots(&scene.constraints[prev]);
-                let both = slots_str([0, 1, 2, 3, 4].map(|a| w[a] && pw[a]));
-                let mut e = SolveError::new(
-                    ErrorCode::ConstraintConflict,
-                    cid,
-                    "node",
-                    format!("constraints '{prev}' and '{cid}' both drive {f}.{both}"),
-                )
-                .id(f)
-                .hint(format!("Each axis, and each part of a rotation (tilt, yaw), can have one driver. Delete or replace '{prev}', or constrain a different node. look_at drives the whole rotation; upright (tilt) and yaw can be combined."));
-                e.info.constraints = vec![prev.to_owned(), cid.to_owned()];
-                e.info.axes = Some(both);
-                return Err(e);
-            }
+            driven.entry(f).or_default().push(cid);
         }
-        driven.entry(f).or_default().push(cid);
     }
+    unturned_rows(scene, &driven)?;
     aim_box_cycles(scene, &driven)?;
 
     // Kahn's algorithm, smallest ID first, so the order never depends on hashing.
@@ -217,6 +238,79 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         return Err(cycle_error(&indeg, &edges));
     }
     Ok(Plan { order, driven })
+}
+
+/// The field a conflict points at in constraint `c`'s op, for follower `f`.
+fn conflict_field(c: &Constraint, f: &str) -> String {
+    match c.rule {
+        Rule::Align { .. } => "axis".into(),
+        _ => c.follower_field(f),
+    }
+}
+
+/// Checks and dependencies of a row: members are not nested, and every member waits for
+/// all members' parents, since its place depends on their widths.
+fn line_members<'a>(
+    scene: &'a Scene,
+    cid: &'a str,
+    nodes: &'a [String],
+    edges: &mut BTreeMap<(&'a str, &'a str), Option<&'a str>>,
+) -> Result<(), SolveError> {
+    for (k, n) in nodes.iter().enumerate() {
+        let mut cur = scene.nodes[n.as_str()].parent.as_deref();
+        while let Some(a) = cur {
+            if let Some(i) = nodes.iter().position(|m| m == a) {
+                let (lo, hi) = (i.min(k), i.max(k));
+                return Err(SolveError::new(
+                    ErrorCode::ConstraintUnsupported,
+                    cid,
+                    &format!("nodes/{hi}"),
+                    format!("'{a}' contains '{n}', and both are members of row '{cid}'"),
+                )
+                .id(&nodes[hi])
+                .hint(format!("Row members must be separate nodes: drop nodes/{hi}, or line up '{}' and its siblings instead.", nodes[lo])));
+            }
+            cur = scene.nodes[a].parent.as_deref();
+        }
+        if let Some(p) = scene.nodes[n.as_str()].parent.as_deref() {
+            for m in nodes {
+                edges.entry((p, m.as_str())).or_insert(Some(cid));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Row members are measured unturned (each member's place depends on the others'
+/// widths), so they cannot also be turned by a rotation rule.
+fn unturned_rows(scene: &Scene, driven: &BTreeMap<&str, Vec<&str>>) -> Result<(), SolveError> {
+    for (cid, c) in &scene.constraints {
+        let Rule::Line { nodes, .. } = &c.rule else {
+            continue;
+        };
+        for (k, n) in nodes.iter().enumerate() {
+            let turner = driven.get(n.as_str()).and_then(|cs| {
+                cs.iter()
+                    .find(|t| scene.constraints[**t].turns() != [false, false])
+            });
+            if let Some(t) = turner {
+                let member = format!("nodes/{k}");
+                let mut e = SolveError::new(
+                    ErrorCode::ConstraintUnsupported,
+                    if t > &cid.as_str() { t } else { cid },
+                    if t > &cid.as_str() { "node" } else { &member },
+                    format!("'{n}' is in row '{cid}' and turned by '{t}'; row members are measured unturned"),
+                )
+                .id(n)
+                .hint("Line up parent nodes and turn a child of each.");
+                e.fields.push((cid.clone(), format!("nodes/{k}")));
+                e.fields.push(((*t).to_owned(), "node".into()));
+                e.info.constraints = vec![cid.clone(), (*t).to_owned()];
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A rule that aims from a node's origin cannot share the node with a rule that places
@@ -364,7 +458,7 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
             };
             for cid in moves(false) {
                 let c = &scene.constraints[cid];
-                let want = rule_delta(scene, &pose, cid, c, m0, ticks)?;
+                let want = rule_delta(scene, &pose, cid, c, id, m0, ticks)?;
                 for axis in 0..3 {
                     if c.writes()[axis] {
                         p[axis] = p0[axis] + want[axis];
@@ -401,7 +495,7 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
             }
             for cid in moves(true) {
                 let c = &scene.constraints[cid];
-                let want = rule_delta(scene, &pose, cid, c, m_box, ticks)?;
+                let want = rule_delta(scene, &pose, cid, c, id, m_box, ticks)?;
                 for axis in 0..3 {
                     if c.writes()[axis] {
                         p[axis] = p0[axis] + want[axis];
@@ -974,11 +1068,13 @@ fn empty_box(cid: &str, role: &str, id: &str, field: &str, nodes: &[&str]) -> So
 
 /// The two boxes a box rule compares: target at the solved pose, follower at its
 /// incoming pose `m0`.
+#[allow(clippy::too_many_arguments)]
 fn boxes(
     scene: &Scene,
     pose: &Pose,
     cid: &str,
     c: &Constraint,
+    node: &str,
     mode: BoundsMode,
     m0: DMat4,
     ticks: Option<f64>,
@@ -988,10 +1084,10 @@ fn boxes(
     if bt.is_empty() {
         return Err(empty_box(cid, "target", &c.target, "target", &tn));
     }
-    let fnodes = box_nodes(scene, &c.node, mode);
+    let fnodes = box_nodes(scene, node, mode);
     let bf = bounds_at(scene, &fnodes, m0, ticks);
     if bf.is_empty() {
-        return Err(empty_box(cid, "node", &c.node, "node", &fnodes));
+        return Err(empty_box(cid, "node", node, "node", &fnodes));
     }
     Ok((bt, bf))
 }
@@ -1013,12 +1109,13 @@ fn rule_delta(
     pose: &Pose,
     cid: &str,
     c: &Constraint,
+    node: &str,
     m0: DMat4,
     ticks: Option<f64>,
 ) -> Result<DVec3, SolveError> {
     let p0 = m0.w_axis.truncate();
     let target_world = || pose.world[c.target.as_str()];
-    let (node, target) = (c.node.as_str(), c.target.as_str());
+    let target = c.target.as_str();
     match &c.rule {
         Rule::Rest {
             offset,
@@ -1026,7 +1123,7 @@ fn rule_delta(
             slide,
             bounds,
         } => {
-            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let (bt, bf) = boxes(scene, pose, cid, c, node, *bounds, m0, ticks)?;
             let (ct, cf) = (bt.center(), bf.center());
             let mut d = DVec3::ZERO;
             d.y = bt.max.y + gap - bf.min.y;
@@ -1076,7 +1173,7 @@ fn rule_delta(
             offset,
             bounds,
         } => {
-            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let (bt, bf) = boxes(scene, pose, cid, c, node, *bounds, m0, ticks)?;
             let a = axis.index();
             let mut d = DVec3::ZERO;
             d[a] = face(&bt, a, *to) + offset - face(&bf, a, *f);
@@ -1095,7 +1192,7 @@ fn rule_delta(
             Ok(p - p0)
         }
         Rule::Inside { margin, bounds } => {
-            let (bt, bf) = boxes(scene, pose, cid, c, *bounds, m0, ticks)?;
+            let (bt, bf) = boxes(scene, pose, cid, c, node, *bounds, m0, ticks)?;
             let (cf, half) = (bf.center(), (bf.max - bf.min) / 2.0);
             let mut want = cf;
             for a in 0..3 {
@@ -1126,10 +1223,92 @@ fn rule_delta(
             }
             Ok(want - cf)
         }
+        Rule::Line {
+            nodes,
+            axis,
+            gap,
+            bounds,
+        } => {
+            let a = axis.index();
+            let mut widths = Vec::with_capacity(nodes.len());
+            let mut own = (0, 0.0);
+            for (j, n) in nodes.iter().enumerate() {
+                let m = if n == node {
+                    m0
+                } else {
+                    incoming(scene, pose, n, ticks)
+                };
+                let fnodes = box_nodes(scene, n, *bounds);
+                let b = bounds_at(scene, &fnodes, m, ticks);
+                if b.is_empty() {
+                    return Err(empty_box(cid, "member", n, &format!("nodes/{j}"), &fnodes));
+                }
+                widths.push(b.max[a] - b.min[a]);
+                if n == node {
+                    own = (j, b.min[a]);
+                }
+            }
+            let lows = row_lows(target_world().w_axis.truncate()[a], &widths, *gap);
+            let mut d = DVec3::ZERO;
+            d[a] = lows[own.0] - own.1;
+            Ok(d)
+        }
+        Rule::Circle {
+            nodes,
+            radius,
+            start_deg,
+        } => {
+            let k = nodes.iter().position(|n| n == node).unwrap_or(0);
+            let want = ring_point(
+                target_world().w_axis.truncate(),
+                *radius,
+                *start_deg,
+                k,
+                nodes.len(),
+            );
+            Ok(DVec3::new(want.x - p0.x, 0.0, want.z - p0.z))
+        }
         Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => {
             Ok(DVec3::ZERO)
         }
     }
+}
+
+/// World matrix of `id` before its own constraints: its solved parent times its sampled
+/// local transform.
+fn incoming(scene: &Scene, pose: &Pose, id: &str, ticks: Option<f64>) -> DMat4 {
+    let node = &scene.nodes[id];
+    let pw = node
+        .parent
+        .as_ref()
+        .and_then(|p| pose.world.get(p).copied())
+        .unwrap_or(DMat4::IDENTITY);
+    pw * local_at(scene, id, node.local, ticks).matrix()
+}
+
+/// Low faces of a row of `widths` with `gap` between neighbours, centred on `centre`.
+fn row_lows(centre: f64, widths: &[f64], gap: f64) -> Vec<f64> {
+    let total = widths.iter().sum::<f64>() + gap * (widths.len() - 1) as f64;
+    let mut at = centre - total / 2.0;
+    widths
+        .iter()
+        .map(|w| {
+            let low = at;
+            at += w + gap;
+            low
+        })
+        .collect()
+}
+
+/// Where member `k` of `n` sits on a ring: angle 0 at +X, positive toward -Z.
+fn ring_point(centre: DVec3, radius: f64, start_deg: f64, k: usize, n: usize) -> DVec3 {
+    let theta =
+        start_deg.rem_euclid(360.0).to_radians() + std::f64::consts::TAU * k as f64 / n as f64;
+    DVec3::new(
+        centre.x + radius * theta.cos(),
+        centre.y,
+        centre.z - radius * theta.sin(),
+    )
 }
 
 /// How well `pose` meets constraint `c`: `(error_m, gap_m, error_rad)`.
@@ -1271,6 +1450,50 @@ fn measure_move(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>
                 .fold(f64::INFINITY, f64::min);
             (err.max(0.0), Some(gap))
         }
+        Rule::Line {
+            nodes,
+            axis,
+            gap,
+            bounds,
+        } => {
+            let a = axis.index();
+            let bs: Vec<Aabb> = nodes
+                .iter()
+                .map(|n| pose_bounds(scene, pose, &box_nodes(scene, n, *bounds)))
+                .collect();
+            if bs.iter().any(Aabb::is_empty) {
+                return (f64::INFINITY, None);
+            }
+            let widths: Vec<f64> = bs.iter().map(|b| b.max[a] - b.min[a]).collect();
+            let lows = row_lows(pt.w_axis.truncate()[a], &widths, *gap);
+            let err = bs
+                .iter()
+                .zip(&lows)
+                .map(|(b, l)| (b.min[a] - l).abs())
+                .fold(0.0, f64::max);
+            let smallest = bs
+                .windows(2)
+                .map(|w| w[1].min[a] - w[0].max[a])
+                .fold(f64::INFINITY, f64::min);
+            (err, Some(smallest))
+        }
+        Rule::Circle {
+            nodes,
+            radius,
+            start_deg,
+        } => {
+            let err = nodes
+                .iter()
+                .enumerate()
+                .map(|(k, n)| {
+                    let want =
+                        ring_point(pt.w_axis.truncate(), *radius, *start_deg, k, nodes.len());
+                    let got = world(n).w_axis.truncate();
+                    (got.x - want.x).abs().max((got.z - want.z).abs())
+                })
+                .fold(0.0, f64::max);
+            (err, None)
+        }
         Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => (0.0, None),
     }
 }
@@ -1279,7 +1502,10 @@ fn measure_move(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>
 pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
     use serde_json::json;
     let mut o = json!({"op": c.op_name(), "id": id});
-    o[c.on.field()] = json!(c.node);
+    match &c.rule {
+        Rule::Line { nodes, .. } | Rule::Circle { nodes, .. } => o["nodes"] = json!(nodes),
+        _ => o[c.on.field()] = json!(c.node),
+    }
     o["target"] = json!(c.target);
     let bounds_of = |o: &mut serde_json::Value, b: &BoundsMode| {
         if *b != BoundsMode::Auto {
@@ -1354,6 +1580,25 @@ pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
             }
         }
         Rule::Yaw => {}
+        Rule::Line {
+            axis, gap, bounds, ..
+        } => {
+            if *axis != Axis::X {
+                o["axis"] = json!(axis);
+            }
+            if *gap != 0.0 {
+                o["gap"] = json!(gap);
+            }
+            bounds_of(&mut o, bounds);
+        }
+        Rule::Circle {
+            radius, start_deg, ..
+        } => {
+            o["radius"] = json!(radius);
+            if *start_deg != 0.0 {
+                o["start_deg"] = json!(start_deg);
+            }
+        }
         Rule::Frame {
             direction,
             up,

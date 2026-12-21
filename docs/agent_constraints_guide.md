@@ -1,6 +1,6 @@
 # Placing objects that follow edits
 
-Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror, look_at, upright, yaw, frame and delete (see the tool schema for fields). Forward is local −Z, top +Y. Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
+Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror, line, circle, look_at, upright, yaw, frame and delete (see the tool schema for fields). Forward is local −Z, top +Y. Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
 
 | Intent | Choose | Frequent mistake and repair |
 |---|---|---|
@@ -11,6 +11,8 @@ Use metres, Y up and integer frames. Available: rest, align, offset, attach, ins
 | Follow a socket | constraint.attach | point uses target local coordinates. Use parenting for inherited orientation. |
 | Limit travel | constraint.inside | Margin applies on both sides. Use a hidden guide for an abstract boundary. |
 | Reflect a position | constraint.mirror | plane is a signed world coordinate. Rotation stays authored. |
+| Space items in a row | constraint.line | nodes in order, low end first; drives only that axis, so carry height and depth with a parent or rest. Members cannot be turned: row the parents, turn children. |
+| Arrange round a centre | constraint.circle | Drives X and Z of each origin; add constraint.yaw per member to face the centre. Chord s needs radius s/(2 sin(π/n)). |
 | Aim at something | constraint.look_at | Owns the whole rotation. Not with upright or yaw. Not with rest, align or inside on the same node: place a parent and aim a child. |
 | Stand square to a surface | constraint.upright | normal is in the target's local space. Combine with yaw to set heading too. |
 | Keep a subject in shot | constraint.frame | Uses the camera's own FOV and near/far: recreate the camera with a larger far if it reports UNREACHABLE. Set aspect to the render's width/height (narrower renders warn CONSTRAINT_ASPECT). |

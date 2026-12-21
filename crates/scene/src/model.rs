@@ -384,6 +384,19 @@ pub enum Rule {
         axis: Axis,
         plane: f64,
     },
+    /// Members side by side along `axis`; `node` is the first member.
+    Line {
+        nodes: Vec<String>,
+        axis: Axis,
+        gap: f64,
+        bounds: BoundsMode,
+    },
+    /// Member origins evenly on a horizontal circle; `node` is the first member.
+    Circle {
+        nodes: Vec<String>,
+        radius: f64,
+        start_deg: f64,
+    },
     LookAt {
         up: [f64; 3],
     },
@@ -401,9 +414,31 @@ pub enum Rule {
 }
 
 impl Constraint {
-    /// The node whose translation the constraint drives.
+    /// The node whose translation the constraint drives (the first member of a `line` or
+    /// `circle`; see [`Constraint::followers`]).
     pub fn follower(&self) -> &str {
         &self.node
+    }
+
+    /// Every follower: the members of a `line` or `circle`, else just `node`.
+    pub fn followers(&self) -> Vec<&str> {
+        match &self.rule {
+            Rule::Line { nodes, .. } | Rule::Circle { nodes, .. } => {
+                nodes.iter().map(String::as_str).collect()
+            }
+            _ => vec![self.node.as_str()],
+        }
+    }
+
+    /// The op field naming follower `id`: `node`, `nodes/<i>`, `camera` or `light`.
+    pub fn follower_field(&self, id: &str) -> String {
+        match &self.rule {
+            Rule::Line { nodes, .. } | Rule::Circle { nodes, .. } => {
+                let i = nodes.iter().position(|n| n == id).unwrap_or(0);
+                format!("nodes/{i}")
+            }
+            _ => self.on.field().to_owned(),
+        }
     }
 
     /// The node it reads.
@@ -420,6 +455,8 @@ impl Constraint {
             Rule::Attach { .. } => "constraint.attach",
             Rule::Inside { .. } => "constraint.inside",
             Rule::Mirror { .. } => "constraint.mirror",
+            Rule::Line { .. } => "constraint.line",
+            Rule::Circle { .. } => "constraint.circle",
             Rule::LookAt { .. } => "constraint.look_at",
             Rule::Upright { .. } => "constraint.upright",
             Rule::Yaw => "constraint.yaw",
@@ -437,7 +474,8 @@ impl Constraint {
         match self.rule {
             Rule::Rest { bounds, .. }
             | Rule::Align { bounds, .. }
-            | Rule::Inside { bounds, .. } => Some(bounds),
+            | Rule::Inside { bounds, .. }
+            | Rule::Line { bounds, .. } => Some(bounds),
             _ => None,
         }
     }
@@ -446,7 +484,8 @@ impl Constraint {
     pub fn writes(&self) -> [bool; 3] {
         match &self.rule {
             Rule::Rest { slide, .. } => [!slide, true, !slide],
-            Rule::Align { axis, .. } => {
+            Rule::Circle { .. } => [true, false, true],
+            Rule::Align { axis, .. } | Rule::Line { axis, .. } => {
                 let mut w = [false; 3];
                 w[axis.index()] = true;
                 w
@@ -497,7 +536,7 @@ impl Constraint {
 
     /// True if `id` is the follower or the target.
     pub fn names(&self, id: &str) -> bool {
-        self.node == id || self.target == id
+        self.target == id || self.followers().contains(&id)
     }
 }
 
