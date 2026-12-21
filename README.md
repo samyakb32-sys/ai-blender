@@ -169,13 +169,26 @@ are byte-identical for any slot count (tested).
 ## Geometry
 
 Meshes are editable f64 polygon meshes. Every face carries a semantic tag: a box has
-`top`, `bottom`, `left`, `right`, `front`, `back`; a cylinder has `top`, `bottom`, `side`.
+`top`, `bottom`, `left`, `right`, `front`, `back`; a cylinder has `top`, `bottom`, `side`;
+spheres and tori have `surface`; a plane has `top`.
 Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 `closed_manifold`, `boundary_edges`, `genus`, `volume` and `tags`.
 
-- `mesh.cylinder`: `radius`, `height`, `segments` (3 to 4096) and `axis` (`x`, `y` or `z`;
+- `mesh.cylinder`: `radius`, `height`, `segments` (3 to 1024) and `axis` (`x`, `y` or `z`;
   default `y`). `rings` (default 1) splits the side into that many bands, so a skin has
-  vertices to bend.
+  vertices to bend. `top_radius` makes a frustum, and `top_radius: 0` a cone (pointed,
+  closed, no `top` tag).
+- `mesh.sphere`: `radius` (0.5), `segments` (48) and `rings` (24): a closed UV sphere.
+- `mesh.torus`: `radius` (0.5, to the tube's centre), `tube` (0.15), `segments` (48),
+  `sides` (24) and `axis` (default `y`, lying flat).
+- `mesh.plane`: `size` [x, z] (default [1, 1]) and `divisions` (1), facing +Y. It is
+  one-sided and open, so it is not a boolean operand.
+
+  Curved surfaces are shaded smooth where faces meet at under 40°, and edges sharper than
+  that stay crisp, so the defaults look round without extra options:
+
+  ![Sphere, cone, torus and frustum, rendered with quality high and the ground on](docs/images/primitives.png)
+
 - `mesh.bevel`: chamfer (`segments: 1`) or round (`segments > 1`) the selected edges by
   `width`. Edge selectors name edges by meaning, not by index:
   - `"top"`: every edge around the faces tagged `top`;
@@ -400,7 +413,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in

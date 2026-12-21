@@ -667,6 +667,160 @@
                 "integer",
                 "null"
               ]
+            },
+            "top_radius": {
+              "description": "Radius of the `top` cap, default `radius`. 0 makes a cone (pointed top, no `top`\ntag); anything else between makes a frustum.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "UV sphere centred at the origin, poles on Y. Faces are tagged `surface`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.sphere",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Default 0.5 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rings": {
+              "description": "Bands from pole to pole, 2..=1024, default 24.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "segments": {
+              "description": "Sides around Y, 3..=1024, default 48.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Torus (ring) centred at the origin around `axis` (default Y, lying flat). Faces are\ntagged `surface`.",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.torus",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Centre to the middle of the tube, default 0.5 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "segments": {
+              "description": "Steps around the axis, 3..=1024, default 48.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "sides": {
+              "description": "Steps around the tube, 3..=1024, default 24.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tube": {
+              "description": "Tube radius, default 0.15 m; must be below `radius`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Flat rectangle in the XZ plane facing +Y (a floor, wall or card once rotated). Faces\nare tagged `top`. One-sided: it is not drawn from below.",
+          "properties": {
+            "divisions": {
+              "description": "Quads per side, 1..=1024, default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.plane",
+              "type": "string"
+            },
+            "size": {
+              "description": "Extents along X and Z in metres, default `[1,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [

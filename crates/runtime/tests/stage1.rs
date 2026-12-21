@@ -150,7 +150,7 @@ fn malformed_input_gets_structured_errors() {
     assert_eq!(r.error.unwrap().code, ErrorCode::UnsupportedVersion);
     let r = apply(
         &rt,
-        json!({"version":1,"ops":[{"op":"node.create","id":"a"},{"op":"mesh.sphere","id":"s"}]}),
+        json!({"version":1,"ops":[{"op":"node.create","id":"a"},{"op":"mesh.teapot","id":"s"}]}),
     );
     let e = r.error.unwrap();
     assert_eq!(e.code, ErrorCode::InvalidOp);

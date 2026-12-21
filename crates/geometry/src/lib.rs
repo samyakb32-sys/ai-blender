@@ -233,6 +233,181 @@ impl Mesh {
         Mesh { positions, faces }
     }
 
+    /// Frustum along +Y centred at the origin: `bottom` radius at -height/2, `top` radius at
+    /// +height/2, split into `rings` bands. A `top` of 0 gives a cone whose side ends at one
+    /// apex vertex (no top cap). Faces are tagged `side`, `bottom` and (if `top` > 0) `top`.
+    pub fn frustum(bottom: f64, top: f64, height: f64, segments: u32, rings: u32) -> Mesh {
+        let n = segments.max(3) as usize;
+        let r = rings.max(1) as usize;
+        let h = height * 0.5;
+        let apex = top <= 0.0;
+        // Full rings: r + 1, or r when the last one collapses into the apex.
+        let full = if apex { r } else { r + 1 };
+        let mut positions = Vec::with_capacity(full * n + 1);
+        for k in 0..full {
+            let t = k as f64 / r as f64;
+            let (y, rad) = (-h + height * t, bottom + (top - bottom) * t);
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                positions.push([rad * a.cos(), y, -rad * a.sin()]);
+            }
+        }
+        let tip = positions.len() as u32;
+        if apex {
+            positions.push([0.0, h, 0.0]);
+        }
+        let idx = |k: usize, i: usize| (k * n + i % n) as u32;
+        let mut faces = Vec::with_capacity(r * n + 2);
+        for k in 0..r {
+            let (v0, v1) = (1.0 - k as f32 / r as f32, 1.0 - (k + 1) as f32 / r as f32);
+            for i in 0..n {
+                let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                let face = if apex && k + 1 == r {
+                    Face {
+                        indices: vec![idx(k, i), idx(k, i + 1), tip],
+                        uvs: vec![[u0, v0], [u1, v0], [(u0 + u1) * 0.5, v1]],
+                        tag: Some("side".into()),
+                    }
+                } else {
+                    Face {
+                        indices: vec![idx(k, i), idx(k, i + 1), idx(k + 1, i + 1), idx(k + 1, i)],
+                        uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                        tag: Some("side".into()),
+                    }
+                };
+                faces.push(face);
+            }
+        }
+        let cap_uv = |i: usize, flip: f32| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            [
+                0.5 + 0.5 * a.cos() as f32,
+                0.5 + 0.5 * flip * a.sin() as f32,
+            ]
+        };
+        if !apex {
+            faces.push(Face {
+                indices: (0..n).map(|i| idx(r, i)).collect(),
+                uvs: (0..n).map(|i| cap_uv(i, -1.0)).collect(),
+                tag: Some("top".into()),
+            });
+        }
+        faces.push(Face {
+            indices: (0..n).rev().map(|i| idx(0, i)).collect(),
+            uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
+            tag: Some("bottom".into()),
+        });
+        Mesh { positions, faces }
+    }
+
+    /// UV sphere centred at the origin: `segments` around +Y, `rings` from pole to pole,
+    /// single vertices at the poles. Every face is tagged `surface`; u wraps around Y and
+    /// v runs from the north pole (0) to the south pole (1).
+    pub fn uv_sphere(radius: f64, segments: u32, rings: u32) -> Mesh {
+        let n = segments.max(3) as usize;
+        let r = rings.max(2) as usize;
+        let mut positions = Vec::with_capacity((r - 1) * n + 2);
+        positions.push([0.0, radius, 0.0]);
+        for k in 1..r {
+            let th = std::f64::consts::PI * k as f64 / r as f64;
+            let (y, rad) = (radius * th.cos(), radius * th.sin());
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                positions.push([rad * a.cos(), y, -rad * a.sin()]);
+            }
+        }
+        let south = positions.len() as u32;
+        positions.push([0.0, -radius, 0.0]);
+        // Ring k (1..r) vertex i.
+        let idx = |k: usize, i: usize| (1 + (k - 1) * n + i % n) as u32;
+        let tag = || Some("surface".to_owned());
+        let mut faces = Vec::with_capacity(r * n);
+        for i in 0..n {
+            let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            let v1 = 1.0 / r as f32;
+            faces.push(Face {
+                indices: vec![idx(1, i), idx(1, i + 1), 0],
+                uvs: vec![[u0, v1], [u1, v1], [(u0 + u1) * 0.5, 0.0]],
+                tag: tag(),
+            });
+            for k in 1..r - 1 {
+                let (va, vb) = (k as f32 / r as f32, (k + 1) as f32 / r as f32);
+                faces.push(Face {
+                    indices: vec![idx(k + 1, i), idx(k + 1, i + 1), idx(k, i + 1), idx(k, i)],
+                    uvs: vec![[u0, vb], [u1, vb], [u1, va], [u0, va]],
+                    tag: tag(),
+                });
+            }
+            let vl = (r - 1) as f32 / r as f32;
+            faces.push(Face {
+                indices: vec![south, idx(r - 1, i + 1), idx(r - 1, i)],
+                uvs: vec![[(u0 + u1) * 0.5, 1.0], [u1, vl], [u0, vl]],
+                tag: tag(),
+            });
+        }
+        Mesh { positions, faces }
+    }
+
+    /// Torus around +Y centred at the origin: `radius` from the centre to the middle of
+    /// the tube, `tube` the tube's radius, `segments` around Y and `sides` around the tube.
+    /// Every face is tagged `surface`.
+    pub fn torus(radius: f64, tube: f64, segments: u32, sides: u32) -> Mesh {
+        let (n, m) = (segments.max(3) as usize, sides.max(3) as usize);
+        let mut positions = Vec::with_capacity(n * m);
+        for i in 0..n {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            let d = [a.cos(), -a.sin()];
+            for j in 0..m {
+                let b = std::f64::consts::TAU * j as f64 / m as f64;
+                let rr = radius + tube * b.cos();
+                positions.push([rr * d[0], tube * b.sin(), rr * d[1]]);
+            }
+        }
+        let idx = |i: usize, j: usize| ((i % n) * m + j % m) as u32;
+        let mut faces = Vec::with_capacity(n * m);
+        for i in 0..n {
+            let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            for j in 0..m {
+                let (v0, v1) = (j as f32 / m as f32, (j + 1) as f32 / m as f32);
+                faces.push(Face {
+                    indices: vec![idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)],
+                    uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                    tag: Some("surface".into()),
+                });
+            }
+        }
+        Mesh { positions, faces }
+    }
+
+    /// Flat rectangle in the XZ plane facing +Y, centred at the origin, `size` = [x, z]
+    /// extents, split into `divisions` x `divisions` quads. Faces are tagged `top`. It is
+    /// one-sided: seen from below it is not drawn.
+    pub fn plane(size: [f64; 2], divisions: u32) -> Mesh {
+        let d = divisions.max(1) as usize;
+        let mut positions = Vec::with_capacity((d + 1) * (d + 1));
+        for k in 0..=d {
+            for i in 0..=d {
+                let (s, t) = (i as f64 / d as f64, k as f64 / d as f64);
+                positions.push([(s - 0.5) * size[0], 0.0, (t - 0.5) * size[1]]);
+            }
+        }
+        let idx = |i: usize, k: usize| (k * (d + 1) + i) as u32;
+        let mut faces = Vec::with_capacity(d * d);
+        for k in 0..d {
+            for i in 0..d {
+                let (u0, u1) = (i as f32 / d as f32, (i + 1) as f32 / d as f32);
+                let (v0, v1) = (k as f32 / d as f32, (k + 1) as f32 / d as f32);
+                // CCW seen from +Y: -X,-Z -> -X,+Z -> +X,+Z -> +X,-Z.
+                faces.push(Face {
+                    indices: vec![idx(i, k), idx(i, k + 1), idx(i + 1, k + 1), idx(i + 1, k)],
+                    uvs: vec![[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
+                    tag: Some("top".into()),
+                });
+            }
+        }
+        Mesh { positions, faces }
+    }
+
     /// Copy with every vertex transformed by `m`. A mirroring transform (negative
     /// determinant) reverses face winding so normals still point outwards.
     pub fn transformed(&self, m: &DMat4) -> Mesh {
@@ -458,6 +633,60 @@ impl DrawMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn outward(m: &Mesh) -> bool {
+        // Every face normal points away from the origin (all these shapes are star-shaped
+        // about it, except the torus, which is checked against its tube centre).
+        (0..m.faces.len()).all(|fi| {
+            let f = &m.faces[fi];
+            let c = f
+                .indices
+                .iter()
+                .map(|&i| DVec3::from_array(m.positions[i as usize]))
+                .sum::<DVec3>()
+                / f.indices.len() as f64;
+            m.face_normal(fi).dot(c) > 0.0
+        })
+    }
+
+    #[test]
+    fn new_primitives_are_closed_outward_and_measure_right() {
+        use std::f64::consts::PI;
+        let s = Mesh::uv_sphere(1.0, 64, 32);
+        let t = s.topology();
+        assert!(t.closed_manifold && t.boundary_edges == 0 && t.genus == Some(0));
+        assert!(outward(&s));
+        let v = s.volume();
+        assert!((v - 4.0 / 3.0 * PI).abs() / v < 0.02, "sphere volume {v}");
+
+        let c = Mesh::frustum(0.5, 0.0, 2.0, 48, 1);
+        let t = c.topology();
+        assert!(t.closed_manifold && t.genus == Some(0));
+        let v = c.volume();
+        let want = PI * 0.25 * 2.0 / 3.0;
+        assert!((v - want).abs() / want < 0.01, "cone volume {v}");
+        let f = Mesh::frustum(0.5, 0.25, 1.0, 48, 3);
+        assert!(f.topology().closed_manifold);
+        let want = PI * 1.0 / 3.0 * (0.25 + 0.125 + 0.0625);
+        assert!((f.volume() - want).abs() / want < 0.01);
+        assert!(outward(&Mesh::frustum(0.5, 0.0, 0.5, 8, 2)));
+
+        let to = Mesh::torus(1.0, 0.25, 48, 24);
+        let t = to.topology();
+        assert!(t.closed_manifold && t.genus == Some(1));
+        let want = 2.0 * PI * PI * 1.0 * 0.0625;
+        assert!(
+            (to.volume() - want).abs() / want < 0.02,
+            "torus {}",
+            to.volume()
+        );
+
+        let p = Mesh::plane([2.0, 4.0], 3);
+        assert_eq!(p.faces.len(), 9);
+        assert!((0..9).all(|i| p.face_normal(i).y > 0.99));
+        let (lo, hi) = p.to_draw_mesh().bounds_f32();
+        assert_eq!((lo, hi), ([-1.0, 0.0, -2.0], [1.0, 0.0, 2.0]));
+    }
 
     #[test]
     fn cuboid_is_closed_with_correct_volume() {

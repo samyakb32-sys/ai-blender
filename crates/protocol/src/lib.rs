@@ -57,6 +57,12 @@ pub enum Op {
     MeshBox(MeshBox),
     #[serde(rename = "mesh.cylinder")]
     MeshCylinder(MeshCylinder),
+    #[serde(rename = "mesh.sphere")]
+    MeshSphere(MeshSphere),
+    #[serde(rename = "mesh.torus")]
+    MeshTorus(MeshTorus),
+    #[serde(rename = "mesh.plane")]
+    MeshPlane(MeshPlane),
     #[serde(rename = "mesh.bevel")]
     MeshBevel(MeshBevel),
     #[serde(rename = "mesh.boolean")]
@@ -109,6 +115,9 @@ impl Op {
         match self {
             Op::MeshBox(_) => "mesh.box",
             Op::MeshCylinder(_) => "mesh.cylinder",
+            Op::MeshSphere(_) => "mesh.sphere",
+            Op::MeshTorus(_) => "mesh.torus",
+            Op::MeshPlane(_) => "mesh.plane",
             Op::MeshBevel(_) => "mesh.bevel",
             Op::MeshBoolean(_) => "mesh.boolean",
             Op::MeshImport(_) => "mesh.import",
@@ -182,6 +191,62 @@ pub struct MeshCylinder {
     pub rings: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<Axis>,
+    /// Radius of the `top` cap, default `radius`. 0 makes a cone (pointed top, no `top`
+    /// tag); anything else between makes a frustum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_radius: Option<f64>,
+}
+
+/// UV sphere centred at the origin, poles on Y. Faces are tagged `surface`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshSphere {
+    pub id: String,
+    /// Default 0.5 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Sides around Y, 3..=1024, default 48.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    /// Bands from pole to pole, 2..=1024, default 24.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rings: Option<u32>,
+}
+
+/// Torus (ring) centred at the origin around `axis` (default Y, lying flat). Faces are
+/// tagged `surface`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshTorus {
+    pub id: String,
+    /// Centre to the middle of the tube, default 0.5 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Tube radius, default 0.15 m; must be below `radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tube: Option<f64>,
+    /// Steps around the axis, 3..=1024, default 48.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    /// Steps around the tube, 3..=1024, default 24.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+}
+
+/// Flat rectangle in the XZ plane facing +Y (a floor, wall or card once rotated). Faces
+/// are tagged `top`. One-sided: it is not drawn from below.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshPlane {
+    pub id: String,
+    /// Extents along X and Z in metres, default `[1,1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
+    /// Quads per side, 1..=1024, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divisions: Option<u32>,
 }
 
 /// Which edges of a mesh to act on, resolved against the mesh's face tags.
@@ -1444,6 +1509,10 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"camera.look_at","id":"cam","eye":[0,2,5],"target":[0,0.5,0]}"#
         }
         "camera.frame" => r#"{"op":"camera.frame","id":"cam"}"#,
+        "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
+        "mesh.cylinder" => {
+            r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#
+        }
         _ => return None,
     })
 }
@@ -1451,6 +1520,14 @@ pub fn op_example(name: &str) -> Option<&'static str> {
 /// Hint for an op that failed to parse: its signature, plus an example where one exists.
 pub fn op_parse_hint(op: &serde_json::Value) -> String {
     let name = op.get("op").and_then(|v| v.as_str()).unwrap_or_default();
+    if matches!(name, "mesh.cone" | "mesh.frustum") {
+        return "There is no mesh.cone: use mesh.cylinder with top_radius (0 = cone). Example: "
+            .to_owned()
+            + op_example("mesh.cylinder").unwrap_or_default();
+    }
+    if matches!(name, "mesh.cube" | "mesh.cuboid") {
+        return "Use mesh.box, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}.".into();
+    }
     match op_signatures().into_iter().find(|(n, _)| n == name) {
         Some((_, sig)) => match op_example(name) {
             Some(ex) => format!("Fields: {sig}. Example: {ex}"),

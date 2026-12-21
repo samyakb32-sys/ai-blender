@@ -181,6 +181,9 @@ pub fn apply_op_with(
             ch.create(&o.id);
         }
         Op::MeshCylinder(o) => geo::mesh_cylinder(scene, &cx, o, ch)?,
+        Op::MeshSphere(o) => geo::mesh_sphere(scene, &cx, o, ch)?,
+        Op::MeshTorus(o) => geo::mesh_torus(scene, &cx, o, ch)?,
+        Op::MeshPlane(o) => geo::mesh_plane(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
         Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,

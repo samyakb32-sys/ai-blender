@@ -63,15 +63,114 @@ pub(super) fn mesh_cylinder(
             )
             .with_id(&o.id));
     }
-    let mut mesh = Mesh::cylinder_rings(radius, height, segments, rings);
-    match o.axis.unwrap_or(Axis::Y) {
+    let mesh = match o.top_radius {
+        None => Mesh::cylinder_rings(radius, height, segments, rings),
+        Some(t) => {
+            let t = finite(cx, "top_radius", t)?;
+            if t < 0.0 {
+                return Err(cx
+                    .err(
+                        ErrorCode::InvalidDimension,
+                        "top_radius",
+                        format!("top_radius must be 0 (a cone) or positive, got {t}"),
+                    )
+                    .with_id(&o.id));
+            }
+            if (t - radius).abs() < 1e-12 {
+                Mesh::cylinder_rings(radius, height, segments, rings)
+            } else {
+                Mesh::frustum(radius, t, height, segments, rings)
+            }
+        }
+    };
+    insert_along(scene, &o.id, mesh, o.axis, ch);
+    Ok(())
+}
+
+/// Store a mesh built along +Y, turned so +Y lies along `axis`.
+fn insert_along(scene: &mut Scene, id: &str, mut mesh: Mesh, axis: Option<Axis>, ch: &mut Changes) {
+    match axis.unwrap_or(Axis::Y) {
         Axis::Y => {}
         // Rotate +Y onto the requested axis (top cap faces +axis).
         Axis::X => mesh = mesh.transformed(&DMat4::from_rotation_z(-std::f64::consts::FRAC_PI_2)),
         Axis::Z => mesh = mesh.transformed(&DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2)),
     }
-    scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
-    ch.create(&o.id);
+    scene.meshes.insert(id.to_owned(), MeshAsset::new(mesh));
+    ch.create(id);
+}
+
+fn count(cx: &Ctx, field: &str, v: u32, min: u32, id: &str) -> Result<u32, ErrorInfo> {
+    if !(min..=MAX_SEGMENTS).contains(&v) {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                field,
+                format!("{field} must be {min}..={MAX_SEGMENTS}, got {v}"),
+            )
+            .with_id(id));
+    }
+    Ok(v)
+}
+
+pub(super) fn mesh_sphere(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshSphere,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let radius = positive(cx, "radius", o.radius.unwrap_or(0.5), &o.id)?;
+    let segments = count(cx, "segments", o.segments.unwrap_or(48), 3, &o.id)?;
+    let rings = count(cx, "rings", o.rings.unwrap_or(24), 2, &o.id)?;
+    insert_along(
+        scene,
+        &o.id,
+        Mesh::uv_sphere(radius, segments, rings),
+        None,
+        ch,
+    );
+    Ok(())
+}
+
+pub(super) fn mesh_torus(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshTorus,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let radius = positive(cx, "radius", o.radius.unwrap_or(0.5), &o.id)?;
+    let tube = positive(cx, "tube", o.tube.unwrap_or(0.15), &o.id)?;
+    if tube >= radius {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidDimension,
+                "tube",
+                format!("tube ({tube}) must be smaller than radius ({radius}), or the ring intersects itself"),
+            )
+            .with_id(&o.id));
+    }
+    let segments = count(cx, "segments", o.segments.unwrap_or(48), 3, &o.id)?;
+    let sides = count(cx, "sides", o.sides.unwrap_or(24), 3, &o.id)?;
+    let mesh = Mesh::torus(radius, tube, segments, sides);
+    insert_along(scene, &o.id, mesh, o.axis, ch);
+    Ok(())
+}
+
+pub(super) fn mesh_plane(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshPlane,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let size = o.size.unwrap_or([1.0, 1.0]);
+    let size = [
+        positive(cx, "size", size[0], &o.id)?,
+        positive(cx, "size", size[1], &o.id)?,
+    ];
+    let divisions = count(cx, "divisions", o.divisions.unwrap_or(1), 1, &o.id)?;
+    insert_along(scene, &o.id, Mesh::plane(size, divisions), None, ch);
     Ok(())
 }
 
