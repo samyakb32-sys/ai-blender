@@ -89,20 +89,21 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 
 | Option | Effect |
 |---|---|
-| `quality: "high"` | 2x2 supersampling and a 16-tap soft shadow filter |
-| `tonemap: "neutral"` | Khronos PBR Neutral, keeps base colours as set |
+| `quality: "high"` | 2x2 supersampling and contact-hardening (PCSS) soft shadows |
+| `tonemap: "neutral"` / `"agx"` | Khronos PBR Neutral keeps base colours as set; AgX is Blender's photographic look |
 | `ground: true` | Shadow-catching floor that fades into the background |
 | `ao` | Screen-space ambient occlusion (contact shadows); on by default with `high` |
+| `reflections` | Cube-map reflection probes: metal and glossy objects reflect the scene; on by default with `high` |
 
 The object-ID and depth passes and all stats are identical whatever the quality options.
 
 Side by side with Blender 4.0.2 on the same scene
 (`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte and plastic
-objects; behind on scene reflections in metal, tone (Blender's AgX looks more
-photographic), distance-dependent shadow softness, and bounced light (Cycles only).
+objects. Since that comparison, AgX tone mapping, contact-hardening shadows and
+scene reflections in metal were added; the main gap left is bounced light (Cycles only).
 
 Known gaps against Blender: no ray tracing (no Cycles-style bounced light, glass or
-real reflections), only directional lights (no point, spot or area lights), one shadowed
+exact reflections; probes approximate them), only directional lights (no point, spot or area lights), one shadowed
 light, no screen-space reflections, no bloom, no sorted transparency.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)

@@ -55,6 +55,46 @@ OpenGL, which slows it down far more than it would on real hardware. Cycles is a
 doing much more work. engine3d also ran on a software GPU (lavapipe). Blender start-up
 (about 0.45 s) is excluded from its times.
 
+## Update: after fixing the gaps
+
+Three of the four gaps above now have opt-in fixes, all on by default with `quality:"high"`
+except the tone mapper, which is chosen with `tonemap:"agx"`:
+
+- **Scene reflections** (`reflections`): up to four reflective objects get a 128² cube map
+  rendered from their centre each frame. The chrome sphere now shows the table below it and
+  the cup beside it, the right way round (checked by a test with a red wall on one side).
+- **AgX** (`tonemap:"agx"`): Blender's default view transform. Colours lose the "CG"
+  saturation and move toward Blender's.
+- **Contact-hardening shadows** (PCSS): the table's shadow is soft, the legs' shadows are
+  sharp where they meet the floor.
+
+The grid and close-up at the top now show engine3d `high` before these fixes (ACES), and
+`high` with `tonemap:"agx"` after them, beside Eevee and Cycles.
+
+Mean sRGB inside each object, re-measured (same method as above):
+
+| Object | engine3d high, before | engine3d high + agx, now | Eevee | Cycles |
+|---|---|---|---|---|
+| Table top | 191, 160, 118 | 165, 140, 114 | 133, 105, 80 | 133, 105, 81 |
+| Cup | 190, 190, 190 | 162, 162, 162 | 157, 158, 158 | 157, 153, 150 |
+| Chrome sphere | 129, 129, 131 | 109, 105, 103 | 131, 124, 120 | 134, 126, 121 |
+| Torus | 62, 169, 174 | 84, 146, 151 | 61, 131, 138 | 62, 128, 133 |
+| Cone | 207, 78, 65 | 185, 91, 83 | 161, 60, 47 | 159, 59, 46 |
+
+The cup now matches Blender within 5 levels. The remaining difference is mostly overall
+brightness: engine3d's automatic exposure picks a brighter image than the exposure set by
+hand in the Blender script, so the table and cone stay lighter. The sphere is darker
+than in Blender because it now reflects the brown table and the dark sky over the
+built-in studio lights, as Blender's does, but with a lower-resolution probe.
+
+Time for `high` + agx with reflections (2 probes) on this scene: **0.33 s** warm
+(3 runs: 320, 332, 331 ms), against 0.29 s for the old `high`. Eevee took 10.7 s and Cycles
+12.1 s on the same machine (see the caveats above).
+
+Still missing: **bounced light** (colour bleeding), which only Cycles shows here. Also no
+glass/refraction, no point, spot or area lights, and probe reflections are approximate:
+an object does not reflect itself, and flat mirrors are not exact.
+
 ## Verdict
 
 engine3d at `high` is close to Eevee for matte and plastic objects: shape, edges, shadows
