@@ -119,9 +119,21 @@ calls, failed calls (`isError`), turns, tokens and wall time, for `--detail brie
 
     python3 -m bench.e3bench.agent --agent claude --detail brief,full --trials 3 --out results/agent
 
+- `session start|call|finish`: one command per tool call, for an agent outside this
+  process (a Claude Code subagent, a person at a shell). Each command starts a fresh
+  server and replays the setup and earlier calls (the engine is deterministic, so
+  revisions and artifact IDs match), prints the result, saves previews as PNG files, and
+  logs the call; `finish` runs the checker and appends the episode.
+
+      python3 -m bench.e3bench.agent session start framing --detail brief --dir /tmp/s
+      python3 -m bench.e3bench.agent session call --dir /tmp/s render '{"scene":"task","camera":"cam"}'
+      python3 -m bench.e3bench.agent session finish --dir /tmp/s --out results/agent
+
 Episodes append to `episodes.jsonl` (with each call's tool, ops and error code), and the
-tables go to `summary_<agent>.md`. Scripted results:
-[`results/agent/summary_scripted.md`](results/agent/summary_scripted.md). No live run has
+tables go to `summary_<agent>.md`. Results:
+[scripted](results/agent/summary_scripted.md) and
+[Claude Code subagents](results/agent/summary_subagent.md) (16 episodes, all solved, 6
+failed calls, all from two op shapes the catalogue does not show). No Messages API run has
 been recorded yet.
 
 ## Results

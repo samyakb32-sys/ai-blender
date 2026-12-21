@@ -65,3 +65,21 @@ def test_claude_loop_with_a_fake_client():
     kinds = {c["type"] for r in results for c in r["content"][0]["content"]}
     assert kinds == {"text", "image"}
     assert json.loads(results[0]["content"][0]["content"][0]["text"])  # error body is JSON
+
+
+def test_external_session_replays_state(tmp_path, capsys):
+    """The command-per-call session (used by subagents) keeps scene state, flags failed
+    calls, saves render previews and scores the result."""
+    d = tmp_path / "s"
+    agent.session_start("place_crate", "brief", d)
+    assert agent.session_call(d, "inspect", '{"scene": "task", "nodes": ["nope"]}') == 0
+    assert agent.session_call(d, "apply", json.dumps({"scene": "task", "ops": [
+        {"op": "node.update", "id": "crate_01", "translation": [0.3, 0.95, -0.2]}]})) == 0
+    assert agent.session_call(d, "render", json.dumps({"scene": "task", "camera": "cam"})) == 0  # no camera: fails
+    out = tmp_path / "res"
+    capsys.readouterr()
+    agent.session_finish(d, str(out), "test", "")
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"solved": True, "reasons": [], "tool_calls": 3, "failed_calls": 2}
+    ep = json.loads((out / "episodes.jsonl").read_text())
+    assert ep["agent"] == "test" and ep["calls"][1]["ops"] == ["node.update"]

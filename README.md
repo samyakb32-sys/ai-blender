@@ -395,6 +395,12 @@ pytest crates/python/tests            # after installing the wheel
 pytest bridge/blender/tests           # needs Blender; skips without it
 ```
 
+`scripts/check_all.sh` runs all of these plus every stage example (checking that only the
+documented rejections come back), the schema freshness check, the MCP session, and the
+offline agent suite, one PASS/FAIL line each (`PYTHON=` an interpreter with the wheel;
+`E3_REQUIRE_GPU=1` to fail rather than skip GPU tests; `CHECK_BENCH=1` adds a short
+benchmark run).
+
 ## Benchmarks so far
 
 Stage 1, 30 samples after 5 warmups, on a 4-vCPU Intel Xeon VM (Linux). All trials of

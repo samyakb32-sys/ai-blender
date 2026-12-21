@@ -89,8 +89,14 @@ waits for an agent task suite that counts failed calls as well as tokens. The CL
 agents, brief and full modes). The scripted agent solves all eight in both modes, and every checker rejects the
 untouched setup. Measured so far, scripted only (chars/4 estimates): brief results cut what the agent reads by
 about 12% per task, smaller than the 37% of the token suite because these sessions are short and the tool listing
-dominates. Whether brief mode or a trimmed op catalogue costs failed calls or solved tasks needs live runs, which
-need an API key; none is recorded yet.
+dominates.
+
+**First agent run (Claude Code subagents, 2026-12-21, `bench/results/agent/summary_subagent.md`):** 16 of 16 episodes
+solved (8 tasks x brief/full, 1 trial). Brief and full made the same 27 calls with the same 3 failures each; brief
+read 16% fewer interface tokens. All 6 failed calls came from shapes the op catalogue does not show: `track.set`
+keys (`[frame, value]`, 4 failures) and `mesh.boolean` operands (`{"mesh": ...}`, 2 failures); the error hints
+point to the schema resource, which a tools-only client cannot read. So the evidence argues against trimming the
+catalogue and for adding a few shape hints to it. Not changed yet: that needs your decision and a re-run.
 
 ## B. Gaps I am filling (recorded assumptions)
 

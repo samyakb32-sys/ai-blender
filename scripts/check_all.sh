@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Checks every stage and every part of engine3d, one PASS/FAIL line each.
+#
+#   scripts/check_all.sh            # everything except the benchmark smoke run
+#   CHECK_BENCH=1 scripts/check_all.sh
+#
+# PYTHON must point at an interpreter with the engine3d wheel, pytest and (for the
+# Blender bridge) Blender on PATH; checks whose tools are missing report SKIP.
+# GPU tests skip when no adapter is found; set E3_REQUIRE_GPU=1 to make them fail instead.
+# Logs go to $CHECK_DIR (default: a temporary directory, printed at the end).
+set -u
+cd "$(dirname "$0")/.."
+PY=${PYTHON:-python3}
+D=${CHECK_DIR:-$(mktemp -d)}
+mkdir -p "$D/logs" "$D/out"
+fails=0
+run() {
+  local name=$1; shift
+  if "$@" > "$D/logs/$name.log" 2>&1; then echo "PASS $name"
+  else echo "FAIL $name ($D/logs/$name.log)"; fails=$((fails + 1)); fi
+}
+skip() { echo "SKIP $1 ($2)"; }
+
+# Rust: format, lints (both boolean kernels), tests incl. doctests, schemas up to date.
+run fmt cargo fmt --check
+run clippy cargo clippy --workspace --all-targets -- -D warnings
+run clippy_boolmesh cargo clippy -p engine3d-cli --no-default-features --features boolmesh --all-targets -- -D warnings
+run build_release cargo build --release -p engine3d-cli
+run tests cargo test --workspace
+run schemas_current bash -c "./target/release/engine3d schema --write '$D/out/schemas' && diff -r '$D/out/schemas' schemas"
+
+# Stage examples. Some contain one deliberately rejected request, so the CLI exits 1;
+# the check is that exactly the documented error codes come back and nothing else fails.
+example() {
+  local file=$1 expect=$2 out="$D/out/$(basename "$1" .jsonl)"
+  mkdir -p "$out"
+  ./target/release/engine3d apply "$file" --out "$out" --assets "$out" > "$out/responses.jsonl"
+  "$PY" - "$out/responses.jsonl" "$expect" <<'PYEOF'
+import json, sys
+rs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+codes = [(r.get("error") or {}).get("code") for r in rs if not r.get("ok")]
+want = [c for c in sys.argv[2].split(",") if c]
+print(len(rs), "responses; rejected:", codes)
+assert rs and codes == want, f"rejections {codes}, want {want}"
+PYEOF
+}
+run example_stage1 example examples/stage1_instances.jsonl PARENT_CYCLE
+run example_stage3 example examples/stage3_studio.jsonl ""
+run example_stage4 example examples/stage4_plate.jsonl UNKNOWN_TAG
+run example_stage5 example examples/stage5_arm.jsonl IN_USE
+run example_turntable bash -c "mkdir -p '$D/out/tt' && ./target/release/engine3d apply docs/design/turntable.json --out '$D/out/tt'"
+run example_stage6_mcp bash -c "./target/release/engine3d mcp --out '$D/out/mcp' < examples/stage6_mcp.jsonl > '$D/out/mcp.jsonl' && \
+  $PY -c \"import json; rs=[json.loads(l) for l in open('$D/out/mcp.jsonl')]; assert len(rs) == 10 and all('error' not in r for r in rs), rs\""
+
+# Python module, Blender bridge.
+if "$PY" -c "import engine3d, pytest" 2>/dev/null; then run python_module "$PY" -m pytest -q crates/python/tests
+else skip python_module "engine3d wheel or pytest not installed in $PY"; fi
+if command -v blender >/dev/null && "$PY" -c "import engine3d, pytest" 2>/dev/null; then
+  run blender_bridge "$PY" -m pytest -q bridge/blender/tests
+else skip blender_bridge "blender or the engine3d wheel missing"; fi
+
+# Benchmark harness and agent suite (offline parts).
+run agent_selftest python3 -m bench.e3bench.agent --selftest
+run agent_scripted python3 -m bench.e3bench.agent --agent scripted --detail brief,full
+if "$PY" -c "import pytest" 2>/dev/null; then run agent_pytest "$PY" -m pytest -q bench/tests
+else skip agent_pytest "pytest not installed"; fi
+run tokens python3 -m bench.e3bench.tokens
+if [ "${CHECK_BENCH:-0}" = 1 ]; then
+  run bench_smoke python3 -m bench.e3bench.runner --samples 3 --warmups 1 --out "$D/out/bench"
+fi
+
+echo "logs: $D/logs; failures: $fails"
+exit $((fails > 0))

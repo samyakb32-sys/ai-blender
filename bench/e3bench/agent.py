@@ -660,6 +660,97 @@ def selftest(tasks: list[Task]) -> list[str]:
     return bad
 
 
+# --------------------------------------------------------------------------- external agents
+
+# A session for an agent outside this process (a Claude Code subagent, a person): each tool
+# call is a separate command. The MCP server holds scenes in memory, so every command starts
+# a fresh server, replays the setup and the logged calls (the engine is deterministic, so
+# artifact IDs and revisions come out the same), then makes the new call.
+
+def _session(d: Path) -> tuple[dict, Task]:
+    state = json.loads((d / "session.json").read_text())
+    return state, next(t for t in TASKS if t.id == state["task"])
+
+
+def _replay(d: Path, state: dict, task: Task) -> Mcp:
+    mcp = Mcp(str(d / "out"))
+    if task.setup:
+        mcp.full("apply", {"scene": SCENE, "ops": task.setup})
+    for c in state["log"]:
+        mcp.call(c["tool"], with_detail(c["args"], state["detail"]))
+    return mcp
+
+
+def session_start(task_id: str, detail: str, d: Path) -> None:
+    task = next(t for t in TASKS if t.id == task_id)
+    (d / "out").mkdir(parents=True, exist_ok=True)
+    state = {"task": task_id, "detail": detail, "log": [], "t0": time.time()}
+    (d / "session.json").write_text(json.dumps(state))
+    mcp = _replay(d, state, task)
+    (d / "tools.json").write_text(json.dumps(model_tools(mcp.tools), indent=1))
+    mcp.close()
+    print(f"TASK: {task.prompt}\n\nServer instructions: {mcp.instructions}\n\n"
+          f"Tools (name, description, input schema): {d / 'tools.json'}")
+
+
+def session_call(d: Path, tool: str, args_json: str) -> int:
+    state, task = _session(d)
+    try:
+        args = json.loads(args_json)
+        assert isinstance(args, dict)
+    except (json.JSONDecodeError, AssertionError):
+        print('{"error": "arguments must be one JSON object"}')
+        return 1
+    mcp = _replay(d, state, task)
+    r = mcp.call(tool, with_detail(args, state["detail"]))
+    mcp.close()
+    n = len(state["log"])
+    images, text_tok, img_tok = [], 0, 0
+    for k, part in enumerate(r.get("content", [])):
+        if part["type"] == "text":
+            print(part["text"])
+            text_tok += text_tokens(part["text"])
+        elif part["type"] == "image":
+            path = d / f"call{n}_img{k}.png"
+            path.write_bytes(base64.b64decode(part["data"]))
+            images.append(str(path))
+            img_tok += image_tokens(part["data"])
+        elif part["type"] == "resource":
+            print(json.dumps({k2: v for k2, v in part.get("resource", {}).items() if k2 != "blob"}))
+    for p in images:
+        print(f"[image: {p}]")
+    if failed(r):
+        print("[isError: true]")
+    state["log"].append({"tool": tool, "args": args, "failed": failed(r), "summary": summarize_call(tool, args, r),
+                         "req_tokens": text_tokens(json.dumps(args)), "res_tokens": text_tok, "img_tokens": img_tok})
+    (d / "session.json").write_text(json.dumps(state))
+    return 0
+
+
+def session_finish(d: Path, out: str | None, agent: str, model: str) -> int:
+    state, task = _session(d)
+    mcp = _replay(d, state, task)
+    try:
+        reasons = task.check(mcp)
+    finally:
+        mcp.close()
+    log = state["log"]
+    ep = Episode(task.id, agent, state["detail"], state.get("trial", 0), success=not reasons, reasons=reasons,
+                 tool_calls=len(log), failed_calls=sum(c["failed"] for c in log), turns=len(log),
+                 input_tokens=text_tokens((d / "tools.json").read_text())
+                 + sum(c["res_tokens"] + c["img_tokens"] for c in log),
+                 output_tokens=sum(c["req_tokens"] for c in log), tokens_estimated=True,
+                 wall_s=time.time() - state["t0"], stop="end_turn", model=model,
+                 calls=[c["summary"] for c in log])
+    print(json.dumps({"solved": ep.success, "reasons": reasons, "tool_calls": ep.tool_calls,
+                      "failed_calls": ep.failed_calls}))
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        with open(Path(out) / "episodes.jsonl", "a") as f:
+            f.write(json.dumps(ep.__dict__) + "\n")
+    return 0
+
+
 # --------------------------------------------------------------------------- report
 
 def report(eps: list[Episode]) -> str:
@@ -687,7 +778,35 @@ def report(eps: list[Episode]) -> str:
     return "\n".join(lines)
 
 
+def session_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="agent session")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("start")
+    st.add_argument("task")
+    st.add_argument("--detail", default="brief", choices=["brief", "full"])
+    st.add_argument("--dir", required=True)
+    ca = sub.add_parser("call")
+    ca.add_argument("--dir", required=True)
+    ca.add_argument("tool")
+    ca.add_argument("args", nargs="?", default="{}")
+    fi = sub.add_parser("finish")
+    fi.add_argument("--dir", required=True)
+    fi.add_argument("--out", default=None)
+    fi.add_argument("--agent", default="subagent")
+    fi.add_argument("--model", default="")
+    a = ap.parse_args(argv)
+    d = Path(a.dir)
+    if a.cmd == "start":
+        session_start(a.task, a.detail, d)
+        return 0
+    if a.cmd == "call":
+        return session_call(d, a.tool, a.args)
+    return session_finish(d, a.out, a.agent, a.model)
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "session":
+        return session_main(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--agent", choices=["scripted", "claude"], default="scripted")
     ap.add_argument("--detail", default="brief", help="comma list of brief,full")
