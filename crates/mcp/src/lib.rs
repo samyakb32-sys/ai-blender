@@ -356,7 +356,7 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\", ground:true, tonemap:\"neutral\"; check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
-objects with ready-to-apply fix ops. \
+objects with ready-to-apply fix ops; fix error and warning issues, info is advisory. \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 

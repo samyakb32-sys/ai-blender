@@ -30,3 +30,14 @@ pointed at `aspect`. Fixed after this run, not re-measured: `margin` is now the 
 fraction agents assume (default 0.15), and `aspect` and `margin` have separate errors.
 Other friction reported, also addressed in the `apply` description: cylinder axis
 default, automatic skin weights, and that axis-angle keys spanning 360° are unwrapped.
+
+## Scene check (`tidy` task, brief)
+
+After the `check` output was added, one subagent ran the new `tidy` task: the scene has a
+crate sunk into a table, a floating lamp and a half-buried barrel. Solved in 2 calls with
+0 failures. The first call ran `check`, which returned the three `node.update` fixes. The
+second applied them and checked again. One trial only.
+
+Friction reported: an `info` issue (DEFAULT_MATERIAL) is still listed after the fixes,
+which could make an agent think the scene is not clean. The `apply` description now says
+that only `error` and `warning` issues need fixing.
