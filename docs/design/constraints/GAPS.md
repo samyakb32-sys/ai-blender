@@ -3,7 +3,10 @@
 > **Update:** recommended steps 1–4 are done. Cases 10, 11, 14 and 15 are tests in
 > `crates/runtime/tests/constraint_acceptance.rs` (case 10's render in
 > `crates/render-wgpu/tests/views.rs`); deviations 1 and 6 and missing item 1 are
-> fixed. Deviations 2–5 still need a decision.
+> fixed. Deviations 2–5 are decided as CONSTRAINTS.md decisions 21–24. Correction to
+> deviation 2: node rules already refused skinned nodes (the review misread the code);
+> the real gap was camera and spot `look_at` aimed at a skinned node, now refused.
+> `constraint.frame` may still target one, because it measures the deformed mesh.
 
 Review of what is built (commits 7d49bc2 … 76b057e) against
 [SPEC.md](SPEC.md), [FRAMING.md](FRAMING.md) and [ORIENTATION.md](ORIENTATION.md).

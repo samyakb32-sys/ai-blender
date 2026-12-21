@@ -337,3 +337,73 @@ fn inspect_reports_camera_up_and_authored_base() {
     close(arr(&aimed["base"]["eye"]), [0.0, 0.0, 5.0], 1e-12);
     close(arr(&aimed["base"]["up"]), [0.0, 1.0, 0.0], 1e-12);
 }
+
+/// Skinned nodes (CONSTRAINTS.md decision 21): a skinned mesh is drawn from its joints,
+/// so its own origin means nothing on screen. Every rule that moves or reads that origin
+/// refuses it; `constraint.frame` fits the deformed vertices, so it may target one.
+#[test]
+fn skinned_nodes_are_refused_except_for_framing() {
+    let arm = json!([
+        {"op":"mesh.cylinder","id":"tube","radius":0.1,"height":2,"segments":12,"rings":8},
+        {"op":"node.create","id":"base","translation":[1,0,0]},
+        {"op":"node.create","id":"shoulder","parent":"base"},
+        {"op":"node.create","id":"elbow","parent":"shoulder","translation":[0,1,0]},
+        {"op":"node.create","id":"arm","mesh":"tube","parent":"base","translation":[0,1,0]},
+        {"op":"skin.create","id":"arm_skin","node":"arm","joints":["shoulder","elbow"]},
+        {"op":"mesh.box","id":"m","size":[1,1,1]},
+        {"op":"node.create","id":"p","mesh":"m","translation":[3,0,0]},
+        {"op":"node.create","id":"q","mesh":"m","translation":[5,0,0]},
+        {"op":"camera.look_at","id":"cam","eye":[0,0,9],"target":[0,0,0]},
+        {"op":"light.spot","id":"spot","position":[0,5,0],"direction":[0,-1,0]}
+    ]);
+    let with = |op: Value| {
+        let mut ops = arm.as_array().unwrap().clone();
+        ops.push(op);
+        let rt = Runtime::new(Config::default());
+        apply(&rt, json!({"version":1,"scene":"s","ops":ops}))
+    };
+    let refused = [
+        (
+            json!({"op":"constraint.offset","id":"k","node":"arm","target":"p","offset":[1,0,0]}),
+            "/ops/11/node",
+        ),
+        (
+            json!({"op":"constraint.look_at","id":"k","node":"p","target":"arm"}),
+            "/ops/11/target",
+        ),
+        (
+            json!({"op":"constraint.circle","id":"k","nodes":["q","arm"],"target":"p","radius":2}),
+            "/ops/11/nodes/1",
+        ),
+        (
+            json!({"op":"constraint.look_at","id":"k","camera":"cam","target":"arm"}),
+            "/ops/11/target",
+        ),
+        (
+            json!({"op":"constraint.look_at","id":"k","light":"spot","target":"arm"}),
+            "/ops/11/target",
+        ),
+    ];
+    for (op, path) in refused {
+        let v = with(op.clone());
+        assert_eq!(v["ok"], false, "{op}: {v:#}");
+        assert_eq!(v["error"]["code"], "CONSTRAINT_UNSUPPORTED", "{op}");
+        assert_eq!(v["error"]["path"], path, "{op}");
+        assert!(
+            v["error"]["message"].as_str().unwrap().contains("skinned"),
+            "{op}: {v:#}"
+        );
+    }
+    // A point rule says why, without talking about boxes.
+    let v = with(json!({"op":"constraint.attach","id":"k","node":"arm","target":"p"}));
+    assert!(
+        !v["error"]["message"].as_str().unwrap().contains("box"),
+        "{v:#}"
+    );
+
+    // Framing measures the skinned mesh as drawn, so it is allowed.
+    let v = with(
+        json!({"op":"constraint.frame","id":"k","camera":"cam","target":"arm","direction":[0,0,1]}),
+    );
+    assert_eq!(v["ok"], true, "{v:#}");
+}

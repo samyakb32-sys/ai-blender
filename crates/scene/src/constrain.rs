@@ -155,14 +155,22 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
                     .iter()
                     .find(|n| scene.nodes.get(**n).is_some_and(|x| x.skin.is_some()))
                 {
-                    return Err(SolveError::new(
-                        ErrorCode::ConstraintUnsupported,
-                        cid,
-                        field,
-                        format!("{role} box of constraint '{cid}' includes skinned node '{sk}'"),
-                    )
-                    .id(sk)
-                    .hint("Constraints do not handle skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent."));
+                    let (msg, hint) = if m.is_some() {
+                        (
+                            format!("{role} box of constraint '{cid}' includes skinned node '{sk}'"),
+                            "Constraints do not handle skinned meshes yet: use an unskinned proxy node, or bounds \"self\" on an unskinned parent.",
+                        )
+                    } else {
+                        (
+                            format!("{role} '{sk}' of constraint '{cid}' is skinned: its mesh is drawn from its joints, so its own origin does not show where it is"),
+                            "Constrain one of its joints, or an unskinned parent or marker node, instead.",
+                        )
+                    };
+                    return Err(
+                        SolveError::new(ErrorCode::ConstraintUnsupported, cid, field, msg)
+                            .id(sk)
+                            .hint(hint),
+                    );
                 }
                 if role == "node" {
                     if let Some(inner) = nodes[1..].iter().find(|n| followers.contains(*n)) {
@@ -786,6 +794,26 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
                 e.info.axes = Some((*slot).to_owned());
                 return Err(e);
             }
+        }
+        // A skinned node's origin is not where its mesh is drawn, so aiming at it would
+        // point at nothing visible. Framing measures the deformed mesh, so it may target one.
+        if matches!(c.rule, Rule::LookAt { .. })
+            && scene
+                .nodes
+                .get(c.target.as_str())
+                .is_some_and(|n| n.skin.is_some())
+        {
+            return Err(SolveError::new(
+                ErrorCode::ConstraintUnsupported,
+                cid,
+                "target",
+                format!(
+                    "target '{}' of constraint '{cid}' is skinned: its mesh is drawn from its joints, so its own origin does not show where it is",
+                    c.target
+                ),
+            )
+            .id(&c.target)
+            .hint("Aim at one of its joints (for a head, the head joint), or use constraint.frame, which fits the deformed mesh."));
         }
         let target = pose.world[c.target.as_str()].w_axis.truncate();
         let away = |what: &str, from: DVec3| -> Result<DVec3, SolveError> {
