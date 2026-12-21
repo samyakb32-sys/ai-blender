@@ -1,0 +1,134 @@
+# engine3d: project brief
+
+A self-contained description of the project as of December 2026, for someone joining
+it cold (for example another AI assistant reviewing the design).
+
+## What it is
+
+engine3d is an **AI-first 3D creation engine**: in purpose like Blender, but built for AI
+agents to drive rather than people. There is no GUI. An agent sends JSON requests ("make a
+box, bevel its top edges, put a red material on it, aim a camera, render") and gets
+structured JSON back: what changed, a scene hash, measurements, errors with the exact
+field path and a hint, and rendered images with per-object pixel statistics.
+
+Goals:
+1. **Speed** against Sculta (a GPL-3.0 baseline, run only as an external process; no code
+   copied) and headless Blender.
+2. **Fewer agent calls and tokens**: one request can build, check and render.
+3. **Good images**: GPU rendering with PBR materials, shadows, and opt-in quality options.
+4. **Animation and rigging**: keyframes, rigid rigs, skinned meshes.
+5. **Interchange**: glTF/GLB, OBJ, STL import and export, plus a Blender bridge.
+6. **A render feedback loop**: agents see what is on screen (pixel counts, bounds, IDs).
+
+## Roles
+
+- ChatGPT wrote the original design (`docs/design/DESIGN.md`).
+- Claude (Claude Code) is the main engineer: it reviewed the design (`docs/design/REVIEW.md`,
+  decisions A1 to A5), built every stage, and runs the tests and benchmarks.
+- The owner makes the decisions where the two disagree; options are laid out with pros
+  and cons.
+
+Settled decisions: licence MIT OR Apache-2.0; Manifold as the default boolean kernel (with a
+pure-Rust fallback, boolmesh); rotations accepted as quaternion, Euler degrees or axis-angle.
+
+## Architecture
+
+Rust workspace, one runtime shared by every front end, so the same transaction gives the
+same scene hash through each.
+
+| Crate | Role |
+|---|---|
+| `protocol` | Request and response types, JSON Schemas (`schemas/*.json`), op catalogue, parse hints |
+| `geometry` | f64 polygon meshes with face tags, primitives, bevel, selectors, booleans (Manifold or boolmesh), topology (closed, genus, volume) |
+| `import` | OBJ, STL, glTF/GLB readers |
+| `scene` | Scene graph, transactional ops, undo/redo history, BLAKE3 scene hash, animation evaluation, inspect, scene check |
+| `formats` | GLB export, including animation and skins |
+| `runtime` | Applies requests, validates, dispatches outputs (inspect, check, render, export) |
+| `render-wgpu` | Headless GPU renderer (wgpu): colour, object-ID and depth passes |
+| `mcp` | MCP stdio server: tools `apply`, `inspect`, `render`, `artifact` |
+| `python` | PyO3 module `engine3d` with type stubs |
+| `cli` | `engine3d apply / serve / mcp / schema / replay / gpu` |
+
+Also `bench/` (Python benchmark harness and an agent task suite) and `bridge/blender`
+(GLB + sidecar JSON, tested both ways with Blender 4.0.2).
+
+## The protocol
+
+A request: `{"version":1, "scene":"s", "ops":[...], "outputs":[...]}`. Ops run as one
+transaction: all apply or none do. Outputs run on the committed revision.
+
+Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
+`mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+`scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
+`material.create/update`, `texture.create`, `light.directional`, `camera.look_at`,
+`camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
+`history.undo/redo`.
+
+Outputs: `inspect` (nodes, world bounds, topology, cameras), `check` (scene problems with
+ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`,
+`projected_bounds`, `clipped`), `export` (GLB/OBJ/STL, optional Blender sidecar).
+
+Conventions: metres, Y up, 30 fps, linear RGBA colours, primitives centred on their origin.
+Meshes carry semantic face tags (`top`, `side`, ...) so edges are selected by meaning
+(`{"between":["top","side"]}`), not by index.
+
+## Agent-efficiency work
+
+- Shorthands: a boolean operand can be just a mesh ID; keyframes are `[frame, [values]]`.
+- `camera.frame` replaces manual camera maths.
+- Errors carry the JSON path, close-match candidates, the op's field list and an example.
+- MCP tool descriptions carry a compact conventions block; `detail: brief` responses by default.
+- Measured with Claude subagents on four tasks (one trial each): tool calls 20 → 5,
+  failed calls 3 → 1, interface output tokens about −59%. A fifth task (`tidy`, fix a
+  messy scene using `check`) was solved in 2 calls with no failures.
+
+## Rendering and quality
+
+Forward PBR (glTF metal/roughness, GGX), analytic studio environment lighting, 2048² shadow
+map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defaults fast:
+
+| Option | Effect |
+|---|---|
+| `quality: "high"` | 2x2 supersampling and a 16-tap soft shadow filter |
+| `tonemap: "neutral"` | Khronos PBR Neutral, keeps base colours as set |
+| `ground: true` | Shadow-catching floor that fades into the background |
+| `ao` | Screen-space ambient occlusion (contact shadows); on by default with `high` |
+
+The object-ID and depth passes and all stats are identical whatever the quality options.
+
+Side by side with Blender 4.0.2 on the same scene
+(`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte and plastic
+objects; behind on scene reflections in metal, tone (Blender's AgX looks more
+photographic), distance-dependent shadow softness, and bounced light (Cycles only).
+
+Known gaps against Blender: no ray tracing (no Cycles-style bounced light, glass or
+real reflections), only directional lights (no point, spot or area lights), one shadowed
+light, no screen-space reflections, no bloom, no sorted transparency.
+
+## Measured performance (software rendering, no hardware GPU on the build machine)
+
+Against Blender 4.0.2 headless, median of 30:
+
+| Case | engine3d | Blender |
+|---|---:|---:|
+| Box to GLB, warm session | 0.27 ms | 29.9 ms |
+| 100 edits, warm session | 12.2 ms | 22.2 ms |
+| 20-hole plate boolean, warm session | 13.0 ms | 170 ms |
+| Same, cold process | 15.5 ms | 656 ms |
+
+Against Sculta: 100 edits 4.1x faster (warm), 20-hole plate 2.2x faster with Manifold.
+The 100-edit Blender comparison is not equal work (engine3d also validates, records
+history and hashes on every step). Full method and caveats are in `bench/README.md`.
+
+## Quality bar for every change
+
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 18 checks:
+fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
+the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
+only claimed from valid, same-work comparisons, and skipped checks are reported.
+
+## Repository
+
+`samyakb32-sys/ai-blender` on GitHub (branch `claude/blissful-sagan-d8qjx4`). Key docs:
+`README.md`, `docs/design/DESIGN.md`, `docs/design/REVIEW.md`, `docs/design/HANDOFF.md`,
+`bench/README.md`.

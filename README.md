@@ -129,6 +129,10 @@ object IDs, depth and stats are exact either way. It adds about 110 ms to one 80
 
 ![Contact shadows off (left) and on (right)](docs/images/ao_compare.png)
 
+A side-by-side with Blender Eevee and Cycles on one still life, with per-object colour
+measurements and the gaps that remain, is in
+[`bench/results/quality_vs_blender`](bench/results/quality_vs_blender/summary.md).
+
 ### Scene check
 
 Output `{"kind": "check"}` (optionally `nodes`, `frame`) reviews the scene for problems that
