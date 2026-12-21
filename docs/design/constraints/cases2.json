@@ -1,0 +1,912 @@
+{
+  "tolerance_m": 0.000001,
+  "cases": [
+    {
+      "request": {
+        "version": 1,
+        "scene": "parent_align",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "p",
+            "translation": [
+              10,
+              1,
+              3
+            ],
+            "scale": [
+              2,
+              3,
+              1
+            ],
+            "rotation_euler_deg": [
+              0,
+              90,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              1,
+              1,
+              2
+            ],
+            "mesh": "m",
+            "parent": "p"
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              2,
+              3,
+              4
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.align",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "axis": "z",
+            "face": "min",
+            "to": "max"
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            12,
+            4,
+            5.5
+          ]
+        }
+      },
+      "note": "Parent maps (x,y,z) to (10+z,1+3y,3−2x). Follower half depth 1 puts its centre at 4.5+1."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "parent_inside",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "p",
+            "translation": [
+              10,
+              1,
+              3
+            ],
+            "scale": [
+              2,
+              3,
+              1
+            ],
+            "rotation_euler_deg": [
+              0,
+              90,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              1,
+              1,
+              2
+            ],
+            "mesh": "m",
+            "parent": "p"
+          },
+          {
+            "op": "mesh.box",
+            "id": "bin",
+            "size": [
+              6,
+              6,
+              6
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              9,
+              1,
+              3
+            ],
+            "mesh": "bin"
+          },
+          {
+            "op": "constraint.inside",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "margin": 0.5
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            11,
+            2,
+            1.5
+          ]
+        }
+      },
+      "note": "Incoming (12,4,1), half sizes (.5,1.5,1). Clamp to centre (9,1,3) plus or minus (2,1,1.5)."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "parent_mirror",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "p",
+            "translation": [
+              10,
+              1,
+              3
+            ],
+            "scale": [
+              2,
+              3,
+              1
+            ],
+            "rotation_euler_deg": [
+              0,
+              90,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              1,
+              1,
+              2
+            ],
+            "mesh": "m",
+            "parent": "p"
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              2,
+              3,
+              4
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.mirror",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "axis": "z",
+            "plane": -1
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            2,
+            3,
+            -6
+          ]
+        }
+      },
+      "note": "Reflect target z=4 through −1. Inverse parent gives local (4.5,2/3,−8)."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "negative_min",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              2,
+              3,
+              4
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.align",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "axis": "x",
+            "face": "min",
+            "offset": -0.75
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            1.25,
+            0,
+            0
+          ]
+        }
+      },
+      "note": "Target min 1.5 minus .75 plus follower half width .5."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "midpoint",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "mesh.box",
+            "id": "bin",
+            "size": [
+              2,
+              4,
+              4
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              3,
+              0,
+              0
+            ],
+            "mesh": "bin"
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              8,
+              -3,
+              0
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.inside",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "margin": 0.5
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            3,
+            -1,
+            0
+          ]
+        }
+      },
+      "note": "Legal x radius 1−.5−.5=0. Y radius is 1."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "socket",
+        "ops": [
+          {
+            "op": "node.create",
+            "id": "p",
+            "translation": [
+              10,
+              1,
+              3
+            ],
+            "scale": [
+              2,
+              3,
+              1
+            ],
+            "rotation_euler_deg": [
+              0,
+              90,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              1,
+              1,
+              2
+            ],
+            "parent": "p",
+            "scale": [
+              2,
+              1,
+              3
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "constraint.attach",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "point": [
+              0.5,
+              2,
+              -1
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            9,
+            10,
+            -1
+          ]
+        }
+      },
+      "note": "Target local point becomes (2,3,−1) in p, then (9,10,−1)."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "slide_offset",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "mesh.box",
+            "id": "top",
+            "size": [
+              6,
+              1,
+              6
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              2,
+              0.5,
+              3
+            ],
+            "mesh": "top"
+          },
+          {
+            "op": "node.create",
+            "id": "carrier",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "mesh": "m",
+            "parent": "carrier"
+          },
+          {
+            "op": "constraint.offset",
+            "id": "rule",
+            "node": "carrier",
+            "target": "t",
+            "offset": [
+              1,
+              4,
+              -1
+            ]
+          },
+          {
+            "op": "constraint.rest",
+            "id": "seat",
+            "node": "f",
+            "target": "t",
+            "slide": true
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            3,
+            1.5,
+            2
+          ]
+        }
+      },
+      "note": "Carrier at (3,4.5,2) supplies XZ. Sliding rest sets child Y to 1+.5. SPEC offset owns XYZ so use separate nodes."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "group",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "left",
+            "translation": [
+              -2,
+              0,
+              0
+            ],
+            "mesh": "m",
+            "parent": "t"
+          },
+          {
+            "op": "node.create",
+            "id": "right",
+            "translation": [
+              4,
+              0,
+              0
+            ],
+            "mesh": "m",
+            "parent": "t"
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.align",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "axis": "x",
+            "bounds": "subtree"
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "note": "Union [−2.5,4.5] has midpoint 1."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "motion",
+        "ops": [
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "track.set",
+            "node": "t",
+            "path": "translation",
+            "keys": [
+              [
+                0,
+                [
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              [
+                30,
+                [
+                  5,
+                  0,
+                  -1
+                ]
+              ]
+            ]
+          },
+          {
+            "op": "constraint.offset",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "offset": [
+              -1,
+              2,
+              1
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect",
+            "frame": 0
+          },
+          {
+            "kind": "inspect",
+            "frame": 15
+          },
+          {
+            "kind": "inspect",
+            "frame": 30
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            [
+              0,
+              4,
+              4
+            ],
+            [
+              2,
+              3,
+              2
+            ],
+            [
+              4,
+              2,
+              0
+            ]
+          ]
+        }
+      },
+      "note": "Linear midpoint (3,1,1) plus constant vector. Rows follow output order."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "overfull",
+        "ops": [
+          {
+            "op": "mesh.box",
+            "id": "m",
+            "size": [
+              1,
+              1,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              2,
+              3,
+              4
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "mesh": "m"
+          },
+          {
+            "op": "constraint.inside",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "margin": 0.01
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "error": {
+          "code": "CONSTRAINT_UNREACHABLE",
+          "path": "/ops/3/margin"
+        }
+      },
+      "note": "Required width 1.02 exceeds 1."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "local_turn",
+        "ops": [
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              1,
+              2,
+              3
+            ],
+            "rotation_euler_deg": [
+              0,
+              0,
+              90
+            ],
+            "scale": [
+              2,
+              3,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "constraint.attach",
+            "id": "rule",
+            "node": "f",
+            "target": "t",
+            "point": [
+              1,
+              2,
+              3
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            -5,
+            4,
+            6
+          ]
+        }
+      },
+      "note": "Scale gives (2,6,3), quarter turn gives (−6,2,3), then add origin."
+    },
+    {
+      "request": {
+        "version": 1,
+        "scene": "chain",
+        "ops": [
+          {
+            "op": "node.create",
+            "id": "t",
+            "translation": [
+              3,
+              2,
+              1
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "mid",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "node.create",
+            "id": "f",
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "op": "constraint.mirror",
+            "id": "rule",
+            "node": "f",
+            "target": "mid",
+            "plane": 2
+          },
+          {
+            "op": "constraint.offset",
+            "id": "driver",
+            "node": "mid",
+            "target": "t",
+            "offset": [
+              2,
+              -1,
+              3
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "inspect"
+          }
+        ]
+      },
+      "expected": {
+        "world_translation": {
+          "f": [
+            -1,
+            1,
+            4
+          ]
+        }
+      },
+      "note": "Solve mid=(5,1,4) first despite declaration order. Reflect x to 4−5."
+    }
+  ]
+}

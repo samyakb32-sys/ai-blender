@@ -1,0 +1,34 @@
+# Placing objects that follow edits
+
+Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror and delete (see the tool schema for fields). Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
+
+| Intent | Choose | Frequent mistake and repair |
+|---|---|---|
+| Carry a rigid assembly | node.update with parent | Translation becomes local. Convert the desired origin through the inverse parent first. |
+| Stand on a level top | constraint.rest | Default centres XZ too. For sliding set slide=true and omit offset. Keep the centre over the footprint. |
+| Match a face | constraint.align | axis is world x, y or z. Set face for follower and to for target. A negative offset moves toward the negative axis even at min. |
+| Keep a world displacement | constraint.offset | Supply a three-vector. Use attach when it should rotate. |
+| Follow a socket | constraint.attach | point uses target local coordinates. Use parenting for inherited orientation. |
+| Limit travel | constraint.inside | Margin applies on both sides. Use a hidden guide for an abstract boundary. |
+| Reflect a position | constraint.mirror | plane is a signed world coordinate. Rotation stays authored. |
+
+Example for an existing book and shelf
+
+`{"op":"constraint.rest","id":"support","node":"book","target":"shelf","slide":true}`
+
+For box rules auto uses the object's mesh when present and falls back to its subtree. Choose subtree for a whole assembly or self to isolate the root. Bounds describe world boxes. A curved top may need a separate support proxy.
+
+Read inspect.constraints, writes, satisfied and error_m alongside world_translation. Compare rest and the intended frame. Run check for collisions. A CONSTRAINT_MASKED: warning means a driven base value changed or a track became masked. Edit the rule or free that axis. Deleting the rule exposes the authored base. Retry a failed output alone at the committed revision.
+
+| Diagnostic | Repair |
+|---|---|
+| INVALID_VALUE / WRONG_KIND | Follow path and hint, check axis, vector size and endpoint kind. |
+| UNKNOWN_NODE / UNKNOWN_CONSTRAINT / DUPLICATE_ID | Inspect IDs, correct spelling or allocate a fresh ID. |
+| IN_USE | Retarget or delete listed relations before deleting endpoints. |
+| PARENT_CYCLE / CONSTRAINT_CYCLE | Break the reported loop, including subtree dependencies. |
+| CONSTRAINT_CONFLICT | Give each world axis one writer. Use sliding rest with X or Z align. |
+| CONSTRAINT_BOUNDS | Supply a mesh or choose a populated subtree. |
+| CONSTRAINT_UNSUPPORTED | Use an unskinned proxy or move driven descendants outside the follower box. |
+| CONSTRAINT_UNREACHABLE | Reduce margin, enlarge the target or move the centre inside the footprint. |
+| CONSTRAINT_SINGULAR / CONSTRAINT_RESIDUAL | Repair parent scales, reduce extreme coordinates and inspect the failed frame. |
+| CONSTRAINT_BAKE_LIMIT | Shorten the key range to at most 10,000 frames or export without animation. |

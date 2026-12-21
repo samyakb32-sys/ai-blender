@@ -150,3 +150,12 @@ been recorded yet.
   is no ratio.
 - [Stage 6](results/stage6/summary.md): the first headless Blender (4.0.2) baseline, on `box_glb`, `edit100`,
   `plate20` and `skin120`.
+
+## Constraint tasks
+
+`bench/tasks/constraints.json` holds eight agent tasks (carry, stack, edge, world, socket,
+limit, pair, slide) with setup ops, a probe edit and expected positions before and after.
+The Python grader that gives these prompts to an agent is not built yet. The task data
+itself is verified by `crates/runtime/tests/constraint_files.rs`, which solves each task
+with a reference answer, applies the probe and requires satisfied constraints and no
+`check` warning.

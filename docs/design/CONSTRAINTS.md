@@ -59,6 +59,15 @@ wins.
 - Tests: `crates/runtime/tests/constraint_rules.rs` (8 cases: acceptance cases 2–6 and 10–11
   in spirit) and a scene unit test sampling `inside` at fractional frames (case 12).
 
+## Shared data files (verified)
+
+- `docs/design/constraints/cases2.json`: 12 acceptance cases for the translation rules.
+- `bench/tasks/constraints.json`: 8 agent benchmark tasks.
+- Both run in `crates/runtime/tests/constraint_files.rs`; all pass unchanged.
+- `docs/agent_constraints_guide.md`: agent guide (two stale lines corrected).
+- `docs/design/constraints/FRAMING.md` and `ORIENTATION.md`: proposals for the next
+  phases, reviewed but not built.
+
 ## Not built yet
 
 `line`, `circle`, `look_at` and `frame`; camera evaluation and camera baking;

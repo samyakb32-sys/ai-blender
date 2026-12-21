@@ -397,6 +397,7 @@ marble followed.*
 {"op":"constraint.attach","id":"cup_in_hand","node":"cup","target":"hand","point":[0,0.1,0]}
 ```
 
+Agents: `docs/agent_constraints_guide.md` maps intents to rules and each error code to its repair.
 Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, look-at and framing cameras.
 
 ## Agent front ends

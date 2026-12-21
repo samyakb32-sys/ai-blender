@@ -1,0 +1,535 @@
+{
+  "version": 1,
+  "grading": {
+    "outputs": [
+      {
+        "kind": "inspect"
+      },
+      {
+        "kind": "check"
+      }
+    ],
+    "tolerance_m": 0.000001,
+    "node": "f",
+    "field": "world_translation",
+    "require_all_satisfied": true,
+    "max_error_m": 0.000001,
+    "forbidden_severities": [
+      "warning",
+      "error"
+    ],
+    "procedure": "Run setup in fresh scene, give agent prompt only. At submission and again after grader applies probe, require successful outputs, match relation as subset of inspect.constraints[].op or parent on f, compare f to initial then after per coordinate, require all relations satisfied and filter check.issues by severity. Preserve original mesh IDs, visibility and driver pose before probe. Reject missing nodes or failed probe."
+  },
+  "tasks": [
+    {
+      "id": "carry",
+      "prompt": "Parent f to t two local metres along +X so turning t carries f with it.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "parent": "t"
+        },
+        "initial": [
+          2,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "rotation_euler_deg": [
+            0,
+            90,
+            0
+          ]
+        },
+        "after": [
+          0,
+          0.5,
+          -2
+        ]
+      }
+    },
+    {
+      "id": "stack",
+      "prompt": "Keep f centred directly on top of t as it moves.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.rest",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          0,
+          1.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "translation": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "after": [
+          1,
+          1.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "edge",
+      "prompt": "Continuously align the left face of f to the right face of t with 0.25 m clearance along X.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.align",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          1.25,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "scale": [
+            2,
+            1,
+            1
+          ]
+        },
+        "after": [
+          1.75,
+          0.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "world",
+      "prompt": "Keep f two world metres east (+X) of t even when t turns.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.offset",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          2,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "translation": [
+            1,
+            0.5,
+            0
+          ],
+          "rotation_euler_deg": [
+            0,
+            90,
+            0
+          ]
+        },
+        "after": [
+          3,
+          0.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "socket",
+      "prompt": "Attach the origin of f to local point [2,0,0] on t while keeping its own orientation.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.attach",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          2,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "scale": [
+            1.5,
+            1,
+            1
+          ]
+        },
+        "after": [
+          3,
+          0.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "limit",
+      "prompt": "Keep f inside the hidden guide t with zero margin, preserving its authored position whenever possible.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "mesh.box",
+          "id": "guide",
+          "size": [
+            4,
+            1,
+            2
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "guide",
+          "visible": false
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.inside",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          1.5,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "translation": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "after": [
+          2.5,
+          0.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "pair",
+      "prompt": "Maintain f as the reflection of t across the world x=0 plane.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            2,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            4,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.mirror",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          -2,
+          0.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "translation": [
+            1,
+            0.5,
+            0
+          ]
+        },
+        "after": [
+          -1,
+          0.5,
+          0
+        ]
+      }
+    },
+    {
+      "id": "slide",
+      "prompt": "Keep f on top of t at its current world X and Z, free to slide as t moves horizontally.",
+      "setup": [
+        {
+          "op": "mesh.box",
+          "id": "unit",
+          "size": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "op": "mesh.box",
+          "id": "board",
+          "size": [
+            6,
+            1,
+            3
+          ]
+        },
+        {
+          "op": "node.create",
+          "id": "t",
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "mesh": "board"
+        },
+        {
+          "op": "node.create",
+          "id": "f",
+          "translation": [
+            1,
+            0.5,
+            0
+          ],
+          "mesh": "unit"
+        }
+      ],
+      "check": {
+        "relation": {
+          "op": "constraint.rest",
+          "node": "f",
+          "target": "t"
+        },
+        "initial": [
+          1,
+          1.5,
+          0
+        ],
+        "probe": {
+          "op": "node.update",
+          "id": "t",
+          "translation": [
+            -1,
+            0.5,
+            0
+          ]
+        },
+        "after": [
+          1,
+          1.5,
+          0
+        ]
+      }
+    }
+  ]
+}
