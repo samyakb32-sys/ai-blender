@@ -124,20 +124,34 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         ));
         Some(Pose::try_evaluate_nodes(scene, None, &[])?)
     };
+    // Constrained cameras and spot lights, exported where the constraints put them.
+    let aimed: std::collections::BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| !c.on_node())
+        .map(|c| c.follower())
+        .collect();
+    let views = match &solved {
+        Some(pose) if !aimed.is_empty() => {
+            engine3d_scene::constrain::solve_views(scene, pose).map_err(|e| e.info)?
+        }
+        _ => Default::default(),
+    };
+    let viewed = views.apply(scene);
     let driven: std::collections::BTreeSet<&str> = scene
         .constraints
         .values()
-        .filter(|c| c.writes() != [false; 3])
+        .filter(|c| c.on_node() && c.writes() != [false; 3])
         .map(|c| c.follower())
         .collect();
     let turned: std::collections::BTreeSet<&str> = scene
         .constraints
         .values()
-        .filter(|c| c.turns() != [false, false])
+        .filter(|c| c.on_node() && c.turns() != [false, false])
         .map(|c| c.follower())
         .collect();
     let baked = match (&solved, opts.animation && !scene.tracks.is_empty()) {
-        (Some(_), true) => Some(bake(scene, &driven, &turned, &mut warnings)?),
+        (Some(_), true) => Some(bake(scene, &driven, &turned, &aimed, &mut warnings)?),
         _ => None,
     };
     let mut b = Builder {
@@ -375,8 +389,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .collect();
 
     // Cameras as extra root nodes.
+    let mut view_index: BTreeMap<&str, usize> = BTreeMap::new();
     let mut cameras: Vec<Value> = Vec::new();
-    for (id, cam) in &scene.cameras {
+    for (id, cam) in &viewed.cameras {
         cameras.push(json!({
             "name": id,
             "type": "perspective",
@@ -385,6 +400,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         let world = cam.view().inverse();
         let (_, r, t) = world.to_scale_rotation_translation();
         nodes.push(json!({"name": id, "camera": cameras.len() - 1, "translation": t.to_array(), "rotation": r.normalize().to_array()}));
+        view_index.insert(id, nodes.len() - 1);
         scene_roots.push(nodes.len() - 1);
         side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "camera"}));
     }
@@ -392,7 +408,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     // Lights: directional ones shine along local -Z (intensity in lux); point lights sit at
     // the node's translation (intensity in candela = lumens / 4 pi).
     let mut lights: Vec<Value> = Vec::new();
-    for (id, light) in &scene.lights {
+    for (id, light) in &viewed.lights {
         let node = match light.as_ref() {
             Light::Directional {
                 direction,
@@ -447,6 +463,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         let mut node = node;
         node["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
         nodes.push(node);
+        view_index.insert(id, nodes.len() - 1);
         scene_roots.push(nodes.len() - 1);
         side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"}));
     }
@@ -500,7 +517,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 };
                 let output = b.floats(values, ty, width, None, false);
                 samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
-                channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": path}}));
+                let target = node_index
+                    .get(node.as_str())
+                    .or_else(|| view_index.get(node.as_str()))
+                    .copied()
+                    .expect("baked channels name exported nodes, cameras or lights");
+                channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": target, "path": path}}));
             }
         }
         animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
@@ -601,6 +623,7 @@ fn bake(
     scene: &Scene,
     driven: &std::collections::BTreeSet<&str>,
     turned: &std::collections::BTreeSet<&str>,
+    aimed: &std::collections::BTreeSet<&str>,
     warnings: &mut Vec<String>,
 ) -> Result<(Vec<f32>, Vec<(String, &'static str, Vec<f32>)>), ErrorInfo> {
     let tpf = engine3d_scene::TICKS_PER_FRAME;
@@ -638,6 +661,12 @@ fn bake(
                 Vec::with_capacity(4 * count as usize),
             )
         }))
+        .chain(aimed.iter().flat_map(|n| {
+            let cam = scene.cameras.contains_key(*n);
+            let t = cam.then(|| ((*n).to_owned(), "translation", Vec::new()));
+            t.into_iter()
+                .chain(std::iter::once(((*n).to_owned(), "rotation", Vec::new())))
+        }))
         .collect();
     for f in f0..=f1 {
         let pose = Pose::try_evaluate_nodes(scene, Some(f as f64), &[]).map_err(|mut e| {
@@ -645,10 +674,31 @@ fn bake(
             e
         })?;
         times.push(scene.ticks_to_seconds(f * tpf) as f32);
+        let views = if aimed.is_empty() {
+            Default::default()
+        } else {
+            engine3d_scene::constrain::solve_views(scene, &pose).map_err(|e| {
+                let mut info = e.info;
+                info.frame = Some(f as f64);
+                info.path = Some("/animation".into());
+                info
+            })?
+        };
         for (n, path, v) in &mut per_node {
-            let local = &pose.local[n.as_str()];
+            // A camera's or spot light's transform, or a node's local one.
+            let (translation, rotation) = if let Some(cam) = views.cameras.get(n.as_str()) {
+                let (_, r, t) = cam.view().inverse().to_scale_rotation_translation();
+                (t.to_array(), r.normalize().to_array())
+            } else if let Some(l) = views.lights.get(n.as_str()) {
+                let (p, d) = l.as_ref_spot().expect("only spot lights are aimed");
+                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(d));
+                (p, r.to_array())
+            } else {
+                let local = &pose.local[n.as_str()];
+                (local.translation, local.rotation)
+            };
             if *path == "rotation" {
-                let mut q = local.rotation;
+                let mut q = rotation;
                 if let [.., a, b, c, d] = v.as_slice() {
                     let dot =
                         q[0] * *a as f64 + q[1] * *b as f64 + q[2] * *c as f64 + q[3] * *d as f64;
@@ -658,7 +708,7 @@ fn bake(
                 }
                 v.extend(q.map(|x| x as f32));
             } else {
-                v.extend(local.translation.map(|x| x as f32));
+                v.extend(translation.map(|x| x as f32));
             }
         }
     }

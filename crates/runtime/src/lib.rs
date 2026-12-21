@@ -142,6 +142,23 @@ pub struct RenderedImage {
     pub objects: Vec<p::VisibleObject>,
 }
 
+/// Add the counts of `b` to `a`; per-view figures keep the larger value.
+fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
+    a.images += b.images;
+    a.views += b.views;
+    a.mesh_uploads += b.mesh_uploads;
+    a.mesh_cache_hits += b.mesh_cache_hits;
+    a.texture_uploads += b.texture_uploads;
+    a.texture_cache_hits += b.texture_cache_hits;
+    a.draw_calls = a.draw_calls.max(b.draw_calls);
+    a.instances = a.instances.max(b.instances);
+    a.shadow_maps_rendered += b.shadow_maps_rendered;
+    a.shadow_maps_reused += b.shadow_maps_reused;
+    a.reflection_probes = a.reflection_probes.max(b.reflection_probes);
+    a.slots = a.slots.max(b.slots);
+    a.ms += b.ms;
+}
+
 /// GPU (or other) renderer plugged into the runtime.
 pub trait RenderBackend: Send + Sync {
     /// Render every camera x frame x pass. Images must come back in that order.
@@ -651,18 +668,40 @@ impl Runtime {
             }
         }
         // Every frame must solve before anything is rendered, so a failed frame leaves
-        // no partial set of images.
+        // no partial set of images. Constrained cameras and spot lights are kept per frame.
+        let aims = scene.constraints.values().any(|c| !c.on_node());
+        let mut views = Vec::new();
         if !scene.constraints.is_empty() {
             for (j, &f) in frames.iter().enumerate() {
-                if let Err(mut e) =
-                    engine3d_scene::Pose::try_evaluate_nodes(scene, Some(f as f64), &[])
-                {
+                let at = |mut e: ErrorInfo| {
                     e.path = Some(if req.frames.is_some() {
                         format!("/frames/{j}")
                     } else {
                         String::new()
                     });
-                    return Err(e);
+                    e.frame = Some(f as f64);
+                    e
+                };
+                let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(f as f64), &[])
+                    .map_err(at)?;
+                if aims {
+                    views.push(
+                        engine3d_scene::constrain::solve_views(scene, &pose)
+                            .map_err(|e| at(e.info))?,
+                    );
+                }
+            }
+        }
+        // A framed camera fits its subject at the constraint's aspect; a narrower image cuts
+        // the sides off.
+        let image_aspect = size[0] as f64 / size[1] as f64;
+        for c in scene.constraints.values() {
+            if let engine3d_scene::model::Rule::Frame { aspect, .. } = c.rule {
+                if !c.on_node() && cameras.contains(&c.node) && image_aspect < aspect - 1e-6 {
+                    result.warnings.push(format!(
+                        "CONSTRAINT_ASPECT: camera '{}' is framed for aspect {aspect} but the image is {}x{} (aspect {image_aspect:.4}), so the subject may be cut off at the sides. Render at a wider size or resend the frame constraint with \"aspect\": {image_aspect:.4}.",
+                        c.node, size[0], size[1]
+                    ));
                 }
             }
         }
@@ -694,7 +733,38 @@ impl Runtime {
             reflections: req.reflections.unwrap_or(high_quality),
             bounce: req.bounce.unwrap_or(high_quality),
         };
-        let out = renderer.render(scene, &job)?;
+        let out = if views.is_empty() {
+            renderer.render(scene, &job)?
+        } else {
+            // One render per frame, each with its frame's cameras and lights.
+            let mut all: Option<RenderOutput> = None;
+            for (&f, v) in job.frames.iter().zip(&views) {
+                let one = RenderJob {
+                    frames: vec![f],
+                    ..job.clone()
+                };
+                let out = renderer.render(&v.apply(scene), &one)?;
+                all = Some(match all {
+                    None => out,
+                    Some(mut a) => {
+                        merge_stats(&mut a.stats, &out.stats);
+                        a.images.extend(out.images);
+                        for w in out.warnings {
+                            if !a.warnings.contains(&w) {
+                                a.warnings.push(w);
+                            }
+                        }
+                        a
+                    }
+                });
+            }
+            let mut all = all.expect("at least one frame");
+            // Back to camera x frame x pass order (the sort is stable, so passes keep theirs).
+            let rank = |c: &str| job.cameras.iter().position(|x| x == c);
+            let at = |f: i64| job.frames.iter().position(|x| *x == f);
+            all.images.sort_by_key(|i| (rank(&i.camera), at(i.frame)));
+            all
+        };
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
         for img in out.images {

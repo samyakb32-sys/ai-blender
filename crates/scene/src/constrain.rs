@@ -6,7 +6,7 @@
 //! The authored (base) transform is never changed: the solve produces a [`Pose`] only.
 
 use crate::eval::{local_at, Pose};
-use crate::model::{axes_str, Constraint, Rule, Scene};
+use crate::model::{axes_str, Camera, Constraint, Follower, Light, Rule, Scene};
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{Axis, BoundsMode, ErrorCode, ErrorInfo, Face};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -81,7 +81,7 @@ impl SolveError {
 }
 
 /// Which nodes make up a box: just the node, or the node and its descendants.
-fn box_nodes<'a>(scene: &'a Scene, id: &'a str, mode: BoundsMode) -> Vec<&'a str> {
+pub(crate) fn box_nodes<'a>(scene: &'a Scene, id: &'a str, mode: BoundsMode) -> Vec<&'a str> {
     let has_mesh = scene.nodes.get(id).is_some_and(|n| n.mesh.is_some());
     let subtree = match mode {
         BoundsMode::Own => false,
@@ -111,7 +111,12 @@ struct Plan<'a> {
 fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
     let mut driven: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut writer: BTreeMap<(&str, usize), &str> = BTreeMap::new();
-    let followers: BTreeSet<&str> = scene.constraints.values().map(|c| c.follower()).collect();
+    let followers: BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.on_node())
+        .map(|c| c.follower())
+        .collect();
     // Edges `from -> to` with the constraint that adds them (None for parenting).
     let mut edges: BTreeMap<(&str, &str), Option<&str>> = BTreeMap::new();
     for (id, node) in &scene.nodes {
@@ -119,7 +124,9 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
             edges.insert((p.as_str(), id.as_str()), None);
         }
     }
-    for (cid, c) in &scene.constraints {
+    // Cameras and lights are read by nothing, so they are solved after every node
+    // (`solve_views`) and take no part in the order.
+    for (cid, c) in scene.constraints.iter().filter(|(_, c)| c.on_node()) {
         let (f, t) = (c.follower(), c.target());
         let mode = c.bounds();
         for (role, field, id) in [("node", "node", f), ("target", "target", t)] {
@@ -626,6 +633,260 @@ fn orient(
     Ok((DQuat::from_axis_angle(DVec3::Y, a) * q0).normalize())
 }
 
+/// Cameras and lights as the constraints place them at a pose; only the driven ones.
+#[derive(Debug, Clone, Default)]
+pub struct Views {
+    pub cameras: BTreeMap<String, Camera>,
+    pub lights: BTreeMap<String, Light>,
+}
+
+impl Views {
+    /// The scene with its cameras and lights replaced by these.
+    pub fn apply(&self, scene: &Scene) -> Scene {
+        let mut s = scene.clone();
+        for (id, c) in &self.cameras {
+            s.cameras.insert(id.clone(), std::sync::Arc::new(c.clone()));
+        }
+        for (id, l) in &self.lights {
+            s.lights.insert(id.clone(), std::sync::Arc::new(l.clone()));
+        }
+        s
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cameras.is_empty() && self.lights.is_empty()
+    }
+}
+
+/// The parts of a camera or light that constraints drive: a camera's eye and aim, a spot
+/// light's direction.
+fn view_slots(c: &Constraint) -> &'static [&'static str] {
+    match (c.on, &c.rule) {
+        (Follower::Camera, Rule::Frame { .. }) => &["eye", "aim"],
+        (Follower::Camera, _) => &["aim"],
+        _ => &["direction"],
+    }
+}
+
+/// Solve every constrained camera and spot light against the solved node `pose`.
+pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
+    let mut views = Views::default();
+    let mut writer: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for (cid, c) in scene.constraints.iter().filter(|(_, c)| !c.on_node()) {
+        for slot in view_slots(c) {
+            if let Some(prev) = writer.insert((c.node.as_str(), slot), cid) {
+                let mut e = SolveError::new(
+                    ErrorCode::ConstraintConflict,
+                    cid,
+                    c.on.field(),
+                    format!(
+                        "constraints '{prev}' and '{cid}' both drive {}.{slot}",
+                        c.node
+                    ),
+                )
+                .id(&c.node)
+                .hint(format!(
+                    "A camera or light can have one aim. Delete or replace '{prev}'."
+                ));
+                e.info.constraints = vec![prev.to_string(), cid.clone()];
+                e.info.axes = Some((*slot).to_owned());
+                return Err(e);
+            }
+        }
+        let target = pose.world[c.target.as_str()].w_axis.truncate();
+        let away = |what: &str, from: DVec3| -> Result<DVec3, SolveError> {
+            let d = target - from;
+            if d.length() < 1e-9 {
+                return Err(SolveError::new(
+                    ErrorCode::ConstraintUnreachable,
+                    cid,
+                    "target",
+                    format!(
+                        "'{}' is at the {what} of {} '{}', so there is no direction to aim",
+                        c.target,
+                        c.on.field(),
+                        c.node
+                    ),
+                )
+                .id(&c.node)
+                .hint("Move the target away, or aim at a marker node placed in front."));
+            }
+            Ok(d.normalize())
+        };
+        match c.on {
+            Follower::Camera => {
+                let mut cam = scene.cameras[c.node.as_str()].as_ref().clone();
+                match &c.rule {
+                    Rule::LookAt { up } => {
+                        let f = away("eye", DVec3::from_array(cam.eye))?;
+                        if f.cross(DVec3::from_array(*up).normalize()).length() < 1e-6 {
+                            return Err(SolveError::new(
+                                ErrorCode::ConstraintUnreachable,
+                                cid,
+                                "up",
+                                format!("camera '{}' looks along its up direction, so its roll is not defined", c.node),
+                            )
+                            .id(&c.node)
+                            .hint("Give an up direction that is not parallel to the view, e.g. [0,0,-1] to look straight down."));
+                        }
+                        cam.target = target.to_array();
+                        cam.up = *up;
+                    }
+                    Rule::Frame {
+                        direction,
+                        up,
+                        margin,
+                        aspect,
+                        bounds,
+                    } => {
+                        let fit = frame_fit(
+                            scene, pose, cid, c, &cam, *direction, *up, *margin, *aspect, *bounds,
+                        )?;
+                        cam.eye = fit.eye.to_array();
+                        cam.target = fit.center.to_array();
+                        cam.up = *up;
+                    }
+                    _ => unreachable!("only look_at and frame drive cameras"),
+                }
+                views.cameras.insert(c.node.clone(), cam);
+            }
+            Follower::Light => {
+                let mut light = scene.lights[c.node.as_str()].as_ref().clone();
+                let Light::Spot {
+                    position,
+                    direction,
+                    ..
+                } = &mut light
+                else {
+                    return Err(SolveError::new(
+                        ErrorCode::WrongKind,
+                        cid,
+                        "light",
+                        format!(
+                            "'{}' is no longer a spot light, so it cannot be aimed",
+                            c.node
+                        ),
+                    )
+                    .id(&c.node)
+                    .cause(&c.node, "kind")
+                    .hint("Keep it a spot light (light.spot), or delete the constraint first."));
+                };
+                *direction = away("position", DVec3::from_array(*position))?.to_array();
+                views.lights.insert(c.node.clone(), light);
+            }
+            Follower::Node => unreachable!(),
+        }
+    }
+    Ok(views)
+}
+
+/// The fit `constraint.frame` asks for at `pose`.
+#[allow(clippy::too_many_arguments)]
+fn frame_fit(
+    scene: &Scene,
+    pose: &Pose,
+    cid: &str,
+    c: &Constraint,
+    cam: &Camera,
+    direction: [f64; 3],
+    up: [f64; 3],
+    margin: f64,
+    aspect: f64,
+    bounds: BoundsMode,
+) -> Result<crate::framing::Fit, SolveError> {
+    use crate::framing::{fit, select, Clip, FitError, FitParams};
+    let nodes = select(scene, &[c.target.as_str()], bounds);
+    let boxes: Vec<Aabb> = nodes
+        .iter()
+        .filter_map(|n| pose.node_bounds(scene, n))
+        .filter(|b| !b.is_empty())
+        .collect();
+    let params = FitParams {
+        direction: DVec3::from_array(direction),
+        up: DVec3::from_array(up),
+        fov_deg: cam.vertical_fov_deg,
+        aspect,
+        margin,
+        clip: Clip::Fixed {
+            near: cam.near,
+            far: cam.far,
+        },
+    };
+    fit(&boxes, &params).map_err(|e| match e {
+        FitError::TooDeep { required_far } => SolveError::new(
+            ErrorCode::ConstraintUnreachable,
+            cid,
+            "camera",
+            format!(
+                "framing '{}' puts its far side {required_far:.4} m from camera '{}', beyond its far clip of {:.4} m",
+                c.target, c.node, cam.far
+            ),
+        )
+        .id(&c.node)
+        .hint(format!("Recreate the camera with far of at least {required_far:.4}, or frame a smaller subject.")),
+        _ => SolveError::new(
+            ErrorCode::ConstraintBounds,
+            cid,
+            "target",
+            format!("constraint '{cid}' frames '{}', but it has no visible mesh (with bounds {})", c.target, serde_json::to_value(bounds).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()),
+        )
+        .id(&c.target)
+        .cause(&c.target, "mesh")
+        .hint("Frame a node with a visible mesh, or use bounds \"subtree\" for a group."),
+    })
+}
+
+/// How well solved `views` meet a camera or light constraint: `(error_m, error_rad)`.
+pub fn measure_view(
+    scene: &Scene,
+    pose: &Pose,
+    views: &Views,
+    c: &Constraint,
+) -> (f64, Option<f64>) {
+    let target = pose.world[c.target.as_str()].w_axis.truncate();
+    match c.on {
+        Follower::Camera => {
+            let Some(cam) = views.cameras.get(&c.node) else {
+                return (f64::INFINITY, None);
+            };
+            let eye = DVec3::from_array(cam.eye);
+            let look = DVec3::from_array(cam.target) - eye;
+            match &c.rule {
+                Rule::Frame {
+                    direction,
+                    up,
+                    margin,
+                    aspect,
+                    bounds,
+                } => {
+                    let base = scene.cameras[c.node.as_str()].as_ref();
+                    match frame_fit(
+                        scene, pose, "", c, base, *direction, *up, *margin, *aspect, *bounds,
+                    ) {
+                        Ok(f) => (
+                            (eye - f.eye).abs().max_element().max(
+                                (DVec3::from_array(cam.target) - f.center)
+                                    .abs()
+                                    .max_element(),
+                            ),
+                            None,
+                        ),
+                        Err(_) => (f64::INFINITY, None),
+                    }
+                }
+                _ => (0.0, Some(angle(look, target - eye))),
+            }
+        }
+        _ => match views.lights.get(&c.node).map(|l| l.as_ref_spot()) {
+            Some(Some((p, d))) => (
+                0.0,
+                Some(angle(DVec3::from_array(d), target - DVec3::from_array(p))),
+            ),
+            _ => (0.0, Some(f64::INFINITY)),
+        },
+    }
+}
+
 /// Convert a desired world origin into the local translation under `parent`.
 fn to_local(parent: DMat4, p: DVec3) -> Result<DVec3, SolveError> {
     let cols = [parent.x_axis, parent.y_axis, parent.z_axis].map(|c| c.truncate());
@@ -865,12 +1126,17 @@ fn rule_delta(
             }
             Ok(want - cf)
         }
-        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => Ok(DVec3::ZERO),
+        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => {
+            Ok(DVec3::ZERO)
+        }
     }
 }
 
 /// How well `pose` meets constraint `c`: `(error_m, gap_m, error_rad)`.
 pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>, Option<f64>) {
+    if !c.on_node() {
+        return (0.0, None, None);
+    }
     if c.turns() != [false, false] {
         return (0.0, None, Some(measure_turn(scene, pose, c)));
     }
@@ -1005,14 +1271,16 @@ fn measure_move(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>
                 .fold(f64::INFINITY, f64::min);
             (err.max(0.0), Some(gap))
         }
-        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => (0.0, None),
+        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => (0.0, None),
     }
 }
 
 /// The constraint as an op a caller can send again, with defaults left out.
 pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
     use serde_json::json;
-    let mut o = json!({"op": c.op_name(), "id": id, "node": c.node, "target": c.target});
+    let mut o = json!({"op": c.op_name(), "id": id});
+    o[c.on.field()] = json!(c.node);
+    o["target"] = json!(c.target);
     let bounds_of = |o: &mut serde_json::Value, b: &BoundsMode| {
         if *b != BoundsMode::Auto {
             o["bounds"] = serde_json::to_value(b).unwrap_or_default();
@@ -1086,6 +1354,27 @@ pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
             }
         }
         Rule::Yaw => {}
+        Rule::Frame {
+            direction,
+            up,
+            margin,
+            aspect,
+            bounds,
+        } => {
+            if *direction != [0.0, 0.5, 1.0] {
+                o["direction"] = json!(direction);
+            }
+            if *up != [0.0, 1.0, 0.0] {
+                o["up"] = json!(up);
+            }
+            if *margin != 0.15 {
+                o["margin"] = json!(margin);
+            }
+            if *aspect != 1.0 {
+                o["aspect"] = json!(aspect);
+            }
+            bounds_of(&mut o, bounds);
+        }
     }
     o
 }

@@ -202,7 +202,8 @@ pub fn apply_op_with(
         | Op::ConstraintMirror(_)
         | Op::ConstraintLookAt(_)
         | Op::ConstraintUpright(_)
-        | Op::ConstraintYaw(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
+        | Op::ConstraintYaw(_)
+        | Op::ConstraintFrame(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
         Op::ConstraintDelete(o) => constraint_ops::constraint_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;
@@ -664,7 +665,8 @@ pub fn apply_op_with(
         }
         Op::CameraFrame(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
-            let cam = frame_camera(scene, &cx, o)?;
+            let (cam, warning) = frame_camera(scene, &cx, o)?;
+            ch.warnings.extend(warning);
             scene.cameras.insert(o.id.clone(), Arc::new(cam));
             if existed {
                 ch.update(&o.id)
@@ -847,7 +849,12 @@ fn make_camera(
 
 /// `camera.frame`: aim at the centre of the subject's bounds and back off along
 /// `direction` until every corner of every node's world box is inside the view.
-fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, ErrorInfo> {
+fn frame_camera(
+    scene: &Scene,
+    cx: &Ctx,
+    o: &p::CameraFrame,
+) -> Result<(Camera, Option<String>), ErrorInfo> {
+    use crate::framing::{self, Clip, FitError, FitParams};
     let fov = finite(cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
     if !(1.0..=170.0).contains(&fov) {
         return Err(cx
@@ -878,53 +885,92 @@ fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, E
             )
             .with_id(&o.id));
     }
-    let margin = 1.0 + padding;
+    let clip = match (o.near, o.far) {
+        (None, None) => Clip::Auto,
+        (Some(_), None) | (None, Some(_)) => {
+            let (given, missing) = if o.near.is_some() {
+                ("near", "far")
+            } else {
+                ("far", "near")
+            };
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    given,
+                    format!("{given} needs {missing}: give both clip distances, or neither"),
+                )
+                .with_id(&o.id));
+        }
+        (Some(n), Some(f)) => {
+            let near = finite(cx, "near", n)?;
+            let far = finite(cx, "far", f)?;
+            if near <= 0.0 {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "near", "near must be above 0")
+                    .with_id(&o.id));
+            }
+            if far <= near {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "far", "far must be beyond near")
+                    .with_id(&o.id));
+            }
+            Clip::Fixed { near, far }
+        }
+    };
     let dir = DVec3::from_array(finite3(
         cx,
         "direction",
         o.direction.unwrap_or([0.0, 0.5, 1.0]),
     )?);
-    if dir.length() < 1e-9 {
-        return Err(cx
-            .err(
-                ErrorCode::InvalidValue,
-                "direction",
-                "direction must be non-zero",
-            )
-            .with_id(&o.id));
-    }
     let up = DVec3::from_array(finite3(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?);
-    let back = dir.normalize(); // subject -> camera
-    let right = up.cross(back);
-    if right.length() < 1e-6 {
-        return Err(cx
-            .err(ErrorCode::InvalidValue, "up", "up is parallel to direction")
-            .with_id(&o.id)
-            .with_hint("Pick an up vector that is not parallel to direction, e.g. [0,0,-1] for a top view."));
+    let params = FitParams {
+        direction: dir,
+        up,
+        fov_deg: fov,
+        aspect,
+        margin: padding,
+        clip,
+    };
+    match framing::basis(dir, up) {
+        Err(FitError::Direction) => {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "direction",
+                    "direction must be non-zero",
+                )
+                .with_id(&o.id))
+        }
+        Err(_) => {
+            return Err(cx
+                .err(ErrorCode::InvalidValue, "up", "up is parallel to direction")
+                .with_id(&o.id)
+                .with_hint("Pick an up vector that is not parallel to direction, e.g. [0,0,-1] for a top view."))
+        }
+        Ok(_) => {}
     }
-    let right = right.normalize();
-    let cam_up = back.cross(right);
 
-    // Which nodes: the given ones and their descendants, or every visible node.
-    let mut ids: Vec<&str> = Vec::new();
-    match &o.nodes {
+    // Which nodes: each listed one with its box set (default: its subtree), or every
+    // visible node.
+    let ids: Vec<&str> = match &o.nodes {
         Some(list) => {
+            let mut roots = Vec::with_capacity(list.len());
             for (i, id) in list.iter().enumerate() {
                 if !scene.nodes.contains_key(id) {
                     let mut e = unknown(scene, cx, "nodes", id, Kind::Node);
                     e.path = Some(format!("/ops/{}/nodes/{i}", cx.index));
                     return Err(e);
                 }
-                let mut stack = vec![id.as_str()];
-                while let Some(c) = stack.pop() {
-                    ids.push(c);
-                    stack.extend(scene.nodes[c].children.iter().map(String::as_str));
-                }
+                roots.push(id.as_str());
             }
+            framing::select(scene, &roots, o.bounds.unwrap_or(p::BoundsMode::Subtree))
         }
-        None => ids = scene.nodes_in_order(),
-    }
-    ids.retain(|id| scene.effectively_visible(id));
+        None => {
+            let mut all = scene.nodes_in_order();
+            all.retain(|id| scene.effectively_visible(id));
+            all
+        }
+    };
     let pose = crate::eval::Pose::try_evaluate_nodes(scene, o.frame.map(|f| f as f64), &ids)
         .map_err(|e| constrained_read(cx, e))?;
     let boxes: Vec<_> = ids
@@ -932,57 +978,46 @@ fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, E
         .filter_map(|id| pose.node_bounds(scene, id))
         .filter(|b| !b.is_empty())
         .collect();
-    if boxes.is_empty() {
-        return Err(cx
-            .err(
-                ErrorCode::InvalidValue,
-                "nodes",
-                "nothing visible with a mesh to frame",
-            )
-            .with_id(&o.id)
-            .with_hint("Add a mesh node first, or list nodes that have meshes."));
-    }
-    let mut all = boxes[0];
-    for b in &boxes[1..] {
-        all = all.union(b);
-    }
-    let center = (all.min + all.max) * 0.5;
-    let tan_v = (fov.to_radians() * 0.5).tan() / margin;
-    let tan_h = tan_v * aspect;
-    // Camera at center + back * d. A point at offset q from the centre has depth
-    // d - q.back and must satisfy |q.right| <= depth * tan_h and |q.up| <= depth * tan_v.
-    let mut d: f64 = 0.0;
-    let mut nearest = f64::INFINITY;
-    for b in &boxes {
-        for k in 0..8 {
-            let corner = DVec3::new(
-                if k & 1 == 0 { b.min.x } else { b.max.x },
-                if k & 2 == 0 { b.min.y } else { b.max.y },
-                if k & 4 == 0 { b.min.z } else { b.max.z },
-            );
-            let q = corner - center;
-            let z = q.dot(back);
-            d = d.max(q.dot(right).abs() / tan_h + z);
-            d = d.max(q.dot(cam_up).abs() / tan_v + z);
-            nearest = nearest.min(-z);
+    let fit = match framing::fit(&boxes, &params) {
+        Ok(f) => f,
+        Err(FitError::TooDeep { required_far }) => {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "far",
+                    format!("the subject reaches {required_far:.4} m from the camera, beyond far"),
+                )
+                .with_id(&o.id)
+                .with_hint(format!("Set far to at least {:.4}, or leave near and far out.", required_far)))
         }
-    }
-    let radius = (all.max - all.min).length() * 0.5;
-    let d = d.max(radius * 1e-3).max(1e-3);
-    let near_depth = d + nearest; // depth of the closest corner
-    let near = (near_depth * 0.5).clamp(1e-3, 0.05);
-    let far = (d + radius * 2.0 + 1.0).max(1000.0);
-    let eye = center + back * d;
-    make_camera(
+        Err(_) => {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "nodes",
+                    "nothing visible with a mesh to frame",
+                )
+                .with_id(&o.id)
+                .with_hint("Add a mesh node first, or list nodes that have meshes (bounds \"subtree\" includes their children)."))
+        }
+    };
+    let warning = (clip == Clip::Auto && fit.nearest_depth < 1e-3).then(|| {
+        format!(
+            "FRAME_NEAR: camera '{}' is {:.2e} m from the closest part of the subject, closer than any near clip; use explicit near and far",
+            o.id, fit.nearest_depth
+        )
+    });
+    let cam = make_camera(
         cx,
         &o.id,
-        eye.to_array(),
-        center.to_array(),
+        fit.eye.to_array(),
+        fit.center.to_array(),
         Some(up.to_array()),
         fov,
-        near,
-        far,
-    )
+        fit.near,
+        fit.far,
+    )?;
+    Ok((cam, warning))
 }
 
 fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, ErrorInfo> {

@@ -205,6 +205,20 @@ pub enum Light {
     },
 }
 
+impl Light {
+    /// A spot light's `(position, direction)`.
+    pub fn as_ref_spot(&self) -> Option<([f64; 3], [f64; 3])> {
+        match self {
+            Light::Spot {
+                position,
+                direction,
+                ..
+            } => Some((*position, *direction)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Camera {
     pub eye: [f64; 3],
@@ -304,10 +318,39 @@ impl Serialize for Skin {
 /// same however it was written.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Constraint {
+    /// The follower's ID: a node, camera or light, as `on` says.
     pub node: String,
+    /// Left out of the canonical form for nodes, so node constraints hash as before.
+    #[serde(skip_serializing_if = "Follower::is_node")]
+    pub on: Follower,
     pub target: String,
     #[serde(flatten)]
     pub rule: Rule,
+}
+
+/// What kind of object a constraint drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Follower {
+    #[default]
+    Node,
+    Camera,
+    Light,
+}
+
+impl Follower {
+    pub fn is_node(&self) -> bool {
+        *self == Follower::Node
+    }
+
+    /// The op field that names this follower.
+    pub fn field(&self) -> &'static str {
+        match self {
+            Follower::Node => "node",
+            Follower::Camera => "camera",
+            Follower::Light => "light",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -348,6 +391,13 @@ pub enum Rule {
         normal: [f64; 3],
     },
     Yaw,
+    Frame {
+        direction: [f64; 3],
+        up: [f64; 3],
+        margin: f64,
+        aspect: f64,
+        bounds: BoundsMode,
+    },
 }
 
 impl Constraint {
@@ -373,7 +423,13 @@ impl Constraint {
             Rule::LookAt { .. } => "constraint.look_at",
             Rule::Upright { .. } => "constraint.upright",
             Rule::Yaw => "constraint.yaw",
+            Rule::Frame { .. } => "constraint.frame",
         }
+    }
+
+    /// True when the follower is a node (not a camera or light).
+    pub fn on_node(&self) -> bool {
+        self.on.is_node()
     }
 
     /// Box mode for rules that measure bounding boxes; `None` for rules that use origins.
@@ -395,13 +451,19 @@ impl Constraint {
                 w[axis.index()] = true;
                 w
             }
-            Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw => [false; 3],
+            _ if !self.on.is_node() => [false; 3],
+            Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => {
+                [false; 3]
+            }
             _ => [true; 3],
         }
     }
 
     /// Rotation parts driven, as `[tilt, yaw]` (`look_at` drives both).
     pub fn turns(&self) -> [bool; 2] {
+        if !self.on.is_node() {
+            return [false, false];
+        }
         match &self.rule {
             Rule::LookAt { .. } => [true, true],
             Rule::Upright { .. } => [true, false],
@@ -418,6 +480,12 @@ impl Constraint {
 
     /// What it drives, for reports: `"xyz"`, `"y"`, `"rotation"`, `"tilt"` or `"yaw"`.
     pub fn writes_str(&self) -> String {
+        match (self.on, &self.rule) {
+            (Follower::Camera, Rule::Frame { .. }) => return "eye+aim".into(),
+            (Follower::Camera, _) => return "aim".into(),
+            (Follower::Light, _) => return "direction".into(),
+            _ => {}
+        }
         let t = self.turns();
         match t {
             [true, true] => "rotation".into(),

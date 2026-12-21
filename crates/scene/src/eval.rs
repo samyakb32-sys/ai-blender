@@ -250,15 +250,28 @@ pub fn inspect(
     let driven: std::collections::BTreeSet<&str> = scene
         .constraints
         .values()
-        .filter(|c| c.writes() != [false; 3])
+        .filter(|c| c.on_node() && c.writes() != [false; 3])
         .map(|c| c.follower())
         .collect();
     let turned: std::collections::BTreeSet<&str> = scene
         .constraints
         .values()
-        .filter(|c| c.turns() != [false, false])
+        .filter(|c| c.on_node() && c.turns() != [false, false])
         .map(|c| c.follower())
         .collect();
+    let views = if scene.constraints.values().any(|c| !c.on_node()) {
+        crate::constrain::solve_views(scene, &pose).map_err(|e| {
+            let mut info = e.info;
+            info.frame = req.frame.map(|f| f as f64);
+            if req.frame.is_some() {
+                info.path = Some("/frame".into());
+            }
+            info
+        })?
+    } else {
+        crate::constrain::Views::default()
+    };
+    let solved = views.apply(scene);
     let mut total = Aabb::EMPTY;
     let mut nodes = Vec::with_capacity(ids.len());
     for id in ids {
@@ -326,7 +339,7 @@ pub fn inspect(
         nodes,
         world_bounds: to_bounds(&total),
         cameras: if req.nodes.is_none() {
-            scene
+            solved
                 .cameras
                 .iter()
                 .map(|(id, c)| p::CameraReport {
@@ -339,6 +352,15 @@ pub fn inspect(
         } else {
             Vec::new()
         },
+        lights: if req.nodes.is_none() {
+            solved
+                .lights
+                .iter()
+                .map(|(id, l)| light_report(id, l))
+                .collect()
+        } else {
+            Vec::new()
+        },
         constraints: scene
             .constraints
             .iter()
@@ -347,7 +369,12 @@ pub fn inspect(
                 Some(ids) => ids.iter().any(|n| c.names(n)),
             })
             .map(|(id, c)| {
-                let (err, gap, rad) = crate::constrain::measure(scene, &pose, c);
+                let (err, gap, rad) = if c.on_node() {
+                    crate::constrain::measure(scene, &pose, c)
+                } else {
+                    let (e, r) = crate::constrain::measure_view(scene, &pose, &views, c);
+                    (e, None, r)
+                };
                 p::ConstraintReport {
                     op: crate::constrain::to_op(id, c),
                     writes: c.writes_str(),
@@ -360,6 +387,25 @@ pub fn inspect(
             })
             .collect(),
     })
+}
+
+fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
+    use crate::model::Light;
+    let (kind, position, direction) = match l {
+        Light::Directional { direction, .. } => ("directional", None, Some(*direction)),
+        Light::Point { position, .. } => ("point", Some(*position), None),
+        Light::Spot {
+            position,
+            direction,
+            ..
+        } => ("spot", Some(*position), Some(*direction)),
+    };
+    p::LightReport {
+        id: id.to_owned(),
+        kind: kind.to_owned(),
+        position: position.map(|v| v.map(clean)),
+        direction: direction.map(|v| v.map(clean)),
+    }
 }
 
 /// Round away float noise below 1e-12 so reports stay readable (`0` instead of `1e-17`).

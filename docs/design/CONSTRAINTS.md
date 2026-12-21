@@ -25,6 +25,9 @@ wins.
 | 12 | ORIENTATION.md: a dependency graph per quantity (origin, rotation, box) | One vertex per node (owner decision). Inside a node: origin rules, then rotation, then box rules. An aim from the origin plus a box rule on the same node is rejected as a cycle, as the proposal also does | The split graph only adds rare cases (B offset from A while A aims at B), at the cost of a larger solver. It can be added later if scenes need it. |
 | 13 | ORIENTATION.md: `yaw` alone turns about the node's sampled top | About world +Y | Moving along the turning axis keeps the heading, so a chair can rest on the floor (`slide`) and yaw to a table without a cycle. Tilt is still kept: the heading change is applied on top of the sampled rotation. |
 | 14 | Quaternion sign | `inspect` reports `world_rotation` with W ≥ 0, and solved local rotations are stored with W ≥ 0 | One answer per rotation, for agents comparing values. |
+| 15 | FRAMING.md: cameras and lights in the dependency graph | Cameras and spot lights are sinks: nothing can target them, so they are solved after every node, from the solved pose | No cycle can pass through a camera or light, and node solving is unchanged. |
+| 16 | Follower kinds for `look_at` | `constraint.look_at` takes exactly one of `node`, `camera` or `light`; none is `INVALID_VALUE` at `node`, a second is `INVALID_VALUE` at that field | The field names the kind, so a camera and a node with similar names are never confused, and errors point at the right field. |
+| 17 | FRAMING.md: rendering animated constrained views | A render with constrained cameras or spots draws each frame in its own pass with that frame's views, then restores camera x frame x pass order; stats are summed | The renderer takes one camera set per call. Shadow maps are not reused across frames in this case. |
 | 10 | Owner questions in spec section 7 | `rest` keeps its name and promises a level bounding box. A driven-axis edit warns (no strict mode yet). Delete exposes the base pose, with no keep-pose option yet. Proposed GLB budget accepted (10,000 frames). Next: the other translation rules, then cameras. | These are the spec's proposals. Nothing has shown a need to change them. |
 
 ## Built (first slice)
@@ -80,17 +83,40 @@ wins.
 - Tests: `crates/runtime/tests/constraint_orientation.rs` (9 cases, covering the node rows of
   ORIENTATION.md's acceptance table). Example: `examples/constraints_orientation.jsonl`.
 
+## Built (fourth slice: cameras and spot lights)
+
+- One shared fit (`crates/scene/src/framing.rs`) for `camera.frame` and the new
+  `constraint.frame`, as FRAMING.md specifies: individual box corners, fixed or automatic
+  clipping. `camera.frame` gains `bounds` (default `subtree` on listed nodes) and paired
+  `near`/`far` (fixed mode); without them its legacy fit and hashes are unchanged. Thin
+  end-on subjects warn `FRAME_NEAR`.
+- `constraint.frame` (camera, target, direction, up, margin, aspect, bounds) drives the
+  camera's eye and aim with its own FOV and clips. `constraint.look_at` with `camera` drives
+  the aim; with `light` it aims a spot light. Point and directional lights are `WRONG_KIND`
+  at `light` (decision 11). Errors: `CONSTRAINT_UNREACHABLE` at `camera` (subject past the
+  far clip, with the far it needs) or `target`/`up`; `CONSTRAINT_BOUNDS` at `target` for an
+  empty selection; `CONSTRAINT_CONFLICT` for two aims on one camera or light; turning an
+  aimed spot into another kind is `WRONG_KIND`, blamed on that light op.
+- Reports: `inspect.cameras` and the new `inspect.lights` show solved views at the
+  inspected frame; `writes` is `eye+aim`, `aim` or `direction`. Re-aiming a driven camera
+  or spot by hand warns `CONSTRAINT_MASKED`.
+- Render: per-frame views (decision 17); a render narrower than a frame constraint's
+  aspect warns `CONSTRAINT_ASPECT`. GLB: solved rest views, plus baked camera translation
+  and rotation and spot rotation channels.
+- Tests: `crates/runtime/tests/constraint_views.rs` (9 cases: FRAMING.md's five reference
+  fits through both entry points, the far 4.99 and `self` failures, the spot and point rows
+  of ORIENTATION.md, and the bake) and `crates/render-wgpu/tests/views.rs` (2 GPU cases).
+  Example: `examples/constraints_cameras.jsonl`.
+
 ## Shared data files (verified)
 
 - `docs/design/constraints/cases2.json`: 12 acceptance cases for the translation rules.
 - `bench/tasks/constraints.json`: 8 agent benchmark tasks.
 - Both run in `crates/runtime/tests/constraint_files.rs`; all pass unchanged.
 - `docs/agent_constraints_guide.md`: agent guide (two stale lines corrected).
-- `docs/design/constraints/FRAMING.md` and `ORIENTATION.md`: proposals for the next
-  phases, reviewed but not built.
+- `docs/design/constraints/FRAMING.md` and `ORIENTATION.md`: built in the third and fourth
+  slices, with decisions 11 to 17.
 
 ## Not built yet
 
-`line` and `circle`; `look_at` for spot lights (and the `WRONG_KIND` for point lights) and
-cameras; `frame` (FRAMING.md); camera evaluation and baking; `CONSTRAINT_ASPECT`.
-Acceptance cases 7 and 14 depend on these.
+`line` and `circle`. Constraints that target a camera or light (they are only followers).

@@ -422,6 +422,25 @@ channels with continuous quaternion signs.
 the other way; the chairs still face the table, the lamp still aims at the ball and the post
 still stands square to the ramp.*
 
+Cameras and spot lights follow nodes too. `constraint.frame` keeps a node (or, by `bounds`,
+its group) in view of a camera at every frame, using the camera's own lens and clips;
+`constraint.look_at` with `"camera"` aims a camera, and with `"light"` aims a spot light
+(point and directional lights are `WRONG_KIND`). Renders, `inspect` (`cameras`, `lights`)
+and GLB export (baked camera and spot channels) all use the solved views. A render narrower
+than a frame constraint's `aspect` warns `CONSTRAINT_ASPECT`. `camera.frame` uses the same
+fit and takes `bounds` and fixed `near`/`far` too.
+
+```json
+{"op":"constraint.frame","id":"chase","camera":"cam","target":"car","direction":[0.4,0.5,1],"aspect":1.6}
+{"op":"constraint.look_at","id":"spot_on_car","light":"spot","target":"car"}
+```
+
+![a framed chase camera and a follow spot on a moving toy car](docs/images/constraints_cameras.png)
+
+*`examples/constraints_cameras.jsonl`: top, the chase camera at frames 0, 15 and 30 keeps
+the car framed; bottom, a fixed wide camera at the same frames, with the spot's pool of
+light following the car.*
+
 Agents: `docs/agent_constraints_guide.md` maps intents to rules and each error code to its repair.
 Still to come (`docs/design/CONSTRAINTS.md`): rows and circles, aiming spot lights and
 cameras, and framing cameras.
@@ -574,7 +593,7 @@ adds one armature node, `<skin>_rig`.
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
-  `constraint.yaw`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
+  `constraint.yaw`, `constraint.frame`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

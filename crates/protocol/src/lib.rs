@@ -123,6 +123,8 @@ pub enum Op {
     ConstraintUpright(ConstraintUpright),
     #[serde(rename = "constraint.yaw")]
     ConstraintYaw(ConstraintYaw),
+    #[serde(rename = "constraint.frame")]
+    ConstraintFrame(ConstraintFrame),
     #[serde(rename = "constraint.delete")]
     ConstraintDelete(ConstraintDelete),
     /// Restore the state before the last committed edit, as a new revision. Must be the only op.
@@ -172,6 +174,7 @@ impl Op {
             Op::ConstraintLookAt(_) => "constraint.look_at",
             Op::ConstraintUpright(_) => "constraint.upright",
             Op::ConstraintYaw(_) => "constraint.yaw",
+            Op::ConstraintFrame(_) => "constraint.frame",
             Op::ConstraintDelete(_) => "constraint.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
@@ -967,13 +970,20 @@ pub struct ConstraintMirror {
     pub plane: Option<f64>,
 }
 
-/// Turn `node` so its forward (local -Z) points at `target`'s origin and its top (+Y)
-/// leans toward `up`. Drives the whole rotation.
+/// Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target
+/// and top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,
+/// drives where it looks) or `light` (a spot light's direction; point and directional
+/// lights have no direction to aim).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConstraintLookAt {
     pub id: String,
-    pub node: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<String>,
     pub target: String,
     /// World up direction for the roll, default `[0, 1, 0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1002,6 +1012,33 @@ pub struct ConstraintYaw {
     pub id: String,
     pub node: String,
     pub target: String,
+}
+
+/// Keep `target` (and, by `bounds`, its children) in view of `camera` from a fixed
+/// direction, as `camera.frame` does once, at every frame. Uses the camera's own field of
+/// view and near and far clips; drives its eye and aim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintFrame {
+    pub id: String,
+    pub camera: String,
+    pub target: String,
+    /// From the subject toward the camera. Default `[0,0.5,1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Default `[0,1,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+    /// Padding fraction 0..=4, default 0.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f64>,
+    /// Width / height the fit holds for, default 1. Renders narrower than this warn
+    /// `CONSTRAINT_ASPECT` (the sides are cut); wider ones have room to spare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<f64>,
+    /// Default `auto`: the target's own mesh, else its subtree. Hidden meshes never count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
 }
 
 /// Remove a constraint. The node returns to its own (base) translation.
@@ -1063,6 +1100,19 @@ pub struct CameraFrame {
     /// Fit the pose at this frame. Default: the rest pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
+    /// Which meshes each listed node contributes: `subtree` (default here: the node and
+    /// its descendants), `self`, or `auto` (its own mesh if it has one, else its subtree).
+    /// Hidden meshes never count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
+    /// Fixed near clip distance; give `near` and `far` together. The camera then backs
+    /// off until `near` clears the subject, and fails if the subject reaches past `far`.
+    /// Default: both picked from the fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<f64>,
+    /// Fixed far clip distance (with `near`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<f64>,
 }
 
 /// Animated node property.
@@ -1707,9 +1757,12 @@ pub struct InspectReport {
     /// World bounds of all visible mesh nodes reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_bounds: Option<Bounds>,
-    /// Every camera, when no `nodes` filter was given.
+    /// Every camera, when no `nodes` filter was given (as solved at this pose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cameras: Vec<CameraReport>,
+    /// Every light, when no `nodes` filter was given (as solved at this pose).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<LightReport>,
     /// Constraints sorted by ID; with a `nodes` filter, those naming a reported node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintReport>,
@@ -1720,8 +1773,9 @@ pub struct InspectReport {
 pub struct ConstraintReport {
     /// The definition as an op you can resend (defaults left out).
     pub op: serde_json::Value,
-    /// What it drives: world axes (`"y"`, `"xz"`, `"xyz"`) or a rotation part
-    /// (`"rotation"`, `"tilt"`, `"yaw"`).
+    /// What it drives: world axes (`"y"`, `"xz"`, `"xyz"`), a rotation part
+    /// (`"rotation"`, `"tilt"`, `"yaw"`), a camera's `"aim"` or `"eye+aim"`, or a spot
+    /// light's `"direction"`.
     pub writes: String,
     pub satisfied: bool,
     /// Largest position error in metres (0 for rotation rules).
@@ -1732,6 +1786,18 @@ pub struct ConstraintReport {
     /// Measured clearance in metres (for `rest`: node bottom minus target top).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LightReport {
+    pub id: String,
+    /// `directional`, `point` or `spot`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Vec3>,
+    /// Unit direction the light travels (directional and spot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

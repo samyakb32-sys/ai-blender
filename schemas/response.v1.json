@@ -203,7 +203,7 @@
           "type": "boolean"
         },
         "writes": {
-          "description": "What it drives: world axes (`\"y\"`, `\"xz\"`, `\"xyz\"`) or a rotation part\n(`\"rotation\"`, `\"tilt\"`, `\"yaw\"`).",
+          "description": "What it drives: world axes (`\"y\"`, `\"xz\"`, `\"xyz\"`), a rotation part\n(`\"rotation\"`, `\"tilt\"`, `\"yaw\"`), a camera's `\"aim\"` or `\"eye+aim\"`, or a spot\nlight's `\"direction\"`.",
           "type": "string"
         }
       },
@@ -461,7 +461,7 @@
     "InspectReport": {
       "properties": {
         "cameras": {
-          "description": "Every camera, when no `nodes` filter was given.",
+          "description": "Every camera, when no `nodes` filter was given (as solved at this pose).",
           "items": {
             "$ref": "#/$defs/CameraReport"
           },
@@ -483,6 +483,13 @@
             "integer",
             "null"
           ]
+        },
+        "lights": {
+          "description": "Every light, when no `nodes` filter was given (as solved at this pose).",
+          "items": {
+            "$ref": "#/$defs/LightReport"
+          },
+          "type": "array"
         },
         "nodes": {
           "items": {
@@ -610,6 +617,47 @@
         }
       ],
       "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
+    "LightReport": {
+      "properties": {
+        "direction": {
+          "description": "Unit direction the light travels (directional and spot).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`directional`, `point` or `spot`.",
+          "type": "string"
+        },
+        "position": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
     },
     "NodeReport": {
       "properties": {
@@ -2131,6 +2179,17 @@
                 "null"
               ]
             },
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which meshes each listed node contributes: `subtree` (default here: the node and\nits descendants), `self`, or `auto` (its own mesh if it has one, else its subtree).\nHidden meshes never count."
+            },
             "direction": {
               "description": "Direction from the subject towards the camera. Default `[0,0.5,1]`: in front\n(+Z) and a little above.",
               "items": {
@@ -2141,6 +2200,14 @@
               "minItems": 3,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "far": {
+              "description": "Fixed far clip distance (with `near`).",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             },
@@ -2157,6 +2224,14 @@
             },
             "margin": {
               "description": "Padding around the subject as a fraction of its size in view: 0 touches the\nframe edge, 0.15 (default) leaves 15% room. Range 0..=4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "near": {
+              "description": "Fixed near clip distance; give `near` and `far` together. The camera then backs\noff until `near` clears the subject, and fails if the subject reaches past `far`.\nDefault: both picked from the fit.",
               "format": "double",
               "type": [
                 "number",
@@ -2632,13 +2707,28 @@
         },
         {
           "additionalProperties": false,
-          "description": "Turn `node` so its forward (local -Z) points at `target`'s origin and its top (+Y)\nleans toward `up`. Drives the whole rotation.",
+          "description": "Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target\nand top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,\ndrives where it looks) or `light` (a spot light's direction; point and directional\nlights have no direction to aim).",
           "properties": {
+            "camera": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
+            "light": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "node": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "op": {
               "const": "constraint.look_at",
@@ -2664,7 +2754,6 @@
           "required": [
             "op",
             "id",
-            "node",
             "target"
           ],
           "type": "object"
@@ -2730,6 +2819,85 @@
             "op",
             "id",
             "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Keep `target` (and, by `bounds`, its children) in view of `camera` from a fixed\ndirection, as `camera.frame` does once, at every frame. Uses the camera's own field of\nview and near and far clips; drives its eye and aim.",
+          "properties": {
+            "aspect": {
+              "description": "Width / height the fit holds for, default 1. Renders narrower than this warn\n`CONSTRAINT_ASPECT` (the sides are cut); wider ones have room to spare.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `auto`: the target's own mesh, else its subtree. Hidden meshes never count."
+            },
+            "camera": {
+              "type": "string"
+            },
+            "direction": {
+              "description": "From the subject toward the camera. Default `[0,0.5,1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "margin": {
+              "description": "Padding fraction 0..=4, default 0.15.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.frame",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "up": {
+              "description": "Default `[0,1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "camera",
             "target"
           ],
           "type": "object"

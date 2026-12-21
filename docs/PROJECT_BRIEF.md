@@ -62,15 +62,15 @@ Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
-`constraint.rest/align/offset/attach/inside/mirror/look_at/upright/yaw/delete` (persistent one-way constraints, see below), `history.undo/redo`.
+`constraint.rest/align/offset/attach/inside/mirror/look_at/upright/yaw/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
 
 Constraints: `constraint.rest` keeps a node on top of another through moves, scaling,
 animation, undo and export; `align`, `offset`, `attach`, `inside` and `mirror` cover the other
-translation rules, and `look_at`, `upright` and `yaw` turn nodes. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
+translation rules, `look_at`, `upright` and `yaw` turn nodes, and `frame` and `look_at` also drive cameras and spot lights. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
 constraints design, with the owner-approved changes in
 `docs/design/CONSTRAINTS.md`.
 
-Outputs: `inspect` (nodes, world bounds, topology, cameras), `check` (scene problems with
+Outputs: `inspect` (nodes, world bounds, topology, cameras, lights), `check` (scene problems with
 ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`,
 `projected_bounds`, `clipped`), `export` (GLB/OBJ/STL, optional Blender sidecar).
 

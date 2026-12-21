@@ -1,10 +1,10 @@
 //! The constraint ops (`constraint.rest`, `.align`, `.offset`, `.attach`, `.inside`,
-//! `.mirror`, `.look_at`, `.upright`, `.yaw`, `.delete`), and the check that runs when a batch that
+//! `.mirror`, `.look_at`, `.upright`, `.yaw`, `.frame`, `.delete`), and the check that runs when a batch that
 //! leaves constraints in the scene is committed.
 
 use super::{finite, require, suggest, upsert_id, valid_id, Changes, Ctx};
 use crate::constrain::{solve, SolveError};
-use crate::model::{axes_str, Constraint, Kind, Rule, Scene};
+use crate::model::{axes_str, Constraint, Follower, Kind, Light, Rule, Scene};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Op, TrackPath};
 use std::sync::Arc;
 
@@ -20,6 +20,7 @@ pub(super) fn constraint_op_id(op: &Op) -> Option<&str> {
         Op::ConstraintLookAt(o) => &o.id,
         Op::ConstraintUpright(o) => &o.id,
         Op::ConstraintYaw(o) => &o.id,
+        Op::ConstraintFrame(o) => &o.id,
         _ => return None,
     })
 }
@@ -69,6 +70,7 @@ pub(super) fn constraint_op(
     op: &Op,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
+    let mut on = Follower::Node;
     let (id, node, target, rule) = match op {
         Op::ConstraintRest(o) => {
             if o.slide == Some(true) && o.offset.is_some() {
@@ -132,10 +134,77 @@ pub(super) fn constraint_op(
             (&o.id, &o.node, &o.target, rule)
         }
         Op::ConstraintLookAt(o) => {
+            let given: Vec<(&str, &String, Follower)> = [
+                ("camera", &o.camera, Follower::Camera),
+                ("node", &o.node, Follower::Node),
+                ("light", &o.light, Follower::Light),
+            ]
+            .into_iter()
+            .filter_map(|(f, v, k)| v.as_ref().map(|v| (f, v, k)))
+            .collect();
+            let (_, follower, kind) = match given.as_slice() {
+                [] => {
+                    return Err(cx
+                        .err(
+                            ErrorCode::InvalidValue,
+                            "node",
+                            "constraint.look_at needs what to turn: node, camera or light",
+                        )
+                        .with_id(&o.id))
+                }
+                [one] => *one,
+                [_, (second, ..), ..] => {
+                    return Err(cx
+                        .err(
+                            ErrorCode::InvalidValue,
+                            second,
+                            "give one of camera, node or light; each look_at turns one thing",
+                        )
+                        .with_id(&o.id))
+                }
+            };
+            on = kind;
             let rule = Rule::LookAt {
                 up: direction(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?,
             };
-            (&o.id, &o.node, &o.target, rule)
+            (&o.id, follower, &o.target, rule)
+        }
+        Op::ConstraintFrame(o) => {
+            on = Follower::Camera;
+            let dir = direction(cx, "direction", o.direction.unwrap_or([0.0, 0.5, 1.0]))?;
+            let up = direction(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?;
+            if crate::framing::basis(glam::DVec3::from_array(dir), glam::DVec3::from_array(up))
+                .is_err()
+            {
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "up", "up is parallel to direction")
+                    .with_id(&o.id)
+                    .with_hint("Pick an up vector that is not parallel to direction, e.g. [0,0,-1] for a top view."));
+            }
+            let margin = num(cx, "margin", o.margin.unwrap_or(0.15))?;
+            if !(0.0..=4.0).contains(&margin) {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    "margin",
+                    "margin is a padding fraction within 0..4, e.g. 0.1 for 10%",
+                ));
+            }
+            let aspect = num(cx, "aspect", o.aspect.unwrap_or(1.0))?;
+            if !(0.05..=20.0).contains(&aspect) {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    "aspect",
+                    "aspect (width / height) must be within 0.05..20",
+                ));
+            }
+            let rule = Rule::Frame {
+                direction: dir,
+                up,
+                margin,
+                aspect,
+                bounds: o.bounds.unwrap_or_default(),
+            };
+            (&o.id, &o.camera, &o.target, rule)
         }
         Op::ConstraintUpright(o) => {
             let rule = Rule::Upright {
@@ -147,10 +216,19 @@ pub(super) fn constraint_op(
         _ => unreachable!("constraint_op called with {}", op.name()),
     };
     let existed = upsert_id(scene, cx, id, Kind::Constraint)?;
-    require(scene, cx, "node", node, Kind::Node)?;
+    let kind = match on {
+        Follower::Node => Kind::Node,
+        Follower::Camera => Kind::Camera,
+        Follower::Light => Kind::Light,
+    };
+    require(scene, cx, on.field(), node, kind)?;
+    if on == Follower::Light {
+        not_aimable(scene, cx, node)?;
+    }
     require(scene, cx, "target", target, Kind::Node)?;
     let c = Constraint {
         node: node.clone(),
+        on,
         target: target.clone(),
         rule,
     };
@@ -161,6 +239,23 @@ pub(super) fn constraint_op(
         ch.create(id);
     }
     Ok(())
+}
+
+/// Only spot lights have a direction to aim.
+fn not_aimable(scene: &Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
+    let what = match scene.lights[id].as_ref() {
+        Light::Spot { .. } => return Ok(()),
+        Light::Point { .. } => "a point light shines every way",
+        Light::Directional { .. } => "a directional light has no position to aim from",
+    };
+    Err(cx
+        .err(
+            ErrorCode::WrongKind,
+            "light",
+            format!("'{id}' cannot be aimed: {what}"),
+        )
+        .with_id(id)
+        .with_hint("Aim a spot light (light.spot) instead: it has a position and a cone."))
 }
 
 pub(super) fn constraint_delete(
@@ -239,6 +334,8 @@ pub fn finish_batch(
         return Ok(());
     }
     let pose = solve(after, None).map_err(|e| blame(e, ops))?;
+    crate::constrain::solve_views(after, &pose).map_err(|e| blame(e, ops))?;
+    masked_views(before, after, ch);
     // One warning per driven node, in ID order.
     let mut driven: std::collections::BTreeMap<&str, ([bool; 3], Vec<&str>)> = Default::default();
     masked_rotations(before, after, ch);
@@ -356,6 +453,40 @@ fn masked_rotations(before: &Scene, after: &Scene, ch: &mut Changes) {
     }
 }
 
+/// Warn when an edit sets a part of a camera or spot light that a constraint drives.
+fn masked_views(before: &Scene, after: &Scene, ch: &mut Changes) {
+    for (cid, c) in after.constraints.iter().filter(|(_, c)| !c.on_node()) {
+        let id = c.node.as_str();
+        let (what, changed) = match (c.on, &c.rule) {
+            (Follower::Camera, rule) => {
+                let (Some(a), Some(b)) = (before.cameras.get(id), after.cameras.get(id)) else {
+                    continue;
+                };
+                if matches!(rule, Rule::Frame { .. }) {
+                    ("eye and target", a.eye != b.eye || a.target != b.target)
+                } else {
+                    ("target", a.target != b.target)
+                }
+            }
+            _ => {
+                let (Some(a), Some(b)) = (before.lights.get(id), after.lights.get(id)) else {
+                    continue;
+                };
+                (
+                    "direction",
+                    a.as_ref_spot().map(|s| s.1) != b.as_ref_spot().map(|s| s.1),
+                )
+            }
+        };
+        if changed {
+            ch.warnings.push(format!(
+                "CONSTRAINT_MASKED: {} '{id}' has its {what} driven by '{cid}'; the edit changed the base value, which is used again if the constraint is deleted.",
+                c.on.field()
+            ));
+        }
+    }
+}
+
 /// Point a solve error at the latest op in the request that caused it.
 pub fn blame(e: SolveError, ops: &[Op]) -> ErrorInfo {
     let mut info = e.info;
@@ -414,6 +545,9 @@ fn touches(op: &Op, node: &str, field: &str) -> Option<String> {
             "scale" => o.scale.is_some(),
             _ => false,
         }),
+        Op::LightDirectional(o) if field == "kind" && o.id == node => Some(String::new()),
+        Op::LightPoint(o) if field == "kind" && o.id == node => Some(String::new()),
+        Op::LightSpot(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::TrackSet(o) if o.node == node && field != "parent" && field != "mesh" => {
             Some(String::new())
         }
