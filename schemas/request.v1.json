@@ -17,6 +17,14 @@
       ],
       "type": "string"
     },
+    "BoundsMode": {
+      "enum": [
+        "auto",
+        "self",
+        "subtree"
+      ],
+      "type": "string"
+    },
     "EdgeSelector": {
       "anyOf": [
         {
@@ -1688,6 +1696,91 @@
             "op",
             "node",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: keep `node` resting on top of `target`. The node's bounding box\nbottom sits `gap` above the target's top, and its centre follows the target's centre at\n`offset`, so moving, scaling or animating the target carries the node along. Creates or\nreplaces the constraint (the whole definition: omitted fields reset to defaults).\nWhile it holds, the node's translation is driven: edits to it change a stored base\nvalue and return a `CONSTRAINT_MASKED` warning. Remove it with `constraint.delete`.",
+          "properties": {
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which box to use for both nodes: `self` (the node's own mesh), `subtree` (the node\nand its descendants, e.g. an imported model whose root has no mesh) or `auto`\n(default: own mesh if it has one, else subtree)."
+            },
+            "gap": {
+              "description": "Clearance in metres between the target's top and the node's bottom, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "description": "The node that rests (the follower).",
+              "type": "string"
+            },
+            "offset": {
+              "description": "`[x, z]` offset in metres of the node's centre from the target's centre, default\n`[0, 0]`. The centre must stay over the target's top. Not allowed with `slide`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.rest",
+              "type": "string"
+            },
+            "slide": {
+              "description": "If true, only the height is driven: the node keeps its own X and Z, so\n`node.update` slides it across the top. Default false (it follows in X and Z too).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "target": {
+              "description": "The node it rests on (the driver).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a constraint. The node returns to its own (base) translation.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },

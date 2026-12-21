@@ -62,7 +62,12 @@ Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
-`history.undo/redo`.
+`constraint.rest/delete` (persistent one-way constraints, see below), `history.undo/redo`.
+
+Constraints: `constraint.rest` keeps a node on top of another through moves, scaling,
+animation, undo and export. One pass, no iterative solver, exact to 1e-6 m. It is the first
+slice of ChatGPT's constraints design, with the owner-approved changes in
+`docs/design/CONSTRAINTS.md`.
 
 Outputs: `inspect` (nodes, world bounds, topology, cameras), `check` (scene problems with
 ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`,

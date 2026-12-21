@@ -16,8 +16,11 @@ use std::sync::Arc;
 #[path = "geo_ops.rs"]
 mod geo;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
+#[path = "constraint_ops.rs"]
+mod constraint_ops;
 #[path = "skin_ops.rs"]
 mod skin_ops;
+pub use constraint_ops::finish_batch;
 
 /// Maximum caller ID length.
 pub const MAX_ID_LEN: usize = 128;
@@ -191,6 +194,8 @@ pub fn apply_op_with(
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
         Op::SkinDelete(o) => skin_ops::skin_delete(scene, &cx, o, ch)?,
+        Op::ConstraintRest(o) => constraint_ops::constraint_rest(scene, &cx, o, ch)?,
+        Op::ConstraintDelete(o) => constraint_ops::constraint_delete(scene, &cx, o, ch)?,
         Op::MaterialCreate(o) => {
             new_id(scene, &cx, &o.id)?;
             let mut m = Material::default();
@@ -408,6 +413,7 @@ pub fn apply_op_with(
                 }
                 k += 1;
             }
+            constraint_ops::check_delete(scene, &cx, &subtree)?;
             for id in &subtree {
                 if let Some(skin) = scene.skins_using_joint(id).first() {
                     return Err(cx
@@ -695,6 +701,14 @@ pub fn apply_op_with(
     Ok(())
 }
 
+/// An op that reads the pose (camera.frame, skin.create) while the batch so far leaves
+/// the constraints unsolvable fails at that op.
+fn constrained_read(cx: &Ctx, mut e: ErrorInfo) -> ErrorInfo {
+    e.op_index = Some(cx.index);
+    e.path = Some(format!("/ops/{}", cx.index));
+    e
+}
+
 // ---------------------------------------------------------------------------
 // Hierarchy helpers
 // ---------------------------------------------------------------------------
@@ -903,7 +917,8 @@ fn frame_camera(scene: &Scene, cx: &Ctx, o: &p::CameraFrame) -> Result<Camera, E
         None => ids = scene.nodes_in_order(),
     }
     ids.retain(|id| scene.effectively_visible(id));
-    let pose = crate::eval::Pose::evaluate_nodes(scene, o.frame.map(|f| f as f64), &ids);
+    let pose = crate::eval::Pose::try_evaluate_nodes(scene, o.frame.map(|f| f as f64), &ids)
+        .map_err(|e| constrained_read(cx, e))?;
     let boxes: Vec<_> = ids
         .iter()
         .filter_map(|id| pose.node_bounds(scene, id))
@@ -1026,6 +1041,7 @@ fn unknown(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> ErrorI
         Kind::Node => ErrorCode::UnknownNode,
         Kind::Camera => ErrorCode::UnknownCamera,
         Kind::Light | Kind::Skin => ErrorCode::UnknownId,
+        Kind::Constraint => ErrorCode::UnknownConstraint,
     };
     let mut e = cx
         .err(code, field, format!("no {} named '{id}'", kind.name()))

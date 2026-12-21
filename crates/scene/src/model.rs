@@ -299,6 +299,59 @@ impl Serialize for Skin {
     }
 }
 
+/// A persistent one-way constraint. Stored with every default explicit, so a definition
+/// hashes the same however it was written.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Constraint {
+    Rest {
+        node: String,
+        target: String,
+        /// `[x, z]` offset of the node's centre from the target's centre.
+        offset: [f64; 2],
+        gap: f64,
+        slide: bool,
+        bounds: engine3d_protocol::BoundsMode,
+    },
+}
+
+impl Constraint {
+    /// The node whose translation the constraint drives.
+    pub fn follower(&self) -> &str {
+        match self {
+            Constraint::Rest { node, .. } => node,
+        }
+    }
+
+    /// The node it reads.
+    pub fn target(&self) -> &str {
+        match self {
+            Constraint::Rest { target, .. } => target,
+        }
+    }
+
+    /// World axes driven, as `[x, y, z]`.
+    pub fn writes(&self) -> [bool; 3] {
+        match self {
+            Constraint::Rest { slide, .. } => [!slide, true, !slide],
+        }
+    }
+
+    /// True if `id` is the follower or the target.
+    pub fn names(&self, id: &str) -> bool {
+        self.follower() == id || self.target() == id
+    }
+}
+
+/// `"xyz"`-style string for a set of axes.
+pub fn axes_str(a: [bool; 3]) -> String {
+    a.iter()
+        .zip(['x', 'y', 'z'])
+        .filter(|(on, _)| **on)
+        .map(|(_, c)| c)
+        .collect()
+}
+
 /// A keyframe track. Rotation tracks store XYZW quaternions with signs made continuous
 /// (consecutive keys have a non-negative dot product).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -327,6 +380,9 @@ pub struct Scene {
     /// Keyed by `(node, path)`; path is never `RotationEulerDeg` or `RotationAxisAngleDeg` (converted on input).
     #[serde(serialize_with = "ser_tracks")]
     pub tracks: BTreeMap<(String, TrackPath), Arc<Track>>,
+    /// Left out of the canonical form when empty, so scenes without constraints hash as before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraints: BTreeMap<String, Arc<Constraint>>,
 }
 
 fn ser_tracks<S: Serializer>(
@@ -354,6 +410,7 @@ impl Default for Scene {
             cameras: BTreeMap::new(),
             skins: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            constraints: BTreeMap::new(),
         }
     }
 }
@@ -368,6 +425,7 @@ pub enum Kind {
     Light,
     Camera,
     Skin,
+    Constraint,
 }
 
 impl Kind {
@@ -380,6 +438,7 @@ impl Kind {
             Kind::Light => "light",
             Kind::Camera => "camera",
             Kind::Skin => "skin",
+            Kind::Constraint => "constraint",
         }
     }
 }
@@ -400,6 +459,8 @@ impl Scene {
             Some(Kind::Camera)
         } else if self.skins.contains_key(id) {
             Some(Kind::Skin)
+        } else if self.constraints.contains_key(id) {
+            Some(Kind::Constraint)
         } else {
             None
         }
@@ -414,6 +475,7 @@ impl Scene {
             Kind::Light => self.lights.keys().map(String::as_str).collect(),
             Kind::Camera => self.cameras.keys().map(String::as_str).collect(),
             Kind::Skin => self.skins.keys().map(String::as_str).collect(),
+            Kind::Constraint => self.constraints.keys().map(String::as_str).collect(),
         }
     }
 
@@ -442,6 +504,15 @@ impl Scene {
         self.skins
             .iter()
             .filter(|(_, s)| s.joints.iter().any(|j| j == node))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    /// IDs of constraints naming `node` as follower or target.
+    pub fn constraints_naming(&self, node: &str) -> Vec<&str> {
+        self.constraints
+            .iter()
+            .filter(|(_, c)| c.names(node))
             .map(|(id, _)| id.as_str())
             .collect()
     }

@@ -322,6 +322,61 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
   back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
   warning.
 
+## Constraints
+
+A constraint is a persistent, one-way rule: a follower node takes part of its position from
+a target node, every time the scene is evaluated. Moving, scaling or animating the target
+carries the follower along, through undo and redo, and into renders and exports. There is
+no iterative solver: each node is solved once, after its parent and its targets, so the
+result is exact (to 1e-6 m), deterministic and costs one pass over the scene. Scenes
+without constraints evaluate and hash exactly as before.
+
+```json
+{"op":"constraint.rest","id":"lamp_on_table","node":"lamp","target":"table","offset":[-0.25,-0.2]}
+```
+
+![rest constraints before and after the table moves and grows](docs/images/constraints_rest.png)
+
+*`examples/constraints_dining.jsonl`: the lamp follows the table at its offset; the book
+uses `slide` and keeps its own X and Z. Right: the table moved, widened and thickened in one
+`node.update`, and both still sit on the top.*
+
+- `constraint.rest`: the follower's bounding-box bottom sits `gap` (default 0) above the
+  target's top. By default the follower's centre also follows the target's centre at
+  `offset` `[x, z]` (it drives X, Y and Z). With `"slide": true` only the height is driven,
+  so `node.update` can move the follower across the top. Either way the centre must stay over
+  the target's top, or the edit fails with `CONSTRAINT_UNREACHABLE`.
+- `bounds`: `"self"` measures the node's own mesh, `"subtree"` the node and its
+  descendants, `"auto"` (default) the own mesh if there is one, else the subtree, so an
+  imported model whose root has no mesh still rests on its real bottom.
+- Sending `constraint.rest` with an existing ID replaces the whole definition;
+  `constraint.delete` removes it and the node returns to its own translation. Constraint IDs
+  share the namespace of every other ID.
+- The authored translation is never overwritten. Editing a driven axis changes a stored
+  base value and the response warns `CONSTRAINT_MASKED: lamp.xyz is driven by 'lamp_on_table'`.
+  `inspect` lists each constraint as a re-sendable `op` with `writes`, `satisfied`,
+  `error_m` and the measured `gap_m`, and gives driven nodes `base_translation` and the solved
+  `local_translation`.
+- Errors point at the field that caused them, wherever it is in the request:
+  `CONSTRAINT_UNREACHABLE` (`/ops/0/offset/0`), `CONSTRAINT_BOUNDS` (no mesh to measure,
+  e.g. `/ops/0/mesh` after clearing one), `CONSTRAINT_CONFLICT` (two drivers of one axis,
+  with both IDs and the `axes`), `CONSTRAINT_CYCLE` (with the `cycle` walk, such as
+  `["a","b","a"]`, including loops closed by reparenting), `CONSTRAINT_SINGULAR`,
+  `CONSTRAINT_UNSUPPORTED` (skinned nodes, for now) and `UNKNOWN_CONSTRAINT`. Deleting a node
+  a constraint names fails with `IN_USE` and a hint to delete the constraint first.
+- The edit is checked at its rest pose. An animated frame that cannot be met fails only the
+  output that asks for it (with `frame` and a path like `/outputs/0/frame`). Renders check
+  every frame before drawing any.
+- `check` uses the whole scene for support and contact even with a `nodes` filter (a lamp
+  checked alone still stands on its table), and offers no `node.update` fix for a node that a
+  constraint places or reads.
+- GLB export writes the solved pose (`CONSTRAINT_BAKED`); with animation, each driven node
+  gets a translation channel sampled at every frame of the key range (`CONSTRAINT_SAMPLED`,
+  at most 10,000 frames, else `CONSTRAINT_BAKE_LIMIT`).
+
+This is the first part of the constraints design (`docs/design/CONSTRAINTS.md`); the other
+rules (align, offset, inside, attach, look-at and framing cameras, rows and circles) come next.
+
 ## Agent front ends
 
 ### MCP
@@ -468,7 +523,7 @@ adds one armature node, `<skin>_rig`.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
-  `track.delete`, `skin.create`, `skin.delete`, `history.undo`, `history.redo`. The full contract is in
+  `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

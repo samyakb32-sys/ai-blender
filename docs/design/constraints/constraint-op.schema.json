@@ -1,0 +1,432 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed constraint op shapes. Scene references and numeric semantics require runtime validation.",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "node": {
+      "type": "string",
+      "minLength": 1
+    },
+    "camera": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "minItems": 2
+    },
+    "axis": {
+      "enum": [
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    "face": {
+      "enum": [
+        "min",
+        "center",
+        "max"
+      ]
+    },
+    "plane": {
+      "type": "number"
+    },
+    "start_deg": {
+      "type": "number"
+    },
+    "point": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "direction": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "up": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "aspect": {
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 20
+    },
+    "gap": {
+      "type": "number",
+      "minimum": 0
+    },
+    "margin": {
+      "type": "number",
+      "minimum": 0
+    },
+    "radius": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "to": {
+      "enum": [
+        "min",
+        "center",
+        "max"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.rest"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "offset": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "gap": {
+          "$ref": "#/$defs/gap"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.align"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "axis": {
+          "$ref": "#/$defs/axis"
+        },
+        "face": {
+          "$ref": "#/$defs/face"
+        },
+        "to": {
+          "$ref": "#/$defs/to"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target",
+        "axis"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.offset"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "offset": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target",
+        "offset"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.inside"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "margin": {
+          "$ref": "#/$defs/margin"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.look_at"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "camera": {
+          "$ref": "#/$defs/camera"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "up": {
+          "$ref": "#/$defs/up"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "camera",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.mirror"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "axis": {
+          "$ref": "#/$defs/axis"
+        },
+        "plane": {
+          "$ref": "#/$defs/plane"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.line"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "nodes": {
+          "$ref": "#/$defs/nodes"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "axis": {
+          "$ref": "#/$defs/axis"
+        },
+        "gap": {
+          "$ref": "#/$defs/gap"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "nodes",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.circle"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "nodes": {
+          "$ref": "#/$defs/nodes"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "radius": {
+          "$ref": "#/$defs/radius"
+        },
+        "start_deg": {
+          "$ref": "#/$defs/start_deg"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "nodes",
+        "target",
+        "radius"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.attach"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "node": {
+          "$ref": "#/$defs/node"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "point": {
+          "$ref": "#/$defs/point"
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "node",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.frame"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "camera": {
+          "$ref": "#/$defs/camera"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "direction": {
+          "$ref": "#/$defs/direction"
+        },
+        "up": {
+          "$ref": "#/$defs/up"
+        },
+        "aspect": {
+          "$ref": "#/$defs/aspect"
+        },
+        "margin": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4
+        }
+      },
+      "required": [
+        "op",
+        "id",
+        "camera",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "constraint.delete"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "op",
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

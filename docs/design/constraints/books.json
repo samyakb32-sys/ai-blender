@@ -1,0 +1,17 @@
+{"version":1,"scene":"books",
+  "ops":[
+    {"op":"mesh.box","id":"board","size":[0.8,0.04,0.3]},
+    {"op":"node.create","id":"shelf","mesh":"board","translation":[0,0.02,0]},
+    {"op":"mesh.box","id":"a_mesh","size":[0.08,0.24,0.18]},
+    {"op":"node.create","id":"a","mesh":"a_mesh","parent":"shelf","translation":[0,0.14,0]},
+    {"op":"mesh.box","id":"b_mesh","size":[0.12,0.24,0.18]},
+    {"op":"node.create","id":"b","mesh":"b_mesh","parent":"shelf","translation":[0,0.14,0]},
+    {"op":"mesh.box","id":"c_mesh","size":[0.1,0.24,0.18]},
+    {"op":"node.create","id":"c","mesh":"c_mesh","parent":"shelf","translation":[0,0.14,0]},
+    {"op":"constraint.line","id":"row","nodes":["a","b","c"],"target":"shelf","gap":0.02}
+  ],
+  "outputs":[
+    {"kind":"inspect"},
+    {"kind":"check"}
+  ]
+}

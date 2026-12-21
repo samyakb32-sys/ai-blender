@@ -5,6 +5,7 @@
 //! Units and axes need no conversion: glTF is metres, right-handed, Y-up, cameras look
 //! down -Z, exactly like the engine.
 
+use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::{Light, Pose, Scene};
 use glam::{DMat4, DQuat, DVec3};
 use serde_json::{json, Map, Value};
@@ -105,9 +106,30 @@ impl Builder {
     }
 }
 
+/// Most frames baked per constrained export.
+pub const MAX_BAKE_FRAMES: i64 = 10_000;
+
 /// Export the scene at its rest pose (plus tracks as animations if requested) to GLB.
-pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
+/// Constraints are exported as their result: driven nodes get their solved translation,
+/// and, when animating, a translation channel sampled at every frame.
+pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo> {
     let mut warnings = Vec::new();
+    let solved = if scene.constraints.is_empty() {
+        None
+    } else {
+        warnings.push(format!(
+            "CONSTRAINT_BAKED: {} constraint{} exported as the poses they produce; glTF keeps no editable constraints",
+            scene.constraints.len(),
+            if scene.constraints.len() == 1 { "" } else { "s" }
+        ));
+        Some(Pose::try_evaluate_nodes(scene, None, &[])?)
+    };
+    let driven: std::collections::BTreeSet<&str> =
+        scene.constraints.values().map(|c| c.follower()).collect();
+    let baked = match (&solved, opts.animation && !scene.tracks.is_empty()) {
+        (Some(_), true) => Some(bake(scene, &driven, &mut warnings)?),
+        _ => None,
+    };
     let mut b = Builder {
         bin: Vec::new(),
         views: Vec::new(),
@@ -222,7 +244,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
     }
     for id in &order {
         let node = &scene.nodes[*id];
-        let t = &node.local;
+        let mut t = node.local;
+        if let Some(pose) = solved.as_ref().filter(|_| driven.contains(id)) {
+            t.translation = pose.local[*id].translation;
+        }
         let mut n = json!({"name": id});
         if t.translation != [0.0; 3] {
             n["translation"] = json!(t.translation);
@@ -417,6 +442,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         let mut samplers = Vec::new();
         let mut channels = Vec::new();
         for ((node, path), track) in &scene.tracks {
+            if *path == engine3d_protocol::TrackPath::Translation && driven.contains(node.as_str())
+            {
+                continue; // replaced by the baked channel below
+            }
             let times: Vec<f32> = track
                 .keys
                 .iter()
@@ -441,6 +470,14 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
             };
             samplers.push(json!({"input": input, "output": output, "interpolation": interp}));
             channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": target}}));
+        }
+        if let Some((times, per_node)) = &baked {
+            let input = b.floats(times, "SCALAR", 1, None, true);
+            for (node, values) in per_node {
+                let output = b.floats(values, "VEC3", 3, None, false);
+                samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
+                channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": "translation"}}));
+            }
         }
         animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
     }
@@ -525,11 +562,59 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Exported {
         root.insert("accessors".into(), Value::Array(b.accessors));
     }
     let json_bytes = serde_json::to_vec(&Value::Object(root)).unwrap_or_default();
-    Exported {
+    Ok(Exported {
         bytes: glb::write(&json_bytes, &b.bin),
         warnings,
         sidecar,
+    })
+}
+
+/// Baked translation of every driven node at each whole frame across the tracks' keys:
+/// `(times in seconds, [(node, xyz per frame)])`.
+#[allow(clippy::type_complexity)]
+fn bake(
+    scene: &Scene,
+    driven: &std::collections::BTreeSet<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<f32>, Vec<(String, Vec<f32>)>), ErrorInfo> {
+    let tpf = engine3d_scene::TICKS_PER_FRAME;
+    let ticks = scene
+        .tracks
+        .values()
+        .flat_map(|t| t.keys.iter().map(|k| k.0));
+    let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+    let (f0, f1) = (lo.div_euclid(tpf), (hi + tpf - 1).div_euclid(tpf));
+    let count = f1 - f0 + 1;
+    if count > MAX_BAKE_FRAMES {
+        let mut e = ErrorInfo::new(
+            ErrorCode::ConstraintBakeLimit,
+            format!("baking constraints needs {count} frames ({f0}..{f1}); the limit is {MAX_BAKE_FRAMES}"),
+        )
+        .with_path("/animation")
+        .with_hint("Shorten the animation's key range, or export with \"animation\": false.");
+        e.constraints = scene.constraints.keys().cloned().collect();
+        return Err(e);
     }
+    let mut times = Vec::with_capacity(count as usize);
+    let mut per_node: Vec<(String, Vec<f32>)> = driven
+        .iter()
+        .map(|n| ((*n).to_owned(), Vec::with_capacity(3 * count as usize)))
+        .collect();
+    for f in f0..=f1 {
+        let pose = Pose::try_evaluate_nodes(scene, Some(f as f64), &[]).map_err(|mut e| {
+            e.path = Some("/animation".into());
+            e
+        })?;
+        times.push(scene.ticks_to_seconds(f * tpf) as f32);
+        for (n, v) in &mut per_node {
+            v.extend(pose.local[n.as_str()].translation.map(|x| x as f32));
+        }
+    }
+    warnings.push(format!(
+        "CONSTRAINT_SAMPLED: constrained motion of {} baked at whole frames {f0}..{f1}; motion between frames is linear",
+        per_node.iter().map(|(n, _)| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+    ));
+    Ok((times, per_node))
 }
 
 /// World matrix of every node at the rest pose (helper for tests and callers).
@@ -589,7 +674,7 @@ mod tests {
             r#"{"op":"light.spot","id":"spot","position":[1,2,0],"target":[1,0,0],"angle_deg":60,"blend":0.5}"#,
             r#"{"op":"track.set","node":"car","path":"translation","keys":[[0,[0,0,0]],[30,[1,0,0]]]}"#,
         ]);
-        let out = export_glb(&s, GlbOptions::default());
+        let out = export_glb(&s, GlbOptions::default()).unwrap();
         let (json, bin) = glb::read(&out.bytes).unwrap();
         let doc: Value = serde_json::from_slice(json).unwrap();
         assert_eq!(
@@ -661,7 +746,7 @@ mod tests {
             r#"{"op":"mesh.box","id":"cube"}"#,
             r#"{"op":"node.create","id":"n","mesh":"cube","material":"m"}"#,
         ]);
-        let out = export_glb(&s, GlbOptions::default());
+        let out = export_glb(&s, GlbOptions::default()).unwrap();
         let (json, bin) = glb::read(&out.bytes).unwrap();
         let doc: Value = serde_json::from_slice(json).unwrap();
         assert_eq!(
@@ -699,7 +784,7 @@ mod tests {
             r#"{"op":"track.set","node":"elbow","path":"rotation_euler_deg","keys":[[0,[0,0,0]],[30,[0,0,90]]]}"#,
             r#"{"op":"track.set","node":"shoulder","path":"translation","keys":[[0,[0,0,0]],[10,[0,0.5,0]]],"interpolation":"step"}"#,
         ]);
-        let out = export_glb(&s, GlbOptions::default());
+        let out = export_glb(&s, GlbOptions::default()).unwrap();
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         let (json, _) = glb::read(&out.bytes).unwrap();
         let doc: Value = serde_json::from_slice(json).unwrap();

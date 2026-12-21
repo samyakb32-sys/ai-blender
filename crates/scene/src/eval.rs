@@ -32,7 +32,7 @@ pub fn sample(track: &Track, ticks: f64) -> Vec<f64> {
 }
 
 /// Local transform of a node at `ticks`, with its tracks applied.
-fn local_at(scene: &Scene, id: &str, rest: Trs, ticks: Option<f64>) -> Trs {
+pub(crate) fn local_at(scene: &Scene, id: &str, rest: Trs, ticks: Option<f64>) -> Trs {
     let mut trs = rest;
     let Some(t) = ticks else { return trs };
     if scene.tracks.is_empty() {
@@ -69,9 +69,34 @@ impl Pose {
         Self::evaluate_nodes(scene, frame, &ids)
     }
 
-    /// Evaluate only `ids` and their ancestors. Cost is proportional to the nodes asked
-    /// for and their depth, not to the scene size.
+    /// Like [`Pose::try_evaluate_nodes`], but if the constraints cannot be met the
+    /// constraints are left out (the authored pose). For tests and previews; outputs use
+    /// the fallible form so a failed constraint is reported, not hidden.
     pub fn evaluate_nodes(scene: &Scene, frame: Option<f64>, ids: &[&str]) -> Pose {
+        Self::try_evaluate_nodes(scene, frame, ids)
+            .unwrap_or_else(|_| Self::evaluate_unconstrained(scene, frame, ids))
+    }
+
+    /// Evaluate `ids` (and what they depend on) at `frame`, applying constraints. With no
+    /// constraints the cost is proportional to the nodes asked for and their depth; with
+    /// constraints the whole scene is solved once (the result then has every node).
+    pub fn try_evaluate_nodes(
+        scene: &Scene,
+        frame: Option<f64>,
+        ids: &[&str],
+    ) -> Result<Pose, p::ErrorInfo> {
+        if scene.constraints.is_empty() {
+            return Ok(Self::evaluate_unconstrained(scene, frame, ids));
+        }
+        crate::constrain::solve(scene, frame.map(Scene::frame_to_ticks)).map_err(|e| {
+            let mut info = e.info;
+            info.frame = frame;
+            info
+        })
+    }
+
+    /// The authored pose, ignoring constraints.
+    pub fn evaluate_unconstrained(scene: &Scene, frame: Option<f64>, ids: &[&str]) -> Pose {
         // Skinned nodes need their joints too.
         let mut with_joints: Vec<&str> = ids.to_vec();
         for &id in ids {
@@ -215,7 +240,15 @@ pub fn inspect(
         Some(ids) => ids.iter().map(String::as_str).collect(),
         None => scene.nodes_in_order(),
     };
-    let pose = Pose::evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids);
+    let pose =
+        Pose::try_evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids).map_err(|mut e| {
+            if req.frame.is_some() {
+                e.path = Some("/frame".into());
+            }
+            e
+        })?;
+    let driven: std::collections::BTreeSet<&str> =
+        scene.constraints.values().map(|c| c.follower()).collect();
     let mut total = Aabb::EMPTY;
     let mut nodes = Vec::with_capacity(ids.len());
     for id in ids {
@@ -254,6 +287,12 @@ pub fn inspect(
             world_scale: clean3(s),
             world_bounds: bounds.as_ref().and_then(to_bounds),
             topology,
+            base_translation: driven
+                .contains(id)
+                .then(|| node.local.translation.map(clean)),
+            local_translation: driven
+                .contains(id)
+                .then(|| pose.local[id].translation.map(clean)),
         });
     }
     Ok(p::InspectReport {
@@ -285,6 +324,24 @@ pub fn inspect(
         } else {
             Vec::new()
         },
+        constraints: scene
+            .constraints
+            .iter()
+            .filter(|(_, c)| match &req.nodes {
+                None => true,
+                Some(ids) => ids.iter().any(|n| c.names(n)),
+            })
+            .map(|(id, c)| {
+                let (err, gap) = crate::constrain::measure(scene, &pose, c);
+                p::ConstraintReport {
+                    op: crate::constrain::to_op(id, c),
+                    writes: crate::model::axes_str(c.writes()),
+                    satisfied: err <= crate::constrain::EPS,
+                    error_m: clean(err),
+                    gap_m: gap.map(clean),
+                }
+            })
+            .collect(),
     })
 }
 

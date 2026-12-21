@@ -105,6 +105,10 @@ pub enum Op {
     TrackSet(TrackSet),
     #[serde(rename = "track.delete")]
     TrackDelete(TrackDelete),
+    #[serde(rename = "constraint.rest")]
+    ConstraintRest(ConstraintRest),
+    #[serde(rename = "constraint.delete")]
+    ConstraintDelete(ConstraintDelete),
     /// Restore the state before the last committed edit, as a new revision. Must be the only op.
     #[serde(rename = "history.undo")]
     HistoryUndo(HistoryStep),
@@ -143,6 +147,8 @@ impl Op {
             Op::TrackDelete(_) => "track.delete",
             Op::SkinCreate(_) => "skin.create",
             Op::SkinDelete(_) => "skin.delete",
+            Op::ConstraintRest(_) => "constraint.rest",
+            Op::ConstraintDelete(_) => "constraint.delete",
             Op::HistoryUndo(_) => "history.undo",
             Op::HistoryRedo(_) => "history.redo",
         }
@@ -794,6 +800,55 @@ pub struct LightSpot {
     pub shadows: Option<bool>,
 }
 
+/// Persistent constraint: keep `node` resting on top of `target`. The node's bounding box
+/// bottom sits `gap` above the target's top, and its centre follows the target's centre at
+/// `offset`, so moving, scaling or animating the target carries the node along. Creates or
+/// replaces the constraint (the whole definition: omitted fields reset to defaults).
+/// While it holds, the node's translation is driven: edits to it change a stored base
+/// value and return a `CONSTRAINT_MASKED` warning. Remove it with `constraint.delete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintRest {
+    pub id: String,
+    /// The node that rests (the follower).
+    pub node: String,
+    /// The node it rests on (the driver).
+    pub target: String,
+    /// `[x, z]` offset in metres of the node's centre from the target's centre, default
+    /// `[0, 0]`. The centre must stay over the target's top. Not allowed with `slide`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f64; 2]>,
+    /// Clearance in metres between the target's top and the node's bottom, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// If true, only the height is driven: the node keeps its own X and Z, so
+    /// `node.update` slides it across the top. Default false (it follows in X and Z too).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<bool>,
+    /// Which box to use for both nodes: `self` (the node's own mesh), `subtree` (the node
+    /// and its descendants, e.g. an imported model whose root has no mesh) or `auto`
+    /// (default: own mesh if it has one, else subtree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<BoundsMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundsMode {
+    #[default]
+    Auto,
+    #[serde(rename = "self")]
+    Own,
+    Subtree,
+}
+
+/// Remove a constraint. The node returns to its own (base) translation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintDelete {
+    pub id: String,
+}
+
 /// Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1250,6 +1305,18 @@ pub struct ErrorInfo {
     /// For `REVISION_CONFLICT`: the revision the request must be based on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_revision: Option<u64>,
+    /// Constraint IDs involved in the error, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
+    /// For `CONSTRAINT_CYCLE`: the closed loop of IDs, e.g. `["a","b","a"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle: Vec<String>,
+    /// The frame that failed, for errors while evaluating an animated pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<f64>,
+    /// World axes involved, lowercase in xyz order, e.g. `"xz"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1287,8 +1354,27 @@ pub enum ErrorCode {
     PathNotAllowed,
     GpuUnavailable,
     NotImplemented,
-    /// The object is used by another (e.g. a joint of a skin) and cannot be removed.
+    /// The object is used by another (e.g. a joint of a skin, or a node a constraint
+    /// names) and cannot be removed.
     InUse,
+    /// `constraint.delete` names no constraint.
+    UnknownConstraint,
+    /// Two constraints drive the same axis of the same node.
+    ConstraintConflict,
+    /// Constraints (with parenting) form a loop of dependencies.
+    ConstraintCycle,
+    /// A constraint needs a bounding box and the node has no mesh to measure.
+    ConstraintBounds,
+    /// A case constraints do not support yet (e.g. a skinned node).
+    ConstraintUnsupported,
+    /// The constraint cannot be met (e.g. the node would not be over the target).
+    ConstraintUnreachable,
+    /// A parent transform cannot be inverted (zero or degenerate scale).
+    ConstraintSingular,
+    /// The solve produced non-finite values or failed its own verification.
+    ConstraintResidual,
+    /// Baking constrained motion into an export would exceed its sample budget.
+    ConstraintBakeLimit,
     Io,
     Internal,
 }
@@ -1304,6 +1390,10 @@ impl ErrorInfo {
             hint: None,
             candidates: Vec::new(),
             current_revision: None,
+            constraints: Vec::new(),
+            cycle: Vec::new(),
+            frame: None,
+            axes: None,
         }
     }
 
@@ -1458,6 +1548,24 @@ pub struct InspectReport {
     /// Every camera, when no `nodes` filter was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cameras: Vec<CameraReport>,
+    /// Constraints sorted by ID; with a `nodes` filter, those naming a reported node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintReport>,
+}
+
+/// One constraint and how well the reported pose meets it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConstraintReport {
+    /// The definition as an op you can resend (defaults left out).
+    pub op: serde_json::Value,
+    /// World axes it drives: `"y"` or `"xyz"`.
+    pub writes: String,
+    pub satisfied: bool,
+    /// Largest position error in metres.
+    pub error_m: f64,
+    /// Measured clearance in metres (for `rest`: node bottom minus target top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1509,6 +1617,13 @@ pub struct NodeReport {
     pub world_bounds: Option<Bounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<Topology>,
+    /// For a node a constraint drives: its own authored (base) local translation, which
+    /// edits change and which comes back when the constraint is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_translation: Option<Vec3>,
+    /// For a node a constraint drives: the solved local translation at this pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_translation: Option<Vec3>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1597,6 +1712,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"camera.look_at","id":"cam","eye":[0,2,5],"target":[0,0.5,0]}"#
         }
         "camera.frame" => r#"{"op":"camera.frame","id":"cam"}"#,
+        "constraint.rest" => {
+            r#"{"op":"constraint.rest","id":"lamp_on_table","node":"lamp","target":"table"}"#
+        }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {
             r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#

@@ -1,0 +1,14 @@
+{"version":1,"scene":"follow",
+  "ops":[
+    {"op":"mesh.box","id":"body","size":[2,1,1]},
+    {"op":"node.create","id":"car","mesh":"body","translation":[-2,0.5,0]},
+    {"op":"track.set","node":"car","path":"translation","keys":[[0,[-2,0.5,0]],[60,[2,0.5,0]]]},
+    {"op":"camera.look_at","id":"cam","eye":[0,0.5,5],"target":[0,0.5,0],"vertical_fov_deg":60},
+    {"op":"constraint.frame","id":"follow_car","camera":"cam","target":"car","direction":[0,0,1],"margin":0.2}
+  ],
+  "outputs":[
+    {"kind":"inspect","frame":30},
+    {"kind":"render","camera":"cam","frames":[0,30,60],"size":[512,512]},
+    {"kind":"export","format":"glb","animation":true}
+  ]
+}

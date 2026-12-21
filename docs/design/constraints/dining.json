@@ -1,0 +1,30 @@
+{"version":1,"scene":"dining",
+  "ops":[
+    {"op":"mesh.box","id":"slab","size":[1.4,0.1,1.4]},
+    {"op":"mesh.box","id":"post","size":[0.3,0.7,0.3]},
+    {"op":"node.create","id":"table","mesh":"slab","translation":[0,0.75,0]},
+    {"op":"node.create","id":"base","mesh":"post","parent":"table","translation":[0,-0.4,0]},
+    {"op":"mesh.box","id":"seat","size":[0.46,0.46,0.46]},
+    {"op":"mesh.box","id":"back","size":[0.06,0.48,0.46]},
+    {"op":"node.create","id":"east","mesh":"seat","rotation_euler_deg":[0,0,0],"translation":[0,0.23,0]},
+    {"op":"node.create","id":"east_back","mesh":"back","parent":"east","translation":[0.2,0.47,0]},
+    {"op":"node.create","id":"north","mesh":"seat","rotation_euler_deg":[0,90,0],"translation":[0,0.23,0]},
+    {"op":"node.create","id":"north_back","mesh":"back","parent":"north","translation":[0.2,0.47,0]},
+    {"op":"node.create","id":"west","mesh":"seat","rotation_euler_deg":[0,180,0],"translation":[0,0.23,0]},
+    {"op":"node.create","id":"west_back","mesh":"back","parent":"west","translation":[0.2,0.47,0]},
+    {"op":"node.create","id":"south","mesh":"seat","rotation_euler_deg":[0,270,0],"translation":[0,0.23,0]},
+    {"op":"node.create","id":"south_back","mesh":"back","parent":"south","translation":[0.2,0.47,0]},
+    {"op":"mesh.cylinder","id":"stem","radius":0.06,"height":0.3},
+    {"op":"node.create","id":"lamp","mesh":"stem"},
+    {"op":"mesh.cylinder","id":"shade","radius":0.17,"top_radius":0.1,"height":0.18},
+    {"op":"node.create","id":"hood","mesh":"shade","parent":"lamp","translation":[0,0.24,0]},
+    {"op":"constraint.circle","id":"ring","nodes":["east","north","west","south"],"target":"table","radius":1.1},
+    {"op":"constraint.rest","id":"support","node":"lamp","target":"table"},
+    {"op":"camera.frame","id":"view"}
+  ],
+  "outputs":[
+    {"kind":"inspect"},
+    {"kind":"check"},
+    {"kind":"render","camera":"view"}
+  ]
+}

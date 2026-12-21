@@ -52,8 +52,22 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
     }
     let mut seen = BTreeSet::new();
     ids.retain(|id| seen.insert(*id));
-    ids.retain(|id| scene.effectively_visible(id) && scene.nodes[*id].mesh.is_some());
-    let pose = Pose::evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids);
+    let eligible = |id: &&str| scene.effectively_visible(id) && scene.nodes[*id].mesh.is_some();
+    ids.retain(eligible);
+    // Support and contact depend on the whole scene, so a filter only selects which
+    // findings are reported: a lamp checked alone still rests on its table.
+    let selected: BTreeSet<&str> = ids.iter().copied().collect();
+    if req.nodes.is_some() {
+        ids = scene.nodes_in_order();
+        ids.retain(eligible);
+    }
+    let pose =
+        Pose::try_evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids).map_err(|mut e| {
+            if req.frame.is_some() {
+                e.path = Some("/frame".into());
+            }
+            e
+        })?;
 
     let mut issues = Vec::new();
     let mut items: Vec<Item> = Vec::new();
@@ -63,7 +77,9 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
             continue;
         };
         if (b.max - b.min).max_element() < 1e-3 {
-            tiny.push(id.to_owned());
+            if selected.contains(id) {
+                tiny.push(id.to_owned());
+            }
             continue;
         }
         let node = &scene.nodes[id];
@@ -96,12 +112,16 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
         });
     }
 
-    overlaps(scene, &items, &mut issues);
+    overlaps(scene, &items, &selected, &mut issues);
     support(scene, &items, &mut issues);
+    issues.retain(|i| i.nodes.is_empty() || i.nodes.iter().any(|n| selected.contains(n.as_str())));
+    for i in &mut issues {
+        withhold_fix(scene, &selected, i);
+    }
 
     // Open meshes: fine to draw, but not solids (booleans, volume, 3D printing).
     let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for it in &items {
+    for it in items.iter().filter(|it| selected.contains(it.id)) {
         let m = scene.nodes[it.id].mesh.as_deref().unwrap_or_default();
         if scene
             .meshes
@@ -126,6 +146,7 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
 
     let plain: Vec<String> = items
         .iter()
+        .filter(|it| selected.contains(it.id))
         .filter(|it| {
             scene.nodes[it.id]
                 .material
@@ -150,9 +171,52 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
 
     issues.sort_by_key(|i| i.severity);
     Ok(p::CheckReport {
-        nodes_checked: items.len(),
+        nodes_checked: selected.len(),
         issues,
     })
+}
+
+/// Drop a fix that would move a node outside the selection, or a node a constraint
+/// places or reads (that fix belongs to the constraint, not to node.update).
+fn withhold_fix(scene: &Scene, selected: &BTreeSet<&str>, issue: &mut Issue) {
+    if issue.fix.is_empty() {
+        return;
+    }
+    let mut blocking: Vec<String> = Vec::new();
+    let mut outside = false;
+    for op in &issue.fix {
+        let Op::NodeUpdate(u) = op else { continue };
+        if !selected.contains(u.id.as_str()) {
+            outside = true;
+        }
+        // The node, or anything below it, is placed by a constraint or read by one.
+        let mut stack = vec![u.id.as_str()];
+        while let Some(n) = stack.pop() {
+            for c in scene.constraints_naming(n) {
+                if !blocking.iter().any(|b| b == c) {
+                    blocking.push(c.to_owned());
+                }
+            }
+            if let Some(node) = scene.nodes.get(n) {
+                stack.extend(node.children.iter().map(String::as_str));
+            }
+        }
+    }
+    if !blocking.is_empty() {
+        blocking.sort();
+        let many = blocking.len() > 1;
+        issue.message.push_str(&format!(
+            "; no fix is offered because constraint{} {} place{} or read{} these nodes: inspect {} and change the constraint instead",
+            if many { "s" } else { "" },
+            blocking.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "),
+            if many { "" } else { "s" },
+            if many { "" } else { "s" },
+            if many { "them" } else { "it" },
+        ));
+        issue.fix.clear();
+    } else if outside {
+        issue.fix.clear();
+    }
 }
 
 fn plural(nodes: &[String], one: &str, many: &str) -> String {
@@ -178,13 +242,16 @@ fn tris_volume(t: &Tris) -> f64 {
 
 /// Pairs of objects that pass through each other, by exact intersection volume where
 /// both are closed solids, else by bounding-box overlap.
-fn overlaps(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
+fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &mut Vec<Issue>) {
     let kernel = csg::default_kernel();
     let mut exact_budget = MAX_EXACT_PAIRS;
     let mut skipped = 0usize;
     for i in 0..items.len() {
         for j in i + 1..items.len() {
             let (a, b) = (&items[i], &items[j]);
+            if !selected.contains(a.id) && !selected.contains(b.id) {
+                continue;
+            }
             let o = overlap(&a.bounds, &b.bounds);
             if o.min_element() <= TOL {
                 continue;

@@ -8,6 +8,7 @@
 //! This crate never depends on GPU, Python or MCP code.
 
 pub mod check;
+pub mod constrain;
 pub mod eval;
 pub mod model;
 pub mod ops;
@@ -15,10 +16,12 @@ pub mod ops;
 pub use check::check;
 pub use eval::{inspect, sample, Pose};
 pub use model::{
-    Camera, Kind, Light, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track, Trs,
-    MAX_JOINTS, MAX_TEXTURE_SIZE, TICKS_PER_FRAME,
+    Camera, Constraint, Kind, Light, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track,
+    Trs, MAX_JOINTS, MAX_TEXTURE_SIZE, TICKS_PER_FRAME,
 };
-pub use ops::{apply_op, apply_op_with, quat_from_euler_deg, AssetLoader, Changes, NoAssets};
+pub use ops::{
+    apply_op, apply_op_with, finish_batch, quat_from_euler_deg, AssetLoader, Changes, NoAssets,
+};
 
 #[cfg(test)]
 mod tests {

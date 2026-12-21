@@ -106,6 +106,14 @@
       ],
       "type": "object"
     },
+    "BoundsMode": {
+      "enum": [
+        "auto",
+        "self",
+        "subtree"
+      ],
+      "type": "string"
+    },
     "CameraReport": {
       "properties": {
         "eye": {
@@ -161,6 +169,41 @@
       "required": [
         "nodes_checked",
         "issues"
+      ],
+      "type": "object"
+    },
+    "ConstraintReport": {
+      "description": "One constraint and how well the reported pose meets it.",
+      "properties": {
+        "error_m": {
+          "description": "Largest position error in metres.",
+          "format": "double",
+          "type": "number"
+        },
+        "gap_m": {
+          "description": "Measured clearance in metres (for `rest`: node bottom minus target top).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "op": {
+          "description": "The definition as an op you can resend (defaults left out)."
+        },
+        "satisfied": {
+          "type": "boolean"
+        },
+        "writes": {
+          "description": "World axes it drives: `\"y\"` or `\"xyz\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "writes",
+        "satisfied",
+        "error_m"
       ],
       "type": "object"
     },
@@ -260,7 +303,52 @@
         },
         {
           "const": "IN_USE",
-          "description": "The object is used by another (e.g. a joint of a skin) and cannot be removed.",
+          "description": "The object is used by another (e.g. a joint of a skin, or a node a constraint\nnames) and cannot be removed.",
+          "type": "string"
+        },
+        {
+          "const": "UNKNOWN_CONSTRAINT",
+          "description": "`constraint.delete` names no constraint.",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_CONFLICT",
+          "description": "Two constraints drive the same axis of the same node.",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_CYCLE",
+          "description": "Constraints (with parenting) form a loop of dependencies.",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_BOUNDS",
+          "description": "A constraint needs a bounding box and the node has no mesh to measure.",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_UNSUPPORTED",
+          "description": "A case constraints do not support yet (e.g. a skinned node).",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_UNREACHABLE",
+          "description": "The constraint cannot be met (e.g. the node would not be over the target).",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_SINGULAR",
+          "description": "A parent transform cannot be inverted (zero or degenerate scale).",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_RESIDUAL",
+          "description": "The solve produced non-finite values or failed its own verification.",
+          "type": "string"
+        },
+        {
+          "const": "CONSTRAINT_BAKE_LIMIT",
+          "description": "Baking constrained motion into an export would exceed its sample budget.",
           "type": "string"
         }
       ]
@@ -268,6 +356,13 @@
     "ErrorInfo": {
       "description": "Structured error. `code` is stable and machine-readable; `hint` says how to fix it.",
       "properties": {
+        "axes": {
+          "description": "World axes involved, lowercase in xyz order, e.g. `\"xz\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "candidates": {
           "description": "Close matches for an unknown ID.",
           "items": {
@@ -278,12 +373,34 @@
         "code": {
           "$ref": "#/$defs/ErrorCode"
         },
+        "constraints": {
+          "description": "Constraint IDs involved in the error, in order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "current_revision": {
           "description": "For `REVISION_CONFLICT`: the revision the request must be based on.",
           "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "cycle": {
+          "description": "For `CONSTRAINT_CYCLE`: the closed loop of IDs, e.g. `[\"a\",\"b\",\"a\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "frame": {
+          "description": "The frame that failed, for errors while evaluating an animated pose.",
+          "format": "double",
+          "type": [
+            "number",
             "null"
           ]
         },
@@ -330,6 +447,13 @@
           "description": "Every camera, when no `nodes` filter was given.",
           "items": {
             "$ref": "#/$defs/CameraReport"
+          },
+          "type": "array"
+        },
+        "constraints": {
+          "description": "Constraints sorted by ID; with a `nodes` filter, those naming a reported node.",
+          "items": {
+            "$ref": "#/$defs/ConstraintReport"
           },
           "type": "array"
         },
@@ -472,6 +596,19 @@
     },
     "NodeReport": {
       "properties": {
+        "base_translation": {
+          "description": "For a node a constraint drives: its own authored (base) local translation, which\nedits change and which comes back when the constraint is deleted.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "children": {
           "items": {
             "type": "string"
@@ -480,6 +617,19 @@
         },
         "id": {
           "type": "string"
+        },
+        "local_translation": {
+          "description": "For a node a constraint drives: the solved local translation at this pose.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "material": {
           "type": [
@@ -2131,6 +2281,91 @@
             "op",
             "node",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Persistent constraint: keep `node` resting on top of `target`. The node's bounding box\nbottom sits `gap` above the target's top, and its centre follows the target's centre at\n`offset`, so moving, scaling or animating the target carries the node along. Creates or\nreplaces the constraint (the whole definition: omitted fields reset to defaults).\nWhile it holds, the node's translation is driven: edits to it change a stored base\nvalue and return a `CONSTRAINT_MASKED` warning. Remove it with `constraint.delete`.",
+          "properties": {
+            "bounds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundsMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which box to use for both nodes: `self` (the node's own mesh), `subtree` (the node\nand its descendants, e.g. an imported model whose root has no mesh) or `auto`\n(default: own mesh if it has one, else subtree)."
+            },
+            "gap": {
+              "description": "Clearance in metres between the target's top and the node's bottom, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "description": "The node that rests (the follower).",
+              "type": "string"
+            },
+            "offset": {
+              "description": "`[x, z]` offset in metres of the node's centre from the target's centre, default\n`[0, 0]`. The centre must stay over the target's top. Not allowed with `slide`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "constraint.rest",
+              "type": "string"
+            },
+            "slide": {
+              "description": "If true, only the height is driven: the node keeps its own X and Z, so\n`node.update` slides it across the top. Default false (it follows in X and Z too).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "target": {
+              "description": "The node it rests on (the driver).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a constraint. The node returns to its own (base) translation.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },

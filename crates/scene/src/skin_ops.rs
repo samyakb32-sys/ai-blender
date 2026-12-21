@@ -57,7 +57,8 @@ pub(super) fn skin_create(
     // The rest pose is the bind pose.
     let mut ids: Vec<&str> = o.joints.iter().map(String::as_str).collect();
     ids.push(&o.node);
-    let pose = Pose::evaluate_nodes(scene, None, &ids);
+    let pose =
+        Pose::try_evaluate_nodes(scene, None, &ids).map_err(|e| super::constrained_read(cx, e))?;
     let mesh_world = pose.world[o.node.as_str()];
     let mut inverse_bind = Vec::with_capacity(o.joints.len());
     let mut heads = Vec::with_capacity(o.joints.len());

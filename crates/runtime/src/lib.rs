@@ -12,7 +12,7 @@ use engine3d_protocol::{
     self as p, ArtifactRef, ErrorCode, ErrorInfo, Op, OutputRequest, OutputResult, Request,
     Response,
 };
-use engine3d_scene::{apply_op_with, AssetLoader, Changes, Kind, NoAssets, Scene};
+use engine3d_scene::{apply_op_with, finish_batch, AssetLoader, Changes, Kind, NoAssets, Scene};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -454,6 +454,9 @@ impl Runtime {
                     return finish(s, req, Changes::default(), vec![], Err(e), start);
                 }
             }
+            if let Err(e) = finish_batch(&s.scene, &staged, &req.ops, &mut changes) {
+                return finish(s, req, Changes::default(), vec![], Err(e), start);
+            }
             let before = s.set_scene(Arc::new(staged));
             s.undo.push_back(HistoryEntry { before });
             while s.undo.len() > self.config.max_history {
@@ -529,7 +532,7 @@ impl Runtime {
             engine3d_formats::GlbOptions {
                 animation: req.animation.unwrap_or(true),
             },
-        );
+        )?;
         result.warnings.extend(out.warnings);
         let art = self.store(
             out.bytes,
@@ -645,6 +648,22 @@ impl Runtime {
                     "exposure_ev100 must be between -10 and 30",
                 )
                 .with_path("/exposure_ev100"));
+            }
+        }
+        // Every frame must solve before anything is rendered, so a failed frame leaves
+        // no partial set of images.
+        if !scene.constraints.is_empty() {
+            for (j, &f) in frames.iter().enumerate() {
+                if let Err(mut e) =
+                    engine3d_scene::Pose::try_evaluate_nodes(scene, Some(f as f64), &[])
+                {
+                    e.path = Some(if req.frames.is_some() {
+                        format!("/frames/{j}")
+                    } else {
+                        String::new()
+                    });
+                    return Err(e);
+                }
             }
         }
         let count = cameras.len() * frames.len() * passes.len();
