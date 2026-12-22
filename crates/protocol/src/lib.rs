@@ -722,6 +722,14 @@ pub struct MaterialCreate {
     /// Linear RGB emission, default black.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<Vec3>,
+    /// Glass: share of light that goes through instead of scattering, 0..1, default 0. 1 is
+    /// clear glass or water, tinted by `base_color`; use it with a low `roughness` (more is
+    /// frosted). Closed meshes bend light like solid glass; open ones act as a thin sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transmission: Option<f64>,
+    /// How strongly glass bends light, 1..4, default 1.5: water 1.33, glass 1.5, diamond 2.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ior: Option<f64>,
     /// Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed
     /// (G = roughness, B = metallic); `roughness` is a single-channel map read from R.
     /// Texture values multiply the matching factors.
@@ -772,6 +780,10 @@ pub struct MaterialUpdate {
     pub roughness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transmission: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ior: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1654,9 +1666,9 @@ pub struct RenderRequest {
     /// pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao: Option<bool>,
-    /// Scene reflections: metal and glossy objects (up to four per frame, the largest and
-    /// shiniest) reflect the other objects and the floor, not just the studio environment.
-    /// Default on with `quality: "high"`, off otherwise.
+    /// Scene reflections: metal and glossy objects reflect the other objects and the floor,
+    /// not just the studio environment, found by tracing rays from every pixel. Default on
+    /// with `quality: "high"`, off otherwise. Glass (`transmission`) is always traced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflections: Option<bool>,
     /// Bounced light: rays through the whole scene find the light that reaches surfaces by way
@@ -1961,9 +1973,9 @@ pub struct RenderStats {
     pub instances: usize,
     pub shadow_maps_rendered: usize,
     pub shadow_maps_reused: usize,
-    /// Reflection probes rendered per frame (`reflections`), at most 4.
+    /// Shiny and glass objects drawn with traced rays, most in any frame.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub reflection_probes: usize,
+    pub traced_objects: usize,
     /// Exposure actually used.
     pub exposure_ev100: f64,
     /// Views in flight at once.

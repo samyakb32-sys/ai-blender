@@ -28,12 +28,8 @@ struct Frame {
     // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0),
     // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
-    // x: number of lights; y: object ID a reflection probe face skips (its own object);
-    // z: 1 while rendering a probe face (linear HDR out, no probe lookups);
-    // w: unused
+    // x: number of lights
     counts: vec4<u32>,
-    // Reflection probe centres (xyz); w = 1 when the probe is in use.
-    probes: array<vec4<f32>, 4>,
     // Point and spot light shadows: x near, y far, z bulb radius in metres (0: hard edges),
     // w cube in the shadow array + 1 (0: no shadow).
     light_shadow: array<vec4<f32>, 16>,
@@ -41,20 +37,19 @@ struct Frame {
     light_axis: array<vec4<f32>, 16>,
     // x: spot lights: cosine of the inner half-angle
     light_inner: array<vec4<f32>, 16>,
-    // x: rendered pixels per texel of the traced bounced light (0: none)
+    // x: rendered pixels per texel of the traced bounced light (0: none); y: 1 with an image
+    // of traced reflections and glass (`shine`), whose corner is at pixel zw
     gi: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
-// Reflection probes: the scene seen from the centre of up to four glossy objects, linear
-// HDR (exposure applied), alpha 0 where nothing was drawn (the studio environment shows).
-@group(0) @binding(3) var probe0: texture_cube<f32>;
-@group(0) @binding(4) var probe1: texture_cube<f32>;
-@group(0) @binding(5) var probe2: texture_cube<f32>;
-@group(0) @binding(6) var probe3: texture_cube<f32>;
-@group(0) @binding(7) var probe_sampler: sampler;
+// Traced reflections and glass (shine.rs), one texel per rendered pixel: the light arriving
+// from the mirrored direction, or everything seen in and through glass; a: object ID.
+@group(0) @binding(3) var shine: texture_2d<f32>;
+// Per texel of gi_surface: colour of the lamps' light after the glass it passes on its way.
+@group(0) @binding(4) var gi_through: texture_2d<f32>;
 // Point and spot light shadows, one cube per light: depth of the nearest caster along each
 // direction from the light.
 @group(0) @binding(8) var point_shadow_map: texture_depth_cube_array;
@@ -460,7 +455,9 @@ fn surface(in: VertexOut, front: bool) -> Surface {
     let duv2 = dpdy(in.uv);
     let dp2perp = cross(dp2, n);
     let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    // Screen y runs down, which turns this frame round: that is right for b, as green in a
+    // glTF normal map points up the image (against v), but t must follow u.
+    let t = -(dp2perp * duv1.x + dp1perp * duv2.x);
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
     let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
     let perturbed = normalize(t * inv * tn.x + b * inv * tn.y + n * tn.z);
@@ -478,34 +475,33 @@ struct ColorOut {
     @location(0) color: vec4<f32>,
 };
 
-fn probe_sample(slot: u32, d: vec3<f32>) -> vec4<f32> {
-    // Explicit level: valid in non-uniform control flow.
-    switch slot {
-        case 0u: { return textureSampleLevel(probe0, probe_sampler, d, 0.0); }
-        case 1u: { return textureSampleLevel(probe1, probe_sampler, d, 0.0); }
-        case 2u: { return textureSampleLevel(probe2, probe_sampler, d, 0.0); }
-        default: { return textureSampleLevel(probe3, probe_sampler, d, 0.0); }
+// Traced light for this object at a pixel. On an outline the pixel's own ray may have met
+// something else: then its neighbours'. a: 1 if any was found.
+fn traced(clip: vec4<f32>, id: u32) -> vec4<f32> {
+    if (frame.gi.y < 0.5) {
+        return vec4<f32>(0.0);
     }
-}
-
-// Reflected radiance from a probe, blurred for roughness with a small cone of taps.
-// Alpha is how much of the cone hit drawn geometry.
-fn probe_reflection(slot: u32, r: vec3<f32>, rough: f32) -> vec4<f32> {
-    if (rough < 0.06) {
-        return probe_sample(slot, r);
+    let size = vec2<i32>(textureDimensions(shine));
+    let at = vec2<i32>(floor(clip.xy)) - vec2<i32>(frame.gi.zw);
+    for (var ring = 0; ring < 3; ring = ring + 1) {
+        var acc = vec4<f32>(0.0);
+        for (var y = -ring; y <= ring; y = y + 1) {
+            for (var x = -ring; x <= ring; x = x + 1) {
+                let p = at + vec2<i32>(x, y);
+                if (any(p < vec2<i32>(0)) || any(p >= size)) {
+                    continue;
+                }
+                let s = textureLoad(shine, p, 0);
+                if (u32(s.a + 0.5) == id) {
+                    acc = acc + vec4<f32>(s.rgb, 1.0);
+                }
+            }
+        }
+        if (acc.a > 0.0) {
+            return vec4<f32>(acc.rgb / acc.a, 1.0);
+        }
     }
-    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(r.y) > 0.9);
-    let t = normalize(cross(up, r));
-    let b = cross(r, t);
-    let spread = rough * rough * 1.2;
-    var acc = probe_sample(slot, r) * 2.0;
-    for (var i = 0; i < 8; i = i + 1) {
-        let a = f32(i) * 0.7853982;
-        let ring = select(0.5, 1.0, (i & 1) == 1);
-        let d = normalize(r + (t * cos(a) + b * sin(a)) * spread * ring);
-        acc = acc + probe_sample(slot, d);
-    }
-    return acc / 10.0;
+    return vec4<f32>(0.0);
 }
 
 // Undo pack_normal in gi.rs (octahedral, 11 bits a side, plus 1).
@@ -522,13 +518,21 @@ fn unpack_normal(p: f32) -> vec3<f32> {
 
 // Bounced light at a surface point: the nearest texels that lie on the same surface,
 // or, for details smaller than a texel, the best match nearby.
-fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+struct Around {
+    light: vec4<f32>,
+    // Share of the lamps' light that glass lets through.
+    through: vec3<f32>,
+};
+
+fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> Around {
     let at = clip.xy / frame.gi.x - 0.5;
     let size = vec2<i32>(textureDimensions(gi_light));
     let base = vec2<i32>(floor(at));
     let reach = distance(pos, frame.camera_pos.xyz) * 0.01 + 1e-5;
     var acc = vec4<f32>(0.0);
+    var through = vec3<f32>(0.0);
     var sum = 0.0;
+    let glass = all(vec2<i32>(textureDimensions(gi_through)) == size);
     // 2x2 around the point first, then 4x4.
     for (var ring = 0; ring < 2; ring = ring + 1) {
         for (var y = -ring; y <= ring + 1; y = y + 1) {
@@ -546,6 +550,9 @@ fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
                 // The tiny floor keeps a value where nothing matches.
                 let w = near.x * near.y * (exp(-off * off) * pow(facing, 16.0) + 1e-6);
                 acc = acc + textureLoad(gi_light, p, 0) * w;
+                if (glass) {
+                    through = through + textureLoad(gi_through, p, 0).rgb * w;
+                }
                 sum = sum + w;
             }
         }
@@ -553,7 +560,13 @@ fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
             break;
         }
     }
-    return acc / max(sum, 1e-12);
+    var o: Around;
+    o.light = acc / max(sum, 1e-12);
+    o.through = vec3<f32>(1.0);
+    if (glass && sum > 0.0) {
+        o.through = through / sum;
+    }
+    return o;
 }
 
 struct Shaded {
@@ -569,8 +582,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let n_dot_v = max(dot(n, v), 1e-4);
     let a = s.rough * s.rough;
     let a2 = a * a;
-    let f0 = mix(vec3<f32>(0.04), s.base.rgb, s.metallic);
-    let diffuse_color = s.base.rgb * (1.0 - s.metallic);
+    let clear = f32(in.object_id >> 24u) / 255.0;
+    let dielectric = select(0.04, f32((in.object_id >> 17u) & 127u) / 255.0, clear > 0.0);
+    let f0 = mix(vec3<f32>(dielectric), s.base.rgb, s.metallic);
+    let diffuse_color = s.base.rgb * (1.0 - s.metallic) * (1.0 - clear);
 
     var direct = vec3<f32>(0.0);
     for (var i = 0u; i < frame.counts.x; i = i + 1u) {
@@ -625,27 +640,38 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let r = reflect(-v, n);
     // Light from the surroundings: the environment, as far as it is visible, and what other
     // surfaces send back. Without tracing, all of the environment and nothing else.
-    var around = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    if (frame.gi.x > 0.0) {
+    var around: Around;
+    around.light = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    around.through = vec3<f32>(1.0);
+    // The image is made without the glass, so it holds nothing for glass itself.
+    if (frame.gi.x > 0.0 && clear <= 0.5) {
         let flat_n = normalize(in.normal);
         around = bounced_light(in.clip, in.world_pos, flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0));
+        direct = direct * around.through;
     }
-    let irradiance = environment(n, 1.0) * frame.env.x * around.a + around.rgb;
-    var prefiltered = environment(r, s.rough) * frame.env.x * around.a + around.rgb;
-    let slot = in.object_id >> 16u;
-    if (slot > 0u && frame.counts.z == 0u && s.rough < 0.6) {
-        let p = probe_reflection(slot - 1u, r, s.rough);
-        // Probe texels are premultiplied by coverage: composite over the environment.
-        // Rough reflections fade back to the environment alone.
-        let w = 1.0 - smoothstep(0.3, 0.6, s.rough);
-        prefiltered = mix(prefiltered, p.rgb + prefiltered * (1.0 - p.a), w);
+    let irradiance = environment(n, 1.0) * frame.env.x * around.light.a + around.light.rgb;
+    var prefiltered = environment(r, s.rough) * frame.env.x * around.light.a + around.light.rgb;
+    var glass = vec3<f32>(0.0);
+    if ((in.object_id >> 16u) > 0u) {
+        let p = traced(in.clip, in.object_id & 0xffffu);
+        if (clear > 0.0) {
+            // The rays saw everything but the lamps' highlights and the solid part.
+            if (p.a > 0.0) {
+                glass = p.rgb;
+                prefiltered = vec3<f32>(0.0);
+            } else {
+                glass = environment(-v, s.rough) * frame.env.x * s.base.rgb * clear;
+            }
+        } else if (p.a > 0.0) {
+            prefiltered = p.rgb;
+        }
     }
     let spec_occ = clamp(pow(n_dot_v + s.occlusion, exp2(-16.0 * s.rough - 1.0)) - 1.0 + s.occlusion, 0.0, 1.0);
     let ambient = diffuse_color * irradiance * s.occlusion
                 + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ;
 
     var o: Shaded;
-    o.hdr = direct + ambient + s.emissive;
+    o.hdr = direct + ambient + glass + s.emissive;
     o.alpha = 1.0;
     if (in.ground > 0.5) {
         o.alpha = 1.0 - smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);
@@ -670,18 +696,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     return out;
 }
 
-// One face of a reflection probe: linear HDR, premultiplied by floor coverage; the
-// probe's own object is left out so it does not reflect its inside.
-@fragment
-fn fs_probe(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if ((in.object_id & 0xffffu) == frame.counts.y && frame.counts.y != 0u) {
-        discard;
-    }
-    // Cube faces are drawn with y flipped, which turns every triangle's winding round.
-    let sh = shade(in, !front);
-    return vec4<f32>(min(sh.hdr, vec3<f32>(64.0)) * sh.alpha, sh.alpha);
-}
-
 struct IdOut {
     @location(0) object_id: u32,
     @location(1) depth: f32,
@@ -696,7 +710,7 @@ fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
         discard;
     }
     var out: IdOut;
-    // The high bits carry the reflection probe slot; the ID pass keeps the object ID.
+    // The high bits carry material flags.
     out.object_id = in.object_id & 0xffffu;
     // The floor keeps id 0 (background) and marks its depth negative: ambient occlusion
     // reads it, and it is cleared before the depth image is written.

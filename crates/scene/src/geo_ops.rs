@@ -1043,6 +1043,8 @@ pub(super) fn scene_import(
             roughness: clamp(gm.roughness),
             emissive: gm.emissive.map(|e| e.clamp(0.0, super::MAX_VALUE)),
             alpha_cutoff: gm.alpha_cutoff.map(clamp),
+            transmission: clamp(gm.transmission),
+            ior: gm.ior.clamp(1.0, 4.0),
             double_sided: gm.double_sided,
             ..Material::default()
         };

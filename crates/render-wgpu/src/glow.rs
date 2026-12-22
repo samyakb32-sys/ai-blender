@@ -18,7 +18,15 @@ const MAX_EMISSION: f32 = 16.0;
 /// The brightness (peak channel, exposed) a tone mapper shows as each 8-bit level: its grey
 /// curve in shader.wgsl, inverted.
 fn exposed_lut(tonemap: Tonemap) -> Vec<f32> {
-    let curve = |x: f32| match tonemap {
+    srgb_lut()
+        .into_iter()
+        .map(|shown| exposed(tonemap, shown))
+        .collect()
+}
+
+/// What a tone mapper shows (linear) for a grey of brightness `x`.
+pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
+    match tonemap {
         Tonemap::Aces => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
         Tonemap::Neutral => {
             let (x, start, d) = (x - 0.04, 0.76, 0.24);
@@ -37,23 +45,21 @@ fn exposed_lut(tonemap: Tonemap) -> Vec<f32> {
                 - 0.00232;
             y.max(0.0).powf(2.2)
         }
-    };
-    srgb_lut()
-        .into_iter()
-        .map(|shown| {
-            // All three curves rise; the top level stands for everything above.
-            let (mut lo, mut hi) = (0.0, MAX_EMISSION);
-            for _ in 0..20 {
-                let mid = 0.5 * (lo + hi);
-                if curve(mid) < shown {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            hi
-        })
-        .collect()
+    }
+}
+
+/// The inverse of [`shown`]. All three curves rise; the top stands for everything above.
+pub fn exposed(tonemap: Tonemap, level: f32) -> f32 {
+    let (mut lo, mut hi) = (0.0, MAX_EMISSION);
+    for _ in 0..20 {
+        let mid = 0.5 * (lo + hi);
+        if shown(tonemap, mid) < level {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
 }
 
 /// Emitted light on a grid of half the output resolution.

@@ -82,6 +82,8 @@ PNGs on the same machine.
 
 - **Materials**: glTF metal/roughness. Cook-Torrance with GGX, height-correlated Smith
   visibility and Schlick Fresnel. `alpha_cutoff` discards fragments below it (glTF `MASK`).
+- **Glass**: `transmission` (0..1) and `ior` (1.5 glass, 1.33 water), always traced; see
+  [Glass and reflections](#glass-and-reflections).
 - **Environment** (`preset`): `studio` (default) is a built-in analytic studio: a
   grey gradient plus four soft boxes, used for diffuse and specular image lighting
   (split-sum). `flat` is an even grey sky; `none` is black (direct light only). Its
@@ -157,7 +159,7 @@ quality for final pictures without slowing the defaults:
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
-| `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre (so a long bent object may mirror what only its middle sees, such as the lit inside of a lamp shade under its arm), about 25 ms for two probes on llvmpipe |
+| `reflections` | on with `high`, off with `standard` | metal (roughness up to 0.45) and glossy objects (up to 0.3) reflect the other objects and the floor, traced per pixel, mirrors in mirrors included. Glass is traced whatever this says |
 | `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
@@ -170,6 +172,38 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | `standard` | `high`, `ground`, `neutral` |
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
+### Glass and reflections
+
+![Bottle, vase, a glass of juice, chrome, brass and glass balls, and a frosted pane](docs/images/glass.jpg)
+*[`examples/glass.jsonl`](examples/glass.jsonl): every glass here is one material with `transmission: 1`.*
+
+```json
+{"op": "material.create", "id": "bottle_green", "base_color": [0.25, 0.65, 0.35, 1], "transmission": 1, "roughness": 0}
+```
+
+A ray per rendered pixel is mirrored off metal and gloss, and split at glass into a mirrored
+and a bent part (exact Fresnel reflectance, total reflection inside, up to 32 surfaces). What
+it meets is lit like everything else: lamps with shadows, bounced light, more mirrors and
+glass. `roughness` spreads the rays: brushed metal, frosted glass.
+
+- Closed meshes are solid glass and bend light; open ones (a `mesh.plane` as a window pane)
+  are thin sheets that do not. `base_color` tints once per object or sheet, not by thickness.
+- A drink is its own closed mesh a hair smaller than the inside of its glass.
+- Lamps shine through glass and pick up its colour. Their light is not focused: a glass ball
+  casts a pale shadow with a dark rim, without the bright spot in the middle (caustics).
+- IDs, depth and all stats treat glass like any other object; what lies behind it counts as
+  hidden.
+- GLB files carry glass as `KHR_materials_transmission` and `KHR_materials_ior`.
+- Above 3 million triangles nothing is traced: the render warns, and reflections and glass
+  show only the environment.
+
+Tracing runs on the CPU. On the build machine (4 cores, llvmpipe), against the cube-map
+probes it replaced, at `high`: the smooth shapes scene 1.4 s (was 1.5 s), the reading corner
+3.1 s (3.1 s), a metal cube filling much of a 1024x1024 image 1.3 s (0.7 s). The picture
+above takes 4 s at 1200x720. Tests: `crates/render-wgpu/tests/glass.rs`.
+
+### Bounced light
 
 Bounced light is traced on the CPU, so it is the same on every GPU. Each frame, all triangles
 go into a bounding volume hierarchy; rays from a few thousand points in view (dense near

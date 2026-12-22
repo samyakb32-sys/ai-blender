@@ -76,7 +76,7 @@ pub struct RenderJob {
     pub ground: bool,
     /// Screen-space ambient occlusion (contact shadows).
     pub ao: bool,
-    /// Reflection probes: glossy and metal objects reflect the scene.
+    /// Metal and glossy objects reflect the scene, traced. (Glass always is.)
     pub reflections: bool,
     /// Traced bounced light.
     pub bounce: bool,
@@ -156,7 +156,7 @@ fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
     a.instances = a.instances.max(b.instances);
     a.shadow_maps_rendered += b.shadow_maps_rendered;
     a.shadow_maps_reused += b.shadow_maps_reused;
-    a.reflection_probes = a.reflection_probes.max(b.reflection_probes);
+    a.traced_objects = a.traced_objects.max(b.traced_objects);
     a.slots = a.slots.max(b.slots);
     a.ms += b.ms;
 }

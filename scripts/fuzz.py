@@ -50,6 +50,7 @@ START = [
     {"op": "mesh.sculpt", "id": "m_u", "parts": [{"at": [0, 0, 0], "radius": 0.3}], "detail": 8},
     {"op": "mesh.subdivide", "id": "m_d", "source": "m_b", "levels": 1},
     {"op": "material.create", "id": "mm"},
+    {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
@@ -57,7 +58,7 @@ START = [
 SOURCE = [
     {"op": "mesh.box", "id": "b"},
     {"op": "mesh.cylinder", "id": "c", "rings": 3, "segments": 6},
-    {"op": "material.create", "id": "m", "emissive": [2, 3, 4]},
+    {"op": "material.create", "id": "m", "emissive": [2, 3, 4], "transmission": 0.6, "ior": 1.4},
     {"op": "node.create", "id": "n", "mesh": "b", "material": "m"},
     {"op": "node.create", "id": "j0"},
     {"op": "node.create", "id": "j1", "parent": "j0", "translation": [0, 0.5, 0]},

@@ -1703,6 +1703,14 @@
             "id": {
               "type": "string"
             },
+            "ior": {
+              "description": "How strongly glass bends light, 1..4, default 1.5: water 1.33, glass 1.5, diamond 2.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "metallic": {
               "description": "0..1, default 0.",
               "format": "double",
@@ -1744,6 +1752,14 @@
             "roughness_texture": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "transmission": {
+              "description": "Glass: share of light that goes through instead of scattering, 0..1, default 0. 1 is\nclear glass or water, tinted by `base_color`; use it with a low `roughness` (more is\nfrosted). Closed meshes bend light like solid glass; open ones act as a thin sheet.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             }
@@ -1819,6 +1835,13 @@
             "id": {
               "type": "string"
             },
+            "ior": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "metallic": {
               "format": "double",
               "type": [
@@ -1875,6 +1898,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "transmission": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
               ]
             }
           },
@@ -3775,12 +3805,6 @@
           "format": "double",
           "type": "number"
         },
-        "reflection_probes": {
-          "description": "Reflection probes rendered per frame (`reflections`), at most 4.",
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
         "shadow_maps_rendered": {
           "format": "uint",
           "minimum": 0,
@@ -3803,6 +3827,12 @@
           "type": "integer"
         },
         "texture_uploads": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "traced_objects": {
+          "description": "Shiny and glass objects drawn with traced rays, most in any frame.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

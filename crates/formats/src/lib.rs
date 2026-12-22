@@ -195,10 +195,17 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         if max_e > 0.0 {
             if max_e > 1.0 {
                 mat["emissiveFactor"] = json!(m.emissive.map(|e| e / max_e));
-                mat["extensions"] =
-                    json!({"KHR_materials_emissive_strength": {"emissiveStrength": max_e}});
+                mat["extensions"]["KHR_materials_emissive_strength"] =
+                    json!({"emissiveStrength": max_e});
             } else {
                 mat["emissiveFactor"] = json!(m.emissive);
+            }
+        }
+        if m.transmission > 0.0 {
+            mat["extensions"]["KHR_materials_transmission"] =
+                json!({"transmissionFactor": m.transmission});
+            if m.ior != 1.5 {
+                mat["extensions"]["KHR_materials_ior"] = json!({"ior": m.ior});
             }
         }
         if let Some(c) = m.alpha_cutoff {
@@ -569,6 +576,14 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     if !skins.is_empty() {
         root.insert("skins".into(), Value::Array(skins));
     }
+    let material_extensions: Vec<&str> = [
+        "KHR_materials_emissive_strength",
+        "KHR_materials_transmission",
+        "KHR_materials_ior",
+    ]
+    .into_iter()
+    .filter(|name| materials.iter().any(|m| !m["extensions"][name].is_null()))
+    .collect();
     if !materials.is_empty() {
         root.insert("materials".into(), Value::Array(materials));
     }
@@ -593,14 +608,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             json!({"KHR_lights_punctual": {"lights": lights}}),
         );
     }
-    if scene
-        .materials
-        .values()
-        .any(|m| m.emissive.iter().any(|e| *e > 1.0))
-    {
+    if !material_extensions.is_empty() {
         let used = root.entry("extensionsUsed").or_insert_with(|| json!([]));
         if let Value::Array(a) = used {
-            a.push(json!("KHR_materials_emissive_strength"));
+            a.extend(material_extensions.into_iter().map(Value::from));
         }
     }
     if !animations.is_empty() {

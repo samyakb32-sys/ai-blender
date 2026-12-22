@@ -1,0 +1,647 @@
+//! Reflections and glass, traced on the CPU for every rendered pixel that shows them.
+//!
+//! A ray per pixel (four, spread over it, when the image is not supersampled) finds the shiny
+//! or glass surface, and is followed from there: mirrored off metal and gloss, split at glass
+//! into a mirrored and a bent part. Each surface it meets is shaded like the GPU shades what
+//! the camera sees, with the lamps' shadows traced and the bounced light looked up in
+//! [`Around`]. Rough surfaces take several rays, which neighbouring pixels then share.
+//!
+//! The result holds, per pixel, the light arriving from the mirrored direction, or for glass
+//! everything seen in and through it. The shader adds the rest, such as the lamps' highlights.
+
+use engine3d_geometry::Aabb;
+use engine3d_runtime::Tonemap;
+use glam::{DMat4, DVec3, Vec3};
+
+use crate::gi::{environment, lattice, Around, Lighting, Scene};
+use crate::par;
+use crate::{glow, prep, BACKGROUND};
+
+/// Surfaces a ray is followed over at most. Light caught in the wall of a glass meets many.
+const DEPTH: u8 = 32;
+/// Rays that carry less than this share of what the pixel shows are not followed.
+const FAINT: f32 = 0.01;
+/// Brightest light a ray brings back, so a rare bright hit leaves no speckle.
+const BRIGHTEST: f32 = 24.0;
+/// Rays per pixel, over all its samples, for rough surfaces.
+const ROUGH_RAYS: usize = 24;
+/// Rays from a rough surface that is seen in or through another one.
+const SPLIT_RAYS: f32 = 12.0;
+/// Surfaces smoother than this take one ray.
+const ROUGH: f32 = 0.08;
+
+/// Part of a view, at rendered (supersampled) resolution.
+pub struct Image {
+    /// Corner and size in pixels.
+    pub at: [u32; 2],
+    pub size: [u32; 2],
+    /// Light, and the ID of the object it belongs to (0: none).
+    pub data: Vec<[f32; 4]>,
+}
+
+/// Unpolarised reflectance of glass for light at `cos` to its normal; `eta` is the refractive
+/// index on this side over that on the other.
+pub fn fresnel(cos: f32, eta: f32) -> f32 {
+    let s2 = eta * eta * (1.0 - cos * cos);
+    if s2 >= 1.0 {
+        return 1.0;
+    }
+    let t = (1.0 - s2).sqrt();
+    let s = (eta * cos - t) / (eta * cos + t);
+    let p = (cos - eta * t) / (cos + eta * t);
+    ((s * s + p * p) * 0.5).clamp(0.0, 1.0)
+}
+
+/// `env_brdf` in shader.wgsl.
+fn env_brdf(f0: Vec3, rough: f32, n_dot_v: f32) -> Vec3 {
+    let r = [
+        1.0 - rough,
+        0.0425 - 0.0275 * rough,
+        1.04 - 0.572 * rough,
+        0.022 * rough - 0.04,
+    ];
+    let a = (r[0] * r[0]).min((-9.28 * n_dot_v).exp2()) * r[0] + r[1];
+    f0 * (-1.04 * a + r[2]) + (1.04 * a + r[3])
+}
+
+/// The glass a ray is inside of, outermost first: object and refractive index.
+#[derive(Clone, Copy, Default)]
+struct Inside {
+    stack: [(u32, f32); 4],
+    len: usize,
+}
+
+impl Inside {
+    fn ior(&self) -> f32 {
+        self.len.checked_sub(1).map_or(1.0, |i| self.stack[i].1)
+    }
+
+    fn enter(mut self, object: u32, ior: f32) -> Inside {
+        if self.len < self.stack.len() {
+            self.stack[self.len] = (object, ior);
+            self.len += 1;
+        }
+        self
+    }
+
+    fn leave(mut self, object: u32) -> Inside {
+        if let Some(i) = (0..self.len).rev().find(|&i| self.stack[i].0 == object) {
+            self.stack.copy_within(i + 1..self.len, i);
+            self.len -= 1;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Path {
+    /// Share of the pixel's light this ray stands for.
+    weight: f32,
+    depth: u8,
+    /// Has only passed through glass since the camera: what is behind everything is the
+    /// picture's background, not the environment.
+    straight: bool,
+    inside: Inside,
+    /// Two numbers in 0..1 for choosing directions.
+    turn: (f32, f32),
+    /// Roughest surface on the way. A highlight seen in it is spread at least as wide, or
+    /// the few rays that find it would leave specks.
+    rough: f32,
+    /// One of several rays from a rough surface.
+    split: bool,
+}
+
+/// The surface a ray starts at and goes through. It starts just before it, so that it also
+/// meets what touches the surface from behind, like the table a glass stands on.
+#[derive(Clone, Copy)]
+struct Crossed {
+    object: u32,
+    front: bool,
+    /// The surface is no further than this.
+    reach: f32,
+}
+
+impl Path {
+    fn next(self, weight: f32) -> Path {
+        Path {
+            weight: self.weight * weight,
+            depth: self.depth + 1,
+            turn: (
+                (self.turn.0 + 0.618_034).fract(),
+                (self.turn.1 + 0.414_213_6).fract(),
+            ),
+            ..self
+        }
+    }
+}
+
+/// A surface a ray met.
+struct Surface {
+    object: u32,
+    pos: Vec3,
+    /// Both on the side the ray came from.
+    n: Vec3,
+    geo: Vec3,
+    base: Vec3,
+    metallic: f32,
+    rough: f32,
+    emission: Vec3,
+    /// Less than 1 where the floor fades out.
+    cover: f32,
+    glass: f32,
+    ior: f32,
+    /// The ray came from outside.
+    front: bool,
+    thin: bool,
+}
+
+impl Surface {
+    fn f0(&self) -> Vec3 {
+        let r = (self.ior - 1.0) / (self.ior + 1.0);
+        let dielectric = if self.glass > 0.0 { r * r } else { 0.04 };
+        Vec3::splat(dielectric).lerp(self.base, self.metallic)
+    }
+
+    /// Normal of one of the tiny facets a rough surface is made of (GGX).
+    fn facet(&self, (x, y): (f32, f32)) -> Vec3 {
+        if self.rough < 0.04 {
+            return self.n;
+        }
+        let a = self.rough * self.rough;
+        let cos2 = (1.0 - x) / (1.0 + (a * a - 1.0) * x);
+        let (t, b) = self.n.any_orthonormal_pair();
+        let (s, c) = (y * std::f32::consts::TAU).sin_cos();
+        ((t * c + b * s) * (1.0 - cos2).max(0.0).sqrt() + self.n * cos2.sqrt()).normalize()
+    }
+
+    /// Mirror `dir` off a facet, or off the smooth surface if that would lead into it.
+    fn mirror(&self, dir: Vec3, facet: Vec3) -> Vec3 {
+        for n in [facet, self.n] {
+            let r = dir - n * (2.0 * dir.dot(n));
+            if r.dot(self.geo) > 1e-3 {
+                return r.normalize();
+            }
+        }
+        let r = dir - self.n * (2.0 * dir.dot(self.n));
+        (r + self.geo * (2e-3 - r.dot(self.geo))).normalize()
+    }
+}
+
+/// Everything a ray needs to know.
+pub struct Tracer<'a> {
+    scene: &'a Scene,
+    light: &'a Lighting<'a>,
+    around: &'a Around,
+    tonemap: Tonemap,
+    /// Light that shows as the background.
+    background: Vec3,
+}
+
+impl<'a> Tracer<'a> {
+    pub fn new(
+        scene: &'a Scene,
+        light: &'a Lighting<'a>,
+        around: &'a Around,
+        tonemap: Tonemap,
+    ) -> Tracer<'a> {
+        Tracer {
+            scene,
+            light,
+            around,
+            tonemap,
+            background: Vec3::from_array(BACKGROUND.map(|c| glow::exposed(tonemap, c as f32))),
+        }
+    }
+
+    /// Trace a view of `size` pixels. `shiny` lists the objects to do, with their bounds;
+    /// `samples` rays spread over each pixel find the surface. `None` if none is in view.
+    pub fn image(
+        &self,
+        view_proj: DMat4,
+        size: [u32; 2],
+        shiny: &[(u32, Aabb)],
+        samples: usize,
+    ) -> Option<Image> {
+        let boxes: Vec<[u32; 4]> = shiny
+            .iter()
+            .filter_map(|(_, b)| on_screen(&view_proj, size, b))
+            .collect();
+        let [x0, y0, x1, y1] = boxes.iter().copied().reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })?;
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let inv = view_proj.inverse();
+        // Per pixel: light and object, normal and roughness.
+        let mut out = par::map(w * h, |i| {
+            let (x, y) = (x0 + (i % w) as u32, y0 + (i / w) as u32);
+            if !boxes
+                .iter()
+                .any(|b| x >= b[0] && y >= b[1] && x < b[2] && y < b[3])
+            {
+                return ([0.0f32; 4], Vec3::ZERO, 0.0f32);
+            }
+            let turn = lattice(x as usize, y as usize);
+            let first = |k: usize| {
+                let (dx, dy) = if samples == 1 {
+                    (0.5, 0.5)
+                } else {
+                    // A turned square: no two samples share a row or column.
+                    [
+                        (0.375, 0.125),
+                        (0.875, 0.375),
+                        (0.625, 0.875),
+                        (0.125, 0.625),
+                    ][k % 4]
+                };
+                let c = DVec3::new(
+                    (x as f64 + dx) * 2.0 / size[0] as f64 - 1.0,
+                    1.0 - (y as f64 + dy) * 2.0 / size[1] as f64,
+                    0.0,
+                );
+                let near = inv.project_point3(c);
+                let dir = (inv.project_point3(c.with_z(0.999)) - near)
+                    .normalize()
+                    .as_vec3();
+                let near = near.as_vec3();
+                let h = self.scene.trace(near, dir, f32::INFINITY, false, true)?;
+                let s = self.surface(&h, near, dir);
+                let id = self.scene.objects[s.object as usize]
+                    .source
+                    .instance
+                    .object_id;
+                (id > 0xffff).then_some((s, dir, id & 0xffff))
+            };
+            let mut found = 0u32;
+            let mut sum = Vec3::ZERO;
+            let mut count = 0.0;
+            let mut look = (Vec3::ZERO, 0.0);
+            for k in 0..samples {
+                let Some((s, dir, id)) = first(k) else {
+                    continue;
+                };
+                if found == 0 {
+                    found = id;
+                    look = (s.n, s.rough);
+                } else if found != id {
+                    continue;
+                }
+                let rays = if s.rough < ROUGH {
+                    1
+                } else {
+                    (ROUGH_RAYS / samples / if samples == 1 { 4 } else { 1 }).max(1)
+                };
+                for r in 0..rays {
+                    let j = (r * samples + k) as f32;
+                    let path = Path {
+                        weight: 1.0,
+                        depth: 0,
+                        straight: true,
+                        inside: Inside::default(),
+                        rough: s.rough,
+                        split: s.rough >= ROUGH,
+                        turn: (
+                            (turn.0 + j * 0.754_877_7).fract(),
+                            (turn.1 + j * 0.569_840_3).fract(),
+                        ),
+                    };
+                    let c = if s.glass > 0.0 {
+                        self.glass(&s, dir, path)
+                    } else {
+                        let k = env_brdf(s.f0(), s.rough, s.n.dot(-dir).max(1e-4));
+                        self.mirrored(&s, dir, path.next(k.max_element()))
+                    };
+                    sum += c.min(Vec3::splat(BRIGHTEST)) / rays as f32;
+                }
+                count += 1.0;
+            }
+            if found == 0 {
+                return ([0.0; 4], Vec3::ZERO, 0.0);
+            }
+            (
+                (sum / count).extend(found as f32).to_array(),
+                look.0,
+                look.1,
+            )
+        });
+        if out.iter().any(|(_, _, rough)| *rough >= ROUGH) {
+            let blurred = par::map(out.len(), |i| {
+                let (c, n, rough) = out[i];
+                if rough < ROUGH {
+                    return c;
+                }
+                // Neighbours on the same surface: the rougher, the wider they may be apart.
+                let reach = if rough < 0.2 { 1 } else { 2 };
+                let (x, y) = (i % w, i / w);
+                let mut sum = Vec3::ZERO;
+                let mut total = 0.0;
+                for v in y.saturating_sub(reach)..(y + reach + 1).min(h) {
+                    for u in x.saturating_sub(reach)..(x + reach + 1).min(w) {
+                        let (d, m, _) = &out[v * w + u];
+                        if d[3] == c[3] && m.dot(n) > 0.95 {
+                            let k = 1.0 - 0.25 * u.abs_diff(x).max(v.abs_diff(y)) as f32;
+                            sum += Vec3::from_slice(d) * k;
+                            total += k;
+                        }
+                    }
+                }
+                (sum / total).extend(c[3]).to_array()
+            });
+            for (o, b) in out.iter_mut().zip(blurred) {
+                o.0 = b;
+            }
+        }
+        Some(Image {
+            at: [x0, y0],
+            size: [w as u32, h as u32],
+            data: out.into_iter().map(|o| o.0).collect(),
+        })
+    }
+
+    /// Light a ray brings back.
+    fn follow(&self, org: Vec3, dir: Vec3, crossed: Option<Crossed>, p: Path) -> Vec3 {
+        let hit = self.scene.trace_past(org, dir, |h| {
+            crossed.is_some_and(|c| {
+                h.t < c.reach
+                    && self.scene.index(h.tri) == c.object
+                    && (self.scene.geometric(h.tri).dot(dir) < 0.0) == c.front
+            })
+        });
+        let Some(h) = hit else {
+            return self.nothing(dir, p.straight);
+        };
+        let s = self.surface(&h, org, dir);
+        let c = self.shade(&s, dir, p);
+        if s.cover >= 1.0 {
+            return c;
+        }
+        let behind = self.nothing(dir, p.straight);
+        if !p.straight {
+            return behind.lerp(c, s.cover);
+        }
+        // The picture fades the floor out after tone mapping: do the same.
+        let mix = |a: f32, b: f32| {
+            let [a, b] = [a, b].map(|v| glow::shown(self.tonemap, v));
+            glow::exposed(self.tonemap, b + (a - b) * s.cover)
+        };
+        Vec3::from_array([0, 1, 2].map(|k| mix(c[k], behind[k])))
+    }
+
+    /// What is seen where there is no surface.
+    fn nothing(&self, dir: Vec3, straight: bool) -> Vec3 {
+        if straight {
+            self.background
+        } else {
+            environment(dir, 0.0, self.light.preset) * self.light.env
+        }
+    }
+
+    /// Light from about direction `d` at a surface, without following a ray.
+    fn about(&self, s: &Surface, d: Vec3, rough: f32) -> Vec3 {
+        let (bounced, sky) = self.around.at(s.pos, s.n);
+        environment(d, rough, self.light.preset) * (self.light.env * sky) + bounced
+    }
+
+    fn surface(&self, h: &crate::bvh::Hit, org: Vec3, dir: Vec3) -> Surface {
+        let o = self.scene.object(h.tri);
+        let i = &o.source.instance;
+        let maps = &o.source.maps;
+        let uv = self.scene.uv(h.tri, h.u, h.v);
+        let geo = self.scene.geometric(h.tri);
+        let front = geo.dot(dir) < 0.0;
+        let side = if front { 1.0 } else { -1.0 };
+        let geo = geo * side;
+        let mut n = self.scene.smooth(h.tri, h.u, h.v) * side;
+        if let Some(map) = &maps.normal {
+            // The frame of `surface` in shader.wgsl, from the triangle's edges.
+            let t = &self.scene.tris[h.tri as usize];
+            let [a, b, c] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+                .map(|(u, v)| glam::Vec2::from_array(self.scene.uv(h.tri, u, v)));
+            let (d1, d2) = (b - a, c - a);
+            let (e1, e2) = (t.e2.cross(n), n.cross(t.e1));
+            let turn = t.e1.cross(t.e2).dot(n).signum();
+            let (tu, tv) = (
+                (e1 * d1.x + e2 * d2.x) * turn,
+                (e1 * d1.y + e2 * d2.y) * -turn,
+            );
+            let long = tu.length_squared().max(tv.length_squared());
+            if long > 1e-20 {
+                let m = map.at(uv, false).map(|v| v * 2.0 - 1.0);
+                n = ((tu * m[0] + tv * m[1]) / long.sqrt() + n * m[2]).normalize_or(n);
+            }
+        }
+        // A smoothed normal can face away at an outline.
+        let facing = -n.dot(dir);
+        if facing < 1e-3 {
+            n = (n - dir * (1e-3 - facing)).normalize();
+        }
+        let read = |t: &Option<std::sync::Arc<crate::textures::FullTexture>>, srgb| {
+            t.as_ref().map_or([1.0; 4], |t| t.at(uv, srgb))
+        };
+        let mr = read(&maps.metallic_roughness, false);
+        Surface {
+            object: self.scene.index(h.tri),
+            pos: org + dir * h.t,
+            n,
+            geo,
+            base: Vec3::from_slice(&i.base_color) * Vec3::from_slice(&read(&maps.base, true)),
+            metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
+            rough: (i.params[1] * mr[1] * read(&maps.roughness, false)[0]).clamp(0.03, 1.0),
+            emission: Vec3::from_slice(&i.emissive) * Vec3::from_slice(&read(&maps.emissive, true)),
+            cover: self.scene.cover(h.tri, h.u, h.v),
+            glass: i.transmission(),
+            ior: i.ior,
+            front,
+            thin: o.thin,
+        }
+    }
+
+    /// Average over several rays where a rough surface is seen in or through another one.
+    fn spread(&self, s: &Surface, p: Path, f: impl Fn(Path) -> Vec3) -> Vec3 {
+        let p = Path {
+            rough: p.rough.max(s.rough),
+            ..p
+        };
+        if s.rough < ROUGH || p.split {
+            return f(p);
+        }
+        let n = (p.weight * SPLIT_RAYS).ceil().max(1.0);
+        let ray = |k: usize| {
+            f(Path {
+                weight: p.weight / n,
+                split: true,
+                turn: (
+                    (p.turn.0 + k as f32 * 0.754_877_7).fract(),
+                    (p.turn.1 + k as f32 * 0.569_840_3).fract(),
+                ),
+                ..p
+            })
+        };
+        (0..n as usize).map(ray).sum::<Vec3>() / n
+    }
+
+    /// Light from the mirrored direction.
+    fn mirrored(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let r = s.mirror(dir, s.facet(p.turn));
+        let org = s.pos + s.geo * self.scene.skin(s.pos);
+        let p = Path {
+            straight: false,
+            ..p
+        };
+        self.follow(org, r, None, p)
+    }
+
+    /// Everything seen in and through glass, except the lamps' highlights and what its own
+    /// solid part scatters.
+    fn glass(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let (before, after, inside) = if s.thin {
+            (1.0, s.ior, p.inside)
+        } else if s.front {
+            let inside = p.inside.enter(s.object, s.ior);
+            (p.inside.ior(), s.ior, inside)
+        } else {
+            let inside = p.inside.leave(s.object);
+            // The camera may be inside the glass, which no surface told us.
+            let before = if p.inside.len == 0 {
+                s.ior
+            } else {
+                p.inside.ior()
+            };
+            (before, inside.ior(), inside)
+        };
+        let m = s.facet(p.turn);
+        let m = if m.dot(dir) < 0.0 { m } else { s.n };
+        let cos = -m.dot(dir);
+        let eta = before / after;
+        let mut f = fresnel(cos, eta);
+        let mut tint = s.base;
+        let through = if s.thin {
+            // Both faces of the sheet, and all the reflections between them.
+            f = 2.0 * f / (1.0 + f);
+            if s.rough < 0.04 {
+                dir
+            } else {
+                // Spread as wide as a mirrored ray.
+                let r = s.mirror(dir, m);
+                r - s.n * (2.0 * r.dot(s.n))
+            }
+        } else {
+            tint = tint.powf(0.5);
+            let t2 = (1.0 - eta * eta * (1.0 - cos * cos)).max(0.0);
+            dir * eta + m * (eta * cos - t2.sqrt())
+        };
+        let mut sum = Vec3::ZERO;
+        let q = p.next(f);
+        if q.weight > FAINT && q.depth < DEPTH {
+            sum += f * self.mirrored(s, dir, q);
+        } else {
+            sum += f * self.about(s, dir - m * (2.0 * dir.dot(m)), s.rough);
+        }
+        let k = tint * ((1.0 - f) * s.glass);
+        let q = Path {
+            inside,
+            ..p.next(k.max_element())
+        };
+        if q.weight > FAINT && q.depth < DEPTH {
+            let mut t = through;
+            if t.dot(s.geo) > -1e-3 {
+                t -= s.geo * (t.dot(s.geo) + 2e-3);
+            }
+            let t = t.normalize();
+            let skin = self.scene.skin(s.pos);
+            let crossed = Crossed {
+                object: s.object,
+                front: s.front,
+                reach: 4.0 * skin / -t.dot(s.geo),
+            };
+            sum += k * self.follow(s.pos + s.geo * skin, t, Some(crossed), q);
+        }
+        sum
+    }
+
+    /// Light a surface sends back along `dir`: `shade` in shader.wgsl.
+    fn shade(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let (n, v) = (s.n, -dir);
+        let n_dot_v = n.dot(v).max(1e-4);
+        let f0 = s.f0();
+        let diffuse = s.base * ((1.0 - s.metallic) * (1.0 - s.glass));
+        let mut c = s.emission;
+        if s.glass > 0.0 {
+            c += self.spread(s, p, |p| self.glass(s, dir, p));
+            if s.glass > 0.99 {
+                return c;
+            }
+        }
+        let a2 = s.rough.max(p.rough).powi(4);
+        for i in 0..self.light.lights.len() {
+            let l = self.light.arriving(i, s.pos, p.turn);
+            let n_dot_l = n.dot(l.dir);
+            if n_dot_l <= 0.0 || l.light == Vec3::ZERO || s.geo.dot(l.dir) <= 0.0 {
+                continue;
+            }
+            let h = (l.dir + v).normalize();
+            let dd = n.dot(h).max(0.0).powi(2) * (a2 - 1.0) + 1.0;
+            let d = a2 / (std::f32::consts::PI * dd * dd);
+            let vis = 0.5
+                / (n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt()
+                    + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
+            let f = f0 + (Vec3::ONE - f0) * (1.0 - v.dot(h).max(0.0)).powi(5);
+            let k = l.light * n_dot_l;
+            // The few rays from a rough surface hit or miss another one's highlight.
+            let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
+            let shine = (f * (d * vis) * k).min(Vec3::splat(most));
+            let k = (Vec3::ONE - f) * diffuse * std::f32::consts::FRAC_1_PI * k + shine;
+            c += k * self.scene.lit(s.pos, s.geo, i, &l, self.light);
+        }
+        c += diffuse * self.about(s, n, 1.0);
+        if s.glass > 0.0 {
+            return c;
+        }
+        let k = env_brdf(f0, s.rough, n_dot_v);
+        let q = p.next(k.max_element());
+        let around = if prep::is_shiny(s.metallic, s.rough) && q.weight > 0.03 && q.depth < DEPTH {
+            self.spread(s, q, |q| self.mirrored(s, dir, q))
+        } else {
+            self.about(s, dir - n * (2.0 * dir.dot(n)), s.rough)
+        };
+        c + k * around
+    }
+}
+
+/// The rectangle of pixels (left, top, right, bottom) that can show a box. `None` if none can.
+fn on_screen(view_proj: &DMat4, [w, h]: [u32; 2], b: &Aabb) -> Option<[u32; 4]> {
+    let (mut lo, mut hi) = (glam::DVec2::INFINITY, glam::DVec2::NEG_INFINITY);
+    let mut behind = 0;
+    for k in 0..8 {
+        let pick = |bit: usize| if k >> bit & 1 == 0 { b.min } else { b.max };
+        let c = *view_proj * DVec3::new(pick(0).x, pick(1).y, pick(2).z).extend(1.0);
+        if c.w <= 1e-9 || c.z < 0.0 {
+            behind += 1;
+            continue;
+        }
+        let p = glam::DVec2::new(
+            (c.x / c.w + 1.0) * 0.5 * w as f64,
+            (1.0 - c.y / c.w) * 0.5 * h as f64,
+        );
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    if behind == 8 {
+        return None;
+    }
+    if behind > 0 {
+        return Some([0, 0, w, h]);
+    }
+    let edge = |v: f64, n: u32| v.clamp(0.0, n as f64) as u32;
+    let r = [
+        edge(lo.x - 2.0, w),
+        edge(lo.y - 2.0, h),
+        edge(hi.x + 3.0, w),
+        edge(hi.y + 3.0, h),
+    ];
+    (r[0] < r[2] && r[1] < r[3]).then_some(r)
+}

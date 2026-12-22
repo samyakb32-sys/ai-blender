@@ -100,7 +100,7 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 | `ground: true` | Shadow-catching floor that fades into the background |
 | `ao` | Screen-space ambient occlusion (contact shadows); on with `high` when `bounce` is off |
 | `bounce` | Bounced light traced on the CPU through the whole scene: many bounces, shadows, emissive materials as lamps, environment light only where it can reach; on by default with `high` |
-| `reflections` | Cube-map reflection probes: metal and glossy objects reflect the scene; on by default with `high` |
+| `reflections` | Metal and glossy objects reflect the scene, traced per pixel; on by default with `high`. Glass (`transmission`, `ior`) is traced at any quality |
 | `glow` | Soft halo round bright emissive materials (flames, bulbs, neon); on by default with `high` |
 
 The object-ID and depth passes and all stats are identical whatever the quality options.
@@ -110,9 +110,9 @@ Side by side with Blender 4.0.2 on the same two scenes
 objects in the sun, and close to Cycles in a lamp-lit room, bounced light included (patches
 of the room are within about 8 sRGB levels of a converged Cycles render on average).
 
-Known gaps against Blender: no glass or refraction, no exact mirrors (probes approximate
-them), sun, point and spot lights (no area
-lights; at most 16 lights, all lamps but only one sun casting shadows), no screen-space reflections, no sorted transparency.
+Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
+colours with depth, sun, point and spot lights (no area
+lights; at most 16 lights, all lamps but only one sun casting shadows), no alpha blending.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

@@ -29,6 +29,7 @@ mod gpu;
 mod output;
 mod par;
 mod prep;
+mod shine;
 mod textures;
 
 use std::sync::mpsc;
@@ -394,13 +395,10 @@ fn render(
                     draw.instances.push(prep::ground_instance(&draw.bounds));
                     draw.instances.len() as u32 - 1
                 });
-                // Glossy objects get a reflection probe (marks their instances).
-                let probes = if job.reflections {
-                    prep::assign_probes(&mut draw)
-                } else {
-                    Vec::new()
-                };
-                stats.reflection_probes = stats.reflection_probes.max(probes.len());
+                // Glass, and with `reflections` metal and glossy objects, are traced.
+                let shiny = prep::mark_shiny(&mut draw, job.reflections);
+                let glass = draw.instances.iter().any(|i| i.is_clear());
+                stats.traced_objects = stats.traced_objects.max(shiny.len());
                 let glow = Arc::new(prep::glow(&draw));
                 let halo = job.glow.then(|| prep::halo(&draw)).flatten().map(Arc::new);
                 let shadow_fit = match (ground, shadow_dir) {
@@ -451,95 +449,55 @@ fn render(
                     &gpu.shadow_dummy_view
                 };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
-                let probe_far = r * 40.0 + 10.0;
-                // Bounced light for every image drawn below: probe faces, then cameras.
-                let traced = (job.bounce && !draw.bounds.is_empty())
-                    .then(|| {
-                        let world =
-                            gi::Scene::new(gi_sources(gpu, scene, &draw_ids, &draw), r as f32);
-                        if world.is_none() {
-                            *too_big = true;
-                        }
-                        world
-                    })
-                    .flatten()
-                    .map(|world| {
-                        let mut views = Vec::new();
-                        for p in &probes {
-                            for f in 0..6 {
-                                let vp = prep::probe_face(p.center, f, probe_far).0;
-                                let size = [gpu::PROBE_SIZE; 2];
-                                views.push(world.view(vp, size, p.object_id, preset));
-                            }
-                        }
-                        for cam in &cameras {
-                            let vp = cam.projection(aspect) * cam.view();
-                            views.push(world.view(vp, [w, h], 0, preset));
-                        }
-                        let mut near = vec![1e-3; lights.len()];
-                        for s in &lamp_shadows {
-                            near[s.light] = s.near as f32;
-                        }
-                        let lighting = gi::Lighting {
-                            lights: &lights,
-                            exposure,
-                            env: prep::env_scale(&lights, exposure) as f32,
-                            preset,
-                            near: &near,
+                let mut near = vec![1e-3; lights.len()];
+                for s in &lamp_shadows {
+                    near[s.light] = s.near as f32;
+                }
+                let lighting = gi::Lighting {
+                    lights: &lights,
+                    exposure,
+                    env: prep::env_scale(&lights, exposure) as f32,
+                    preset,
+                    near: &near,
+                };
+                // Everything traced: bounced light, reflections and glass.
+                let world = if (job.bounce || !shiny.is_empty()) && !draw.bounds.is_empty() {
+                    let sources = gi_sources(gpu, scene, &draw_ids, &draw, !shiny.is_empty());
+                    let world = gi::Scene::new(sources, r as f32);
+                    *too_big |= world.is_none();
+                    world
+                } else {
+                    None
+                };
+                let (traced, around) = match &world {
+                    Some(world) if job.bounce || glass => {
+                        let views: Vec<_> = cameras
+                            .iter()
+                            .map(|cam| {
+                                let vp = cam.projection(aspect) * cam.view();
+                                world.view(vp, [w, h], preset, job.bounce)
+                            })
+                            .collect();
+                        let (images, around) = if job.bounce {
+                            world.solve(&views, &lighting, !shiny.is_empty())
+                        } else {
+                            (
+                                world.glass_shadows(&views, &lighting),
+                                gi::Around::default(),
+                            )
                         };
-                        world
-                            .solve(&views, &lighting)
+                        let images = images
                             .iter()
                             .map(|i| gpu::GiTextures::new(&gpu.device, &gpu.queue, i))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if let (false, Some(inst)) = (probes.is_empty(), &instances) {
-                    let mut enc =
-                        gpu.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("probes"),
-                            });
-                    for (k, probe) in probes.iter().enumerate() {
-                        for f in 0..6 {
-                            let (view_proj, view) = prep::probe_face(probe.center, f, probe_far);
-                            let gi = traced.get(k * 6 + f);
-                            let uniform = prep::frame_uniform(&ViewSetup {
-                                view_proj,
-                                view,
-                                eye: probe.center,
-                                lights: &lights,
-                                exposure,
-                                preset,
-                                shadow,
-                                soft_shadows: false,
-                                tonemap: job.tonemap,
-                                probes: &[],
-                                probe_face_of: Some(probe.object_id),
-                                lamp_shadows: &lamp_shadows,
-                                gi_texel: gi.map_or(0, |_| gi::TEXEL),
-                            });
-                            let bg = gpu.frame_bind_group(
-                                &uniform,
-                                shadow_view,
-                                false,
-                                !lamp_shadows.is_empty(),
-                                gi,
-                            );
-                            draw_probe_face(
-                                gpu,
-                                &mut enc,
-                                &gpu.probe_faces[k][f],
-                                &bg,
-                                &draw,
-                                inst,
-                                palettes.as_ref(),
-                                ground,
-                            );
-                        }
+                            .collect();
+                        (images, around)
                     }
-                    gpu.queue.submit([enc.finish()]);
-                }
+                    _ => (Vec::new(), gi::Around::default()),
+                };
+                let tracer = world
+                    .as_ref()
+                    .filter(|_| !shiny.is_empty())
+                    .map(|world| shine::Tracer::new(world, &lighting, &around, job.tonemap));
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
                     next_slot = (next_slot + 1) % slots;
@@ -548,8 +506,12 @@ fn render(
                     }
                     let t = &targets[slot];
                     let view = cam.view();
-                    let gi = traced.get(probes.len() * 6 + ci);
+                    let gi = traced.get(ci);
                     let view_proj = cam.projection(aspect) * view;
+                    let shine = tracer.as_ref().and_then(|t| {
+                        let samples = if ss == 1 { 4 } else { 1 };
+                        t.image(view_proj, [w * ss, h * ss], &shiny, samples)
+                    });
                     let uniform = prep::frame_uniform(&ViewSetup {
                         view_proj,
                         view,
@@ -560,17 +522,18 @@ fn render(
                         shadow,
                         soft_shadows: job.high_quality,
                         tonemap: job.tonemap,
-                        probes: &probes,
-                        probe_face_of: None,
+                        shine_at: shine.as_ref().map(|s| s.at),
                         lamp_shadows: &lamp_shadows,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                     });
+                    let shine =
+                        shine.map(|s| gpu::float_image(&gpu.device, &gpu.queue, s.size, &s.data));
                     let frame_bg = gpu.frame_bind_group(
                         &uniform,
                         shadow_view,
-                        !probes.is_empty(),
                         !lamp_shadows.is_empty(),
                         gi,
+                        shine.as_ref(),
                     );
                     let mut enc = gpu
                         .device
@@ -641,7 +604,7 @@ fn render(
     }
     if too_big {
         warnings.push(format!(
-            "no bounced light: the scene has more than {} million triangles",
+            "no bounced light, traced reflections or real glass: the scene has more than {} million triangles",
             gi::MAX_TRIANGLES / 1_000_000
         ));
     }
@@ -652,19 +615,34 @@ fn render(
     })
 }
 
-/// Everything drawn in a frame, for tracing bounced light.
-fn gi_sources(gpu: &Gpu, scene: &Scene, draw_ids: &[String], draw: &FrameDraw) -> Vec<gi::Source> {
+/// Everything drawn in a frame, for tracing light. `detailed`: with full textures.
+fn gi_sources(
+    gpu: &Gpu,
+    scene: &Scene,
+    draw_ids: &[String],
+    draw: &FrameDraw,
+    detailed: bool,
+) -> Vec<gi::Source> {
     let default_material = Material::default();
     let source = |mesh: &gpu::GpuMesh, instance: gpu::Instance| {
         let id = (instance.object_id & 0xffff) as usize;
-        let texture = |slot: &str| {
+        let hash = |slot: &str| {
             let mat =
                 prep::material_of(scene, draw_ids.get(id.checked_sub(1)?)?, &default_material);
-            gpu.small_texture(&scene.textures.get(mat.textures.get(slot)?)?.hash)
+            Some(&scene.textures.get(mat.textures.get(slot)?)?.hash)
         };
+        let texture = |slot| gpu.small_texture(hash(slot)?);
+        let full = |slot| gpu.full_texture(hash(slot).filter(|_| detailed)?);
         gi::Source {
             base_texture: texture("base_color"),
             emissive_texture: texture("emissive"),
+            maps: gi::Maps {
+                base: full("base_color"),
+                normal: full("normal"),
+                roughness: full("roughness"),
+                metallic_roughness: full("metallic_roughness"),
+                emissive: full("emissive"),
+            },
             mesh: Arc::clone(&mesh.draw),
             instance,
             skin: None,
@@ -749,7 +727,7 @@ fn draw_skinned(
         let Some(skin_buf) = gpu.skin_buffers.get(&key) else {
             continue;
         };
-        if m.index_count == 0 {
+        if m.index_count == 0 || (d.clear && !materials) {
             continue;
         }
         if materials {
@@ -784,7 +762,7 @@ fn shadow_pass(
     }
     let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
     uniform.light_view_proj = matrix.as_mat4().to_cols_array_2d();
-    let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, false, None);
+    let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, None, None);
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -872,7 +850,7 @@ fn lamp_shadow_pass(
                 .0
                 .as_mat4()
                 .to_cols_array_2d();
-            let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, false, None);
+            let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, None, None);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lamp shadow face"),
                 color_attachments: &[],
@@ -909,7 +887,8 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materi
         let Some(m) = gpu.meshes.get(&b.mesh_hash) else {
             continue;
         };
-        if m.index_count == 0 {
+        // Without materials these are shadow casters.
+        if m.index_count == 0 || (b.clear && !materials) {
             continue;
         }
         if materials {
@@ -924,63 +903,6 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materi
 }
 
 /// Colour pass (MSAA, resolved) and exact ID/depth pass for one view.
-/// One face of a reflection probe: everything but the probe's own object (the shader
-/// discards it), plus the floor, in linear HDR on a transparent background.
-#[allow(clippy::too_many_arguments)]
-fn draw_probe_face(
-    gpu: &Gpu,
-    enc: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
-    frame_bg: &wgpu::BindGroup,
-    draw: &FrameDraw,
-    instances: &wgpu::Buffer,
-    palettes: Option<&Palettes>,
-    ground: Option<u32>,
-) {
-    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("probe face"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &gpu.probe_depth,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Discard,
-            }),
-            stencil_ops: None,
-        }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_pipeline(&gpu.probe_pipeline);
-    pass.set_bind_group(0, frame_bg, &[]);
-    pass.set_vertex_buffer(1, instances.slice(..));
-    draw_batches(gpu, &mut pass, draw, true);
-    if let Some(p) = palettes {
-        pass.set_pipeline(&gpu.probe_skin_pipeline);
-        pass.set_bind_group(0, frame_bg, &[]);
-        draw_skinned(gpu, &mut pass, draw, p, true);
-    }
-    if let Some(g) = ground {
-        pass.set_pipeline(&gpu.probe_pipeline);
-        pass.set_bind_group(0, frame_bg, &[]);
-        if let Some(bg) = gpu.material("") {
-            pass.set_bind_group(1, bg, &[]);
-        }
-        pass.set_vertex_buffer(0, gpu.ground.vertices.slice(..));
-        pass.set_index_buffer(gpu.ground.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_view(
     gpu: &Gpu,

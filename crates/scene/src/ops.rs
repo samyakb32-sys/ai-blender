@@ -232,6 +232,7 @@ pub fn apply_op_with(
                 o.metallic,
                 o.roughness,
                 o.emissive,
+                (o.transmission, o.ior),
                 o.alpha_cutoff,
                 o.double_sided,
             )?;
@@ -264,6 +265,7 @@ pub fn apply_op_with(
                 o.metallic,
                 o.roughness,
                 o.emissive,
+                (o.transmission, o.ior),
                 o.alpha_cutoff,
                 o.double_sided,
             )?;
@@ -1208,6 +1210,7 @@ fn set_material_fields(
     metallic: Option<f64>,
     roughness: Option<f64>,
     emissive: Option<[f64; 3]>,
+    (transmission, ior): (Option<f64>, Option<f64>),
     alpha_cutoff: Option<f64>,
     double_sided: Option<bool>,
 ) -> Result<(), ErrorInfo> {
@@ -1225,6 +1228,19 @@ fn set_material_fields(
     }
     if let Some(e) = emissive {
         m.emissive = non_negative3(cx, "emissive", e)?;
+    }
+    if let Some(t) = transmission {
+        m.transmission = unit01(cx, "transmission", t)?;
+    }
+    if let Some(i) = ior {
+        if !(1.0..=4.0).contains(&i) {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                "ior",
+                format!("ior must be within 1..4 (water 1.33, glass 1.5, diamond 2.4), got {i}"),
+            ));
+        }
+        m.ior = i;
     }
     if let Some(a) = alpha_cutoff {
         m.alpha_cutoff = Some(unit01(cx, "alpha_cutoff", a)?);

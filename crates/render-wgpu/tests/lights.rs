@@ -1,6 +1,5 @@
-//! Point lights: inverse-square falloff, the `range` cut-off and cube-map shadows; and
-//! the cube-map face layout they share with reflection probes (what is below an object
-//! shows in the lower half of its reflection).
+//! Point lights: inverse-square falloff, the `range` cut-off and cube-map shadows; and the
+//! right way up of traced reflections (what is below an object shows in their lower half).
 //!
 //! GPU handling as in stage2.rs: `SKIPPED` without an adapter unless `E3_REQUIRE_GPU=1`.
 

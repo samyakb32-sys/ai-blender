@@ -36,6 +36,8 @@ pub struct Batch {
     pub mesh_hash: String,
     pub first: u32,
     pub count: u32,
+    /// Glass: casts no solid shadow.
+    pub clear: bool,
 }
 
 /// One skinned node, drawn on its own with its joint palette.
@@ -46,6 +48,8 @@ pub struct SkinnedDraw {
     pub skin: std::sync::Arc<engine3d_scene::Skin>,
     /// Index into `FrameDraw::instances`.
     pub instance: u32,
+    /// Glass: casts no solid shadow.
+    pub clear: bool,
     /// Mesh-local joint matrices: inverse(mesh_world) * joint_world * inverse_bind.
     pub palette: Vec<[[f32; 4]; 4]>,
 }
@@ -69,6 +73,10 @@ pub fn glow(draw: &FrameDraw) -> Vec<f32> {
         if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
             let e = i.emissive;
             *g = e[0].max(e[1]).max(e[2]).clamp(0.0, 1.0);
+            // What shows in glass lies elsewhere: no occlusion there either.
+            if i.is_clear() {
+                *g = 1.0;
+            }
         }
     }
     out
@@ -88,53 +96,28 @@ pub fn halo(draw: &FrameDraw) -> Option<Vec<[f32; 3]>> {
     any.then_some(out)
 }
 
-/// A reflection probe: rendered from `center`, used by the object `object_id`.
-#[derive(Debug, Clone, Copy)]
-pub struct Probe {
-    pub center: DVec3,
-    pub object_id: u32,
-}
-
-/// Give up to `MAX_PROBES` of the glossiest, largest objects a reflection probe, and mark
-/// their instances with the slot (object ID bits 16 and up: slot + 1).
-pub fn assign_probes(draw: &mut FrameDraw) -> Vec<Probe> {
-    let mut candidates: Vec<(f64, u32)> = draw
-        .instances
-        .iter()
-        .filter(|i| i.object_id > 0 && i.emissive[3] == 0.0)
-        .filter_map(|i| {
-            let (metal, rough) = (i.params[0] as f64, i.params[1] as f64);
-            if rough >= 0.45 || (metal < 0.5 && rough > 0.3) {
-                return None;
-            }
-            let b = draw.object_bounds.get(i.object_id as usize - 1)?;
-            let size = (b.max - b.min).length();
-            Some((size * (0.5 + metal) * (1.0 - rough), i.object_id))
-        })
-        .collect();
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    candidates.truncate(crate::gpu::MAX_PROBES);
-    let probes: Vec<Probe> = candidates
-        .iter()
-        .map(|&(_, id)| Probe {
-            center: draw.object_bounds[id as usize - 1].center(),
-            object_id: id,
-        })
-        .collect();
-    for inst in &mut draw.instances {
-        if let Some(slot) = probes.iter().position(|p| p.object_id == inst.object_id) {
-            inst.object_id |= (slot as u32 + 1) << 16;
+/// Mark the metal and glossy objects whose reflections are traced (with `reflections`), and
+/// return their bounds and those of the glass, which always is.
+pub fn mark_shiny(draw: &mut FrameDraw, reflections: bool) -> Vec<(u32, Aabb)> {
+    let mut out = Vec::new();
+    for i in &mut draw.instances {
+        let id = i.object_id & 0xffff;
+        let Some(bounds) = draw.object_bounds.get((id as usize).wrapping_sub(1)) else {
+            continue;
+        };
+        if reflections && is_shiny(i.params[0], i.params[1]) {
+            i.object_id |= crate::gpu::SHINY;
+        }
+        if i.object_id > 0xffff && !bounds.is_empty() {
+            out.push((id, *bounds));
         }
     }
-    probes
+    out
 }
 
-/// View-projection and eye for face `f` of a cube probe at `center` (wgpu/Vulkan cube
-/// face order +X, -X, +Y, -Y, +Z, -Z), with the classic OpenGL face up vectors. wgpu
-/// stores clip-space +y in the top row where OpenGL stores it in the bottom one, so the
-/// projection flips y to match the cube's texel layout.
-pub fn probe_face(center: DVec3, f: usize, far: f64) -> (DMat4, DMat4) {
-    cube_face(center, f, 0.005, far)
+/// Whether reflections in a surface show what is around it.
+pub fn is_shiny(metallic: f32, roughness: f32) -> bool {
+    roughness <= if metallic < 0.5 { 0.3 } else { 0.45 }
 }
 
 /// View-projection and view of cube face `f` seen from `center`, with these depth planes.
@@ -162,11 +145,21 @@ pub fn material_of<'a>(scene: &'a Scene, node: &str, default: &'a Material) -> &
         .unwrap_or(default)
 }
 
+/// The glass part of [`Instance::object_id`].
+fn glass_bits(m: &Material) -> u32 {
+    let through = (m.transmission * (1.0 - m.metallic) * 255.0).round() as u32;
+    if through == 0 {
+        return 0;
+    }
+    let r = (m.ior - 1.0) / (m.ior + 1.0);
+    through << 24 | ((r * r * 255.0).round() as u32) << 17
+}
+
 pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw {
     let default_material = Material::default();
     // Group by (texture set, mesh) so each group is one instanced draw; BTreeMap keeps the
     // order stable.
-    let mut groups: BTreeMap<(String, &str), Vec<Instance>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, &str, bool), Vec<Instance>> = BTreeMap::new();
     let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
     let mut object_bounds = Vec::with_capacity(draw_ids.len());
@@ -212,9 +205,11 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                 mat.alpha_cutoff.map_or(-1.0, |a| a as f32),
             ],
             emissive: [e[0] as f32, e[1] as f32, e[2] as f32, 0.0],
-            object_id: i as u32 + 1,
-            _pad: [0; 3],
+            object_id: (i as u32 + 1) | glass_bits(mat),
+            ior: mat.ior as f32,
+            _pad: [0; 2],
         };
+        let clear = instance.is_clear();
         match skin {
             Some(skin) => {
                 let inv = if det.abs() > 1e-300 {
@@ -233,20 +228,25 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                         mesh_hash: asset.hash.clone(),
                         skin,
                         instance: 0,
+                        clear,
                         palette,
                     },
                     instance,
                 ));
             }
-            None => groups.entry(key).or_default().push(instance),
+            None => groups
+                .entry((key.0, key.1, clear))
+                .or_default()
+                .push(instance),
         }
     }
     let mut batches = Vec::with_capacity(groups.len());
     let mut instances = Vec::with_capacity(draw_ids.len());
-    for ((material_key, hash), list) in groups {
+    for ((material_key, hash, clear), list) in groups {
         batches.push(Batch {
             material_key,
             mesh_hash: hash.to_owned(),
+            clear,
             first: instances.len() as u32,
             count: list.len() as u32,
         });
@@ -529,7 +529,8 @@ pub fn ground_instance(bounds: &Aabb) -> Instance {
         params: [0.0, 0.85, 1.0, -1.0],
         emissive: [0.0, 0.0, 0.0, 1.0],
         object_id: 0,
-        _pad: [0; 3],
+        ior: 1.5,
+        _pad: [0; 2],
     }
 }
 
@@ -568,10 +569,8 @@ pub struct ViewSetup<'a> {
     /// 0 none, 1 flat, 2 studio.
     pub preset: u32,
     pub shadow: Option<(DMat4, f64)>,
-    /// Reflection probes in use for this view (empty: none).
-    pub probes: &'a [Probe],
-    /// Rendering a probe face that leaves out this object ID.
-    pub probe_face_of: Option<u32>,
+    /// Corner of the image of traced reflections and glass, if there is one.
+    pub shine_at: Option<[u32; 2]>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
     pub soft_shadows: bool,
     /// Tone mapper.
@@ -618,6 +617,9 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         ];
     }
     u.gi[0] = v.gi_texel as f32;
+    if let Some([x, y]) = v.shine_at {
+        u.gi[1..].copy_from_slice(&[1.0, x as f32, y as f32]);
+    }
     u.env = [
         env_scale(v.lights, v.exposure) as f32,
         v.preset as f32,
@@ -637,12 +639,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         let zrow = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
         u.env[3] = (1.0 / zrow.length().max(1e-12)) as f32;
     }
-    u.counts = [
-        v.lights.len() as u32,
-        v.probe_face_of.unwrap_or(0),
-        v.probe_face_of.is_some() as u32,
-        0,
-    ];
+    u.counts[0] = v.lights.len() as u32;
     for s in v.lamp_shadows {
         let radius = if v.soft_shadows {
             v.lights[s.light].radius
@@ -656,9 +653,6 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             s.cube as f32 + 1.0,
         ];
     }
-    for (k, p) in v.probes.iter().enumerate() {
-        u.probes[k] = [p.center.x as f32, p.center.y as f32, p.center.z as f32, 1.0];
-    }
     u
 }
 
@@ -668,14 +662,14 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
     let mut h = blake3::Hasher::new();
     h.update(bytemuck::cast_slice(&dir.to_array()));
     h.update(bytemuck::cast_slice(&matrix.to_cols_array()));
-    for b in &draw.batches {
+    for b in draw.batches.iter().filter(|b| !b.clear) {
         h.update(b.mesh_hash.as_bytes());
         for inst in &draw.instances[b.first as usize..(b.first + b.count) as usize] {
             h.update(bytemuck::cast_slice(&inst.model));
         }
     }
     // Skinned casters: their pose is in the palette.
-    for d in &draw.skinned {
+    for d in draw.skinned.iter().filter(|d| !d.clear) {
         h.update(d.mesh_hash.as_bytes());
         h.update(d.skin.weights_hash.as_bytes());
         h.update(bytemuck::cast_slice(

@@ -53,6 +53,18 @@ impl Serialize for MeshAsset {
     }
 }
 
+/// Refractive index of ordinary glass.
+pub const DEFAULT_IOR: f64 = 1.5;
+
+// Fields added later are left out at their defaults, so older scenes keep their hash.
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_default_ior(v: &f64) -> bool {
+    *v == DEFAULT_IOR
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Material {
     pub base_color: [f64; 4],
@@ -61,6 +73,12 @@ pub struct Material {
     pub emissive: [f64; 3],
     pub textures: BTreeMap<String, String>,
     pub alpha_cutoff: Option<f64>,
+    /// Share of light let through (glass), 0..1.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub transmission: f64,
+    /// Refractive index of glass.
+    #[serde(skip_serializing_if = "is_default_ior")]
+    pub ior: f64,
     pub double_sided: bool,
 }
 
@@ -74,6 +92,8 @@ impl Default for Material {
             emissive: [0.0; 3],
             textures: BTreeMap::new(),
             alpha_cutoff: None,
+            transmission: 0.0,
+            ior: DEFAULT_IOR,
             double_sided: false,
         }
     }

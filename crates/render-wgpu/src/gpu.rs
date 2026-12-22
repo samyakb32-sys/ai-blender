@@ -8,7 +8,7 @@ use engine3d_geometry::DrawMesh;
 use engine3d_scene::Scene;
 use wgpu::util::DeviceExt;
 
-use crate::textures::{decode_png, mip_chain, SmallTexture};
+use crate::textures::{decode_png, mip_chain, FullTexture, SmallTexture};
 use crate::AdapterSummary;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -20,10 +20,6 @@ pub const SHADOW_SIZE: u32 = 2048;
 pub const MAX_LIGHTS: usize = 16;
 /// Face size of a point or spot light's cube shadow map.
 pub const POINT_SHADOW_SIZE: u32 = 512;
-/// Reflection probes per frame, their face size and format (linear HDR).
-pub const MAX_PROBES: usize = 4;
-pub const PROBE_SIZE: u32 = 128;
-pub const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Joint matrices one skinned draw can read: the uniform binding is 256 x 64 bytes = 16 KiB,
 /// the smallest uniform binding every adapter supports.
 pub const PALETTE_JOINTS: usize = 256;
@@ -49,6 +45,9 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+/// Flag in [`Instance::object_id`].
+pub const SHINY: u32 = 1 << 16;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Instance {
@@ -57,8 +56,12 @@ pub struct Instance {
     pub base_color: [f32; 4],
     pub params: [f32; 4],
     pub emissive: [f32; 4],
+    /// Bits 0..16: object ID. Bit 16 ([`SHINY`]): has traced reflections. Glass: bits 17..24
+    /// hold its reflectance seen face on and 24..32 the share of light it lets through, both
+    /// x 255.
     pub object_id: u32,
-    pub _pad: [u32; 3],
+    pub ior: f32,
+    pub _pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -73,7 +76,6 @@ pub struct FrameUniform {
     pub env: [f32; 4],
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
-    pub probes: [[f32; 4]; MAX_PROBES],
     /// Point and spot light shadows: near, far, bulb radius in metres (0: hard edges),
     /// cube in the shadow array + 1 (0: no shadow).
     pub light_shadow: [[f32; 4]; MAX_LIGHTS],
@@ -81,7 +83,8 @@ pub struct FrameUniform {
     pub light_axis: [[f32; 4]; MAX_LIGHTS],
     /// Spot lights: x = cosine of the inner half-angle.
     pub light_inner: [[f32; 4]; MAX_LIGHTS],
-    /// Traced bounced light: x = pixels per texel of its image (0: off).
+    /// Traced light: x = pixels per texel of the bounced light image (0: off); y = 1 with a
+    /// traced reflection and glass image, whose corner is at pixel (z, w).
     pub gi: [f32; 4],
 }
 
@@ -105,6 +108,19 @@ struct GpuTexture {
     linear: wgpu::TextureView,
     srgb: wgpu::TextureView,
     small: Arc<SmallTexture>,
+    full: Arc<FullTexture>,
+}
+
+impl Instance {
+    /// Share of light that goes through, as the shader sees it.
+    pub fn transmission(&self) -> f32 {
+        (self.object_id >> 24) as f32 / 255.0
+    }
+
+    /// Lets most light through: casts no solid shadow and does not stop bounced light.
+    pub fn is_clear(&self) -> bool {
+        self.transmission() > 0.5
+    }
 }
 
 /// Joints and weights of each draw vertex of a skinned mesh.
@@ -118,41 +134,56 @@ pub fn skin_vertices(mesh: &DrawMesh, skin: &engine3d_scene::Skin) -> Vec<SkinVe
         .collect()
 }
 
-/// One view's traced light on the GPU.
+/// Upload RGBA floats as a texture.
+pub fn float_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [width, height]: [u32; 2],
+    data: &[[f32; 4]],
+) -> wgpu::TextureView {
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("traced light"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(data),
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// One view's traced light on the GPU: bounced light, the surface each of its texels belongs
+/// to, and the share of the lamps' light that glass lets through to it.
 pub struct GiTextures {
     light: wgpu::TextureView,
     surface: wgpu::TextureView,
+    through: wgpu::TextureView,
 }
 
 impl GiTextures {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, image: &crate::gi::Image) -> Self {
-        let upload = |data: &[[f32; 4]]| {
-            device
-                .create_texture_with_data(
-                    queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some("bounced light"),
-                        size: wgpu::Extent3d {
-                            width: image.width,
-                            height: image.height,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba32Float,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                        texture_binding_view_dimension: None,
-                    },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    bytemuck::cast_slice(data),
-                )
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
+        let size = [image.width, image.height];
         Self {
-            light: upload(&image.light),
-            surface: upload(&image.surface),
+            light: float_image(device, queue, size, &image.light),
+            surface: float_image(device, queue, size, &image.surface),
+            through: if image.through.is_empty() {
+                float_image(device, queue, [1, 1], &[[1.0; 4]])
+            } else {
+                float_image(device, queue, size, &image.through)
+            },
         }
     }
 }
@@ -178,16 +209,6 @@ pub struct Gpu {
     pub color_skin_pipeline: wgpu::RenderPipeline,
     pub id_skin_pipeline: wgpu::RenderPipeline,
     pub shadow_skin_pipeline: wgpu::RenderPipeline,
-    /// Reflection probe faces: linear HDR, single-sampled.
-    pub probe_pipeline: wgpu::RenderPipeline,
-    pub probe_skin_pipeline: wgpu::RenderPipeline,
-    /// Per probe: the cube view for shading and its six face views to render into.
-    pub probe_cubes: Vec<wgpu::TextureView>,
-    pub probe_faces: Vec<[wgpu::TextureView; 6]>,
-    pub probe_depth: wgpu::TextureView,
-    /// Empty cube (alpha 0) bound while probes are off or being rendered.
-    probe_dummy: wgpu::TextureView,
-    probe_sampler: wgpu::Sampler,
     pub palette_layout: wgpu::BindGroupLayout,
     /// Skin vertex buffers by `mesh hash:weights hash`.
     pub skin_buffers: HashMap<String, wgpu::Buffer>,
@@ -216,6 +237,7 @@ pub struct Gpu {
     /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
     pub ground: GpuMesh,
     gi_dummy: GiTextures,
+    shine_dummy: wgpu::TextureView,
 }
 
 /// Cube shadow maps of point and spot lights, in one array.
@@ -374,27 +396,14 @@ impl Gpu {
             count: None,
         };
         let float = wgpu::TextureSampleType::Float { filterable: true };
-        let cube = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: float,
-                view_dimension: wgpu::TextureViewDimension::Cube,
-                multisampled: false,
-            },
-            count: None,
-        };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
             entries: &[
                 uniform(0),
                 texture(1, wgpu::TextureSampleType::Depth),
                 sampler(2, wgpu::SamplerBindingType::Comparison),
-                cube(3),
-                cube(4),
-                cube(5),
-                cube(6),
-                sampler(7, wgpu::SamplerBindingType::Filtering),
+                texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(4, wgpu::TextureSampleType::Float { filterable: false }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -604,115 +613,6 @@ impl Gpu {
             },
         );
 
-        let probe_pipeline = pipeline(
-            "probe",
-            &layout,
-            "vs_main",
-            Some(("fs_probe", &[Some(PROBE_FORMAT.into())])),
-            1,
-            Default::default(),
-        );
-        let probe_skin_pipeline = pipeline(
-            "probe skinned",
-            &skin_layout,
-            "vs_skin",
-            Some(("fs_probe", &[Some(PROBE_FORMAT.into())])),
-            1,
-            Default::default(),
-        );
-        let cube_tex = |size| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("reflection probe"),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 6,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: PROBE_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
-            })
-        };
-        let cube_view = |t: &wgpu::Texture| {
-            t.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::Cube),
-                ..Default::default()
-            })
-        };
-        let mut probe_cubes = Vec::new();
-        let mut probe_faces = Vec::new();
-        for _ in 0..MAX_PROBES {
-            let t = cube_tex(PROBE_SIZE);
-            probe_cubes.push(cube_view(&t));
-            probe_faces.push(std::array::from_fn(|f| {
-                t.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: f as u32,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            }));
-        }
-        let dummy = cube_tex(1);
-        // Clear the dummy to transparent once so it reads as "nothing drawn".
-        {
-            let mut enc = device.create_command_encoder(&Default::default());
-            for f in 0..6 {
-                let v = dummy.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: f,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                });
-                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("probe dummy clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &v,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-            }
-            queue.submit([enc.finish()]);
-        }
-        let probe_dummy = cube_view(&dummy);
-        let probe_depth = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("probe depth"),
-                size: wgpu::Extent3d {
-                    width: PROBE_SIZE,
-                    height: PROBE_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&Default::default());
-        let probe_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("probe"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
         let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("material"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -795,8 +695,10 @@ impl Gpu {
                 height: 1,
                 light: vec![[0.0; 4]],
                 surface: vec![[0.0; 4]],
+                through: Vec::new(),
             },
         );
+        let shine_dummy = float_image(&device, &queue, [1, 1], &[[0.0; 4]]);
         let mut gpu = Gpu {
             adapter: AdapterSummary {
                 name: info.name.clone(),
@@ -816,13 +718,6 @@ impl Gpu {
             color_skin_pipeline,
             id_skin_pipeline,
             shadow_skin_pipeline,
-            probe_pipeline,
-            probe_skin_pipeline,
-            probe_cubes,
-            probe_faces,
-            probe_depth,
-            probe_dummy,
-            probe_sampler,
             palette_layout,
             skin_buffers: HashMap::new(),
             uniform_align: limits.min_uniform_buffer_offset_alignment as u64,
@@ -843,6 +738,7 @@ impl Gpu {
             samples,
             ground,
             gi_dummy,
+            shine_dummy,
         };
         // Warm the default material so the first draw does not pay for it.
         gpu.material_bind_group(
@@ -858,18 +754,11 @@ impl Gpu {
         &self,
         uniform: &FrameUniform,
         shadow: &wgpu::TextureView,
-        probes: bool,
         lamp_shadows: bool,
         gi: Option<&GiTextures>,
+        shine: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
-        let probe = |i: usize| {
-            wgpu::BindingResource::TextureView(if probes {
-                &self.probe_cubes[i]
-            } else {
-                &self.probe_dummy
-            })
-        };
         let buf = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -895,23 +784,13 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: probe(0),
+                    resource: wgpu::BindingResource::TextureView(
+                        shine.unwrap_or(&self.shine_dummy),
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: probe(1),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: probe(2),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: probe(3),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self.probe_sampler),
+                    resource: wgpu::BindingResource::TextureView(&gi.through),
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
@@ -940,6 +819,11 @@ impl Gpu {
     /// Small copy of a cached texture.
     pub fn small_texture(&self, hash: &str) -> Option<Arc<SmallTexture>> {
         self.textures.get(hash).map(|t| Arc::clone(&t.small))
+    }
+
+    /// Detailed copy of a cached texture.
+    pub fn full_texture(&self, hash: &str) -> Option<Arc<FullTexture>> {
+        self.textures.get(hash).map(|t| Arc::clone(&t.full))
     }
 
     /// Upload every mesh drawn nodes use that is not cached yet.
@@ -1190,9 +1074,10 @@ fn texture_desc(w: u32, h: u32, mips: u32) -> wgpu::TextureDescriptor<'static> {
     }
 }
 
-fn views(tex: &wgpu::Texture, small: SmallTexture) -> GpuTexture {
+fn views(tex: &wgpu::Texture, small: SmallTexture, full: FullTexture) -> GpuTexture {
     GpuTexture {
         small: Arc::new(small),
+        full: Arc::new(full),
         linear: tex.create_view(&Default::default()),
         srgb: tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
@@ -1231,7 +1116,11 @@ fn upload_mips(
             },
         );
     }
-    views(&tex, SmallTexture::new(rgba, w, h))
+    views(
+        &tex,
+        SmallTexture::new(rgba, w, h),
+        FullTexture::new(&chain),
+    )
 }
 
 #[cfg(test)]

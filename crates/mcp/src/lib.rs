@@ -374,6 +374,7 @@ line (nodes:[...] face to face along axis with gap, centred on target; drives th
 Axes are world axes, also when target is turned. Rules that drive different things combine on one node: line + align z + rest slide, attach + upright, offset + yaw; \
 look_at (aim forward -Z at target; with camera or light instead of node it aims a camera or spot light), upright (top along normal in target space, default its own up), yaw (face target, turning about +Y); \
 constraint.frame keeps target (one node; for several, parent them to an empty group node and target that) in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
+Glass, water, bottles, windows: material transmission:1, roughness:0 (0.3 = frosted), base_color = tint, ior 1.5 glass, 1.33 water; it is drawn by tracing rays at any quality and casts a tinted shadow. Give vessels a wall (mesh.lathe wall) and make the drink its own closed mesh a hair smaller than the inside. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, scene reflections, traced bounced light (one lamp fills a room; emissive materials light it too, so add no fill lamps) and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
@@ -547,7 +548,7 @@ fn tools() -> Value {
         "tonemap": {"enum": ["aces", "neutral", "agx"], "description": "neutral keeps base colours as set; agx matches Blender's photographic look; aces (default) is filmic."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high when bounce is false; bounce already darkens contacts."},
-        "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene. Default on with quality high."},
+        "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene (traced rays). Default on with quality high; glass is always traced."},
         "bounce": {"type": "boolean", "description": "Traced bounced light from the whole scene, emissive materials included. Default on with quality high."},
         "glow": {"type": "boolean", "description": "Soft halo around bright emissive materials (flames, bulbs, neon). Default on with quality high."},
         "exposure_ev100": {"type": "number"},

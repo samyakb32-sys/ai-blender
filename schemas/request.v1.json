@@ -976,6 +976,14 @@
             "id": {
               "type": "string"
             },
+            "ior": {
+              "description": "How strongly glass bends light, 1..4, default 1.5: water 1.33, glass 1.5, diamond 2.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "metallic": {
               "description": "0..1, default 0.",
               "format": "double",
@@ -1017,6 +1025,14 @@
             "roughness_texture": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "transmission": {
+              "description": "Glass: share of light that goes through instead of scattering, 0..1, default 0. 1 is\nclear glass or water, tinted by `base_color`; use it with a low `roughness` (more is\nfrosted). Closed meshes bend light like solid glass; open ones act as a thin sheet.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             }
@@ -1092,6 +1108,13 @@
             "id": {
               "type": "string"
             },
+            "ior": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "metallic": {
               "format": "double",
               "type": [
@@ -1148,6 +1171,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "transmission": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
               ]
             }
           },
@@ -2933,7 +2963,7 @@
               ]
             },
             "reflections": {
-              "description": "Scene reflections: metal and glossy objects (up to four per frame, the largest and\nshiniest) reflect the other objects and the floor, not just the studio environment.\nDefault on with `quality: \"high\"`, off otherwise.",
+              "description": "Scene reflections: metal and glossy objects reflect the other objects and the floor,\nnot just the studio environment, found by tracing rays from every pixel. Default on\nwith `quality: \"high\"`, off otherwise. Glass (`transmission`) is always traced.",
               "type": [
                 "boolean",
                 "null"

@@ -104,6 +104,58 @@ impl SmallTexture {
     }
 }
 
+/// A texture for traced reflections: 8-bit RGBA, at most 1024 texels a side.
+pub struct FullTexture {
+    w: usize,
+    h: usize,
+    texels: Vec<u8>,
+}
+
+impl FullTexture {
+    /// From a full mip chain.
+    pub fn new(chain: &[(u32, u32, Vec<u8>)]) -> FullTexture {
+        let (w, h, texels) = chain
+            .iter()
+            .find(|(w, h, _)| *w <= 1024 && *h <= 1024)
+            .expect("a mip chain ends with one texel");
+        FullTexture {
+            w: *w as usize,
+            h: *h as usize,
+            texels: texels.clone(),
+        }
+    }
+
+    /// Values as stored, 0 to 1, or decoded from sRGB (alpha is linear), at a repeating UV.
+    pub fn at(&self, uv: [f32; 2], srgb: bool) -> [f32; 4] {
+        static LUT: std::sync::LazyLock<Vec<f32>> =
+            std::sync::LazyLock::new(crate::output::srgb_lut);
+        let axis = |v: f32, n: usize| {
+            let p = v.rem_euclid(1.0) * n as f32 + n as f32 - 0.5;
+            let i = p as usize;
+            (i % n, (i + 1) % n, p.fract())
+        };
+        let (x0, x1, fx) = axis(uv[0], self.w);
+        let (y0, y1, fy) = axis(uv[1], self.h);
+        let mut out = [0.0; 4];
+        for (x, y, k) in [
+            (x0, y0, (1.0 - fx) * (1.0 - fy)),
+            (x1, y0, fx * (1.0 - fy)),
+            (x0, y1, (1.0 - fx) * fy),
+            (x1, y1, fx * fy),
+        ] {
+            for (c, o) in out.iter_mut().enumerate() {
+                let v = self.texels[(y * self.w + x) * 4 + c];
+                *o += k * if srgb && c < 3 {
+                    LUT[v as usize]
+                } else {
+                    v as f32 / 255.0
+                };
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

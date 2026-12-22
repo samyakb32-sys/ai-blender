@@ -19,6 +19,10 @@
 //!    with the position and normal it belongs to. The shader reads it with weights that
 //!    respect edges, and uses it in place of the unshadowed ambient light.
 //!
+//! Clear glass is left out of all this: light passes straight through it, only the lamps'
+//! light takes on its colour. What is seen in it is the work of `shine.rs`, which shares the
+//! scene and the solved light.
+//!
 //! Everything is deterministic: the same scene gives the same image.
 
 use std::collections::HashMap;
@@ -31,14 +35,12 @@ use crate::bvh::{Bvh, Tri};
 use crate::gpu::Instance;
 use crate::par;
 use crate::prep::{LightKind, RenderLight};
-use crate::textures::SmallTexture;
+use crate::textures::{FullTexture, SmallTexture};
 
 /// Output pixels per texel of a view's image, along each side.
 pub const TEXEL: u32 = 2;
-/// Rays per gather point (square numbers: they are stratified), in camera views and in
-/// reflection probe faces, where only blurred or small reflections are seen.
+/// Rays per gather point (a square number: they are stratified).
 const RAYS: usize = 196;
-const PROBE_RAYS: usize = 49;
 /// Rays per coarse cell, for the second and later bounces.
 const CELL_RAYS: usize = 64;
 /// Patches a coarse cell casts its rays from.
@@ -65,10 +67,21 @@ pub struct Source {
     pub skin: Option<(Vec<Mat4>, Vec<crate::gpu::SkinVertex>)>,
     pub base_texture: Option<Arc<SmallTexture>>,
     pub emissive_texture: Option<Arc<SmallTexture>>,
+    pub maps: Maps,
 }
 
-struct Object {
-    source: Source,
+/// The textures of a material, for surfaces seen in reflections and glass.
+#[derive(Default)]
+pub struct Maps {
+    pub base: Option<Arc<FullTexture>>,
+    pub normal: Option<Arc<FullTexture>>,
+    pub roughness: Option<Arc<FullTexture>>,
+    pub metallic_roughness: Option<Arc<FullTexture>>,
+    pub emissive: Option<Arc<FullTexture>>,
+}
+
+pub struct Object {
+    pub source: Source,
     /// World normals of a skinned object's vertices.
     normals: Option<Vec<Vec3>>,
     normal_matrix: Mat3,
@@ -77,6 +90,36 @@ struct Object {
     ground: bool,
     /// Has holes: alpha below this lets light through.
     cutoff: Option<f32>,
+    /// Glass: lets light through.
+    pub clear: bool,
+    /// Not closed: glass of this shape is a thin sheet without an inside.
+    pub thin: bool,
+    bounds: (Vec3, Vec3),
+}
+
+/// Whether every edge of a mesh joins two triangles, going by where the corners are.
+fn is_closed(mesh: &DrawMesh) -> bool {
+    let mut ids: HashMap<[u32; 3], u32> = HashMap::new();
+    let corner: Vec<u32> = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            let next = ids.len() as u32;
+            // Adding zero turns -0 into 0.
+            *ids.entry(p.map(|v| (v + 0.0).to_bits())).or_insert(next)
+        })
+        .collect();
+    // Each edge once in both directions.
+    let mut open: HashMap<(u32, u32), i32> = HashMap::new();
+    for t in mesh.indices.chunks_exact(3) {
+        let t = [0, 1, 2].map(|k| corner[t[k] as usize]);
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            if a != b {
+                *open.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+            }
+        }
+    }
+    open.values().all(|&n| n == 0)
 }
 
 /// Lights and environment, as the shader sees them.
@@ -90,12 +133,76 @@ pub struct Lighting<'a> {
     pub near: &'a [f32],
 }
 
+/// Angular radius of the sun, as in shader.wgsl.
+const SUN_ANGLE: f32 = 0.02;
+/// Rays to each lamp for the shadows of glass, per texel.
+const GLASS_RAYS: usize = 6;
+
+/// A lamp's light at a point.
+pub struct Arriving {
+    /// Towards the lamp.
+    pub dir: Vec3,
+    /// Irradiance of a surface facing the lamp, exposure applied.
+    pub light: Vec3,
+    /// How far shadow rays go.
+    pub max: f32,
+}
+
+impl Lighting<'_> {
+    /// Light from lamp `i`. `at` picks a place on the lamp: (0, 0) is its middle.
+    pub fn arriving(&self, i: usize, pos: Vec3, at: (f32, f32)) -> Arriving {
+        let light = &self.lights[i];
+        // A disc about the direction `d`, for lamps with a size.
+        let spread = |d: Vec3, radius: f32| {
+            let (t, b) = d.any_orthonormal_pair();
+            let (s, c) = (at.1 * std::f32::consts::TAU).sin_cos();
+            (t * c + b * s) * (at.0.sqrt() * radius)
+        };
+        let (dir, max, mut k) = match light.kind {
+            LightKind::Directional(d) => {
+                let d = -d.as_vec3();
+                ((d + spread(d, SUN_ANGLE)).normalize(), f32::INFINITY, 1.0)
+            }
+            LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
+                let near = self.near.get(i).copied().unwrap_or(1e-3);
+                let to = p.as_vec3() - pos;
+                let d2 = to.length_squared().max(1e-6);
+                let mut k = 1.0 / d2;
+                if let Some(r) = light.range.filter(|r| *r > 0.0) {
+                    let q = d2 / (r * r) as f32;
+                    k *= (1.0 - q * q).clamp(0.0, 1.0).powi(2);
+                }
+                let to = to + spread(to / d2.sqrt(), light.radius as f32);
+                let d = to.length().max(1e-3);
+                (to / d, d - near, k)
+            }
+        };
+        if let LightKind::Spot {
+            dir: axis,
+            cos_outer,
+            cos_inner,
+            ..
+        } = light.kind
+        {
+            let c = -dir.dot(axis.as_vec3()) as f64;
+            let t = ((c - cos_outer) / (cos_inner - cos_outer).max(1e-4)).clamp(0.0, 1.0);
+            k *= (t * t) as f32;
+        }
+        Arriving {
+            dir,
+            light: DVec3::from_array(light.color).as_vec3()
+                * (k * (light.intensity * self.exposure) as f32),
+            max,
+        }
+    }
+}
+
 pub struct Scene {
     bvh: Bvh,
-    tris: Vec<Tri>,
+    pub tris: Vec<Tri>,
     /// Per triangle: its object, first patch and divisions per side.
     info: Vec<(u32, u32, u32)>,
-    objects: Vec<Object>,
+    pub objects: Vec<Object>,
     patch_tri: Vec<u32>,
     /// Bounding radius of the objects.
     radius: f32,
@@ -146,8 +253,7 @@ pub struct View {
     pub height: u32,
     texels: Vec<Texel>,
     samples: Vec<Sample>,
-    /// Rays per sample, and that many entries for each: patch x 2 + side, or `MISS`.
-    rays: usize,
+    /// `RAYS` entries for each sample: patch x 2 + side, or `MISS`.
     hits: Vec<u32>,
     /// Sample indices by tile of the image.
     tiles: Vec<Vec<u32>>,
@@ -160,19 +266,66 @@ pub struct Image {
     pub height: u32,
     pub light: Vec<[f32; 4]>,
     pub surface: Vec<[f32; 4]>,
+    /// Colour the lamps' light takes on in glass on its way. Empty without glass.
+    pub through: Vec<[f32; 4]>,
+}
+
+/// Bounced light everywhere, for points no camera sees directly: like [`Image::light`] per
+/// (place on a grid, side of the surface).
+#[derive(Default)]
+pub struct Around {
+    cells: HashMap<([i32; 3], u8), [f32; 4]>,
+    size: f32,
+    mean: [f32; 4],
+}
+
+impl Around {
+    /// Bounced radiance and the share of the environment's light arriving at a surface.
+    pub fn at(&self, pos: Vec3, n: Vec3) -> (Vec3, f32) {
+        if self.cells.is_empty() {
+            return (Vec3::ZERO, 1.0);
+        }
+        let g = pos / self.size - 0.5;
+        let (base, f) = (g.floor(), g - g.floor());
+        let mut acc = [0.0f32; 4];
+        let mut sum = 0.0;
+        for axis in 0..3 {
+            let side = n[axis] * n[axis];
+            if side < 0.02 {
+                continue;
+            }
+            let face = axis as u8 * 2 + (n[axis] < 0.0) as u8;
+            for k in 0..8 {
+                let o = Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2) as f32);
+                let w = side * (Vec3::ONE - (f - o).abs()).element_product();
+                let key = ((base + o).as_ivec3().to_array(), face);
+                if let Some(c) = self.cells.get(&key).filter(|_| w > 0.0) {
+                    acc.iter_mut().zip(c).for_each(|(a, c)| *a += c * w);
+                    sum += w;
+                }
+            }
+        }
+        let c = if sum > 1e-4 {
+            acc.map(|c| c / sum)
+        } else {
+            self.mean
+        };
+        (Vec3::from_slice(&c), c[3])
+    }
 }
 
 /// Tile side in texels, which is also the spacing of the first gather points.
 const TILE: usize = 8;
 
-/// Relative environment radiance in direction `d`: `environment(d, 1.0)` in shader.wgsl.
-fn environment(d: Vec3, preset: u32) -> Vec3 {
+/// Relative environment radiance in direction `d`, blurred for `rough` (1: diffuse):
+/// `environment` in shader.wgsl.
+pub fn environment(d: Vec3, rough: f32, preset: u32) -> Vec3 {
     match preset {
         0 => return Vec3::ZERO,
         1 => return Vec3::splat(0.5),
         _ => {}
     }
-    let edge = 0.65;
+    let edge = 0.05 + rough * 0.6;
     let sky = Vec3::new(0.55, 0.57, 0.6).lerp(Vec3::new(0.8, 0.82, 0.85), d.y.clamp(0.0, 1.0));
     let t = ((d.y + edge) / (2.0 * edge)).clamp(0.0, 1.0);
     let mut c = Vec3::new(0.32, 0.31, 0.3).lerp(sky, t * t * (3.0 - 2.0 * t));
@@ -182,7 +335,7 @@ fn environment(d: Vec3, preset: u32) -> Vec3 {
         (Vec3::new(1.0, 0.25, -0.3), 0.03, 3.0),
         (Vec3::new(0.0, 0.2, 1.0), 0.08, 1.5),
     ] {
-        let w: f32 = radius2 + 0.9;
+        let w: f32 = radius2 + rough * rough * 0.9;
         c += power * (radius2 / w) * ((d.dot(dir.normalize()) - 1.0) / w).exp();
     }
     c
@@ -203,7 +356,7 @@ fn hash2(i: u32) -> (f32, f32) {
 
 /// Like [`hash2`] for a place on a grid, but neighbours get values that spread evenly over
 /// 0..1, so that averaging a few of them is like casting more rays.
-fn lattice(x: usize, y: usize) -> (f32, f32) {
+pub fn lattice(x: usize, y: usize) -> (f32, f32) {
     let (x, y) = (x as f64, y as f64);
     (
         (x * 0.754_877_67 + y * 0.569_840_29).fract() as f32,
@@ -244,6 +397,7 @@ impl Scene {
                 Vec3::from_slice(&n[1]),
                 Vec3::from_slice(&n[2]),
             );
+            let clear = inst.is_clear();
             let mesh = &source.mesh;
             let mut normals = None;
             let points: Vec<Vec3> = if let Some((palette, verts)) = &source.skin {
@@ -285,7 +439,15 @@ impl Scene {
                     e2: points[t[2] as usize] - v0,
                 }
             }));
+            let thin = inst.transmission() > 0.0 && !is_closed(mesh);
+            let bounds = points.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+            );
             objects.push(Object {
+                clear,
+                thin,
+                bounds,
                 source,
                 normals,
                 normal_matrix,
@@ -332,33 +494,96 @@ impl Scene {
     }
 
     /// Distance rays start off a surface, so they do not hit it.
-    fn skin(&self, at: Vec3) -> f32 {
+    pub fn skin(&self, at: Vec3) -> f32 {
         self.radius * 2e-5 + at.abs().max_element() * 1e-6
     }
 
-    fn trace(
+    /// Whether a ray meets a surface here rather than a hole in it.
+    fn solid(&self, o: &Object, h: &crate::bvh::Hit) -> bool {
+        match (o.cutoff, &o.source.base_texture) {
+            (Some(c), Some(t)) => {
+                t.at(self.uv(h.tri, h.u, h.v))[3] * o.source.instance.base_color[3] >= c
+            }
+            _ => true,
+        }
+    }
+
+    /// Object of a triangle, as an index into `objects`.
+    pub fn index(&self, tri: u32) -> u32 {
+        self.info[tri as usize].0
+    }
+
+    pub fn object(&self, tri: u32) -> &Object {
+        &self.objects[self.index(tri) as usize]
+    }
+
+    /// What a ray meets first, straight through clear glass unless `glass` is set. With `any`,
+    /// anything on the way will do.
+    pub fn trace(
         &self,
         org: Vec3,
         dir: Vec3,
         max: f32,
         any: bool,
-        not: u32,
+        glass: bool,
     ) -> Option<crate::bvh::Hit> {
         self.bvh.trace(org, dir, max, any, |h| {
-            let o = &self.objects[self.info[h.tri as usize].0 as usize];
-            if not != 0 && o.source.instance.object_id & 0xffff == not {
-                return false;
-            }
-            match (o.cutoff, &o.source.base_texture) {
-                (Some(c), Some(t)) => {
-                    t.at(self.uv(h.tri, h.u, h.v))[3] * o.source.instance.base_color[3] >= c
-                }
-                _ => true,
-            }
+            let o = self.object(h.tri);
+            (glass || !o.clear) && self.solid(o, h)
         })
     }
 
-    fn uv(&self, tri: u32, u: f32, v: f32) -> [f32; 2] {
+    /// What a ray meets first, glass included, passing over the hits that `skip` names.
+    pub fn trace_past(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        skip: impl Fn(&crate::bvh::Hit) -> bool,
+    ) -> Option<crate::bvh::Hit> {
+        self.bvh.trace(org, dir, f32::INFINITY, false, |h| {
+            !skip(h) && self.solid(self.object(h.tri), h)
+        })
+    }
+
+    /// Colour of white light after the glass between two points; `None` if something solid is
+    /// in the way.
+    fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {
+        let tint = std::cell::Cell::new(Vec3::ONE);
+        let blocked = self.bvh.trace(org, dir, max, true, |h| {
+            let o = self.object(h.tri);
+            if !o.clear {
+                return self.solid(o, h);
+            }
+            let inst = &o.source.instance;
+            let mut c = Vec3::from_slice(&inst.base_color);
+            if let Some(t) = &o.source.base_texture {
+                c *= Vec3::from_slice(&t.at(self.uv(h.tri, h.u, h.v)));
+            }
+            let f =
+                crate::shine::fresnel(self.smooth(h.tri, h.u, h.v).dot(dir).abs(), 1.0 / inst.ior);
+            // A closed shape is crossed twice: half of the colour each time.
+            let c = if o.thin {
+                c * ((1.0 - f) / (1.0 + f))
+            } else {
+                c.powf(0.5) * (1.0 - f)
+            };
+            tint.set(tint.get() * c * inst.transmission());
+            false
+        });
+        blocked.is_none().then(|| tint.get())
+    }
+
+    /// Whether the way from `org` could lead through glass, for light spread `wide` about it.
+    fn near_glass(&self, org: Vec3, dir: Vec3, max: f32, wide: f32) -> bool {
+        self.objects.iter().filter(|o| o.clear).any(|o| {
+            let a = (o.bounds.0 - wide - org) / dir;
+            let b = (o.bounds.1 + wide - org) / dir;
+            let near = a.min(b).max_element().max(0.0);
+            near <= a.max(b).min_element() && near < max
+        })
+    }
+
+    pub fn uv(&self, tri: u32, u: f32, v: f32) -> [f32; 2] {
         let o = &self.objects[self.info[tri as usize].0 as usize];
         let mesh = &o.source.mesh;
         let i = (tri - o.first_tri) as usize * 3;
@@ -367,14 +592,14 @@ impl Scene {
     }
 
     /// Outward geometric normal.
-    fn geometric(&self, tri: u32) -> Vec3 {
+    pub fn geometric(&self, tri: u32) -> Vec3 {
         let t = &self.tris[tri as usize];
         let o = &self.objects[self.info[tri as usize].0 as usize];
         t.e1.cross(t.e2).normalize_or_zero() * o.source.instance.params[2]
     }
 
     /// Outward shading normal.
-    fn smooth(&self, tri: u32, u: f32, v: f32) -> Vec3 {
+    pub fn smooth(&self, tri: u32, u: f32, v: f32) -> Vec3 {
         let o = &self.objects[self.info[tri as usize].0 as usize];
         let mesh = &o.source.mesh;
         let i = (tri - o.first_tri) as usize * 3;
@@ -452,9 +677,9 @@ impl Scene {
                 continue;
             }
             f.rays += 1.0;
-            let env = environment(dir, preset);
+            let env = environment(dir, 1.0, preset);
             f.open += env;
-            match self.trace(org, dir, f32::INFINITY, false, 0) {
+            match self.trace(org, dir, f32::INFINITY, false, false) {
                 Some(h) => {
                     let outside = self.geometric(h.tri).dot(dir) < 0.0;
                     let patch = self.patch(h.tri, h.u, h.v);
@@ -474,7 +699,7 @@ impl Scene {
     }
 
     /// How solid the surface is: 1, less where the floor fades into the background.
-    fn cover(&self, tri: u32, u: f32, v: f32) -> f32 {
+    pub fn cover(&self, tri: u32, u: f32, v: f32) -> f32 {
         if !self.objects[self.info[tri as usize].0 as usize].ground {
             return 1.0;
         }
@@ -485,8 +710,8 @@ impl Scene {
     }
 
     /// Find what a camera sees and cast the rays its image needs. `view_proj` maps the world
-    /// to clip space with y up in the image; `skip` is an object ID to leave out (0: none).
-    pub fn view(&self, view_proj: DMat4, [w, h]: [u32; 2], skip: u32, preset: u32) -> View {
+    /// to clip space with y up in the image. Without `gather` only the surfaces are found.
+    pub fn view(&self, view_proj: DMat4, [w, h]: [u32; 2], preset: u32, gather: bool) -> View {
         let (width, height) = (w.div_ceil(TEXEL), h.div_ceil(TEXEL));
         let (tw, th) = (width as usize, height as usize);
         let inv = view_proj.inverse();
@@ -504,7 +729,7 @@ impl Scene {
             let (x, y) = ((i % tw) as f64 + 0.5, (i / tw) as f64 + 0.5);
             let (near, dir) = ray(x, y);
             let (org, d) = (near.as_vec3(), dir.as_vec3());
-            let Some(h) = self.trace(org, d, f32::INFINITY, false, skip) else {
+            let Some(h) = self.trace(org, d, f32::INFINITY, false, false) else {
                 return Texel::default();
             };
             let geo = self.geometric(h.tri);
@@ -517,9 +742,7 @@ impl Scene {
                 geo: geo * flip,
             }
         });
-        let rays = if skip == 0 { RAYS } else { PROBE_RAYS };
         let mut view = View {
-            rays,
             width,
             height,
             texels,
@@ -528,7 +751,7 @@ impl Scene {
             tiles: vec![Vec::new(); tw.div_ceil(TILE) * th.div_ceil(TILE)],
         };
         // Coarse to fine: a new gather point only where the ones so far do not reach.
-        let mut step = TILE;
+        let mut step = if gather { TILE } else { 0 };
         while step > 0 {
             let want: Vec<bool> = {
                 let v = &view;
@@ -550,7 +773,7 @@ impl Scene {
             let made = par::map(places.len(), |i| {
                 let (x, y) = places[i];
                 let t = &view.texels[y * tw + x];
-                let mut hits = vec![MISS; rays];
+                let mut hits = vec![MISS; RAYS];
                 let turn = lattice(x / step, y / step);
                 let f = self.fan(t.pos, t.normal, t.geo, turn, preset, &mut hits);
                 let sample = Sample {
@@ -575,12 +798,22 @@ impl Scene {
         view
     }
 
-    /// Light every view: solve the light between patches, then fill the views' images.
-    pub fn solve(&self, views: &[View], l: &Lighting) -> Vec<Image> {
-        let (radiance, bright) = self.radiance(views, l);
+    /// Light every view: solve the light between patches, then fill the views' images. With
+    /// `everywhere`, also find the light in places no view shows.
+    pub fn solve(&self, views: &[View], l: &Lighting, everywhere: bool) -> (Vec<Image>, Around) {
+        let (radiance, bright, around) = self.radiance(views, l, everywhere);
+        let images = views
+            .iter()
+            .map(|v| v.image(self, &radiance, &bright, l))
+            .collect();
+        (images, around)
+    }
+
+    /// Images for views that gathered no light: only the shadows of glass.
+    pub fn glass_shadows(&self, views: &[View], l: &Lighting) -> Vec<Image> {
         views
             .iter()
-            .map(|v| v.image(self, &radiance, &bright))
+            .map(|v| v.finish(self, Vec::new(), l))
             .collect()
     }
 
@@ -619,58 +852,84 @@ impl Scene {
             }
             let to = b.pos + b.normal * self.skin(b.pos) - org;
             let d = to.length();
-            if self.trace(org, to / d, d, true, 0).is_none() {
+            if self.trace(org, to / d, d, true, false).is_none() {
                 sum += b.flux * *w * (picks as f32 * step / own);
             }
         }
         sum
     }
 
-    /// Light a lamp sends to a point, divided by pi, exposure applied.
+    /// Light the lamps send to a surface facing `n`, divided by pi, exposure applied.
     fn direct(&self, pos: Vec3, n: Vec3, l: &Lighting) -> Vec3 {
         let mut sum = Vec3::ZERO;
-        let org = pos + n * self.skin(pos);
-        for (i, light) in l.lights.iter().enumerate() {
-            let (dir, max, mut k) = match light.kind {
-                LightKind::Directional(d) => (-d.as_vec3(), f32::INFINITY, 1.0),
-                LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
-                    let near = l.near.get(i).copied().unwrap_or(1e-3);
-                    let to = p.as_vec3() - pos;
-                    let d2 = to.length_squared().max(1e-6);
-                    let d = d2.sqrt();
-                    let mut k = 1.0 / d2;
-                    if let Some(r) = light.range.filter(|r| *r > 0.0) {
-                        let q = d2 / (r * r) as f32;
-                        k *= (1.0 - q * q).clamp(0.0, 1.0).powi(2);
-                    }
-                    (to / d, d - near, k)
-                }
-            };
-            if let LightKind::Spot {
-                dir: axis,
-                cos_outer,
-                cos_inner,
-                ..
-            } = light.kind
-            {
-                let c = -dir.dot(axis.as_vec3()) as f64;
-                let t = ((c - cos_outer) / (cos_inner - cos_outer).max(1e-4)).clamp(0.0, 1.0);
-                k *= (t * t) as f32;
+        for i in 0..l.lights.len() {
+            let a = l.arriving(i, pos, (0.0, 0.0));
+            let k = a.light * n.dot(a.dir).max(0.0);
+            if k != Vec3::ZERO {
+                sum += k * self.lit(pos, n, i, &a, l);
             }
-            let k = k * n.dot(dir) * (light.intensity * l.exposure) as f32;
-            if k <= 0.0
-                || light.shadows && max > 0.0 && self.trace(org, dir, max, true, 0).is_some()
-            {
-                continue;
-            }
-            sum += k * DVec3::from_array(light.color).as_vec3();
         }
         sum * std::f32::consts::FRAC_1_PI
     }
 
+    /// Share of a lamp's light that gets to a point facing `n`.
+    pub fn lit(&self, pos: Vec3, n: Vec3, light: usize, a: &Arriving, l: &Lighting) -> Vec3 {
+        if !l.lights[light].shadows || a.max <= 0.0 {
+            return Vec3::ONE;
+        }
+        self.passes(pos + n * self.skin(pos), a.dir, a.max)
+            .unwrap_or(Vec3::ZERO)
+    }
+
+    /// Colour the lamps' light takes on in glass on its way to a surface.
+    fn through(&self, pos: Vec3, n: Vec3, turn: (f32, f32), l: &Lighting) -> Vec3 {
+        let (mut open, mut left) = (0.0, Vec3::ZERO);
+        let org = pos + n * self.skin(pos);
+        let mut tinted = false;
+        for (i, light) in l.lights.iter().enumerate() {
+            let a = l.arriving(i, pos, (0.0, 0.0));
+            let e = luminance(a.light) * n.dot(a.dir).max(0.0);
+            if e <= 0.0 {
+                continue;
+            }
+            let wide = if a.max.is_finite() {
+                light.radius as f32
+            } else {
+                self.radius * 4.0 * SUN_ANGLE
+            };
+            if !light.shadows || !self.near_glass(org, a.dir, a.max, wide) {
+                open += e;
+                left += e;
+                continue;
+            }
+            tinted = true;
+            for k in 0..GLASS_RAYS {
+                let u = (
+                    turn.0 + k as f32 * 0.754_877_7,
+                    turn.1 + k as f32 * 0.569_840_3,
+                );
+                let a = l.arriving(i, pos, (u.0.fract(), u.1.fract()));
+                if let Some(c) = self.passes(org, a.dir, a.max) {
+                    open += e / GLASS_RAYS as f32;
+                    left += c * (e / GLASS_RAYS as f32);
+                }
+            }
+        }
+        if tinted && open > 0.0 {
+            left / open
+        } else {
+            Vec3::ONE
+        }
+    }
+
     /// Radiance leaving each side of every patch some ray hit (0 for the others), without
     /// what the bright points send.
-    fn radiance(&self, views: &[View], l: &Lighting) -> (Vec<Vec3>, Vec<Bright>) {
+    fn radiance(
+        &self,
+        views: &[View],
+        l: &Lighting,
+        everywhere: bool,
+    ) -> (Vec<Vec3>, Vec<Bright>, Around) {
         #[derive(Clone, Copy, Default)]
         struct Lit {
             /// Patch x 2 + side.
@@ -687,6 +946,8 @@ impl Scene {
             points: Vec<(Vec3, Vec3)>,
             hits: Vec<u32>,
             sky: Vec3,
+            /// What `sky` would be with nothing in the way.
+            open: Vec3,
             rays: f32,
             bright: Vec3,
         }
@@ -715,6 +976,27 @@ impl Scene {
                 mark(&ids, &mut seen, &mut fresh);
             }
         }
+        // A few patches in every cell, seen or not.
+        if everywhere {
+            let mut count: HashMap<([i32; 3], u8), u32> = HashMap::new();
+            // Fine meshes have more patches than it takes.
+            let step = self.patch_tri.len().div_ceil(400_000);
+            for patch in (0..self.patch_tri.len()).step_by(step) {
+                let (tri, u, v) = self.patch_center(patch as u32);
+                let t = &self.tris[tri as usize];
+                let pos = t.v0 + t.e1 * u + t.e2 * v;
+                let n = self.geometric(tri);
+                for side in 0..2 {
+                    let key = cell_of(pos, if side == 0 { n } else { -n }, size);
+                    let c = count.entry(key).or_default();
+                    *c += 1;
+                    // Now and then a later one, so they do not all lie in one corner.
+                    if *c <= 4 || c.is_power_of_two() {
+                        mark(&[patch as u32 * 2 + side], &mut seen, &mut fresh);
+                    }
+                }
+            }
+        }
         // Cells cast rays that hit patches nothing hit before, which may need new cells.
         while !fresh.is_empty() {
             let mut new: Vec<Lit> = par::map(fresh.len(), |i| {
@@ -735,20 +1017,12 @@ impl Scene {
             });
             let first = cells.len();
             for p in &mut new {
-                let a = p.normal.abs();
-                let axis = if a.x >= a.y && a.x >= a.z {
-                    0
-                } else if a.y >= a.z {
-                    1
-                } else {
-                    2
-                };
-                let face = axis as u8 * 2 + (p.normal[axis] < 0.0) as u8;
-                let key = (p.pos / size).floor().as_ivec3().to_array();
-                p.cell = *index.entry((key, face)).or_insert_with(|| {
-                    cells.push(Cell::default());
-                    cells.len() as u32 - 1
-                });
+                p.cell = *index
+                    .entry(cell_of(p.pos, p.normal, size))
+                    .or_insert_with(|| {
+                        cells.push(Cell::default());
+                        cells.len() as u32 - 1
+                    });
                 let c = &mut cells[p.cell as usize];
                 if p.cell as usize >= first && c.points.len() < CELL_POINTS * 8 {
                     c.points.push((p.pos, p.normal));
@@ -765,6 +1039,7 @@ impl Scene {
                     let turn = hash2((p.x * 977.0 + p.y * 431.0 + p.z * 199.0).to_bits());
                     let f = self.fan(p, normal, normal, turn, l.preset, hits);
                     c.sky += f.sky * l.env;
+                    c.open += f.open * l.env;
                     c.rays += f.rays;
                 }
             });
@@ -814,8 +1089,9 @@ impl Scene {
                 .sum();
             c.bright = sum / n as f32;
         });
-        for _ in 0..BOUNCES {
-            let arriving = par::map(cells.len(), |i| {
+        // Light arriving in each cell from other surfaces.
+        let gather = |out: &[Vec3]| {
+            par::map(cells.len(), |i| {
                 let c = &cells[i];
                 let sum: Vec3 = c
                     .hits
@@ -823,13 +1099,46 @@ impl Scene {
                     .filter(|&&h| h != MISS)
                     .map(|&h| out[h as usize])
                     .sum();
-                (sum + c.sky) / c.rays.max(1.0) + c.bright
-            });
+                sum / c.rays.max(1.0) + c.bright
+            })
+        };
+        for _ in 0..BOUNCES {
+            let mut arriving = gather(&out);
+            for (a, c) in arriving.iter_mut().zip(&cells) {
+                *a += c.sky / c.rays.max(1.0);
+            }
             for p in &lit {
                 out[p.id as usize] = p.own + p.albedo * arriving[p.cell as usize];
             }
         }
-        (out, bright)
+        let mut around = Around::default();
+        if everywhere && !cells.is_empty() {
+            let bounced = gather(&out);
+            let light: Vec<[f32; 4]> = bounced
+                .iter()
+                .zip(&cells)
+                .map(|(b, c)| {
+                    let open = luminance(c.open);
+                    let sky = if open > 0.0 {
+                        luminance(c.sky) / open
+                    } else {
+                        0.0
+                    };
+                    b.extend(sky).to_array()
+                })
+                .collect();
+            for c in &light {
+                for (m, v) in around.mean.iter_mut().zip(c) {
+                    *m += v / light.len() as f32;
+                }
+            }
+            around.size = size;
+            around.cells = index
+                .into_iter()
+                .map(|(k, i)| (k, light[i as usize]))
+                .collect();
+        }
+        (out, bright, around)
     }
 
     /// Reflected share of light and emitted light at a point, both scaled by how solid the
@@ -846,6 +1155,20 @@ impl Scene {
         let emission = Vec3::from_slice(&s.instance.emissive) * texel(&s.emissive_texture);
         (base * texel(&s.base_texture) * cover, emission * cover)
     }
+}
+
+/// Grid cell of side `size` holding a surface point, and the axis side the surface faces most.
+fn cell_of(pos: Vec3, normal: Vec3, size: f32) -> ([i32; 3], u8) {
+    let a = normal.abs();
+    let axis = if a.x >= a.y && a.x >= a.z {
+        0
+    } else if a.y >= a.z {
+        1
+    } else {
+        2
+    };
+    let face = axis as u8 * 2 + (normal[axis] < 0.0) as u8;
+    ((pos / size).floor().as_ivec3().to_array(), face)
 }
 
 /// `BRIGHT_POINTS` points for patches given as (position, normal, radiance, area), each
@@ -923,11 +1246,11 @@ impl View {
         v.map(|c| c / sum.max(1e-9))
     }
 
-    fn image(&self, scene: &Scene, radiance: &[Vec3], bright: &[Bright]) -> Image {
+    fn image(&self, scene: &Scene, radiance: &[Vec3], bright: &[Bright], l: &Lighting) -> Image {
         let (w, h) = (self.width as usize, self.height as usize);
         let mut values: Vec<[f32; 4]> = par::map(self.samples.len(), |i| {
             let s = &self.samples[i];
-            let sum: Vec3 = self.hits[i * self.rays..(i + 1) * self.rays]
+            let sum: Vec3 = self.hits[i * RAYS..(i + 1) * RAYS]
                 .iter()
                 .filter(|&&h| h != MISS)
                 .map(|&h| radiance[h as usize])
@@ -950,6 +1273,30 @@ impl View {
             }
             self.average(t, i % w, i / w, &values)
         });
+        self.finish(scene, light, l)
+    }
+
+    /// The image with this light (none given: nothing bounced, all of the environment).
+    fn finish(&self, scene: &Scene, mut light: Vec<[f32; 4]>, l: &Lighting) -> Image {
+        if light.is_empty() {
+            light = vec![[0.0, 0.0, 0.0, 1.0]; self.texels.len()];
+        }
+        let w = self.width as usize;
+        let through = if scene.objects.iter().any(|o| o.clear) {
+            par::map(self.texels.len(), |i| {
+                let t = &self.texels[i];
+                if t.normal == Vec3::ZERO {
+                    return [1.0; 4];
+                }
+                let turn = lattice(i % w, i / w);
+                scene
+                    .through(t.pos, t.normal, turn, l)
+                    .extend(1.0)
+                    .to_array()
+            })
+        } else {
+            Vec::new()
+        };
         let surface = self
             .texels
             .iter()
@@ -960,6 +1307,7 @@ impl View {
             height: self.height,
             light,
             surface,
+            through,
         }
     }
 }
@@ -1015,6 +1363,7 @@ mod tests {
             skin: None,
             base_texture: None,
             emissive_texture: None,
+            maps: Maps::default(),
         }
     }
 
@@ -1089,8 +1438,8 @@ mod tests {
             [0.1, -0.9, 0.4],
             [0.7, 0.1, 0.7],
         ] {
-            let view = scene.view(look(DVec3::ZERO, DVec3::from_array(to)), [64, 64], 0, 0);
-            let image = &scene.solve(&[view], &DARK)[0];
+            let view = scene.view(look(DVec3::ZERO, DVec3::from_array(to)), [64, 64], 0, true);
+            let image = &scene.solve(&[view], &DARK, false).0[0];
             let mean = image.light.iter().map(|l| l[0]).sum::<f32>() / image.light.len() as f32;
             assert!(
                 (mean / exact - 1.0).abs() < 0.03,
@@ -1122,9 +1471,9 @@ mod tests {
             let scene = Scene::new(sources, 3.0).unwrap();
             // Straight down on a spot half a metre from the screen: no wall in view.
             let eye = DVec3::new(-1.0, 0.4, 0.0);
-            let view = scene.view(look(eye, DVec3::new(-1.0, 0.0, 0.001)), [32, 32], 0, 1);
+            let view = scene.view(look(eye, DVec3::new(-1.0, 0.0, 0.001)), [32, 32], 1, true);
             let lit = Lighting { preset: 1, ..DARK };
-            scene.solve(&[view], &lit)[0].light[8 * 16 + 8]
+            scene.solve(&[view], &lit, false).0[0].light[8 * 16 + 8]
         };
         let (open, blocked) = (run(false), run(true));
         assert!(open[0] > 0.15 && open[1] < 0.02, "{open:?}");
@@ -1146,7 +1495,7 @@ mod tests {
         };
         s.skin = Some((vec![joint], vec![vertex; 6]));
         let scene = Scene::new(vec![s], 1.0).unwrap();
-        let hit = |org, dir| scene.trace(org, dir, 10.0, false, 0);
+        let hit = |org, dir| scene.trace(org, dir, 10.0, false, false);
         assert!(hit(Vec3::new(0.5, 0.5, 3.0), Vec3::NEG_Z).is_none());
         let h = hit(Vec3::new(3.0, 2.5, -0.5), Vec3::NEG_X).unwrap();
         assert!((h.t - 3.0).abs() < 1e-4);

@@ -378,7 +378,7 @@ fn reflections_show_the_scene_in_metal_and_leave_ids_exact() {
     let ((off_o, off), (on_o, on)) = (out(false), out(true));
     assert_eq!(objects(&off_o), objects(&on_o), "stats unchanged");
     assert_eq!(decode(&off[1]).3, decode(&on[1]).3, "object IDs exact");
-    assert_eq!(on_o["render"]["reflection_probes"], 1, "{on_o:#}");
+    assert_eq!(on_o["render"]["traced_objects"], 1, "{on_o:#}");
     // Redness of the ball's right half (facing the wall) and left half.
     let ids = decode(&on[1]).3;
     let red = |png: &[u8], right: bool| {

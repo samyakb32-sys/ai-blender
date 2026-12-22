@@ -256,6 +256,16 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     Cost grows with the cube of `detail` and with the parts, and is capped. A tube warns when it folds at a bend, but
     not when distant parts of it meet. Sculpt materials are per node, so eyes or a differently coloured tail are
     separate nodes.
+43. **Traced reflections and glass** (not in the design). Replaces the cube-map probes of the `reflections` option,
+    which showed every part of an object what only its middle sees (a lamp's arm glowed green from inside its shade).
+    The CPU ray tracer behind `bounce` also follows mirrored and bent rays per rendered pixel; the GPU still draws
+    everything and reads the result as a texture, so IDs, depth and stats do not change. Glass is traced at
+    `standard` quality too, because there is no other way to draw it; without glass that costs a few
+    percent at most (75-79 ms against 73-74 ms for one 1024x1024 view). A pane that
+    bends nothing reproduces the picture behind it to within 3 of 255 levels, background and fading floor included.
+    Not done: caustics, absorption by depth (`KHR_materials_volume`), transmission textures; import warns about the
+    last two. The stat `reflection_probes` is now `traced_objects`. On the way: tangent-space normal maps leaned the
+    wrong way along u; now they agree with Blender (tested directly and in a mirror).
 
 ## C. Risks to watch
 

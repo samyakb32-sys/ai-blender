@@ -87,6 +87,8 @@ pub struct GMaterial {
     pub roughness: f64,
     pub emissive: [f64; 3],
     pub alpha_cutoff: Option<f64>,
+    pub transmission: f64,
+    pub ior: f64,
     pub double_sided: bool,
     /// (engine slot name, image index)
     pub textures: Vec<(String, usize)>,
@@ -246,6 +248,19 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         {
             emissive = emissive.map(|e| e * s);
         }
+        let glass = &m["extensions"]["KHR_materials_transmission"];
+        if !glass["transmissionTexture"].is_null() {
+            warnings.push(format!(
+                "material {i}: the transmission texture is not imported; the whole material is \
+                 glass"
+            ));
+        }
+        if m["extensions"]["KHR_materials_volume"]["attenuationDistance"].is_number() {
+            warnings.push(format!(
+                "material {i}: glass that colours light with depth is not supported; tint it \
+                 with base_color"
+            ));
+        }
         let mut textures = Vec::new();
         for (key, slot) in [
             (&pbr["baseColorTexture"], "base_color"),
@@ -281,6 +296,10 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             roughness: pbr["roughnessFactor"].as_f64().unwrap_or(1.0),
             emissive,
             alpha_cutoff,
+            transmission: glass["transmissionFactor"].as_f64().unwrap_or(0.0),
+            ior: m["extensions"]["KHR_materials_ior"]["ior"]
+                .as_f64()
+                .unwrap_or(1.5),
             double_sided: m["doubleSided"].as_bool().unwrap_or(false),
             textures,
         });
