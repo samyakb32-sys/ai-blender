@@ -22,6 +22,7 @@
 //! threads) overlap. Responses report what was reused in `RenderStats`.
 
 mod ao;
+mod glow;
 mod gpu;
 mod output;
 mod prep;
@@ -137,6 +138,7 @@ impl RenderBackend for GpuRenderer {
 struct Pending {
     index: usize,
     ao: Option<ao::AoParams>,
+    halo: Option<Arc<Vec<[f32; 3]>>>,
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -148,6 +150,7 @@ struct EncodeJob {
     /// Full-size readback, before ambient occlusion and downsampling.
     readback: Readback,
     ao: Option<ao::AoParams>,
+    halo: Option<Arc<Vec<[f32; 3]>>>,
     objects: Vec<VisibleObject>,
 }
 
@@ -298,6 +301,7 @@ fn render(
                     index,
                     mut readback,
                     ao,
+                    halo,
                     mut objects,
                 }) = next
                 else {
@@ -312,7 +316,12 @@ fn render(
                         *d = 0.0;
                     }
                 }
-                let readback = readback.downsample(ss);
+                // Emission per output pixel, before downsampling merges object IDs.
+                let halo = halo.and_then(|h| glow::source(&readback, ss, &h, job.tonemap));
+                let mut readback = readback.downsample(ss);
+                if let Some(source) = halo {
+                    glow::apply(&mut readback, source);
+                }
                 readback.count_pixels(&mut objects);
                 let (ci, fi) = (index / nf, index % nf);
                 let images = passes
@@ -354,6 +363,7 @@ fn render(
                 index: p.index,
                 readback,
                 ao: p.ao,
+                halo: p.halo,
                 objects: p.objects,
             });
             Ok(())
@@ -382,7 +392,8 @@ fn render(
                 stats.reflection_probes = stats.reflection_probes.max(probes.len());
                 // Diffuse colour per object ID (0: the floor), for bounced light.
                 let albedo = job.bounce.then(|| Arc::new(prep::diffuse_albedo(&draw)));
-                let glow = Arc::new(prep::glow(&draw, exposure as f32));
+                let glow = Arc::new(prep::glow(&draw));
+                let halo = job.glow.then(|| prep::halo(&draw)).flatten().map(Arc::new);
                 let shadow_fit = match (ground, shadow_dir) {
                     (Some(_), Some(dir)) => prep::with_ground_shadow(
                         &draw.bounds,
@@ -541,6 +552,7 @@ fn render(
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
                         ao,
+                        halo: halo.clone(),
                         submission,
                         mapped,
                         objects,

@@ -108,10 +108,14 @@ Three kinds, up to four lights in all (more are dropped, strongest first, with a
   in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
   The strongest point light with `shadows` on (the default) gets a cube shadow map (six
   512² faces, re-drawn only when the light or a caster moves: about 7 ms a frame on
-  llvmpipe at 640x400 when it is).
+  llvmpipe at 640x400 when it is). `radius` is the size of the bulb in metres (default
+  0.03): with `quality: "high"` its shadows are sharp where objects touch and widen with
+  distance, more so for a bigger bulb, so a lamp shade fades out softly on the wall. 0 keeps
+  hard edges, and `standard` ignores it. In a room lit by one lamp it takes a 900x600
+  `high` frame from 1.08 to 1.43 s on llvmpipe (median of 7).
 - `light.spot`: a point light masked to a cone, aimed with `direction` (default straight
   down) or `target`. `angle_deg` is the full cone (default 45), `blend` the edge softness
-  0..1 (default 0.15), as in Blender; `lumens`, `range` and `shadows` as for points. Point
+  0..1 (default 0.15), as in Blender; `lumens`, `range`, `radius` and `shadows` as for points. Point
   and spot lights share the one cube shadow map.
 
 With no lights the renderer adds a default sun. The studio environment always adds soft
@@ -133,7 +137,7 @@ the scene.
 
 Both: `"preset": "none"`, `quality: "high"`, `tonemap: "agx"`. GLB export writes them as
 `KHR_lights_punctual` point and spot lights (candela = lumens / 4π), which Blender imports
-with the same cone, blend and aim.
+with the same cone, blend and aim. glTF has no field for the bulb's `radius`, so that is not exported.
 
 ### A whole room
 
@@ -144,7 +148,7 @@ with the same cone, blend and aim.
 
 ### Quality options
 
-Defaults favour speed for the check-and-fix loop. Six per-render options buy image
+Defaults favour speed for the check-and-fix loop. Seven per-render options buy image
 quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
@@ -155,6 +159,7 @@ quality for final pictures without slowing the defaults:
 | `ao` | on with `high`, off with `standard` | ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | approximate one-bounce indirect light: lit surfaces tint the surfaces facing them (a wooden table warms the bottom of a white cup). Screen-space, so only visible surfaces bounce; within run-to-run noise in cost |
 | `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre, about 25 ms for two probes on llvmpipe |
+| `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
 edge pixels (an ID is chosen per pixel by majority of its samples), so an agent can frame
@@ -177,8 +182,8 @@ exact either way. It adds about 115 ms to one 800x400 `high` frame on a 4-core m
 
 ![Contact shadows off (left) and on (right)](docs/images/ao_compare.png)
 
-A side-by-side with Blender Eevee and Cycles on one still life, with per-object colour
-measurements and the gaps that remain, is in
+A side-by-side with Blender Eevee and Cycles on a still life and on the room above, with
+colour measurements and the gaps that remain, is in
 [`bench/results/quality_vs_blender`](bench/results/quality_vs_blender/summary.md).
 
 ### Scene check

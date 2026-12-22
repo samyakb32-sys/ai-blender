@@ -466,3 +466,59 @@ fn bounce_tints_surfaces_facing_a_lit_colour_and_leaves_ids_exact() {
         "the red wall tints the box: {r_off} -> {r_on}"
     );
 }
+
+#[test]
+fn glow_puts_a_tinted_halo_round_an_emitter_and_leaves_ids_exact() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A small orange lamp in front of a grey wall. `dim` does not glow.
+    let build = |name: &str, emissive: Value| {
+        apply(
+            &rt,
+            json!({"version": 1, "scene": name, "ops": [
+                {"op": "material.create", "id": "grey", "base_color": [0.3, 0.3, 0.3, 1]},
+                {"op": "material.create", "id": "hot", "base_color": [0, 0, 0, 1],
+                 "emissive": emissive},
+                {"op": "mesh.box", "id": "wall", "size": [6, 6, 0.1]},
+                {"op": "mesh.sphere", "id": "ball", "radius": 0.15},
+                {"op": "node.create", "id": "w", "mesh": "wall", "material": "grey"},
+                {"op": "node.create", "id": "b", "mesh": "ball", "material": "hot",
+                 "translation": [0, 0, 1]},
+                {"op": "camera.look_at", "id": "cam", "eye": [0, 0, 5], "target": [0, 0, 0]}
+            ]}),
+        )
+    };
+    let shot = |name: &str, extra: Value| {
+        let mut out = json!({"camera": "cam", "size": [128, 128], "preset": "none",
+            "passes": ["color", "object_id", "depth"]});
+        out.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        render(&rt, name, out)
+    };
+    build("glow", json!([8, 3.2, 0.8]));
+    let (off_o, off) = shot("glow", json!({"quality": "high", "glow": false}));
+    let (on_o, on) = shot("glow", json!({"quality": "high"}));
+    assert_eq!(objects(&off_o), objects(&on_o), "stats unchanged");
+    assert_eq!(off[1], on[1], "object IDs exact");
+    assert_eq!(off[2], on[2], "depth exact");
+    let (_, _, c, a) = decode(&off[0]);
+    let b = decode(&on[0]).3;
+    let gain = |x: usize, k: usize| {
+        let i = (64 * 128 + x) * c + k;
+        b[i] as i32 - a[i] as i32
+    };
+    // The ball ends about 7 pixels from the centre.
+    let (near, far) = (gain(76, 0), gain(110, 0));
+    assert!(near >= 10 && near > 2 * far && far >= 0, "{near} {far}");
+    assert!(gain(76, 0) > gain(76, 2), "the halo is orange");
+    // Off with standard quality; without emitters it changes nothing.
+    let plain = shot("glow", json!({}));
+    assert_eq!(plain.1, shot("glow", json!({"glow": false})).1);
+    build("dark", json!([0, 0, 0]));
+    assert_eq!(
+        shot("dark", json!({"glow": true})).1,
+        shot("dark", json!({"glow": false})).1
+    );
+}

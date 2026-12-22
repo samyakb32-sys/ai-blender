@@ -34,7 +34,8 @@ struct Frame {
     counts: vec4<u32>,
     // Reflection probe centres (xyz); w = 1 when the probe is in use.
     probes: array<vec4<f32>, 4>,
-    // Point light cube shadow: near, far, face size in texels, 1 when in use.
+    // Point light cube shadow: near, far, face size in texels, bulb radius in metres
+    // (0: hard edges).
     point_shadow: vec4<f32>,
     // Spot lights: cone axis (xyz) and cosine of the outer half-angle (w).
     light_axis: array<vec4<f32>, 4>,
@@ -54,6 +55,7 @@ struct Frame {
 @group(0) @binding(7) var probe_sampler: sampler;
 // Point light shadow: depth of the nearest caster along each direction from the light.
 @group(0) @binding(8) var point_shadow_map: texture_depth_cube;
+@group(0) @binding(9) var depth_sampler: sampler;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -331,9 +333,64 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     return sum / 9.0;
 }
 
+// Contact-hardening shadow of a spherical bulb (radius `point_shadow.w`) at the receiver
+// `v` (relative to the light, normal `n`). A blocker at distance b hides part of the bulb
+// from points within the angle radius * (1 / b - 1 / |v|) of it, seen from the light: first
+// find the mean distance of such blockers, then filter over that angle. Taps are compared
+// with the receiver's own plane, so a wide filter does not make a surface shadow itself.
+fn soft_point_shadow(v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, texel: f32, pos: vec4<f32>) -> f32 {
+    let near = frame.point_shadow.x;
+    let far = frame.point_shadow.y;
+    let radius = frame.point_shadow.w;
+    let dist = length(v);
+    let axis = v / dist;
+    let plane = dot(v, n);
+    let spin = 6.2831853 * fract(52.9829189 * fract(dot(floor(pos.xy), vec2<f32>(0.06711056, 0.00583715))));
+    // Widest penumbra looked for: 0.35 radians, or that of a blocker at a tenth of the way.
+    let search = clamp(radius * 9.0 / dist, texel * 2.0, 0.35);
+    var blockers = 0.0;
+    var inverse = 0.0;
+    for (var i = 0; i < 16; i = i + 1) {
+        // Golden-angle spiral, denser in the middle: near blockers count only there.
+        let r = (f32(i) + 0.5) / 16.0 * search;
+        let a = spin + f32(i) * 2.3999632;
+        let d = axis + (t1 * cos(a) + t2 * sin(a)) * r;
+        let m = abs(d);
+        let major = max(m.x, max(m.y, m.z));
+        let stored = textureSampleLevel(point_shadow_map, depth_sampler, d, 0);
+        // Distances below are measured along `axis`.
+        let b = near / max(1.0 - stored * (far - near) / far, near / far) / major;
+        let own = clamp(plane / min(dot(d, n), -1e-4), 0.5 * dist, 1.5 * dist);
+        if (b < own * 0.985 && r <= max(radius * (1.0 / b - 1.0 / dist), texel * 2.0)) {
+            blockers = blockers + 1.0;
+            inverse = inverse + 1.0 / b;
+        }
+    }
+    if (blockers < 0.5) {
+        return 1.0;
+    }
+    if (blockers > 15.5) {
+        return 0.0;
+    }
+    let width = clamp(radius * (inverse / blockers - 1.0 / dist), texel * 1.5, 0.35);
+    var sum = 0.0;
+    for (var i = 0; i < 24; i = i + 1) {
+        let r = sqrt((f32(i) + 0.5) / 24.0) * width;
+        let a = spin + f32(i) * 2.3999632;
+        let d = axis + (t1 * cos(a) + t2 * sin(a)) * r;
+        let own = clamp(plane / min(dot(d, n), -1e-4), 0.5 * dist, 1.5 * dist);
+        let p = d * own * 0.995;
+        let m = abs(p);
+        let major = max(m.x, max(m.y, m.z));
+        let ref_depth = min(far / (far - near) * (1.0 - near / max(major, near)), 1.0);
+        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, ref_depth);
+    }
+    return sum / 24.0;
+}
+
 // Cube shadow for the point light at `light_pos`: 8 taps on a small disc perpendicular to
 // the light ray, each compared at the depth its cube face stores.
-fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>) -> f32 {
+fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>, pos: vec4<f32>) -> f32 {
     let near = frame.point_shadow.x;
     let far = frame.point_shadow.y;
     // World size of one texel at this distance (a face spans 90 degrees).
@@ -346,6 +403,9 @@ fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>)
     }
     let t1 = normalize(cross(axis, helper));
     let t2 = cross(axis, t1);
+    if (frame.point_shadow.w > 0.0) {
+        return soft_point_shadow(v, n, t1, t2, texel / length(v), pos);
+    }
     var disk = array<vec2<f32>, 8>(
         vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
         vec2<f32>(0.345, 0.294), vec2<f32>(-0.916, 0.458), vec2<f32>(-0.383, 0.277),
@@ -499,7 +559,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
         }
         if (i + 1u == frame.counts.w) {
-            shade = shade * point_shadow_factor(in.world_pos, normalize(in.normal), ld.xyz);
+            shade = shade * point_shadow_factor(in.world_pos, normalize(in.normal), ld.xyz, in.clip);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }
@@ -552,7 +612,8 @@ fn fs_probe(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
     if ((in.object_id & 0xffffu) == frame.counts.y && frame.counts.y != 0u) {
         discard;
     }
-    let sh = shade(in, front);
+    // Cube faces are drawn with y flipped, which turns every triangle's winding round.
+    let sh = shade(in, !front);
     return vec4<f32>(min(sh.hdr, vec3<f32>(64.0)) * sh.alpha, sh.alpha);
 }
 

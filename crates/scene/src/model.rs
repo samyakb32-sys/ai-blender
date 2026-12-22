@@ -187,6 +187,10 @@ pub enum Light {
         /// Cut-off distance in metres; `None` is unlimited.
         #[serde(skip_serializing_if = "Option::is_none")]
         range: Option<f64>,
+        /// Bulb radius in metres; `None` is the renderer's default. Left out of the
+        /// canonical form when unset, so older scenes hash as before.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
         shadows: bool,
     },
     Spot {
@@ -197,6 +201,10 @@ pub enum Light {
         color: [f64; 3],
         #[serde(skip_serializing_if = "Option::is_none")]
         range: Option<f64>,
+        /// Bulb radius in metres; `None` is the renderer's default. Left out of the
+        /// canonical form when unset, so older scenes hash as before.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
         /// Full cone angle in degrees.
         angle_deg: f64,
         /// Edge softness 0..1: the inner cone's half-angle is (1 - blend) of the outer.

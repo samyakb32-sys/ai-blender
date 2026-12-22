@@ -1,0 +1,258 @@
+//! Glow: a soft halo around bright emissive objects, added to the finished colour image.
+//!
+//! The halo comes from the emissive colour of the materials, which the 8-bit image has
+//! already clipped, wherever the object is visible. It is blurred at three widths (a tight
+//! core, a halo and a faint veil) that scale with the image, at half resolution, and added
+//! in linear light so that it never clips. Object IDs and depth are untouched.
+
+use engine3d_runtime::Tonemap;
+
+use crate::output::{srgb_level, srgb_lut, Readback};
+
+/// Width (Gaussian sigma, as a fraction of the image height) and strength of each layer.
+const LAYERS: [(f32, f32); 3] = [(0.004, 0.35), (0.014, 0.25), (0.05, 0.12)];
+
+/// Brightest emission the halo follows, so a very bright light does not wash out the picture.
+const MAX_EMISSION: f32 = 16.0;
+
+/// The brightness (peak channel, exposed) a tone mapper shows as each 8-bit level: its grey
+/// curve in shader.wgsl, inverted.
+fn exposed_lut(tonemap: Tonemap) -> Vec<f32> {
+    let curve = |x: f32| match tonemap {
+        Tonemap::Aces => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+        Tonemap::Neutral => {
+            let (x, start, d) = (x - 0.04, 0.76, 0.24);
+            if x < start {
+                x
+            } else {
+                1.0 - d * d / (x + d - start)
+            }
+        }
+        Tonemap::Agx => {
+            let x = ((x.max(1e-10).log2() + 12.47393) / 16.499_999).clamp(0.0, 1.0);
+            let (x2, x4) = (x * x, x * x * x * x);
+            let y = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
+                + 0.4298 * x2
+                + 0.1191 * x
+                - 0.00232;
+            y.max(0.0).powf(2.2)
+        }
+    };
+    srgb_lut()
+        .into_iter()
+        .map(|shown| {
+            // All three curves rise; the top level stands for everything above.
+            let (mut lo, mut hi) = (0.0, MAX_EMISSION);
+            for _ in 0..20 {
+                let mid = 0.5 * (lo + hi);
+                if curve(mid) < shown {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            hi
+        })
+        .collect()
+}
+
+/// Emitted light on a grid of half the output resolution.
+pub struct Source {
+    w: usize,
+    h: usize,
+    rgb: Vec<[f32; 3]>,
+}
+
+/// Collect the emission of the visible glowing objects. `ss` is the supersampling factor of
+/// `r`, `halo` the emissive colour per object ID. `None` when nothing in view glows.
+pub fn source(r: &Readback, ss: u32, halo: &[[f32; 3]], tonemap: Tonemap) -> Option<Source> {
+    let f = (ss * 2) as usize;
+    let (rw, rh) = (r.w as usize, r.h as usize);
+    let (w, h) = (rw.div_ceil(f), rh.div_ceil(f));
+    let exposed = exposed_lut(tonemap);
+    // Brightness that shows as nearly white: AgX still tells brighter colours apart there.
+    let white = match tonemap {
+        Tonemap::Aces => 2.0,
+        Tonemap::Neutral => 1.0,
+        Tonemap::Agx => 4.0,
+    };
+    let mut rgb = vec![[0.0f32; 3]; w * h];
+    let mut any = false;
+    for (i, &id) in r.ids.iter().enumerate() {
+        let Some(e) = halo.get(id as usize) else {
+            continue;
+        };
+        let peak = e[0].max(e[1]).max(e[2]);
+        if peak <= white {
+            continue;
+        }
+        // The emission here: an emissive texture may be darker than the material's colour.
+        let c = &r.color[i * 4..i * 4 + 3];
+        let here = exposed[c[0].max(c[1]).max(c[2]) as usize].min(peak);
+        // What exceeds white, relative to the peak.
+        let excess = (here - white).max(0.0) / peak;
+        if excess == 0.0 {
+            continue;
+        }
+        let out = &mut rgb[(i / rw / f) * w + (i % rw) / f];
+        for (o, e) in out.iter_mut().zip(e) {
+            *o += e * excess;
+        }
+        any = true;
+    }
+    let n = 1.0 / (f * f) as f32;
+    rgb.iter_mut().flatten().for_each(|v| *v *= n);
+    any.then_some(Source { w, h, rgb })
+}
+
+/// Add the halo to an output-size image.
+pub fn apply(r: &mut Readback, src: Source) {
+    let (w, h) = (src.w, src.h);
+    let mut sum = vec![[0.0f32; 3]; w * h];
+    for (sigma, strength) in LAYERS {
+        let layer = blur(&src.rgb, w, h, sigma * r.h as f32 * 0.5);
+        for (s, l) in sum.iter_mut().zip(&layer) {
+            for c in 0..3 {
+                s[c] += l[c] * strength;
+            }
+        }
+    }
+    let lut = srgb_lut();
+    for y in 0..r.h as usize {
+        let (y0, y1, ty) = grid(y, h);
+        for x in 0..r.w as usize {
+            let (x0, x1, tx) = grid(x, w);
+            let (a, b) = (&sum[y0 * w + x0], &sum[y0 * w + x1]);
+            let (c, d) = (&sum[y1 * w + x0], &sum[y1 * w + x1]);
+            let i = (y * r.w as usize + x) * 4;
+            // Fixed noise of half a level hides the steps of a faint, wide gradient.
+            let noise = 52.982_918 * (0.067_110_56 * x as f32 + 0.005_837_15 * y as f32).fract();
+            let noise = noise.fract();
+            for k in 0..3 {
+                let top = a[k] + (b[k] - a[k]) * tx;
+                let bottom = c[k] + (d[k] - c[k]) * tx;
+                let g = top + (bottom - top) * ty;
+                if g > 1e-5 {
+                    let base = lut[r.color[i + k] as usize];
+                    let v = 1.0 - (1.0 - base) * (-g).exp();
+                    // Never darker than it was.
+                    let level = (srgb_level(v) + noise) as u8;
+                    r.color[i + k] = level.max(r.color[i + k]);
+                }
+            }
+        }
+    }
+}
+
+/// The two half-resolution cells around output pixel `x`, and the weight of the second.
+fn grid(x: usize, n: usize) -> (usize, usize, f32) {
+    let p = ((x as f32 + 0.5) * 0.5 - 0.5).max(0.0);
+    let i = (p as usize).min(n - 1);
+    (i, (i + 1).min(n - 1), p - i as f32)
+}
+
+/// Gaussian blur with standard deviation `sigma` in cells; light leaving the image is lost.
+fn blur(src: &[[f32; 3]], w: usize, h: usize, sigma: f32) -> Vec<[f32; 3]> {
+    let reach = (sigma * 3.0).ceil() as usize;
+    let mut kernel: Vec<f32> = (0..=reach)
+        .map(|i| (-0.5 * (i as f32 / sigma.max(1e-3)).powi(2)).exp())
+        .collect();
+    let total = kernel[0] + 2.0 * kernel[1..].iter().sum::<f32>();
+    kernel.iter_mut().for_each(|k| *k /= total);
+    // Each pass blurs along rows and transposes, so two passes do both directions. Light is
+    // spread out from the cells that have any: usually few.
+    let pass = |src: &[[f32; 3]], w: usize, h: usize| {
+        let mut out = vec![[0.0f32; 3]; w * h];
+        let mut row = vec![[0.0f32; 3]; w];
+        for y in 0..h {
+            row.fill([0.0; 3]);
+            let mut any = false;
+            for (x, s) in src[y * w..(y + 1) * w].iter().enumerate() {
+                if *s == [0.0; 3] {
+                    continue;
+                }
+                any = true;
+                let first = x.saturating_sub(reach);
+                let last = (x + reach).min(w - 1);
+                for (i, o) in row[first..=last].iter_mut().enumerate() {
+                    let k = kernel[(first + i).abs_diff(x)];
+                    for c in 0..3 {
+                        o[c] += s[c] * k;
+                    }
+                }
+            }
+            if any {
+                for (x, v) in row.iter().enumerate() {
+                    out[x * h + y] = *v;
+                }
+            }
+        }
+        out
+    };
+    pass(&pass(src, w, h), h, w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dark image with one glowing pixel block, object 1, in the middle.
+    fn dot(w: u32, h: u32) -> Readback {
+        let n = (w * h) as usize;
+        let mut r = Readback {
+            w,
+            h,
+            color: [10, 10, 10, 255].repeat(n),
+            ids: vec![0; n],
+            depth: vec![0.0; n],
+        };
+        for y in h / 2 - 2..h / 2 + 2 {
+            for x in w / 2 - 2..w / 2 + 2 {
+                let i = (y * w + x) as usize;
+                r.ids[i] = 1;
+                r.color[i * 4..i * 4 + 3].fill(255);
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn halo_fades_with_distance_and_keeps_the_emitters_hue() {
+        let mut r = dot(128, 128);
+        let (ids, before) = (r.ids.clone(), r.color.clone());
+        let src = source(&r, 1, &[[0.0; 3], [8.0, 4.0, 1.0]], Tonemap::Aces).unwrap();
+        apply(&mut r, src);
+        assert_eq!(r.ids, ids);
+        assert!(r.color.iter().zip(&before).all(|(a, b)| a >= b));
+        let red = |x: usize| r.color[(64 * 128 + x) * 4] as i32;
+        assert!(
+            red(68) > red(72) && red(72) > red(80) && red(80) > 10,
+            "{} {} {}",
+            red(68),
+            red(72),
+            red(80)
+        );
+        let i = (64 * 128 + 69) * 4;
+        assert!(r.color[i] > r.color[i + 1] && r.color[i + 1] > r.color[i + 2]);
+    }
+
+    #[test]
+    fn blur_keeps_the_light_and_nothing_glows_without_a_source() {
+        let mut src = vec![[0.0f32; 3]; 64 * 48];
+        src[24 * 64 + 30] = [1.0, 2.0, 0.0];
+        let out = blur(&src, 64, 48, 4.0);
+        let sum = out
+            .iter()
+            .fold([0.0; 3], |a, v| [a[0] + v[0], a[1] + v[1], a[2] + v[2]]);
+        assert!(
+            (sum[0] - 1.0).abs() < 1e-3 && (sum[1] - 2.0).abs() < 1e-3,
+            "{sum:?}"
+        );
+        // Nothing brighter than display white: no halo. Nor where a bright emitter's texture
+        // is dark.
+        assert!(source(&dot(32, 32), 1, &[[1.0; 3]; 2], Tonemap::Neutral).is_none());
+        let mut dim = dot(32, 32);
+        dim.color.fill(120);
+        assert!(source(&dim, 1, &[[0.0; 3], [8.0; 3]], Tonemap::Agx).is_none());
+    }
+}

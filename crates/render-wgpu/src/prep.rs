@@ -81,17 +81,32 @@ pub fn diffuse_albedo(draw: &FrameDraw) -> Vec<[f32; 3]> {
     out
 }
 
-/// How strongly each object ID glows at this exposure, 0 (not at all) to 1 (at least as
-/// bright as display white), by its brightest emissive channel.
-pub fn glow(draw: &FrameDraw, exposure: f32) -> Vec<f32> {
+/// How strongly each object ID glows, 0 (not at all) to 1 (at least as
+/// bright as display white), by its brightest emissive channel. Emissive colour is relative
+/// to display white already: exposure does not change it.
+pub fn glow(draw: &FrameDraw) -> Vec<f32> {
     let mut out = vec![0.0f32; draw.object_bounds.len() + 1];
     for i in &draw.instances {
         if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
             let e = i.emissive;
-            *g = (e[0].max(e[1]).max(e[2]) * exposure).clamp(0.0, 1.0);
+            *g = e[0].max(e[1]).max(e[2]).clamp(0.0, 1.0);
         }
     }
     out
+}
+
+/// Emissive colour of each object ID, for the halo round it. `None` when no object is
+/// brighter than display white, so nothing glows.
+pub fn halo(draw: &FrameDraw) -> Option<Vec<[f32; 3]>> {
+    let mut out = vec![[0.0f32; 3]; draw.object_bounds.len() + 1];
+    let mut any = false;
+    for i in &draw.instances {
+        if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
+            *g = [i.emissive[0], i.emissive[1], i.emissive[2]];
+            any |= g.iter().any(|&c| c > 1.0);
+        }
+    }
+    any.then_some(out)
 }
 
 /// A reflection probe: rendered from `center`, used by the object `object_id`.
@@ -284,6 +299,8 @@ pub struct RenderLight {
     pub intensity: f64,
     /// Point lights: cut-off distance in metres.
     pub range: Option<f64>,
+    /// Point and spot lights: bulb radius in metres, for soft shadows.
+    pub radius: f64,
     pub shadows: bool,
     /// Illuminance it gives the scene, in lux: for a point light, at the scene's centre
     /// (no closer than a quarter of the scene's radius). Ranks lights and sets exposure.
@@ -322,6 +339,9 @@ impl RenderLight {
     }
 }
 
+/// Bulb radius of a point or spot light that does not set one: a household bulb.
+const BULB_RADIUS: f64 = 0.03;
+
 /// Lights in shader order, at most four by `key_lux`, except that the strongest
 /// directional light with shadows goes first (it owns the shadow map). `bounds` is the
 /// scene's extent, to rank point lights. Scenes without lights get a default key light
@@ -352,6 +372,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                 color: *color,
                 intensity: *lux,
                 range: None,
+                radius: 0.0,
                 shadows: *shadows,
                 key_lux: *lux,
             },
@@ -360,6 +381,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                 lumens,
                 color,
                 range,
+                radius: bulb,
                 shadows,
             } => {
                 let pos = DVec3::from_array(*position);
@@ -370,6 +392,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                     color: *color,
                     intensity: cd,
                     range: *range,
+                    radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
                     key_lux: cd / d2,
                 }
@@ -380,6 +403,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                 lumens,
                 color,
                 range,
+                radius: bulb,
                 angle_deg,
                 blend,
                 shadows,
@@ -398,6 +422,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                     color: *color,
                     intensity: cd,
                     range: *range,
+                    radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
                     key_lux: cd / d2,
                 }
@@ -423,6 +448,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
             color: [1.0, 0.98, 0.95],
             intensity: DEFAULT_LUX,
             range: None,
+            radius: 0.0,
             shadows: true,
             key_lux: DEFAULT_LUX,
         });
@@ -628,8 +654,18 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         v.probe_face_of.is_some() as u32,
         v.point_shadow.map_or(0, |(i, ..)| i as u32 + 1),
     ];
-    if let Some((_, near, far)) = v.point_shadow {
-        u.point_shadow = [near as f32, far as f32, POINT_SHADOW_SIZE as f32, 1.0];
+    if let Some((i, near, far)) = v.point_shadow {
+        let radius = if v.soft_shadows {
+            v.lights[i].radius
+        } else {
+            0.0
+        };
+        u.point_shadow = [
+            near as f32,
+            far as f32,
+            POINT_SHADOW_SIZE as f32,
+            radius as f32,
+        ];
     }
     for (k, p) in v.probes.iter().enumerate() {
         u.probes[k] = [p.center.x as f32, p.center.y as f32, p.center.z as f32, 1.0];
@@ -687,6 +723,7 @@ mod tests {
             color: [1.0; 3],
             intensity: lux,
             range: None,
+            radius: 0.0,
             shadows: false,
             key_lux: lux,
         };

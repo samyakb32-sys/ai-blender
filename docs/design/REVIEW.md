@@ -155,13 +155,15 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
 20. **Shadows.** One directional shadow map (2048², 3x3 PCF), for the first light with `shadows` on. It is fitted to
     the drawn objects' bounds, drawn once per frame and shared by all cameras, and reused across requests while
     its key (light, casters and their transforms) is unchanged. Alpha-masked materials cast opaque shadows (a
-    warning says so). No point or spot lights yet; at most 4 directional lights are used (warning beyond that).
+    warning says so). Point and spot lights came later (one 512² cube map; `radius` softens it at `high`); at most 4
+    lights of any kind are used (warning beyond that).
 21. **Culling is off.** Every triangle is drawn from both sides, so `double_sided` does not change the image yet.
     Generated meshes are closed, so this costs little; it will become a per-material switch when imported meshes
     arrive (stage 4).
 22. **Environment intensity follows the key light** (`0.3 · lux / π`), so changing `lux` re-exposes the whole scene
     rather than making the environment relatively dimmer. Emissive is display-referred: it is added after
-    exposure, so `emissive: [1,1,1]` shows as white at any exposure.
+    exposure, so `emissive: [1,1,1]` shows as white at any exposure. `glow` therefore ignores exposure too: it
+    compares the emission with the tone mapper's white.
 23. **Batch queue.** Views go through a ring of in-flight slots (default 2, `E3_RENDER_SLOTS`; 3 and 4 measured no faster), so GPU work and
     readback overlap; PNG encoding uses up to 4 threads. Output order and bytes do not depend on the slot count.
 

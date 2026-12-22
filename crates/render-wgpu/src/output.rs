@@ -151,6 +151,34 @@ impl Targets {
     }
 }
 
+/// Linear value of every 8-bit sRGB level.
+pub fn srgb_lut() -> Vec<f32> {
+    (0..256)
+        .map(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect()
+}
+
+/// sRGB encoding of a linear value, 0..255 and not yet rounded.
+pub fn srgb_level(l: f32) -> f32 {
+    let c = if l <= 0.0031308 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    c.clamp(0.0, 1.0) * 255.0
+}
+
+fn to_srgb(l: f32) -> u8 {
+    (srgb_level(l) + 0.5) as u8
+}
+
 pub struct Readback {
     pub w: u32,
     pub h: u32,
@@ -191,24 +219,7 @@ impl Readback {
             return self;
         }
         let (w, h) = (self.w / f, self.h / f);
-        let lut: Vec<f32> = (0..256)
-            .map(|i| {
-                let c = i as f32 / 255.0;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            })
-            .collect();
-        let to_srgb = |l: f32| -> u8 {
-            let c = if l <= 0.0031308 {
-                l * 12.92
-            } else {
-                1.055 * l.powf(1.0 / 2.4) - 0.055
-            };
-            (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-        };
+        let lut = srgb_lut();
         let n = (f * f) as f32;
         let mut color = Vec::with_capacity((w * h * 4) as usize);
         let mut ids = Vec::with_capacity((w * h) as usize);

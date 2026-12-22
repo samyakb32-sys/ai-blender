@@ -254,3 +254,102 @@ fn spot_light_lights_only_its_cone() {
     let img = floor_render(&rt, "aimed");
     assert!(at(&img, px(-2.5), 64) > 10.0 * at(&img, px(-1.0), 64).max(0.1));
 }
+
+#[test]
+fn a_bigger_bulb_casts_softer_shadows_in_high_quality_only() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // Bulb 1.6 m up at x = -1.2: the top edge of the box throws its shadow's far edge on the
+    // floor at about x = 0.86, well away from the box, while the shadow starts at its foot.
+    let shot = |name: &str, light: Value, quality: &str| {
+        floor_scene(&rt, name, light);
+        let (_, pngs) = render(
+            &rt,
+            name,
+            json!({"camera": "cam", "size": [256, 256], "preset": "none", "exposure_ev100": 5,
+                   "quality": quality, "ao": false, "bounce": false}),
+        );
+        pngs.into_iter().next().unwrap()
+    };
+    let bulb = |extra: Value| {
+        let mut l = json!({"op": "light.point", "id": "bulb", "position": [-1.2, 1.6, 0],
+                           "lumens": 4000});
+        l.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        l
+    };
+    let open = shot("open", bulb(json!({"shadows": false})), "high");
+    // Pixels on the centre row, right of the box, that are partly in shadow.
+    let edge = |png: &[u8]| {
+        let share: Vec<f64> = (2 * px(0.3)..2 * px(1.6))
+            .map(|x| at(png, x, 128) / at(&open, x, 128))
+            .collect();
+        assert!(share.iter().any(|&v| v < 0.1), "there is a shadow");
+        share.iter().filter(|&&v| v > 0.1 && v < 0.9).count()
+    };
+    let hard = edge(&shot("hard", bulb(json!({"radius": 0})), "high"));
+    let small = edge(&shot("small", bulb(json!({})), "high"));
+    let big_png = shot("big", bulb(json!({"radius": 0.4})), "high");
+    let big = edge(&big_png);
+    // A pixel is 26 mm: the edge of a 3 cm bulb is still about as thin as a hard one here.
+    assert!(
+        hard <= 4 && small <= 4 && big >= 10,
+        "penumbra grows with the bulb: {hard} {small} {big}"
+    );
+    // Open floor stays fully lit: a wide filter must not make it shadow itself.
+    for x in [-3.5, -2.4, -1.2, 2.2] {
+        let (a, b) = (at(&big_png, 2 * px(x), 128), at(&open, 2 * px(x), 128));
+        assert!(
+            (a - b).abs() <= 0.02 * b + 1.0,
+            "lit floor at {x}: {a} vs {b}"
+        );
+    }
+    // Standard quality ignores the size.
+    assert_eq!(
+        shot("std", bulb(json!({"radius": 0.4})), "standard"),
+        shot("std0", bulb(json!({"radius": 0})), "standard")
+    );
+    // Bad sizes are refused.
+    let r =
+        rt.apply_value(json!({"version": 1, "scene": "std", "ops": [bulb(json!({"radius": -1}))]}));
+    let r = serde_json::to_value(&r).unwrap();
+    assert_eq!(r["error"]["code"], "INVALID_VALUE", "{r}");
+}
+
+#[test]
+fn reflections_show_surfaces_lit_from_the_right_side() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A mirror ball over a wide white floor, lit from straight above by a sun: the lower
+    // half of the ball reflects the lit floor, nearly as bright as the floor itself.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "lit", "ops": [
+            {"op": "material.create", "id": "white", "base_color": [0.6, 0.6, 0.6, 1]},
+            {"op": "material.create", "id": "chrome", "base_color": [0.95, 0.95, 0.95, 1],
+             "metallic": 1, "roughness": 0.05},
+            {"op": "mesh.plane", "id": "floor", "size": [40, 40]},
+            {"op": "mesh.sphere", "id": "ball", "radius": 0.5},
+            {"op": "node.create", "id": "f", "mesh": "floor", "material": "white"},
+            {"op": "node.create", "id": "b", "mesh": "ball", "material": "chrome",
+             "translation": [0, 2, 0]},
+            {"op": "light.directional", "id": "sun", "direction": [0, -1, 0]},
+            {"op": "camera.look_at", "id": "cam", "eye": [0, 2, 5], "target": [0, 2, 0]}
+        ]}),
+    );
+    let (_, pngs) = render(
+        &rt,
+        "lit",
+        json!({"camera": "cam", "size": [128, 128], "preset": "none", "reflections": true}),
+    );
+    // The ball spans about 17 pixels each way from the centre: halfway down it reflects the
+    // floor a few metres off, clear of its own shadow.
+    let (ball, floor) = (at(&pngs[0], 64, 72), at(&pngs[0], 64, 124));
+    assert!(
+        ball > 0.7 * floor,
+        "reflected floor {ball}, floor itself {floor}"
+    );
+}

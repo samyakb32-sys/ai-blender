@@ -429,6 +429,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 lumens,
                 color,
                 range,
+                radius: _,
                 shadows: _,
             } => {
                 let mut l = json!({"name": id, "type": "point", "color": color,
@@ -445,6 +446,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 lumens,
                 color,
                 range,
+                radius: _,
                 angle_deg,
                 blend,
                 shadows: _,

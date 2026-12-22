@@ -2022,6 +2022,14 @@
               "minItems": 3,
               "type": "array"
             },
+            "radius": {
+              "description": "Size of the glowing bulb: its radius in metres, default 0.03. A bigger bulb casts\nsofter shadows (sharp where objects touch, wider further away). Used by\n`quality: \"high\"`; 0 keeps shadow edges hard.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "range": {
               "description": "Distance in metres beyond which the light has no effect (it fades to zero smoothly\nbefore it). Default: unlimited.",
               "format": "double",
@@ -2115,6 +2123,14 @@
               "maxItems": 3,
               "minItems": 3,
               "type": "array"
+            },
+            "radius": {
+              "description": "Size of the glowing bulb: its radius in metres, default 0.03. A bigger bulb casts\nsofter shadows (sharp where objects touch, wider further away). Used by\n`quality: \"high\"`; 0 keeps shadow edges hard.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "range": {
               "description": "Distance in metres beyond which the light has no effect. Default: unlimited.",

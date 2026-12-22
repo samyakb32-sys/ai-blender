@@ -71,7 +71,8 @@ pub struct FrameUniform {
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
     pub probes: [[f32; 4]; MAX_PROBES],
-    /// Point light cube shadow: near, far, face size, 1 when in use.
+    /// Point light cube shadow: near, far, face size, bulb radius in metres
+    /// (0: hard edges).
     pub point_shadow: [f32; 4],
     /// Spot lights: cone axis (unit, xyz) and cosine of the outer half-angle (w).
     pub light_axis: [[f32; 4]; MAX_LIGHTS],
@@ -139,6 +140,8 @@ pub struct Gpu {
     material_layout: wgpu::BindGroupLayout,
     material_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
+    /// Reads raw depths from the cube shadow map.
+    depth_sampler: wgpu::Sampler,
     pub shadow_view: wgpu::TextureView,
     /// Dummy shadow map bound when the shadow map is being written.
     pub shadow_dummy_view: wgpu::TextureView,
@@ -257,6 +260,7 @@ impl Gpu {
                     },
                     count: None,
                 },
+                sampler(9, wgpu::SamplerBindingType::NonFiltering),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -579,6 +583,10 @@ impl Gpu {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow depth"),
+            ..Default::default()
+        });
         let shadow_tex = |size| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("shadow map"),
@@ -685,6 +693,7 @@ impl Gpu {
             material_layout,
             material_sampler,
             shadow_sampler,
+            depth_sampler,
             shadow_view,
             shadow_dummy_view,
             point_shadow_cube,
@@ -773,6 +782,10 @@ impl Gpu {
                     } else {
                         &self.point_shadow_dummy
                     }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
                 },
             ],
         })

@@ -362,7 +362,7 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
-Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range), \
+Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \
 inside (smallest move that keeps the box margin m inside target), mirror (position only, across the plane axis x = 0 unless axis, plane (a number) are given); these five move the node and keep its rotation; \
@@ -372,7 +372,7 @@ look_at (aim forward -Z at target; with camera or light instead of node it aims 
 constraint.frame keeps target (one node; for several, parent them to an empty group node and target that) in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
-For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections and bounced light), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
+For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections, bounced light and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
 objects with ready-to-apply fix ops; fix error and warning issues, info is advisory. \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
@@ -545,6 +545,7 @@ fn tools() -> Value {
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high."},
         "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene. Default on with quality high."},
         "bounce": {"type": "boolean", "description": "Approximate bounced light: nearby lit surfaces tint each other. Default on with quality high."},
+        "glow": {"type": "boolean", "description": "Soft halo around bright emissive materials (flames, bulbs, neon). Default on with quality high."},
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

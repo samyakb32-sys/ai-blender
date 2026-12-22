@@ -561,11 +561,13 @@ pub fn apply_op_with(
                 None => None,
             };
             let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let radius = light_radius(&cx, &o.id, o.radius)?;
             let light = Light::Point {
                 position,
                 lumens,
                 color,
                 range,
+                radius,
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
@@ -597,6 +599,7 @@ pub fn apply_op_with(
                 None => None,
             };
             let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let radius = light_radius(&cx, &o.id, o.radius)?;
             let dir = match (o.direction, o.target) {
                 (Some(_), Some(_)) => {
                     return Err(cx
@@ -649,6 +652,7 @@ pub fn apply_op_with(
                 lumens,
                 color,
                 range,
+                radius,
                 angle_deg,
                 blend,
                 shadows: o.shadows.unwrap_or(true),
@@ -1155,6 +1159,20 @@ fn finite3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
     } else {
         Err(cx.err(ErrorCode::InvalidValue, field, OUT_OF_RANGE))
     }
+}
+
+/// A point or spot light's bulb radius: finite and not negative, if given.
+fn light_radius(cx: &Ctx, id: &str, radius: Option<f64>) -> Result<Option<f64>, ErrorInfo> {
+    let Some(r) = radius else {
+        return Ok(None);
+    };
+    let r = finite(cx, "radius", r)?;
+    if r < 0.0 {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "radius", "radius must be >= 0")
+            .with_id(id));
+    }
+    Ok(Some(r))
 }
 
 fn non_negative3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {

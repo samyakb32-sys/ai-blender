@@ -95,25 +95,25 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 
 | Option | Effect |
 |---|---|
-| `quality: "high"` | 2x2 supersampling and contact-hardening (PCSS) soft shadows |
+| `quality: "high"` | 2x2 supersampling and contact-hardening (PCSS) soft shadows, for the sun and for lamps (bulb `radius`) |
 | `tonemap: "neutral"` / `"agx"` | Khronos PBR Neutral keeps base colours as set; AgX is Blender's photographic look |
 | `ground: true` | Shadow-catching floor that fades into the background |
 | `ao` | Screen-space ambient occlusion (contact shadows); on by default with `high` |
 | `bounce` | Approximate screen-space bounced light (colour bleeding); on by default with `high` |
 | `reflections` | Cube-map reflection probes: metal and glossy objects reflect the scene; on by default with `high` |
+| `glow` | Soft halo round bright emissive materials (flames, bulbs, neon); on by default with `high` |
 
 The object-ID and depth passes and all stats are identical whatever the quality options.
 
-Side by side with Blender 4.0.2 on the same scene
-(`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte and plastic
-objects. Since that comparison, AgX tone mapping, contact-hardening shadows and
-scene reflections in metal and approximate bounced light were added. What remains is
-accuracy: Cycles' bounced light is stronger and reaches further, and it sees surfaces
-off screen.
+Side by side with Blender 4.0.2 on the same two scenes
+(`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte, plastic and metal
+objects in the sun, and close to Cycles in mood and light shape in a lamp-lit room. What
+remains is accuracy: Cycles' bounced light reaches further, casts shadows and sees surfaces
+off screen, where engine3d needs fill lamps.
 
 Known gaps against Blender: no ray tracing (no glass, no exact reflections or bounced light;
 probes and screen-space bounce approximate them), sun, point and spot lights (no area
-lights; at most four lights, one sun and one point or spot light casting shadows), no screen-space reflections, no bloom, no sorted transparency.
+lights; at most four lights, one sun and one point or spot light casting shadows), no screen-space reflections, no sorted transparency.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

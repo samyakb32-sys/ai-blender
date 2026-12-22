@@ -80,6 +80,8 @@ pub struct RenderJob {
     pub reflections: bool,
     /// Screen-space one-bounce indirect light.
     pub bounce: bool,
+    /// Halo around bright emissive materials.
+    pub glow: bool,
 }
 
 /// Tone mapper for the colour pass.
@@ -740,6 +742,7 @@ impl Runtime {
             ao: req.ao.unwrap_or(high_quality),
             reflections: req.reflections.unwrap_or(high_quality),
             bounce: req.bounce.unwrap_or(high_quality),
+            glow: req.glow.unwrap_or(high_quality),
         };
         let out = if views.is_empty() {
             renderer.render(scene, &job)?

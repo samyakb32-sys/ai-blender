@@ -803,6 +803,11 @@ pub struct LightPoint {
     /// before it). Default: unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<f64>,
+    /// Size of the glowing bulb: its radius in metres, default 0.03. A bigger bulb casts
+    /// softer shadows (sharp where objects touch, wider further away). Used by
+    /// `quality: "high"`; 0 keeps shadow edges hard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
     /// Default true. The strongest point light with shadows on casts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
@@ -837,6 +842,11 @@ pub struct LightSpot {
     /// Distance in metres beyond which the light has no effect. Default: unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<f64>,
+    /// Size of the glowing bulb: its radius in metres, default 0.03. A bigger bulb casts
+    /// softer shadows (sharp where objects touch, wider further away). Used by
+    /// `quality: "high"`; 0 keeps shadow edges hard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
     /// Default true. Shares the cube shadow map with point lights: the strongest point or
     /// spot light with shadows on casts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1480,6 +1490,11 @@ pub struct RenderRequest {
     /// Default on with `quality: "high"`, off otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounce: Option<bool>,
+    /// Glow: a soft halo around bright emissive materials (flames, bulbs, neon, screens), as
+    /// a camera or the eye sees them. Default on with `quality: "high"`, off otherwise.
+    /// Changes only the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<bool>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
