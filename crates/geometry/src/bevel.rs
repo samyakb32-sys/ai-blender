@@ -21,6 +21,8 @@ pub enum BevelError {
     NotConvex,
     /// The bevel consumes a whole original face; the width must be smaller.
     TooWide { face: usize, tag: Option<String> },
+    /// Too many edges times segments for this method, which cuts every face with every plane.
+    TooMany { cuts: usize },
     /// The clipped result was not a valid closed mesh (numerical degeneracy).
     Degenerate,
 }
@@ -40,10 +42,17 @@ impl std::fmt::Display for BevelError {
                     .map(|t| format!(" (tag '{t}')"))
                     .unwrap_or_default()
             ),
+            BevelError::TooMany { cuts } => write!(
+                f,
+                "edges times segments make {cuts} cuts, too many for this mesh; use fewer segments or edges (mesh.subdivide rounds a whole mesh)"
+            ),
             BevelError::Degenerate => write!(f, "the bevel produced a degenerate mesh"),
         }
     }
 }
+
+/// Most face-by-plane cuts (a few seconds).
+const MAX_WORK: usize = 100_000_000;
 
 #[derive(Clone)]
 struct Poly {
@@ -121,6 +130,11 @@ pub fn bevel(
         }
     }
 
+    // Every cut may add a face.
+    let cuts = planes.len();
+    if cuts.saturating_mul(mesh.faces.len() + cuts / 2) > MAX_WORK {
+        return Err(BevelError::TooMany { cuts });
+    }
     let mut polys: Vec<Poly> = mesh
         .faces
         .iter()
@@ -495,6 +509,13 @@ fn weld(polys: &[Poly], eps: f64) -> Mesh {
 mod tests {
     use super::*;
     use crate::select::{all_edges, around_tag};
+
+    #[test]
+    fn too_many_cuts_are_refused_quickly() {
+        let m = Mesh::uv_sphere(2.0, 48, 24);
+        let r = bevel(&m, &all_edges(&m), 0.01, 16);
+        assert!(matches!(r, Err(BevelError::TooMany { .. })));
+    }
 
     #[test]
     fn chamfered_box_edge_has_exact_volume() {

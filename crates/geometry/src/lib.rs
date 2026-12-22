@@ -11,7 +11,10 @@ use std::collections::{BTreeSet, HashMap};
 
 pub mod bevel;
 pub mod csg;
+pub mod sculpt;
 pub mod select;
+pub mod subdivide;
+pub mod sweep;
 mod triangulate;
 
 pub use triangulate::triangulate_polygon;

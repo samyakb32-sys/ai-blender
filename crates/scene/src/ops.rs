@@ -197,6 +197,10 @@ pub fn apply_op_with(
         Op::MeshSphere(o) => geo::mesh_sphere(scene, &cx, o, ch)?,
         Op::MeshTorus(o) => geo::mesh_torus(scene, &cx, o, ch)?,
         Op::MeshPlane(o) => geo::mesh_plane(scene, &cx, o, ch)?,
+        Op::MeshLathe(o) => geo::shape_ops::mesh_lathe(scene, &cx, o, ch)?,
+        Op::MeshTube(o) => geo::shape_ops::mesh_tube(scene, &cx, o, ch)?,
+        Op::MeshSubdivide(o) => geo::shape_ops::mesh_subdivide(scene, &cx, o, ch)?,
+        Op::MeshSculpt(o) => geo::shape_ops::mesh_sculpt(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
         Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,
@@ -1297,6 +1301,9 @@ fn set_trs(
     if let Some(v) = axis_angle {
         trs.rotation = quat_from_axis_angle_input(cx, "rotation_axis_angle_deg", v)?.to_array();
     }
+    // -0 is 0, so the scene hash sees the same rotation as a comparison does.
+    trs.rotation = trs.rotation.map(|v| v + 0.0);
+    trs.translation = trs.translation.map(|v| v + 0.0);
     if let Some(s) = scale {
         let s = finite3(cx, "scale", s)?;
         if s.contains(&0.0) {

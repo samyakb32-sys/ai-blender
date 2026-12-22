@@ -64,6 +64,14 @@ pub enum Op {
     MeshTorus(MeshTorus),
     #[serde(rename = "mesh.plane")]
     MeshPlane(MeshPlane),
+    #[serde(rename = "mesh.lathe")]
+    MeshLathe(MeshLathe),
+    #[serde(rename = "mesh.tube")]
+    MeshTube(MeshTube),
+    #[serde(rename = "mesh.subdivide")]
+    MeshSubdivide(MeshSubdivide),
+    #[serde(rename = "mesh.sculpt")]
+    MeshSculpt(MeshSculpt),
     #[serde(rename = "mesh.bevel")]
     MeshBevel(MeshBevel),
     #[serde(rename = "mesh.boolean")]
@@ -149,6 +157,10 @@ impl Op {
             Op::MeshSphere(_) => "mesh.sphere",
             Op::MeshTorus(_) => "mesh.torus",
             Op::MeshPlane(_) => "mesh.plane",
+            Op::MeshLathe(_) => "mesh.lathe",
+            Op::MeshTube(_) => "mesh.tube",
+            Op::MeshSubdivide(_) => "mesh.subdivide",
+            Op::MeshSculpt(_) => "mesh.sculpt",
             Op::MeshBevel(_) => "mesh.bevel",
             Op::MeshBoolean(_) => "mesh.boolean",
             Op::MeshImport(_) => "mesh.import",
@@ -287,6 +299,149 @@ pub struct MeshTorus {
     pub sides: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<Axis>,
+}
+
+/// Outline spun around `axis` (default Y): vases, cups, bowls, bottles, lamp shades, knobs.
+/// `profile` runs from bottom to top; a smooth curve passes through its points. A point
+/// given twice in a row is a sharp corner. An end on the axis (radius 0) is closed and
+/// round there; other ends get flat caps, or stay open with `wall`. A last point equal to
+/// the first makes a ring. Not centred: heights are used as given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshLathe {
+    pub id: String,
+    /// `[radius, height]` points in metres, 2 to 1000 of them.
+    pub profile: Vec<[f64; 2]>,
+    /// Hollow it out: the profile is the outside of a wall this thick, open where the
+    /// profile ends off the axis. Faces are then tagged `outside`, `inside` and `rim`
+    /// (without it `side`, `top` and `bottom`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<f64>,
+    /// Default true. False joins the points with straight lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Steps around the axis, 3..=1024, default 48.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    /// Curve steps between two points, 1..=64, default 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+}
+
+/// One radius for the whole tube, or one per path point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TubeRadius {
+    One(f64),
+    PerPoint(Vec<f64>),
+}
+
+/// Shape of a tube's two ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TubeEnds {
+    Round,
+    Flat,
+}
+
+/// Round tube along a smooth curve through `path`: cables, pipes, handles, tails, stems,
+/// horns. A point given twice in a row is a sharp corner; a last point equal to the first
+/// closes the loop. Faces are tagged `side`, `start` and `end`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshTube {
+    pub id: String,
+    /// 2 to 1000 points in metres.
+    pub path: Vec<Vec3>,
+    /// Tube radius in metres: a number, or one per path point to taper it. 0 at an end makes a
+    /// tip.
+    pub radius: TubeRadius,
+    /// `round` (default; reaches one radius past the path) or `flat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<TubeEnds>,
+    /// Default true. False joins the points with straight pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Steps around the tube, 3..=1024, default 16.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<u32>,
+    /// Curve steps between two points, 1..=64, default 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+}
+
+/// Round a mesh off (Catmull-Clark subdivision, like Blender's modifier) into a new mesh. A
+/// box becomes a pebble, slightly smaller than its source. Keep the edges in `sharp` crisp.
+/// Best on simple meshes of quads; boolean results come out lumpy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshSubdivide {
+    /// ID of the new mesh.
+    pub id: String,
+    pub source: String,
+    /// Rounds, 1..=6, default 2. Each makes four times as many faces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<u32>,
+    /// Edges to keep sharp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharp: Option<EdgeSelector>,
+}
+
+/// One radius, or half extents along X, Y and Z.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PartRadius {
+    One(f64),
+    Axes(Vec3),
+}
+
+/// A ball or ellipsoid at `at`, or a limb from `at` to `to`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SculptPart {
+    pub at: Vec3,
+    /// A number, or `[x, y, z]` half extents for an ellipsoid.
+    pub radius: PartRadius,
+    /// Other end of a limb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec3>,
+    /// Radius at `to`, default `radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_radius: Option<f64>,
+    /// Turn of an ellipsoid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    /// Width of the soft join with the parts before this one, in metres. Default: the op's
+    /// `blend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<f64>,
+    /// Remove this part from the parts before it (eye sockets, mouths, dents).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carve: bool,
+}
+
+/// One smooth closed body from balls, ellipsoids and limbs that melt into each other:
+/// animals, people, hands, clay-like and organic shapes. Parts apply in order. Faces are
+/// tagged `surface`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshSculpt {
+    pub id: String,
+    /// 1 to 256 parts.
+    pub parts: Vec<SculptPart>,
+    /// Width of the soft joins in metres; 0 = hard. Default: half of each part's own
+    /// smallest radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<f64>,
+    /// Also add every part that is off the plane through the origin across this axis on its other side (`x`: left and
+    /// right alike).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Axis>,
+    /// Grid cells along the longest side, 8..=256, default 64. More shows finer parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
 }
 
 /// Flat rectangle in the XZ plane facing +Y (a floor, wall or card once rotated). Faces
@@ -2041,6 +2196,18 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "constraint.frame" => {
             r#"{"op":"constraint.frame","id":"shot","camera":"cam","target":"group"}"#
         }
+        "mesh.lathe" => {
+            r#"{"op":"mesh.lathe","id":"vase","profile":[[0,0],[0.05,0],[0.05,0],[0.09,0.1],[0.03,0.22],[0.05,0.27]],"wall":0.004}"#
+        }
+        "mesh.tube" => {
+            r#"{"op":"mesh.tube","id":"tail","path":[[0,0,0],[0.1,0.05,0],[0.2,0,0]],"radius":[0.02,0.015,0]}"#
+        }
+        "mesh.subdivide" => {
+            r#"{"op":"mesh.subdivide","id":"pebble","source":"box","levels":3,"sharp":"bottom"}"#
+        }
+        "mesh.sculpt" => {
+            r#"{"op":"mesh.sculpt","id":"body","parts":[{"at":[0,0.2,0],"radius":[0.1,0.2,0.08]},{"at":[0,0.45,0],"radius":0.09},{"at":[0.08,0.3,0],"to":[0.2,0.1,0],"radius":0.03}],"mirror":"x"}"#
+        }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {
             r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#
@@ -2059,6 +2226,21 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
     }
     if matches!(name, "mesh.cube" | "mesh.cuboid") {
         return "Use mesh.box, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}.".into();
+    }
+    let meant = match name {
+        "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
+        "mesh.sweep" | "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
+        "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
+        "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
+            "mesh.sculpt"
+        }
+        _ => name,
+    };
+    if meant != name {
+        return format!(
+            "There is no {name}: use {meant}. Example: {}",
+            op_example(meant).unwrap_or_default()
+        );
     }
     if name == "constraint.frame" && op.get("target").is_some_and(|t| t.is_array()) {
         return "One target only: for several nodes, parent them to a node without a mesh and target that. Example: "

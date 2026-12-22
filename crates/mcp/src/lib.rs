@@ -362,6 +362,10 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
+Smooth shapes: mesh.lathe (profile [[radius,height],...] bottom to top, spun round Y: vases, cups with wall:0.004, shades), \
+mesh.tube (path points, radius one number or one per point: cables, handles, tails), \
+mesh.sculpt (parts {at, radius} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, mirror:\"x\" does both sides: animals, people, organic bodies in one mesh), \
+mesh.subdivide (rounds a mesh off; sharp keeps edges). Curves pass through every point; repeat a point for a sharp corner, end on the first to close. \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows; up to 16 lights, every lamp casts shadows), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \

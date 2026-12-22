@@ -405,6 +405,251 @@
         },
         {
           "additionalProperties": false,
+          "description": "Outline spun around `axis` (default Y): vases, cups, bowls, bottles, lamp shades, knobs.\n`profile` runs from bottom to top; a smooth curve passes through its points. A point\ngiven twice in a row is a sharp corner. An end on the axis (radius 0) is closed and\nround there; other ends get flat caps, or stay open with `wall`. A last point equal to\nthe first makes a ring. Not centred: heights are used as given.",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.lathe",
+              "type": "string"
+            },
+            "profile": {
+              "description": "`[radius, height]` points in metres, 2 to 1000 of them.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "segments": {
+              "description": "Steps around the axis, 3..=1024, default 48.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "smooth": {
+              "description": "Default true. False joins the points with straight lines.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "steps": {
+              "description": "Curve steps between two points, 1..=64, default 8.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wall": {
+              "description": "Hollow it out: the profile is the outside of a wall this thick, open where the\nprofile ends off the axis. Faces are then tagged `outside`, `inside` and `rim`\n(without it `side`, `top` and `bottom`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "profile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Round tube along a smooth curve through `path`: cables, pipes, handles, tails, stems,\nhorns. A point given twice in a row is a sharp corner; a last point equal to the first\ncloses the loop. Faces are tagged `side`, `start` and `end`.",
+          "properties": {
+            "ends": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TubeEnds"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`round` (default; reaches one radius past the path) or `flat`."
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.tube",
+              "type": "string"
+            },
+            "path": {
+              "description": "2 to 1000 points in metres.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "radius": {
+              "$ref": "#/$defs/TubeRadius",
+              "description": "Tube radius in metres: a number, or one per path point to taper it. 0 at an end makes a\ntip."
+            },
+            "sides": {
+              "description": "Steps around the tube, 3..=1024, default 16.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "smooth": {
+              "description": "Default true. False joins the points with straight pieces.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "steps": {
+              "description": "Curve steps between two points, 1..=64, default 8.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "path",
+            "radius"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Round a mesh off (Catmull-Clark subdivision, like Blender's modifier) into a new mesh. A\nbox becomes a pebble, slightly smaller than its source. Keep the edges in `sharp` crisp.\nBest on simple meshes of quads; boolean results come out lumpy.",
+          "properties": {
+            "id": {
+              "description": "ID of the new mesh.",
+              "type": "string"
+            },
+            "levels": {
+              "description": "Rounds, 1..=6, default 2. Each makes four times as many faces.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "mesh.subdivide",
+              "type": "string"
+            },
+            "sharp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EdgeSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edges to keep sharp."
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One smooth closed body from balls, ellipsoids and limbs that melt into each other:\nanimals, people, hands, clay-like and organic shapes. Parts apply in order. Faces are\ntagged `surface`.",
+          "properties": {
+            "blend": {
+              "description": "Width of the soft joins in metres; 0 = hard. Default: half of each part's own\nsmallest radius.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "Grid cells along the longest side, 8..=256, default 64. More shows finer parts.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "mirror": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Also add every part that is off the plane through the origin across this axis on its other side (`x`: left and\nright alike)."
+            },
+            "op": {
+              "const": "mesh.sculpt",
+              "type": "string"
+            },
+            "parts": {
+              "description": "1 to 256 parts.",
+              "items": {
+                "$ref": "#/$defs/SculptPart"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "parts"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged. `edges: \"all\"` with several segments\nmakes a rounded box with spherical corners.",
           "properties": {
             "edges": {
@@ -2757,6 +3002,24 @@
         }
       ]
     },
+    "PartRadius": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "One radius, or half extents along X, Y and Z."
+    },
     "Pattern": {
       "description": "Repeats an operand or node: instance `i` is the operand (or node) placed by its own\ntransform, then moved by the pattern's i-th offset or rotation, in the parent frame.\nInstance 0 of a linear or radial pattern is the original itself. Total instances are\nlimited to 10,000.",
       "oneOf": [
@@ -2881,6 +3144,76 @@
           "type": "object"
         }
       ]
+    },
+    "SculptPart": {
+      "additionalProperties": false,
+      "description": "A ball or ellipsoid at `at`, or a limb from `at` to `to`.",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "blend": {
+          "description": "Width of the soft join with the parts before this one, in metres. Default: the op's\n`blend`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "carve": {
+          "description": "Remove this part from the parts before it (eye sockets, mouths, dents).",
+          "type": "boolean"
+        },
+        "radius": {
+          "$ref": "#/$defs/PartRadius",
+          "description": "A number, or `[x, y, z]` half extents for an ellipsoid."
+        },
+        "rotation_euler_deg": {
+          "description": "Turn of an ellipsoid.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Other end of a limb.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "to_radius": {
+          "description": "Radius at `to`, default `radius`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "radius"
+      ],
+      "type": "object"
     },
     "Sidecar": {
       "description": "What a GLB cannot carry for itself, kept next to it when a scene crosses tools:\nstable engine IDs per glTF index, the original parents, frame rate and range, units,\nand the data each side dropped. Unknown keys are kept for the other side and ignored.",
@@ -3067,6 +3400,30 @@
           "type": "string"
         }
       ]
+    },
+    "TubeEnds": {
+      "description": "Shape of a tube's two ends.",
+      "enum": [
+        "round",
+        "flat"
+      ],
+      "type": "string"
+    },
+    "TubeRadius": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "One radius for the whole tube, or one per path point."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

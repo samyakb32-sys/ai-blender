@@ -19,6 +19,9 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "shape_ops.rs"]
+pub(super) mod shape_ops;
+
 /// Most instances one pattern may create.
 pub const MAX_PATTERN: usize = 10_000;
 /// Most cylinder segments.
@@ -280,12 +283,13 @@ pub(super) fn mesh_bevel(
     let out = bevel(&src.mesh, &edges, width, segments).map_err(|e| {
         let code = match e {
             BevelError::TooWide { .. } => ErrorCode::InvalidDimension,
+            BevelError::TooMany { .. } => ErrorCode::InvalidValue,
             _ => ErrorCode::UnsupportedGeometry,
         };
-        let field = if matches!(e, BevelError::TooWide { .. }) {
-            "width"
-        } else {
-            "source"
+        let field = match e {
+            BevelError::TooWide { .. } => "width",
+            BevelError::TooMany { .. } => "segments",
+            _ => "source",
         };
         cx.err(code, field, e.to_string()).with_id(&o.source)
     })?;

@@ -58,7 +58,7 @@ A request: `{"version":1, "scene":"s", "ops":[...], "outputs":[...]}`. Ops run a
 transaction: all apply or none do. Outputs run on the committed revision.
 
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
-`mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+`mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.bevel`, `mesh.boolean`, `mesh.import`,
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,

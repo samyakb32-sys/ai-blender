@@ -43,6 +43,9 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
                 let n = nums(it)?;
                 let u = n.first().copied().unwrap_or(0.0) as f32;
                 let w = n.get(1).copied().unwrap_or(0.0) as f32;
+                if !u.is_finite() || !w.is_finite() {
+                    return Err(format!("line {}: texture coordinate out of range", ln + 1));
+                }
                 vt.push([u, 1.0 - w]); // OBJ v points up; glTF/engine v points down
             }
             "vn" => normals = true,
@@ -115,6 +118,12 @@ mod tests {
     use super::*;
 
     const CUBE: &str = "# cube\no cube\nv -1 -1 -1\nv 1 -1 -1\nv -1 1 -1\nv 1 1 -1\nv -1 -1 1\nv 1 -1 1\nv -1 1 1\nv 1 1 1\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\ng sides\nf 2 4 8 6\nf 1 5 7 3\nf 3/1 7/2 8/3 4/4\nf 1 2 6 5\nf 5 6 8 7\nf -8 -6 -5 -7\nusemtl steel\n";
+
+    #[test]
+    fn huge_texture_coordinates_are_refused() {
+        let e = parse(b"v 0 0 0\nvt 1e308 0\n", &DMat4::IDENTITY);
+        assert!(e.is_err_and(|e| e.contains("line 2")));
+    }
 
     #[test]
     fn cube_is_closed_with_tags_uvs_and_warnings() {

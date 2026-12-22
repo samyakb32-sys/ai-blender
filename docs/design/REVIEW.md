@@ -247,6 +247,15 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     scenes get their roots re-parented under the armature; the bridge restores the parents of plain nodes. A round
     trip adds one node, the armature object (`<skin>_rig`), which engine3d has no equivalent for. Quaternion keys
     are interpolated component-wise in Blender, not by slerp, so sparse keys differ slightly between the two.
+42. **Smooth shapes** (not in the design). `mesh.lathe`, `mesh.tube`, `mesh.sculpt` and `mesh.subdivide` make closed
+    meshes at once, like every other mesh op; there is no live modifier or brush. Curves use tangents that follow a
+    circle through neighbouring points instead of Catmull-Rom, because agents give few points and four of them should
+    make a round ring; beside a much longer span a short one takes all the bend, so a flat floor stays flat. Sculpt
+    is a smooth union of distance fields, meshed with one vertex per surface sheet and cell; if the result is not
+    closed the grid is shifted and tried again, and after six tries the op fails instead of returning a broken mesh.
+    Cost grows with the cube of `detail` and with the parts, and is capped. A tube warns when it folds at a bend, but
+    not when distant parts of it meet. Sculpt materials are per node, so eyes or a differently coloured tail are
+    separate nodes.
 
 ## C. Risks to watch
 
