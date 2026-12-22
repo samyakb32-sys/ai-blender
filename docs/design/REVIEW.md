@@ -304,6 +304,10 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     survive subdivision, GLB export and import. Edges are as sharp as the sculpt's grid. The GPU gets them as 8-bit
     sRGB in the unused fourth number of the normal, since all 16 vertex attributes are taken; a mesh without colours
     hashes as before. Not kept: bevels and booleans (warned about).
+51. **`agx` fitted to Blender.** The widely used polynomial version was 7 of 255 levels off what Blender 4.0.2
+    shows, on average, and made strong colours pale. Ours is two channel mixes and a sigmoid in log brightness, 19
+    numbers fitted to 4,000 measured colours; on 12,000 others it is off by 0.7 on average and 19 at worst (the
+    darkest channel of saturated colours). Existing `agx` renders change.
 
 ## C. Risks to watch
 

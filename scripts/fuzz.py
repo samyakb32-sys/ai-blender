@@ -270,7 +270,9 @@ def fuzz_ops(server, rng, end):
                 u = server.apply(scene, [{"op": "history.undo"}])
                 if u["scene_hash"] != before:
                     finding("undo", "a different hash", request)
-                if after != before and not (u["created"] or u["updated"] or u["deleted"]):
+                # Render settings have no ID to report.
+                named = any(o["op"] != "render.settings" for o in ops)
+                if named and after != before and not (u["created"] or u["updated"] or u["deleted"]):
                     finding("undo", f"no change reported for {ops[-1]['op']}", request)
                 if server.apply(scene, [{"op": "history.redo"}])["scene_hash"] != after:
                     finding("redo", "a different hash", request)

@@ -108,8 +108,8 @@ The object-ID and depth passes and all stats are identical whatever the quality 
 Side by side with Blender 4.0.2 on the same two scenes
 (`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte, plastic and metal
 objects in the sun, and close to Cycles in a lamp-lit room, bounced light included (patches
-of the room are within about 8 sRGB levels of a converged Cycles render on average). Glass
-has the right shapes and reflections, but tinted drinks come out up to 43 levels too bright.
+of the room are within about 8 sRGB levels of a converged Cycles render on average). A glass
+of juice is within 7 levels on average.
 
 Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
 colours with depth, area lights

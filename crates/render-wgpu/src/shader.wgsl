@@ -222,30 +222,25 @@ fn pbr_neutral(color: vec3<f32>) -> vec3<f32> {
     return clamp(mix(c, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// AgX (Troy Sobotka's view transform, Blender's default since 4.0), in its common
-// minimal form: inset into a wider gamut, log2 encode over 16.5 stops, a sigmoid fitted as
-// a 6th-order polynomial, outset back. Returns linear Rec.709 for the sRGB target.
+// AgX (Troy Sobotka's view transform, Blender's default since 4.0): mix the channels, a curve
+// in log brightness, mix back. The numbers are our own fit to what Blender 4.0.2 shows for
+// 16,000 colours: greys within 1 of 255 levels, other colours 0.7 on average.
 fn agx(color: vec3<f32>) -> vec3<f32> {
     let inset = mat3x3<f32>(
-        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
-        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
-        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104));
+        vec3<f32>(0.550072, 0.130886, 0.097774),
+        vec3<f32>(0.350751, 0.742883, 0.194801),
+        vec3<f32>(0.099177, 0.126231, 0.707425));
     let outset = mat3x3<f32>(
-        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
-        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
-        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116));
-    let min_ev = -12.47393;
-    let max_ev = 4.026069;
-    var x = inset * max(color, vec3<f32>(1e-10));
-    x = clamp(log2(x), vec3<f32>(min_ev), vec3<f32>(max_ev));
-    x = (x - min_ev) / (max_ev - min_ev);
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
-        + 0.1191 * x - 0.00232;
-    x = outset * x;
-    // The curve's output is display-encoded (power 2.2); undo it for the sRGB target.
-    return pow(clamp(x, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+        vec3<f32>(1.934331, -0.268404, -0.198292),
+        vec3<f32>(-0.781215, 1.336024, -0.286134),
+        vec3<f32>(-0.153116, -0.067620, 1.484426));
+    // `agx_curve` in glow.rs.
+    let x = log2(inset * max(color, vec3<f32>(1e-10))) + 2.834804;
+    let u = 0.036154 * abs(x);
+    let low = 0.90087 - u / pow(1.0 + pow(u / 0.90087, vec3<f32>(1.694996)), vec3<f32>(1.0 / 1.694996));
+    let high = 0.90087 + u / pow(1.0 + pow(u / 0.125124, vec3<f32>(1.397062)), vec3<f32>(1.0 / 1.397062));
+    let y = pow(max(select(high, low, x < vec3<f32>(0.0)), vec3<f32>(0.0)), vec3<f32>(19.092594));
+    return clamp(outset * y, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Soft box: radiance `power` within roughly `radius2` (1 - cos of the angular radius),

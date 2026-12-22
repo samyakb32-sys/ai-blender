@@ -40,13 +40,16 @@ pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
             }
         }
         Tonemap::Agx => {
-            let x = ((x.max(1e-10).log2() + 12.47393) / 16.499_999).clamp(0.0, 1.0);
-            let (x2, x4) = (x * x, x * x * x * x);
-            let y = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
-                + 0.4298 * x2
-                + 0.1191 * x
-                - 0.00232;
-            y.max(0.0).powf(2.2)
+            // `agx` in shader.wgsl; a grey stays as it is when the channels are mixed.
+            let x = x.max(1e-10).log2() + 2.834804;
+            let (sign, reach, bend) = if x < 0.0 {
+                (-1.0, 0.90087, 1.694996)
+            } else {
+                (1.0, 0.125124, 1.397062)
+            };
+            let u = 0.036154 * x.abs();
+            let y: f32 = 0.90087 + sign * u / (1.0 + (u / reach).powf(bend)).powf(1.0 / bend);
+            y.max(0.0).powf(19.092594).min(1.0)
         }
     }
 }

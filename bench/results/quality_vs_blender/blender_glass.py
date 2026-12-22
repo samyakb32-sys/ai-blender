@@ -43,6 +43,7 @@ scene.cycles.samples = samples
 scene.cycles.use_denoising = False  # this Blender build has no OpenImageDenoise
 scene.cycles.max_bounces = scene.cycles.transmission_bounces = scene.cycles.glossy_bounces = 16
 scene.cycles.sample_clamp_indirect = clamp
+scene.cycles.blur_glossy = 0  # its default of 1 darkens what is lit through glass
 if out.endswith(".exr"):
     scene.render.image_settings.file_format = "OPEN_EXR"
     scene.render.image_settings.color_depth = "32"

@@ -464,3 +464,36 @@ fn a_scene_keeps_its_look() {
         assert_eq!(e["error"]["path"], format!("/ops/0/{field}"));
     }
 }
+
+#[test]
+fn agx_shows_colours_as_blender_does() {
+    let Some(rt) = runtime() else { return };
+    // Linear light, and what Blender 4.0.2 makes of it in 8 bits.
+    for (light, want) in [
+        ([0.473, 0.178, 0.005], [173.2, 112.3, 10.9]),
+        ([0.18, 0.18, 0.18], [117.6, 117.6, 117.6]),
+        ([0.02, 0.02, 0.02], [31.9, 31.9, 31.9]),
+        ([1.0, 1.0, 1.0], [196.6, 196.6, 196.6]),
+        ([0.05, 0.3, 0.1], [71.8, 142.1, 88.6]),
+        ([0.1, 0.15, 0.6], [92.2, 120.0, 183.1]),
+        ([1.5, 0.3, 0.1], [222.8, 147.8, 118.8]),
+        ([0.6, 0.05, 0.05], [189.4, 70.6, 62.6]),
+    ] {
+        let ops = vec![
+            json!({"op": "material.create", "id": "m", "base_color": [0, 0, 0, 1], "roughness": 1, "emissive": light}),
+            json!({"op": "mesh.box", "id": "b", "size": [4, 4, 0.1]}),
+            json!({"op": "node.create", "id": "n", "mesh": "b", "material": "m"}),
+            json!({"op": "light.point", "id": "l", "position": [0, 0, -9], "lumens": 1}),
+            json!({"op": "camera.look_at", "id": "cam", "eye": [0, 0, 3], "target": [0, 0, 0]}),
+        ];
+        let c = shot(&rt, ops, json!({"tonemap": "agx"})).at(80, 80);
+        for k in 0..3 {
+            // The darkest channel of a strong colour is where the fit is worst.
+            let near = if want[k] < 20.0 { 10.0 } else { 4.0 };
+            assert!(
+                (c[k] - want[k]).abs() < near,
+                "{light:?}: {c:?}, not {want:?}"
+            );
+        }
+    }
+}
