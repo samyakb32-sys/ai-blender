@@ -362,7 +362,7 @@ keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
 in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
-Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows), \
+Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows; up to 16 lights, every lamp casts shadows), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \
 inside (smallest move that keeps the box margin m inside target), mirror (position only, across the plane axis x = 0 unless axis, plane (a number) are given); these five move the node and keep its rotation; \

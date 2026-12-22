@@ -808,7 +808,7 @@ pub struct LightPoint {
     /// `quality: "high"`; 0 keeps shadow edges hard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
-    /// Default true. The strongest point light with shadows on casts them.
+    /// Default true. Every point light can cast shadows, each at a small cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
 }
@@ -847,8 +847,7 @@ pub struct LightSpot {
     /// `quality: "high"`; 0 keeps shadow edges hard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
-    /// Default true. Shares the cube shadow map with point lights: the strongest point or
-    /// spot light with shadows on casts them.
+    /// Default true. Every spot light can cast shadows, each at a small cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
 }

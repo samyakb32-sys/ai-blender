@@ -86,8 +86,8 @@ pub struct Lighting<'a> {
     /// Environment luminance scale and preset.
     pub env: f32,
     pub preset: u32,
-    /// Shadow rays stop this far from a point light, like its shadow map's near plane.
-    pub near: f32,
+    /// Per light: shadow rays stop this far from a point light, like its shadow map's near plane.
+    pub near: &'a [f32],
 }
 
 pub struct Scene {
@@ -630,10 +630,11 @@ impl Scene {
     fn direct(&self, pos: Vec3, n: Vec3, l: &Lighting) -> Vec3 {
         let mut sum = Vec3::ZERO;
         let org = pos + n * self.skin(pos);
-        for light in l.lights {
+        for (i, light) in l.lights.iter().enumerate() {
             let (dir, max, mut k) = match light.kind {
                 LightKind::Directional(d) => (-d.as_vec3(), f32::INFINITY, 1.0),
                 LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
+                    let near = l.near.get(i).copied().unwrap_or(1e-3);
                     let to = p.as_vec3() - pos;
                     let d2 = to.length_squared().max(1e-6);
                     let d = d2.sqrt();
@@ -642,7 +643,7 @@ impl Scene {
                         let q = d2 / (r * r) as f32;
                         k *= (1.0 - q * q).clamp(0.0, 1.0).powi(2);
                     }
-                    (to / d, d - l.near, k)
+                    (to / d, d - near, k)
                 }
             };
             if let LightKind::Spot {
@@ -1049,7 +1050,7 @@ mod tests {
         exposure: 1.0,
         env: 1.0,
         preset: 0,
-        near: 0.001,
+        near: &[],
     };
 
     /// Inside a sphere every patch lights every point equally, so the exact answer is

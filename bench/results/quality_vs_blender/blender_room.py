@@ -1,10 +1,11 @@
-"""Render reading_corner.glb in Blender Cycles with engine3d's camera, lamps and exposure.
+"""Render reading_corner.glb (or lamps.glb) in Blender Cycles with engine3d's camera, lamps and exposure.
 
-Usage: blender -b --factory-startup -noaudio -P blender_room.py -- ROOM.glb OUT.png [SAMPLES] [CLAMP]
+Usage: blender -b --factory-startup -noaudio -P blender_room.py -- ROOM.glb OUT.png [SAMPLES] [CLAMP] [EV100] [RADIUS]
 
 CLAMP limits single indirect samples (Blender's default is 10, which hides fireflies but loses
 light); 0 is unbiased. An OUT that ends in .exr gets linear light instead of the AgX picture,
-at a third of the size, for measuring.
+at a third of the size, for measuring. EV100 and RADIUS (of the bulbs, in metres) default to
+the reading corner's; lamps.json uses 2.18 and 0.05.
 """
 import json
 import sys
@@ -21,18 +22,18 @@ linear = out.endswith(".exr")
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=glb)
 scene = bpy.context.scene
-scene.camera = next(o for o in scene.objects if o.type == "CAMERA" and o.name == "wide")
+scene.camera = next(o for o in scene.objects if o.type == "CAMERA" and o.name in ("wide", "cam"))
 scene.render.resolution_x, scene.render.resolution_y = (300, 200) if linear else (900, 600)
 
 # engine3d shows a luminance of L cd/m2 as L / (1.2 * 2^EV100). The importer divides lumens by
 # 683 lm/W, so Blender's radiance is L / 683: the rest of the factor goes into the lamps.
-EV100 = 3.9
+EV100 = float(argv[4]) if len(argv) > 4 else 3.9
 scale = 683 / (1.2 * 2**EV100)
 for o in scene.objects:
     if o.type == "LIGHT":
         o.data.energy *= scale
-        # engine3d's default bulb radius; glTF has no field for it.
-        o.data.shadow_soft_size = 0.03
+        # engine3d's default bulb radius is 0.03; glTF has no field for it.
+        o.data.shadow_soft_size = float(argv[5]) if len(argv) > 5 else 0.03
 # Emission is relative to display white in both, so it needs no scaling.
 
 world = bpy.data.worlds.new("dark")

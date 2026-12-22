@@ -353,3 +353,111 @@ fn reflections_show_surfaces_lit_from_the_right_side() {
         "reflected floor {ball}, floor itself {floor}"
     );
 }
+
+#[test]
+fn every_lamp_casts_its_own_shadow() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // Seven lamps in a ring round the box, more than the four lights there once were. Each
+    // must throw a shadow outwards on the far side of the box; the first is a spot light.
+    let n = 7;
+    let place = |k: usize, r: f64| {
+        let a = std::f64::consts::TAU * k as f64 / n as f64;
+        (r * a.cos(), r * a.sin())
+    };
+    let lamp = |k: usize, shadows: bool| {
+        let (x, z) = place(k, 1.0);
+        let mut l = json!({"op": "light.point", "id": format!("l{k}"), "position": [x, 1.2, z],
+                           "lumens": 1500, "shadows": shadows});
+        if k == 0 {
+            l["op"] = json!("light.spot");
+            l["target"] = json!([0, 0, 0]);
+            l["angle_deg"] = json!(120);
+        }
+        l
+    };
+    let shot = |lamps: Vec<Value>| {
+        let mut ops = lamps;
+        ops.push(
+            json!({"op": "camera.look_at", "id": "cam", "eye": [0, 8, 0],
+                        "target": [0, 0, 0], "up": [0, 0, -1], "vertical_fov_deg": 45}),
+        );
+        apply(&rt, json!({"version": 1, "scene": "ring", "ops": ops}));
+        render(
+            &rt,
+            "ring",
+            json!({"camera": "cam", "size": [256, 256], "preset": "none", "exposure_ev100": 8.5}),
+        )
+    };
+    floor_scene(&rt, "ring", lamp(0, true));
+    let (first, all) = shot((0..n).map(|k| lamp(k, true)).collect());
+    assert_eq!(first["warnings"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(first["render"]["shadow_maps_rendered"], n, "{first:#}");
+    // Pixel of the floor point 0.5 m past the box, away from lamp k.
+    let pixel = |k: usize| {
+        let (x, z) = place(k, -0.5);
+        let per_m = 256.0 / (2.0 * 8.0 * 22.5f64.to_radians().tan());
+        ((128.0 + x * per_m) as u32, (128.0 + z * per_m) as u32)
+    };
+    for k in 0..n {
+        // Turning off one lamp's shadow brightens the floor behind the box, and only that
+        // lamp's map is affected: the others are reused.
+        let (out, png) = shot((0..n).map(|i| lamp(i, i != k)).collect());
+        let (x, y) = pixel(k);
+        let (with, without) = (at(&all[0], x, y), at(&png[0], x, y));
+        assert!(without > with + 3.0, "lamp {k}: {with} -> {without}");
+        assert!(out["render"]["shadow_maps_rendered"].as_u64().unwrap() < 2);
+    }
+    // Moving one lamp draws one map.
+    let mut moved: Vec<Value> = (0..n).map(|k| lamp(k, true)).collect();
+    shot(moved.clone());
+    moved[3]["position"] = json!([0.3, 1.5, 1.1]);
+    let (out, _) = shot(moved);
+    assert_eq!(out["render"]["shadow_maps_rendered"], 1);
+    assert_eq!(out["render"]["shadow_maps_reused"], n - 1);
+}
+
+#[test]
+fn soft_shadows_reach_the_surface_right_under_what_casts_them() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // A shelf 6.5 cm deep over a wall, lit from above and to the side. Just below it the wall
+    // is in its shadow, whatever the size of the bulb.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "shelf", "ops": [
+            {"op": "material.create", "id": "white", "base_color": [0.8, 0.8, 0.8, 1]},
+            {"op": "mesh.box", "id": "wall", "size": [2, 2, 0.1]},
+            {"op": "mesh.box", "id": "shelf", "size": [2, 0.06, 0.065]},
+            {"op": "node.create", "id": "w", "mesh": "wall", "material": "white",
+             "translation": [0, 0, -0.05]},
+            {"op": "node.create", "id": "s", "mesh": "shelf", "material": "white",
+             "translation": [0, 0.3, 0.0325]},
+            {"op": "camera.look_at", "id": "cam", "eye": [0, 0, 2], "target": [0, 0, 0],
+             "vertical_fov_deg": 45}
+        ]}),
+    );
+    let row = |y: f64| (64.0 - y * 64.0 / (2.0 * 22.5f64.to_radians().tan())) as u32;
+    for radius in [0.0, 0.03, 0.05, 0.1, 0.2] {
+        apply(
+            &rt,
+            json!({"version": 1, "scene": "shelf", "ops": [
+                {"op": "light.point", "id": "l", "position": [-0.9, 1.5, 0.465],
+                 "lumens": 700, "radius": radius}
+            ]}),
+        );
+        let (_, png) = render(
+            &rt,
+            "shelf",
+            json!({"camera": "cam", "size": [128, 128], "preset": "none", "exposure_ev100": 3,
+                   "quality": "high", "ao": false, "bounce": false}),
+        );
+        let (under, below) = (at(&png[0], 64, row(0.22)), at(&png[0], 64, row(-0.3)));
+        assert!(
+            under < 0.2 * below,
+            "radius {radius}: under the shelf {under}, open wall {below}"
+        );
+    }
+}

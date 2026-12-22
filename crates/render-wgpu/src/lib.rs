@@ -4,8 +4,8 @@
 //! returns PNG images of three passes:
 //!
 //! - `color`: 8-bit sRGB RGB, 4x MSAA where supported. Metallic-roughness PBR (GGX) with
-//!   up to four directional, point or spot lights (the strongest sun with shadows uses a
-//!   shadow map, the strongest point or spot light with shadows a cube shadow map), a built-in studio environment for
+//!   up to 16 directional, point or spot lights (the strongest sun with shadows uses a
+//!   shadow map, every point or spot light with shadows its own cube shadow map), a built-in studio environment for
 //!   diffuse and specular image-based light, textures, physical exposure (EV100) and
 //!   ACES tone mapping.
 //! - `object_id`: 16-bit greyscale, single-sampled so values are exact. 0 is background,
@@ -244,7 +244,13 @@ fn render(
         prep::frame_draw(scene, &pose, &draw_ids).bounds
     };
     let (lights, mut warnings) = prep::lights(scene, &extent);
-    let point_light = prep::point_shadow_light(&lights);
+    let lamps: Vec<(usize, DVec3)> = lights
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.shadows)
+        .filter_map(|(i, l)| Some((i, l.point_pos()?)))
+        .collect();
+    gpu.reserve_lamp_shadows(lamps.len());
     let ev100 = job
         .exposure_ev100
         .unwrap_or_else(|| prep::auto_ev100(&lights));
@@ -426,23 +432,18 @@ fn render(
                     )?),
                     _ => None,
                 };
-                // The point light's cube shadow map covers the scene and the floor near it.
-                let point_shadow = match (point_light, &instances) {
-                    (Some(i), Some(inst)) => {
-                        let pos = lights[i].point_pos().unwrap_or_default();
-                        let (near, far) = prep::point_shadow_planes(pos, &shadow_fit);
-                        point_shadow_pass(
-                            gpu,
-                            pos,
-                            (near, far),
-                            &draw,
-                            inst,
-                            palettes.as_ref(),
-                            &mut stats,
-                        );
-                        Some((i, near, far))
-                    }
-                    _ => None,
+                // Lamp shadow maps cover the scene and the floor near it.
+                let lamp_shadows = match &instances {
+                    Some(inst) => lamp_shadow_pass(
+                        gpu,
+                        &lamps,
+                        &shadow_fit,
+                        &draw,
+                        inst,
+                        palettes.as_ref(),
+                        &mut stats,
+                    ),
+                    None => Vec::new(),
                 };
                 let shadow_view = if shadow.is_some() {
                     &gpu.shadow_view
@@ -475,12 +476,16 @@ fn render(
                             let vp = cam.projection(aspect) * cam.view();
                             views.push(world.view(vp, [w, h], 0, preset));
                         }
+                        let mut near = vec![1e-3; lights.len()];
+                        for s in &lamp_shadows {
+                            near[s.light] = s.near as f32;
+                        }
                         let lighting = gi::Lighting {
                             lights: &lights,
                             exposure,
                             env: prep::env_scale(&lights, exposure) as f32,
                             preset,
-                            near: point_shadow.map_or(1e-3, |(_, near, _)| near as f32),
+                            near: &near,
                         };
                         world
                             .solve(&views, &lighting)
@@ -511,14 +516,14 @@ fn render(
                                 tonemap: job.tonemap,
                                 probes: &[],
                                 probe_face_of: Some(probe.object_id),
-                                point_shadow,
+                                lamp_shadows: &lamp_shadows,
                                 gi_texel: gi.map_or(0, |_| gi::TEXEL),
                             });
                             let bg = gpu.frame_bind_group(
                                 &uniform,
                                 shadow_view,
                                 false,
-                                point_shadow.is_some(),
+                                !lamp_shadows.is_empty(),
                                 gi,
                             );
                             draw_probe_face(
@@ -557,14 +562,14 @@ fn render(
                         tonemap: job.tonemap,
                         probes: &probes,
                         probe_face_of: None,
-                        point_shadow,
+                        lamp_shadows: &lamp_shadows,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                     });
                     let frame_bg = gpu.frame_bind_group(
                         &uniform,
                         shadow_view,
                         !probes.is_empty(),
-                        point_shadow.is_some(),
+                        !lamp_shadows.is_empty(),
                         gi,
                     );
                     let mut enc = gpu
@@ -817,62 +822,86 @@ fn shadow_pass(
     Ok((matrix, texel))
 }
 
-/// Draw the point light's cube shadow map (six faces of distance-from-light depth) unless
-/// the cached one is still valid.
-fn point_shadow_pass(
+/// Draw the cube shadow map (six faces of depth seen from the light) of each lamp, given as
+/// (light, position), unless a cube already holds it.
+fn lamp_shadow_pass(
     gpu: &Gpu,
-    pos: DVec3,
-    (near, far): (f64, f64),
+    lamps: &[(usize, DVec3)],
+    fit: &engine3d_geometry::Aabb,
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
     stats: &mut RenderStats,
-) {
-    let key = prep::shadow_key(pos, &prep::cube_face(pos, 0, near, far).0, draw);
-    if gpu.point_shadow_key_matches(&key) {
-        stats.shadow_maps_reused += 1;
-        return;
-    }
-    let mut enc = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("point shadow"),
-        });
-    for (f, face) in gpu.point_shadow_faces.iter().enumerate() {
-        let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
-        uniform.light_view_proj = prep::cube_face(pos, f, near, far)
-            .0
-            .as_mat4()
-            .to_cols_array_2d();
-        let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, false, None);
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("point shadow face"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: face,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&gpu.shadow_pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.set_vertex_buffer(1, instances.slice(..));
-        draw_batches(gpu, &mut pass, draw, false);
-        if let Some(p) = palettes {
-            pass.set_pipeline(&gpu.shadow_skin_pipeline);
-            pass.set_bind_group(0, &bg, &[]);
-            draw_skinned(gpu, &mut pass, draw, p, false);
+) -> Vec<prep::LampShadow> {
+    let planes: Vec<(f64, f64)> = lamps
+        .iter()
+        .map(|(_, pos)| prep::point_shadow_planes(*pos, fit))
+        .collect();
+    let keys: Vec<blake3::Hash> = lamps
+        .iter()
+        .zip(&planes)
+        .map(|((_, pos), (near, far))| {
+            prep::shadow_key(*pos, &prep::cube_face(*pos, 0, *near, *far).0, draw)
+        })
+        .collect();
+    let mut out = Vec::with_capacity(lamps.len());
+    for ((&(light, pos), &(near, far)), (cube, stale)) in lamps
+        .iter()
+        .zip(&planes)
+        .zip(gpu.lamp_shadows.assign(&keys))
+    {
+        let s = prep::LampShadow {
+            light,
+            cube,
+            near,
+            far,
+        };
+        out.push(s);
+        if !stale {
+            stats.shadow_maps_reused += 1;
+            continue;
         }
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("lamp shadow"),
+            });
+        for (f, face) in gpu.lamp_shadows.faces[s.cube].iter().enumerate() {
+            let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
+            uniform.light_view_proj = prep::cube_face(pos, f, s.near, s.far)
+                .0
+                .as_mat4()
+                .to_cols_array_2d();
+            let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, false, None);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lamp shadow face"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: face,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&gpu.shadow_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.set_vertex_buffer(1, instances.slice(..));
+            draw_batches(gpu, &mut pass, draw, false);
+            if let Some(p) = palettes {
+                pass.set_pipeline(&gpu.shadow_skin_pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                draw_skinned(gpu, &mut pass, draw, p, false);
+            }
+        }
+        gpu.queue.submit([enc.finish()]);
+        stats.shadow_maps_rendered += 1;
     }
-    gpu.queue.submit([enc.finish()]);
-    gpu.set_point_shadow_key(key);
-    stats.shadow_maps_rendered += 1;
+    out
 }
 
 fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materials: bool) {

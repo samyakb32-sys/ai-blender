@@ -16,8 +16,9 @@ pub const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
-pub const MAX_LIGHTS: usize = 4;
-/// Face size of the point light cube shadow map.
+/// Lights in a frame; each point or spot light among them can cast shadows.
+pub const MAX_LIGHTS: usize = 16;
+/// Face size of a point or spot light's cube shadow map.
 pub const POINT_SHADOW_SIZE: u32 = 512;
 /// Reflection probes per frame, their face size and format (linear HDR).
 pub const MAX_PROBES: usize = 4;
@@ -73,13 +74,13 @@ pub struct FrameUniform {
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
     pub probes: [[f32; 4]; MAX_PROBES],
-    /// Point light cube shadow: near, far, face size, bulb radius in metres
-    /// (0: hard edges).
-    pub point_shadow: [f32; 4],
+    /// Point and spot light shadows: near, far, bulb radius in metres (0: hard edges),
+    /// cube in the shadow array + 1 (0: no shadow).
+    pub light_shadow: [[f32; 4]; MAX_LIGHTS],
     /// Spot lights: cone axis (unit, xyz) and cosine of the outer half-angle (w).
     pub light_axis: [[f32; 4]; MAX_LIGHTS],
-    /// Spot lights: cosine of the inner half-angle, per light.
-    pub light_inner: [f32; MAX_LIGHTS],
+    /// Spot lights: x = cosine of the inner half-angle.
+    pub light_inner: [[f32; 4]; MAX_LIGHTS],
     /// Traced bounced light: x = pixels per texel of its image (0: off).
     pub gi: [f32; 4],
 }
@@ -200,11 +201,9 @@ pub struct Gpu {
     pub shadow_view: wgpu::TextureView,
     /// Dummy shadow map bound when the shadow map is being written.
     pub shadow_dummy_view: wgpu::TextureView,
-    /// Point light cube shadow map: as a cube for sampling, per face for drawing.
-    point_shadow_cube: wgpu::TextureView,
-    pub point_shadow_faces: [wgpu::TextureView; 6],
-    point_shadow_dummy: wgpu::TextureView,
-    point_shadow_key: std::sync::Mutex<Option<blake3::Hash>>,
+    /// Point and spot light shadow maps, and an empty one bound while they are drawn.
+    pub lamp_shadows: LampShadows,
+    lamp_shadows_dummy: LampShadows,
     white: GpuTexture,
     flat_normal: GpuTexture,
     pub meshes: HashMap<String, GpuMesh>,
@@ -217,6 +216,89 @@ pub struct Gpu {
     /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
     pub ground: GpuMesh,
     gi_dummy: GiTextures,
+}
+
+/// Cube shadow maps of point and spot lights, in one array.
+pub struct LampShadows {
+    cubes: wgpu::TextureView,
+    /// Per cube: its six faces, for drawing.
+    pub faces: Vec<[wgpu::TextureView; 6]>,
+    /// Per cube: key of the light and casters it holds.
+    keys: std::sync::Mutex<Vec<Option<blake3::Hash>>>,
+}
+
+impl LampShadows {
+    fn new(device: &wgpu::Device, size: u32, count: usize) -> LampShadows {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lamp shadows"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 6 * count as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::CubeArray),
+        });
+        let face = |layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
+        LampShadows {
+            cubes: texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::CubeArray),
+                ..Default::default()
+            }),
+            faces: (0..count as u32)
+                .map(|c| std::array::from_fn(|f| face(c * 6 + f as u32)))
+                .collect(),
+            keys: std::sync::Mutex::new(vec![None; count]),
+        }
+    }
+
+    /// Give each key a cube: the one that already holds it, else one no key here holds.
+    /// Returns (cube, needs drawing) per key; the cubes count as drawn from now on.
+    pub fn assign(&self, wanted: &[blake3::Hash]) -> Vec<(usize, bool)> {
+        assign_cubes(
+            &mut self.keys.lock().unwrap_or_else(|e| e.into_inner()),
+            wanted,
+        )
+    }
+}
+
+fn assign_cubes(held: &mut [Option<blake3::Hash>], wanted: &[blake3::Hash]) -> Vec<(usize, bool)> {
+    let mut taken = vec![false; held.len()];
+    let kept: Vec<Option<usize>> = wanted
+        .iter()
+        .map(|k| {
+            let c = (0..held.len()).find(|&c| !taken[c] && held[c] == Some(*k))?;
+            taken[c] = true;
+            Some(c)
+        })
+        .collect();
+    kept.into_iter()
+        .zip(wanted)
+        .map(|(kept, k)| match kept {
+            Some(c) => (c, false),
+            None => {
+                let c = taken
+                    .iter()
+                    .position(|t| !t)
+                    .expect("a cube for every lamp");
+                taken[c] = true;
+                held[c] = Some(*k);
+                (c, true)
+            }
+        })
+        .collect()
 }
 
 impl Gpu {
@@ -235,6 +317,13 @@ impl Gpu {
             .or_else(|_| request(true))
             .map_err(|e| format!("no GPU adapter found: {e}"))?;
         let info = adapter.get_info();
+        let flags = adapter.get_downlevel_capabilities().flags;
+        if !flags.contains(wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES) {
+            return Err(format!(
+                "GPU '{}' has no cube array textures, which lamp shadows need",
+                info.name
+            ));
+        }
         let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("engine3d"),
@@ -311,7 +400,7 @@ impl Gpu {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
                         multisampled: false,
                     },
                     count: None,
@@ -665,35 +754,8 @@ impl Gpu {
         };
         let shadow_view = shadow_tex(SHADOW_SIZE).create_view(&Default::default());
         let shadow_dummy_view = shadow_tex(1).create_view(&Default::default());
-        let point_tex = |size| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("point shadow"),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 6,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
-            })
-        };
-        let point = point_tex(POINT_SHADOW_SIZE);
-        let point_shadow_cube = cube_view(&point);
-        let point_shadow_faces = std::array::from_fn(|f| {
-            point.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: f as u32,
-                array_layer_count: Some(1),
-                ..Default::default()
-            })
-        });
-        let point_shadow_dummy = cube_view(&point_tex(1));
+        let lamp_shadows = LampShadows::new(&device, POINT_SHADOW_SIZE, 1);
+        let lamp_shadows_dummy = LampShadows::new(&device, 1, 1);
 
         let ground = {
             let v = |x: f32, z: f32| Vertex {
@@ -771,10 +833,8 @@ impl Gpu {
             depth_sampler,
             shadow_view,
             shadow_dummy_view,
-            point_shadow_cube,
-            point_shadow_faces,
-            point_shadow_dummy,
-            point_shadow_key: std::sync::Mutex::new(None),
+            lamp_shadows,
+            lamp_shadows_dummy,
             meshes: HashMap::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
@@ -799,7 +859,7 @@ impl Gpu {
         uniform: &FrameUniform,
         shadow: &wgpu::TextureView,
         probes: bool,
-        point_shadow: bool,
+        lamp_shadows: bool,
         gi: Option<&GiTextures>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
@@ -855,10 +915,10 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(if point_shadow {
-                        &self.point_shadow_cube
+                    resource: wgpu::BindingResource::TextureView(if lamp_shadows {
+                        &self.lamp_shadows.cubes
                     } else {
-                        &self.point_shadow_dummy
+                        &self.lamp_shadows_dummy.cubes
                     }),
                 },
                 wgpu::BindGroupEntry {
@@ -1057,19 +1117,11 @@ impl Gpu {
         *self.shadow_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
     }
 
-    pub fn point_shadow_key_matches(&self, key: &blake3::Hash) -> bool {
-        *self
-            .point_shadow_key
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            == Some(*key)
-    }
-
-    pub fn set_point_shadow_key(&self, key: blake3::Hash) {
-        *self
-            .point_shadow_key
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(key);
+    /// Make room for the shadow maps of `count` lamps.
+    pub fn reserve_lamp_shadows(&mut self, count: usize) {
+        if count > self.lamp_shadows.faces.len() {
+            self.lamp_shadows = LampShadows::new(&self.device, POINT_SHADOW_SIZE, count);
+        }
     }
 
     pub fn material(&self, key: &str) -> Option<&wgpu::BindGroup> {
@@ -1180,4 +1232,24 @@ fn upload_mips(
         );
     }
     views(&tex, SmallTexture::new(rgba, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lamps_keep_their_shadow_cubes_when_others_change() {
+        let k = |s: &str| blake3::hash(s.as_bytes());
+        let mut held = vec![None; 3];
+        let first = assign_cubes(&mut held, &[k("a"), k("b"), k("c")]);
+        assert_eq!(first, [(0, true), (1, true), (2, true)]);
+        // One lamp moved and the order changed: only that one is drawn, in the free cube.
+        let next = assign_cubes(&mut held, &[k("c"), k("b2"), k("a")]);
+        assert_eq!(next, [(2, false), (1, true), (0, false)]);
+        // Two lamps in the same place each get a cube of their own.
+        let same = assign_cubes(&mut held, &[k("a"), k("a")]);
+        assert_eq!(same[0], (0, false));
+        assert!(same[1].0 != 0 && same[1].1);
+    }
 }

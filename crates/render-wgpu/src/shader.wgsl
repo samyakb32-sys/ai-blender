@@ -1,9 +1,9 @@
 // Stage 3 forward shader.
 //
 // Metallic-roughness PBR: Lambert diffuse plus GGX specular with height-correlated Smith
-// visibility and Schlick Fresnel, for up to four directional, point or spot lights (the
-// first may cast a sun shadow, filtered with 3x3 PCF or PCSS; one point or spot light may
-// cast shadows through a cube map). Image-based light comes from an analytic studio
+// visibility and Schlick Fresnel, for up to 16 directional, point or spot lights (the
+// first may cast a sun shadow, filtered with 3x3 PCF or PCSS; every point or spot light may
+// cast shadows through its own cube map). Image-based light comes from an analytic studio
 // environment: a sky/ground gradient with two soft boxes whose lobes widen with
 // roughness, combined with the analytic split-sum approximation (Karis 2014).
 // Lighting is physical (lux, cd/m2) and pre-multiplied by exposure on the CPU; the
@@ -18,9 +18,9 @@ struct Frame {
     camera_pos: vec4<f32>,
     // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
     // w = 2: spot light at xyz (cone in light_axis, light_inner)
-    light_dir: array<vec4<f32>, 4>,
+    light_dir: array<vec4<f32>, 16>,
     // rgb: colour * lux (point: candela) * exposure; w: point light range (0: unlimited)
-    light_color: array<vec4<f32>, 4>,
+    light_color: array<vec4<f32>, 16>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
     // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX),
     // w: depth range of the shadow map in metres
@@ -30,17 +30,17 @@ struct Frame {
     shadow: vec4<f32>,
     // x: number of lights; y: object ID a reflection probe face skips (its own object);
     // z: 1 while rendering a probe face (linear HDR out, no probe lookups);
-    // w: index + 1 of the point light with the cube shadow map (0: none)
+    // w: unused
     counts: vec4<u32>,
     // Reflection probe centres (xyz); w = 1 when the probe is in use.
     probes: array<vec4<f32>, 4>,
-    // Point light cube shadow: near, far, face size in texels, bulb radius in metres
-    // (0: hard edges).
-    point_shadow: vec4<f32>,
+    // Point and spot light shadows: x near, y far, z bulb radius in metres (0: hard edges),
+    // w cube in the shadow array + 1 (0: no shadow).
+    light_shadow: array<vec4<f32>, 16>,
     // Spot lights: cone axis (xyz) and cosine of the outer half-angle (w).
-    light_axis: array<vec4<f32>, 4>,
-    // Spot lights: cosine of the inner half-angle.
-    light_inner: vec4<f32>,
+    light_axis: array<vec4<f32>, 16>,
+    // x: spot lights: cosine of the inner half-angle
+    light_inner: array<vec4<f32>, 16>,
     // x: rendered pixels per texel of the traced bounced light (0: none)
     gi: vec4<f32>,
 };
@@ -55,8 +55,9 @@ struct Frame {
 @group(0) @binding(5) var probe2: texture_cube<f32>;
 @group(0) @binding(6) var probe3: texture_cube<f32>;
 @group(0) @binding(7) var probe_sampler: sampler;
-// Point light shadow: depth of the nearest caster along each direction from the light.
-@group(0) @binding(8) var point_shadow_map: texture_depth_cube;
+// Point and spot light shadows, one cube per light: depth of the nearest caster along each
+// direction from the light.
+@group(0) @binding(8) var point_shadow_map: texture_depth_cube_array;
 @group(0) @binding(9) var depth_sampler: sampler;
 // Traced bounced light (gi.rs), one texel per 2x2 output pixels. rgb: radiance arriving from
 // other surfaces, averaged over the hemisphere; a: share of the environment's light that
@@ -340,15 +341,15 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     return sum / 9.0;
 }
 
-// Contact-hardening shadow of a spherical bulb (radius `point_shadow.w`) at the receiver
+// Contact-hardening shadow of a spherical bulb (radius `ps.z`) at the receiver
 // `v` (relative to the light, normal `n`). A blocker at distance b hides part of the bulb
 // from points within the angle radius * (1 / b - 1 / |v|) of it, seen from the light: first
 // find the mean distance of such blockers, then filter over that angle. Taps are compared
 // with the receiver's own plane, so a wide filter does not make a surface shadow itself.
-fn soft_point_shadow(v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, texel: f32, pos: vec4<f32>) -> f32 {
-    let near = frame.point_shadow.x;
-    let far = frame.point_shadow.y;
-    let radius = frame.point_shadow.w;
+fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, texel: f32, pos: vec4<f32>) -> f32 {
+    let near = ps.x;
+    let far = ps.y;
+    let radius = ps.z;
     let dist = length(v);
     let axis = v / dist;
     let plane = dot(v, n);
@@ -358,13 +359,14 @@ fn soft_point_shadow(v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, t
     var blockers = 0.0;
     var inverse = 0.0;
     for (var i = 0; i < 16; i = i + 1) {
-        // Golden-angle spiral, denser in the middle: near blockers count only there.
-        let r = (f32(i) + 0.5) / 16.0 * search;
+        // Golden-angle spiral. Blockers close to the surface count only within a texel or two
+        // of the middle, so three taps stay there however wide the search is.
+        let r = select((f32(i) - 2.5) / 13.0 * search, f32(i) * texel * 0.9, i < 3);
         let a = spin + f32(i) * 2.3999632;
         let d = axis + (t1 * cos(a) + t2 * sin(a)) * r;
         let m = abs(d);
         let major = max(m.x, max(m.y, m.z));
-        let stored = textureSampleLevel(point_shadow_map, depth_sampler, d, 0);
+        let stored = textureSampleLevel(point_shadow_map, depth_sampler, d, i32(ps.w) - 1, 0);
         // Distances below are measured along `axis`.
         let b = near / max(1.0 - stored * (far - near) / far, near / far) / major;
         let own = clamp(plane / min(dot(d, n), -1e-4), 0.5 * dist, 1.5 * dist);
@@ -390,18 +392,18 @@ fn soft_point_shadow(v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, t
         let m = abs(p);
         let major = max(m.x, max(m.y, m.z));
         let ref_depth = min(far / (far - near) * (1.0 - near / max(major, near)), 1.0);
-        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, ref_depth);
+        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, i32(ps.w) - 1, ref_depth);
     }
     return sum / 24.0;
 }
 
 // Cube shadow for the point light at `light_pos`: 8 taps on a small disc perpendicular to
 // the light ray, each compared at the depth its cube face stores.
-fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>, pos: vec4<f32>) -> f32 {
-    let near = frame.point_shadow.x;
-    let far = frame.point_shadow.y;
+fn point_shadow_factor(ps: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>, pos: vec4<f32>) -> f32 {
+    let near = ps.x;
+    let far = ps.y;
     // World size of one texel at this distance (a face spans 90 degrees).
-    let texel = 2.0 * distance(world_pos, light_pos) / frame.point_shadow.z;
+    let texel = 2.0 * distance(world_pos, light_pos) / f32(textureDimensions(point_shadow_map).x);
     let v = world_pos + n * texel * 1.5 - light_pos;
     let axis = normalize(v);
     var helper = vec3<f32>(0.0, 1.0, 0.0);
@@ -410,8 +412,8 @@ fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>,
     }
     let t1 = normalize(cross(axis, helper));
     let t2 = cross(axis, t1);
-    if (frame.point_shadow.w > 0.0) {
-        return soft_point_shadow(v, n, t1, t2, texel / length(v), pos);
+    if (ps.z > 0.0) {
+        return soft_point_shadow(ps, v, n, t1, t2, texel / length(v), pos);
     }
     var disk = array<vec2<f32>, 8>(
         vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
@@ -424,7 +426,7 @@ fn point_shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>,
         let major = max(a.x, max(a.y, a.z));
         // Depth a perspective face with these planes stores at that view distance.
         let ref_depth = min(far / (far - near) * (1.0 - near / max(major, near)), 1.0);
-        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, ref_depth);
+        sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, i32(ps.w) - 1, ref_depth);
     }
     return sum / 8.0;
 }
@@ -591,12 +593,13 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 // Spot cone, as glTF: squared linear ramp from the outer to the inner cone.
                 let axis = frame.light_axis[i];
                 let c = dot(-l, axis.xyz);
-                let t = clamp((c - axis.w) / max(frame.light_inner[i] - axis.w, 1e-4), 0.0, 1.0);
+                let t = clamp((c - axis.w) / max(frame.light_inner[i].x - axis.w, 1e-4), 0.0, 1.0);
                 atten = atten * t * t;
             }
         }
         let n_dot_l = dot(n, l);
-        if (n_dot_l <= 0.0) {
+        // Facing away, or outside the lamp's cone or range.
+        if (n_dot_l <= 0.0 || atten <= 0.0) {
             continue;
         }
         let h = normalize(l + v);
@@ -613,8 +616,8 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         if (i == 0u && ld.w < 0.5) {
             shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
         }
-        if (i + 1u == frame.counts.w) {
-            shade = shade * point_shadow_factor(in.world_pos, normalize(in.normal), ld.xyz, in.clip);
+        if (frame.light_shadow[i].w > 0.5) {
+            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }

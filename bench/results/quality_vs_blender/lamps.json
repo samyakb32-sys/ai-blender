@@ -1,0 +1,32 @@
+{"version": 1, "scene": "lamps", "ops": [
+  {"op": "material.create", "id": "wall", "base_color": [0.75, 0.7, 0.62, 1], "roughness": 0.7},
+  {"op": "material.create", "id": "wood", "base_color": [0.45, 0.27, 0.14, 1], "roughness": 0.7},
+  {"op": "material.create", "id": "white", "base_color": [0.8, 0.8, 0.8, 1], "roughness": 0.7},
+  {"op": "material.create", "id": "teal", "base_color": [0.08, 0.4, 0.42, 1], "roughness": 0.7},
+  {"op": "material.create", "id": "red", "base_color": [0.6, 0.1, 0.07, 1], "roughness": 0.7},
+  {"op": "mesh.box", "id": "floor", "size": [5, 0.1, 4]},
+  {"op": "mesh.box", "id": "back", "size": [5, 2.6, 0.1]},
+  {"op": "mesh.box", "id": "top", "size": [1.6, 0.06, 0.8]},
+  {"op": "mesh.box", "id": "leg", "size": [0.07, 0.7, 0.07]},
+  {"op": "mesh.sphere", "id": "ball", "radius": 0.16},
+  {"op": "mesh.cylinder", "id": "can", "radius": 0.09, "height": 0.32},
+  {"op": "mesh.box", "id": "box", "size": [0.24, 0.24, 0.24]},
+  {"op": "node.create", "id": "f", "mesh": "floor", "material": "wood", "translation": [0, -0.05, 0]},
+  {"op": "node.create", "id": "b", "mesh": "back", "material": "wall", "translation": [0, 1.3, -1.6]},
+  {"op": "node.create", "id": "t", "mesh": "top", "material": "white", "translation": [0, 0.73, 0]},
+  {"op": "node.create", "id": "n1", "mesh": "ball", "material": "red", "translation": [-0.4, 0.92, 0.05]},
+  {"op": "node.create", "id": "n2", "mesh": "can", "material": "teal", "translation": [0.05, 0.92, -0.1]},
+  {"op": "node.create", "id": "n3", "mesh": "box", "material": "wall", "translation": [0.5, 0.88, 0.1], "rotation_euler_deg": [0, 30, 0]},
+  {"op": "node.create", "id": "g0", "mesh": "leg", "material": "wood", "translation": [-0.7, 0.35, -0.3]},
+  {"op": "node.create", "id": "g1", "mesh": "leg", "material": "wood", "translation": [0.7, 0.35, -0.3]},
+  {"op": "node.create", "id": "g2", "mesh": "leg", "material": "wood", "translation": [-0.7, 0.35, 0.3]},
+  {"op": "node.create", "id": "g3", "mesh": "leg", "material": "wood", "translation": [0.7, 0.35, 0.3]},
+  {"op": "light.point", "id": "l0", "position": [-1.6, 1.9, 0.8], "color": [1, 0.62, 0.3], "lumens": 700, "radius": 0.05},
+  {"op": "light.point", "id": "l1", "position": [1.7, 1.7, 0.9], "color": [0.45, 0.62, 1], "lumens": 700, "radius": 0.05},
+  {"op": "light.point", "id": "l2", "position": [0, 2.3, 1.2], "color": [1, 0.9, 0.8], "lumens": 350, "radius": 0.05},
+  {"op": "light.spot", "id": "l3", "position": [1.9, 2.2, -1.2], "target": [0.2, 0.8, -0.1], "angle_deg": 50, "color": [1, 0.5, 0.6], "lumens": 900, "radius": 0.05},
+  {"op": "camera.look_at", "id": "cam", "eye": [0, 1.9, 3.6], "target": [0, 0.75, -0.2], "vertical_fov_deg": 42}
+], "outputs": [
+  {"kind": "render", "camera": "cam", "size": [900, 600], "quality": "high", "tonemap": "agx", "preset": "none", "path": "lamps", "exposure_ev100": 2.18},
+  {"kind": "export", "format": "glb", "path": "lamps.glb"}
+]}

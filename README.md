@@ -66,7 +66,7 @@ camera × frame × pass, in that order:
 
 | Pass | Format | Content |
 |---|---|---|
-| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 4 directional, point or spot lights, studio environment, sun and point/spot shadows, 4x MSAA, physical exposure, ACES tone mapping |
+| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 16 directional, point or spot lights, studio environment, sun and point/spot shadows, 4x MSAA, physical exposure, ACES tone mapping |
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
@@ -100,23 +100,22 @@ PNGs on the same machine.
 
 ### Lights
 
-Three kinds, up to four lights in all (more are dropped, strongest first, with a warning):
+Three kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
 
 - `light.directional`: the sun. `direction`, `lux` (default 10000). The strongest sun with
-  `shadows` on uses the 2048² shadow map.
+  `shadows` on uses the 2048² shadow map; a second sun lights without shadows (with a warning).
 - `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
   in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
-  The strongest point light with `shadows` on (the default) gets a cube shadow map (six
-  512² faces, re-drawn only when the light or a caster moves: about 7 ms a frame on
-  llvmpipe at 640x400 when it is). `radius` is the size of the bulb in metres (default
+  Every point light with `shadows` on (the default) gets its own cube shadow map (six 512²
+  faces, 6 MB, re-drawn only when that light or a caster moves). Each lamp adds about 65 ms
+  to a 900x600 `high` frame on llvmpipe and about 3 ms at `standard`. `radius` is the size of the bulb in metres (default
   0.03): with `quality: "high"` its shadows are sharp where objects touch and widen with
   distance, more so for a bigger bulb, so a lamp shade fades out softly on the wall. 0 keeps
   hard edges, and `standard` ignores it. In a room lit by one lamp it takes a 900x600
   `high` frame from 1.08 to 1.43 s on llvmpipe (median of 7).
 - `light.spot`: a point light masked to a cone, aimed with `direction` (default straight
   down) or `target`. `angle_deg` is the full cone (default 45), `blend` the edge softness
-  0..1 (default 0.15), as in Blender; `lumens`, `range`, `radius` and `shadows` as for points. Point
-  and spot lights share the one cube shadow map.
+  0..1 (default 0.15), as in Blender; `lumens`, `range`, `radius` and `shadows` as for points.
 
 With no lights the renderer adds a default sun. The studio environment always adds soft
 fill; render with `"preset": "none"` for a night or interior look lit by the scene's own

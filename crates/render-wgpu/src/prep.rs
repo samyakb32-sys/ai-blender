@@ -7,9 +7,7 @@ use engine3d_geometry::Aabb;
 use engine3d_scene::{Light, Material, Pose, Scene};
 use glam::{DMat3, DMat4, DVec3};
 
-use crate::gpu::{
-    material_key, FrameUniform, Instance, MAX_LIGHTS, POINT_SHADOW_SIZE, SHADOW_SIZE,
-};
+use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, SHADOW_SIZE};
 
 /// Illuminance of the light added to scenes that have none.
 pub const DEFAULT_LUX: f64 = 10_000.0;
@@ -311,7 +309,7 @@ impl RenderLight {
             LightKind::Point(_) | LightKind::Spot { .. } => None,
         }
     }
-    /// Position of a point or spot light (they share the cube shadow map).
+    /// Position of a point or spot light (these cast shadows through cube maps).
     pub fn point_pos(&self) -> Option<DVec3> {
         match self.kind {
             LightKind::Point(p) | LightKind::Spot { pos: p, .. } => Some(p),
@@ -323,7 +321,7 @@ impl RenderLight {
 /// Bulb radius of a point or spot light that does not set one: a household bulb.
 const BULB_RADIUS: f64 = 0.03;
 
-/// Lights in shader order, at most four by `key_lux`, except that the strongest
+/// Lights in shader order, at most `MAX_LIGHTS` by `key_lux`, except that the strongest
 /// directional light with shadows goes first (it owns the shadow map). `bounds` is the
 /// scene's extent, to rank point lights. Scenes without lights get a default key light
 /// from above, front and left, casting shadows.
@@ -436,24 +434,17 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
     }
     if all
         .iter()
-        .filter(|l| l.shadows && l.point_pos().is_some())
+        .filter(|l| l.shadows && l.sun_dir().is_some())
         .count()
         > 1
     {
         warnings.push(
-            "only the strongest point or spot light with shadows casts them; turn shadows off \
-             on the others to silence this"
+            "only the strongest directional light with shadows casts them; turn shadows off on \
+             the others to silence this, or use spot lights, which all cast shadows"
                 .into(),
         );
     }
     (all, warnings)
-}
-
-/// Index of the point or spot light that gets the cube shadow map.
-pub fn point_shadow_light(lights: &[RenderLight]) -> Option<usize> {
-    lights
-        .iter()
-        .position(|l| l.shadows && l.point_pos().is_some())
 }
 
 /// Near and far planes of a point light's cube shadow map: far reaches the farthest
@@ -557,6 +548,17 @@ pub fn with_ground_shadow(bounds: &Aabb, dir: DVec3, floor_y: f64) -> Aabb {
 }
 
 /// Inputs for one view's uniform.
+/// A point or spot light's cube shadow map.
+#[derive(Clone, Copy, Debug)]
+pub struct LampShadow {
+    /// Index into the frame's lights.
+    pub light: usize,
+    /// Index into the array of cubes.
+    pub cube: usize,
+    pub near: f64,
+    pub far: f64,
+}
+
 pub struct ViewSetup<'a> {
     pub view_proj: DMat4,
     pub view: DMat4,
@@ -574,8 +576,8 @@ pub struct ViewSetup<'a> {
     pub soft_shadows: bool,
     /// Tone mapper.
     pub tonemap: engine3d_runtime::Tonemap,
-    /// Cube shadow map in use: (index into `lights`, near, far).
-    pub point_shadow: Option<(usize, f64, f64)>,
+    /// Cube shadow maps in use.
+    pub lamp_shadows: &'a [LampShadow],
     /// Rendered pixels per texel of the traced bounced light (0: none).
     pub gi_texel: u32,
 }
@@ -603,7 +605,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
                 cos_inner,
             } => {
                 u.light_axis[i] = dir.as_vec3().extend(cos_outer as f32).to_array();
-                u.light_inner[i] = cos_inner as f32;
+                u.light_inner[i][0] = cos_inner as f32;
                 pos.as_vec3().extend(2.0).to_array()
             }
         };
@@ -639,19 +641,19 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         v.lights.len() as u32,
         v.probe_face_of.unwrap_or(0),
         v.probe_face_of.is_some() as u32,
-        v.point_shadow.map_or(0, |(i, ..)| i as u32 + 1),
+        0,
     ];
-    if let Some((i, near, far)) = v.point_shadow {
+    for s in v.lamp_shadows {
         let radius = if v.soft_shadows {
-            v.lights[i].radius
+            v.lights[s.light].radius
         } else {
             0.0
         };
-        u.point_shadow = [
-            near as f32,
-            far as f32,
-            POINT_SHADOW_SIZE as f32,
+        u.light_shadow[s.light] = [
+            s.near as f32,
+            s.far as f32,
             radius as f32,
+            s.cube as f32 + 1.0,
         ];
     }
     for (k, p) in v.probes.iter().enumerate() {

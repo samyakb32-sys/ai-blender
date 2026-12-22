@@ -112,7 +112,7 @@ of the room are within about 8 sRGB levels of a converged Cycles render on avera
 
 Known gaps against Blender: no glass or refraction, no exact mirrors (probes approximate
 them), sun, point and spot lights (no area
-lights; at most four lights, one sun and one point or spot light casting shadows), no screen-space reflections, no sorted transparency.
+lights; at most 16 lights, all lamps but only one sun casting shadows), no screen-space reflections, no sorted transparency.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

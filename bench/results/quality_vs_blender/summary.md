@@ -27,11 +27,11 @@ Mean sRGB of 10 x 10 pixel patches of that size:
 | Chair | 174, 99, 58 | 195, 115, 66 |
 | Cushion | 68, 74, 41 | 73, 76, 41 |
 | Rug | 119, 25, 12 | 121, 32, 14 |
-| Ottoman, side facing us | 64, 26, 10 | 58, 20, 2 |
-| Books | 83, 43, 15 | 90, 37, 8 |
-| Floor | 179, 114, 63 | 175, 107, 57 |
+| Ottoman, side facing us | 62, 23, 8 | 58, 20, 2 |
+| Books | 81, 41, 13 | 90, 37, 8 |
+| Floor | 179, 114, 64 | 175, 107, 57 |
 
-Over the whole picture, blocks differ by 7.4 levels on average (median 4.4); engine3d is
+Over the whole picture, blocks differ by 7.3 levels on average (median 4.4); engine3d is
 3% darker overall. The chair is the largest difference in the table. Before bounced light was
 traced, two hand-placed fill lamps stood in for it, and the ottoman was 112, 89, 61.
 
@@ -43,6 +43,27 @@ traced, two hand-placed fill lamps stood in for it, and the ottoman was 112, 89,
 This is not a like-for-like speed claim: Cycles is a general path tracer that also handles glass,
 exact reflections and any light, and a denoiser would let it stop much earlier. engine3d's
 glow round bright things is a lens effect that Cycles does not add by itself.
+
+## Several lamps
+
+[`lamps.json`](lamps.json), 900 x 600: three bulbs and a spot light of different colours, each
+casting its own shadow. Cycles: `blender_room.py lamps.glb OUT.png 200 0 2.18 0.05`.
+
+![Four lamps in engine3d and Cycles](lamps.jpg)
+
+Blocks of 22 x 30 pixels inside the room differ by 6.1 sRGB levels on average (median 4.7);
+engine3d is a little brighter and its floor less orange. The first try of this picture showed
+that the tabletop cast no shadow on the front legs: the soft shadow filter missed blockers
+close to a surface when the bulb was bigger than about 3 cm. That is fixed and tested.
+
+| Lamps casting shadows (of 4) | `high` | `high`, `bounce` off | `standard` |
+|---|---:|---:|---:|
+| 0 | 0.28 s | 0.18 s | 0.041 s |
+| 1 | 0.36 s | 0.26 s | 0.043 s |
+| 2 | 0.42 s | 0.33 s | 0.046 s |
+| 4 | 0.54 s | 0.43 s | 0.053 s |
+
+Median of 5 warm runs with the shadow maps already drawn. Cycles took 44 s for 200 samples.
 
 ## A still life in the sun
 
@@ -91,11 +112,9 @@ real hardware would, and engine3d also ran on a software GPU (lavapipe).
 
 ## What is still missing
 
-1. **More than one shadow-casting lamp**, and more than four lights. (Bounced light already gives
-   every lamp shadows; the light straight from it does not.)
-2. Glass and refraction, area lights, and exact mirrors (probes are approximate, and an
+1. Glass and refraction, area lights, and exact mirrors (probes are approximate, and an
    object does not reflect itself).
-3. The thin dark line right where two objects touch is fainter than in Cycles: bounced light is
+2. The thin dark line right where two objects touch is fainter than in Cycles: bounced light is
    found every few pixels, not at each one.
 
 In daylight, matte, plastic and metal objects are close to Eevee. In a lamp-lit room the

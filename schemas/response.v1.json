@@ -2039,7 +2039,7 @@
               ]
             },
             "shadows": {
-              "description": "Default true. The strongest point light with shadows on casts them.",
+              "description": "Default true. Every point light can cast shadows, each at a small cost.",
               "type": [
                 "boolean",
                 "null"
@@ -2141,7 +2141,7 @@
               ]
             },
             "shadows": {
-              "description": "Default true. Shares the cube shadow map with point lights: the strongest point or\nspot light with shadows on casts them.",
+              "description": "Default true. Every spot light can cast shadows, each at a small cost.",
               "type": [
                 "boolean",
                 "null"
