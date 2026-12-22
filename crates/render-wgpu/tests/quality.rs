@@ -467,6 +467,104 @@ fn bounce_tints_surfaces_facing_a_lit_colour_and_leaves_ids_exact() {
     );
 }
 
+/// Mean colour of a whole picture.
+fn mean_rgb(png: &[u8]) -> [f64; 3] {
+    let (_, _, c, v) = decode(png);
+    let n = (v.len() / c) as f64;
+    [0, 1, 2].map(|k| v.iter().skip(k).step_by(c).map(|&x| x as f64).sum::<f64>() / n)
+}
+
+#[test]
+fn bounce_sees_surfaces_outside_the_picture() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // The camera sees only white floor; a red wall stands beside it, out of view.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "off", "ops": [
+            {"op": "material.create", "id": "white", "base_color": [0.8, 0.8, 0.8, 1]},
+            {"op": "material.create", "id": "red", "base_color": [0.9, 0.02, 0.02, 1]},
+            {"op": "mesh.box", "id": "floor", "size": [6, 0.1, 6]},
+            {"op": "mesh.box", "id": "wall", "size": [0.1, 2, 4]},
+            {"op": "node.create", "id": "f", "mesh": "floor", "material": "white"},
+            {"op": "node.create", "id": "w", "mesh": "wall", "material": "red",
+             "translation": [1, 1.05, 0]},
+            {"op": "camera.look_at", "id": "cam", "eye": [0.3, 1, 0.4], "target": [0.3, 0, 0],
+             "vertical_fov_deg": 30}
+        ]}),
+    );
+    let red = |on: bool| {
+        let (out, png) = render(
+            &rt,
+            "off",
+            json!({"camera": "cam", "size": [64, 64], "bounce": on, "ao": false,
+                   "passes": ["color"]}),
+        );
+        let seen = objects(&out);
+        assert!(
+            !seen.iter().any(|(id, pixels, _)| id == "w" && *pixels > 0),
+            "the wall is out of view: {seen:?}"
+        );
+        let [r, g, b] = mean_rgb(&png[0]);
+        r - (g + b) / 2.0
+    };
+    let (off, on) = (red(false), red(true));
+    assert!(on > off + 5.0, "the wall tints the floor: {off} -> {on}");
+}
+
+#[test]
+fn a_closed_room_keeps_outside_light_out_and_a_lamp_material_lights_it() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let mut ops = vec![
+        json!({"op": "material.create", "id": "white", "base_color": [0.8, 0.8, 0.8, 1]}),
+        json!({"op": "mesh.box", "id": "slab", "size": [4.4, 0.2, 4.4]}),
+        json!({"op": "mesh.box", "id": "side", "size": [0.2, 4.4, 4.4]}),
+        json!({"op": "mesh.box", "id": "end", "size": [4.4, 4.4, 0.2]}),
+        json!({"op": "camera.look_at", "id": "cam", "eye": [0, 0, 1.8], "target": [0, 0, 0]}),
+    ];
+    for (id, mesh, at) in [
+        ("bottom", "slab", [0.0, -2.1, 0.0]),
+        ("top", "slab", [0.0, 2.1, 0.0]),
+        ("left", "side", [-2.1, 0.0, 0.0]),
+        ("right", "side", [2.1, 0.0, 0.0]),
+        ("back", "end", [0.0, 0.0, -2.1]),
+        ("front", "end", [0.0, 0.0, 2.1]),
+    ] {
+        ops.push(
+            json!({"op": "node.create", "id": id, "mesh": mesh, "material": "white",
+                        "translation": at}),
+        );
+    }
+    apply(&rt, json!({"version": 1, "scene": "room", "ops": ops}));
+    let level = |on: bool| {
+        let (_, png) = render(
+            &rt,
+            "room",
+            json!({"camera": "cam", "size": [64, 64], "bounce": on, "ao": false,
+                   "passes": ["color"]}),
+        );
+        mean_rgb(&png[0])[1]
+    };
+    let (open, closed) = (level(false), level(true));
+    assert!(open > 30.0, "without tracing, light leaks in: {open}");
+    assert!(closed < 3.0, "a closed room is dark: {closed}");
+    // A glowing panel behind the camera, with no light of its own kind in the scene.
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "room", "ops": [
+            {"op": "material.create", "id": "lamp", "emissive": [4, 4, 4]},
+            {"op": "mesh.box", "id": "panel", "size": [1, 1, 0.05]},
+            {"op": "node.create", "id": "p", "mesh": "panel", "material": "lamp",
+             "translation": [0, 0, 1.95]}
+        ]}),
+    );
+    let lit = level(true);
+    assert!(lit > 40.0, "the panel lights the room: {closed} -> {lit}");
+}
+
 #[test]
 fn glow_puts_a_tinted_halo_round_an_emitter_and_leaves_ids_exact() {
     let Some(rt) = runtime_with(1, Config::default()) else {

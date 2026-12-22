@@ -372,7 +372,7 @@ look_at (aim forward -Z at target; with camera or light instead of node it aims 
 constraint.frame keeps target (one node; for several, parent them to an empty group node and target that) in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
-For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections, bounced light and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
+For final images render with quality:\"high\" (adds soft contact-hardening shadows, scene reflections, traced bounced light (one lamp fills a room; emissive materials light it too, so add no fill lamps) and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
 objects with ready-to-apply fix ops; fix error and warning issues, info is advisory. \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
@@ -542,9 +542,9 @@ fn tools() -> Value {
                     "description": "high: supersampled edges and soft shadows for final images (~3x slower). Stats are unchanged."},
         "tonemap": {"enum": ["aces", "neutral", "agx"], "description": "neutral keeps base colours as set; agx matches Blender's photographic look; aces (default) is filmic."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
-        "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high."},
+        "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high when bounce is false; bounce already darkens contacts."},
         "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene. Default on with quality high."},
-        "bounce": {"type": "boolean", "description": "Approximate bounced light: nearby lit surfaces tint each other. Default on with quality high."},
+        "bounce": {"type": "boolean", "description": "Traced bounced light from the whole scene, emissive materials included. Default on with quality high."},
         "glow": {"type": "boolean", "description": "Soft halo around bright emissive materials (flames, bulbs, neon). Default on with quality high."},
         "exposure_ev100": {"type": "number"},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},

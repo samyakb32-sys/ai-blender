@@ -41,6 +41,8 @@ struct Frame {
     light_axis: array<vec4<f32>, 4>,
     // Spot lights: cosine of the inner half-angle.
     light_inner: vec4<f32>,
+    // x: rendered pixels per texel of the traced bounced light (0: none)
+    gi: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -56,6 +58,11 @@ struct Frame {
 // Point light shadow: depth of the nearest caster along each direction from the light.
 @group(0) @binding(8) var point_shadow_map: texture_depth_cube;
 @group(0) @binding(9) var depth_sampler: sampler;
+// Traced bounced light (gi.rs), one texel per 2x2 output pixels. rgb: radiance arriving from
+// other surfaces, averaged over the hemisphere; a: share of the environment's light that
+// arrives. gi_surface: the world position and packed normal each texel belongs to.
+@group(0) @binding(10) var gi_light: texture_2d<f32>;
+@group(0) @binding(11) var gi_surface: texture_2d<f32>;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -499,6 +506,54 @@ fn probe_reflection(slot: u32, r: vec3<f32>, rough: f32) -> vec4<f32> {
     return acc / 10.0;
 }
 
+// Undo pack_normal in gi.rs (octahedral, 11 bits a side, plus 1).
+fn unpack_normal(p: f32) -> vec3<f32> {
+    let k = u32(p) - 1u;
+    let e = vec2<f32>(f32(k / 2048u), f32(k % 2048u)) / 2047.0 * 2.0 - 1.0;
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), e >= vec2<f32>(0.0));
+        n = vec3<f32>((1.0 - abs(e.yx)) * s, n.z);
+    }
+    return normalize(n);
+}
+
+// Bounced light at a surface point: the nearest texels that lie on the same surface,
+// or, for details smaller than a texel, the best match nearby.
+fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let at = clip.xy / frame.gi.x - 0.5;
+    let size = vec2<i32>(textureDimensions(gi_light));
+    let base = vec2<i32>(floor(at));
+    let reach = distance(pos, frame.camera_pos.xyz) * 0.01 + 1e-5;
+    var acc = vec4<f32>(0.0);
+    var sum = 0.0;
+    // 2x2 around the point first, then 4x4.
+    for (var ring = 0; ring < 2; ring = ring + 1) {
+        for (var y = -ring; y <= ring + 1; y = y + 1) {
+            for (var x = -ring; x <= ring + 1; x = x + 1) {
+                let p = clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1);
+                let s = textureLoad(gi_surface, p, 0);
+                if (s.w < 0.5) {
+                    continue;
+                }
+                let d = abs(at - vec2<f32>(p));
+                let near = max(1.0 - d / f32(ring + 1), vec2<f32>(0.0)) + 0.01;
+                let m = unpack_normal(s.w);
+                let off = abs(dot(pos - s.xyz, m)) / reach;
+                let facing = max(dot(n, m), 0.0);
+                // The tiny floor keeps a value where nothing matches.
+                let w = near.x * near.y * (exp(-off * off) * pow(facing, 16.0) + 1e-6);
+                acc = acc + textureLoad(gi_light, p, 0) * w;
+                sum = sum + w;
+            }
+        }
+        if (sum > 0.02) {
+            break;
+        }
+    }
+    return acc / max(sum, 1e-12);
+}
+
 struct Shaded {
     hdr: vec3<f32>,
     // Floor coverage after its edge fade (1 elsewhere).
@@ -565,8 +620,15 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     }
 
     let r = reflect(-v, n);
-    let irradiance = environment(n, 1.0) * frame.env.x;
-    var prefiltered = environment(r, s.rough) * frame.env.x;
+    // Light from the surroundings: the environment, as far as it is visible, and what other
+    // surfaces send back. Without tracing, all of the environment and nothing else.
+    var around = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (frame.gi.x > 0.0) {
+        let flat_n = normalize(in.normal);
+        around = bounced_light(in.clip, in.world_pos, flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0));
+    }
+    let irradiance = environment(n, 1.0) * frame.env.x * around.a + around.rgb;
+    var prefiltered = environment(r, s.rough) * frame.env.x * around.a + around.rgb;
     let slot = in.object_id >> 16u;
     if (slot > 0u && frame.counts.z == 0u && s.rough < 0.6) {
         let p = probe_reflection(slot - 1u, r, s.rough);

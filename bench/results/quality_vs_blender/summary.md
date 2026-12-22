@@ -6,41 +6,43 @@ Xeon with no hardware GPU. Earlier versions of this comparison are in the git hi
 
 ## A lamp-lit room
 
-[`examples/reading_corner.py`](../../../examples/reading_corner.py), 900 x 600, rendered in
-Cycles with [`blender_room.py`](blender_room.py). Exposure is computed from the scene's EV,
-not matched by eye.
+[`examples/reading_corner.py`](../../../examples/reading_corner.py), 900 x 600: one lamp, a
+dim blue spot for the dusk, and emissive materials. Rendered in Cycles with
+[`blender_room.py`](blender_room.py). Exposure is computed from the scene's EV, not matched by
+eye, and there are no fill lamps.
 
 ![engine3d and Cycles](room.jpg)
 
-| | engine3d `high` + `agx` | Blender Cycles, 512 samples |
+The Cycles picture uses Blender's default clamp on bright samples (10), which keeps the grain
+down but loses light, so it is too dark. For numbers, Cycles ran again without the clamp, with
+3000 samples at 300 x 200, and its linear light was averaged over blocks before tone mapping.
+Mean sRGB of 10 x 10 pixel patches of that size:
+
+| Patch | engine3d | Cycles, unclamped |
 |---|---|---|
-| Render time | 1.5 s | 472 s |
+| Lit wall under the shade | 218, 186, 139 | 219, 188, 139 |
+| Wall above the picture | 122, 76, 43 | 121, 79, 48 |
+| Dark wall near the corner | 113, 67, 26 | 107, 64, 23 |
+| Ceiling | 204, 170, 121 | 207, 174, 127 |
+| Chair | 174, 99, 58 | 195, 115, 66 |
+| Cushion | 68, 74, 41 | 73, 76, 41 |
+| Rug | 119, 25, 12 | 121, 32, 14 |
+| Ottoman, side facing us | 64, 26, 10 | 58, 20, 2 |
+| Books | 83, 43, 15 | 90, 37, 8 |
+| Floor | 179, 114, 63 | 175, 107, 57 |
+
+Over the whole picture, blocks differ by 7.4 levels on average (median 4.4); engine3d is
+3% darker overall. The chair is the largest difference in the table. Before bounced light was
+traced, two hand-placed fill lamps stood in for it, and the ottoman was 112, 89, 61.
+
+| | engine3d `high` + `agx` | Cycles, 512 samples |
+|---|---|---|
+| Render time | 2.3 s | 472 s |
 | Noise | None | Grain (this Blender build has no denoiser) |
 
-The light pools above and below the shade have the same shape and nearly the same soft edge
-in both, and most colours agree. Mean sRGB of small patches:
-
-| Patch | engine3d | Cycles |
-|---|---|---|
-| Lit wall under the shade | 181, 163, 129 | 225, 195, 166 |
-| Lit ceiling edge | 205, 182, 139 | 216, 185, 153 |
-| Dark wall by the picture | 69, 49, 21 | 84, 51, 24 |
-| Chair seat | 145, 87, 49 | 179, 95, 46 |
-| Rug | 106, 30, 14 | 104, 34, 5 |
-| Floor | 93, 42, 11 | 86, 38, 3 |
-| Books | 88, 53, 28 | 65, 29, 7 |
-| Ottoman, side facing us | 112, 89, 61 | 32, 13, 2 |
-
-What differs, and why:
-
-- **Fill light.** In engine3d two extra lamps without shadows stand in for the light the room
-  sends back. Cycles works that light out itself, so they are switched off there. They light
-  everything facing them, so the bookcase and above all the front of the ottoman come out
-  too bright in engine3d. This is the largest error in the picture.
-- **Glow** round the bulbs, the flame and the horizon is a lens effect that Cycles does not
-  add by itself. `"glow": false` turns it off.
-- The time is not a like-for-like speed claim: Cycles is a path tracer that does far more
-  work, and a denoiser would let it stop much earlier.
+This is not a like-for-like speed claim: Cycles is a general path tracer that also handles glass,
+exact reflections and any light, and a denoiser would let it stop much earlier. engine3d's
+glow round bright things is a lens effect that Cycles does not add by itself.
 
 ## A still life in the sun
 
@@ -56,18 +58,14 @@ Mean sRGB inside each object (engine3d's object-ID pass, edges excluded):
 
 | Object | engine3d high (ACES) | engine3d high + agx | Eevee | Cycles |
 |---|---|---|---|---|
-| Table top | 193, 161, 119 | 166, 141, 115 | 134, 105, 80 | 133, 106, 82 |
-| Cup | 202, 199, 195 | 172, 169, 166 | 157, 158, 158 | 157, 154, 151 |
-| Chrome sphere | 159, 149, 140 | 140, 133, 127 | 132, 125, 120 | 134, 126, 122 |
-| Torus | 64, 173, 178 | 86, 150, 154 | 61, 132, 139 | 62, 129, 134 |
-| Cone | 209, 79, 65 | 187, 92, 84 | 161, 60, 47 | 159, 59, 46 |
+| Table top | 198, 166, 123 | 170, 145, 118 | 134, 105, 80 | 133, 106, 82 |
+| Cup | 217, 212, 207 | 185, 181, 177 | 157, 158, 158 | 157, 154, 151 |
+| Chrome sphere | 168, 154, 143 | 148, 137, 129 | 132, 125, 120 | 134, 126, 122 |
+| Torus | 73, 189, 192 | 96, 163, 166 | 61, 132, 139 | 62, 129, 134 |
+| Cone | 217, 82, 66 | 195, 96, 86 | 161, 60, 47 | 159, 59, 46 |
 
 engine3d is brighter: its automatic exposure picks a brighter image than the hand-set one.
 Brighter colours also look paler under AgX, so the cone and torus are less saturated.
-
-**This run found a bug.** Reflection probes lit every surface from the wrong side, so the
-table in the chrome sphere was dark brown (the sphere averaged 121, 117, 116). It is fixed,
-with a test, and the sphere is now within 7 levels of Cycles.
 
 **Bounced light** (`bounce`): warmth of the cup (mean red minus blue, sRGB levels) where it
 faces the wooden table:
@@ -77,13 +75,13 @@ faces the wooden table:
 | | Top half | Lower middle | Bottom |
 |---|---:|---:|---:|
 | engine3d, bounce off | 1.6 | 1.9 | 1.8 |
-| engine3d, bounce on | 3.0 | 9.2 | 7.0 |
+| engine3d, bounce on | 7.3 | 10.6 | 11.3 |
 | Cycles | 3.8 | 8.4 | 10.7 |
 
 | Renderer | Render time |
 |---|---:|
 | engine3d `standard` | 0.03 s |
-| engine3d `high` + `agx` | 0.36 s |
+| engine3d `high` + `agx` | 0.40 s |
 | Blender Eevee, 64 samples | 8.5 s |
 | Blender Cycles, 256 samples, CPU | 11.9 s |
 
@@ -93,11 +91,12 @@ real hardware would, and engine3d also ran on a software GPU (lavapipe).
 
 ## What is still missing
 
-1. **Bounced light that knows what it can reach**: from surfaces off screen and with shadows.
-   It is why rooms need fill lamps, and those are the biggest error above.
-2. **More than one shadow-casting lamp**, and more than four lights.
-3. Glass and refraction, area lights, and exact mirrors (probes are approximate, and an
+1. **More than one shadow-casting lamp**, and more than four lights. (Bounced light already gives
+   every lamp shadows; the light straight from it does not.)
+2. Glass and refraction, area lights, and exact mirrors (probes are approximate, and an
    object does not reflect itself).
+3. The thin dark line right where two objects touch is fainter than in Cycles: bounced light is
+   found every few pixels, not at each one.
 
 In daylight, matte, plastic and metal objects are close to Eevee. In a lamp-lit room the
-picture is close to Cycles in mood and shape, but not in its shadows and bounced light.
+picture is close to Cycles, bounced light included.

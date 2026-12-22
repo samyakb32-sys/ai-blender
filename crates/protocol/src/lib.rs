@@ -1476,8 +1476,9 @@ pub struct RenderRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<bool>,
     /// Ambient occlusion: darkens creases, inside corners and the floor where objects touch
-    /// it (contact shadows). Default on with `quality: "high"`, off otherwise. Changes only
-    /// the colour pass.
+    /// it (contact shadows). A cheap stand-in for `bounce`, which does this by itself: default
+    /// on with `quality: "high"` and `bounce: false`, off otherwise. Changes only the colour
+    /// pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao: Option<bool>,
     /// Scene reflections: metal and glossy objects (up to four per frame, the largest and
@@ -1485,9 +1486,10 @@ pub struct RenderRequest {
     /// Default on with `quality: "high"`, off otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflections: Option<bool>,
-    /// Approximate bounced light: surfaces pick up light, tinted by their own colour, from
-    /// lit surfaces near them (a red wall tints a white floor). Screen-space, one bounce.
-    /// Default on with `quality: "high"`, off otherwise.
+    /// Bounced light: rays through the whole scene find the light that reaches surfaces by way
+    /// of others (a red wall tints a white floor; one lamp fills a room), with shadows, from
+    /// on and off screen. Emissive materials light the scene too, and the environment only
+    /// lights what it can reach, so rooms need no fill lamps. Default on with `quality: "high"`, off otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounce: Option<bool>,
     /// Glow: a soft halo around bright emissive materials (flames, bulbs, neon, screens), as

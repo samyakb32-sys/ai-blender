@@ -62,25 +62,6 @@ pub struct FrameDraw {
     pub object_bounds: Vec<Aabb>,
 }
 
-/// Linear diffuse colour (base colour x (1 - metallic)) indexed by object ID; index 0 is
-/// the floor. IDs with no instance are white.
-pub fn diffuse_albedo(draw: &FrameDraw) -> Vec<[f32; 3]> {
-    let mut out = vec![[1.0f32; 3]; draw.object_bounds.len() + 1];
-    out[0] = [0.42, 0.42, 0.43];
-    for i in &draw.instances {
-        let id = (i.object_id & 0xffff) as usize;
-        if let Some(a) = out.get_mut(id) {
-            let k = 1.0 - i.params[0].clamp(0.0, 1.0);
-            *a = [
-                i.base_color[0] * k,
-                i.base_color[1] * k,
-                i.base_color[2] * k,
-            ];
-        }
-    }
-    out
-}
-
 /// How strongly each object ID glows, 0 (not at all) to 1 (at least as
 /// bright as display white), by its brightest emissive channel. Emissive colour is relative
 /// to display white already: exposure does not change it.
@@ -595,6 +576,15 @@ pub struct ViewSetup<'a> {
     pub tonemap: engine3d_runtime::Tonemap,
     /// Cube shadow map in use: (index into `lights`, near, far).
     pub point_shadow: Option<(usize, f64, f64)>,
+    /// Rendered pixels per texel of the traced bounced light (0: none).
+    pub gi_texel: u32,
+}
+
+/// Environment luminance follows the key light: 0.3 of a white surface's luminance under it,
+/// so the surround fills shadows without flattening the key.
+pub fn env_scale(lights: &[RenderLight], exposure: f64) -> f64 {
+    let key = lights.iter().map(|l| l.key_lux).fold(0.0, f64::max);
+    0.3 * key / std::f64::consts::PI * exposure
 }
 
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
@@ -625,12 +615,9 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             l.range.unwrap_or(0.0) as f32,
         ];
     }
-    // Environment luminance follows the key light: 0.3 of a white surface's luminance
-    // under it, so the surround fills shadows without flattening the key.
-    let key = v.lights.iter().map(|l| l.key_lux).fold(0.0, f64::max);
-    let env = 0.3 * key / std::f64::consts::PI * v.exposure;
+    u.gi[0] = v.gi_texel as f32;
     u.env = [
-        env as f32,
+        env_scale(v.lights, v.exposure) as f32,
         v.preset as f32,
         match v.tonemap {
             engine3d_runtime::Tonemap::Aces => 0.0,

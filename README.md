@@ -156,8 +156,8 @@ quality for final pictures without slowing the defaults:
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
-| `ao` | on with `high`, off with `standard` | ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
-| `bounce` | on with `high`, off with `standard` | approximate one-bounce indirect light: lit surfaces tint the surfaces facing them (a wooden table warms the bottom of a white cup). Screen-space, so only visible surfaces bounce; within run-to-run noise in cost |
+| `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
+| `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
 | `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre, about 25 ms for two probes on llvmpipe |
 | `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
 
@@ -171,6 +171,18 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | `standard` | `high`, `ground`, `neutral` |
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
+Bounced light is traced on the CPU, so it is the same on every GPU. Each frame, all triangles
+go into a bounding volume hierarchy; rays from a few thousand points in view (dense near
+corners, sparse on open surfaces) find which surfaces light them, on screen or not; those
+get their direct light with shadow rays, and up to eight further bounces follow between
+coarse groups of surfaces. Small bright things such as bulbs are sampled directly, like lamps.
+In a closed sphere, where the exact answer is known, it is right to within 3%. It replaces the
+unshadowed ambient light of `standard`, so a closed room is dark unless something lights it.
+Cost on a 4-core machine with llvmpipe, median of 7: the reading corner at 900x600 takes 2.3 s,
+or 1.3 s with `bounce` off and `ao` in its place; a table with four objects at 960x480 takes
+0.40 s or 0.34 s; twelve spheres with 780,000 triangles in all take 0.9 s more than without.
+Scenes over 3 million triangles skip it with a warning.
 
 Ambient occlusion is screen-space, computed on the CPU from the read-back depth before
 downsampling: 12 taps per pixel on a spiral within a world radius of a quarter of the

@@ -11,16 +11,11 @@
 //! them. (With the same radii at every pixel, a thin pole prints one ghost per radius on
 //! the wall behind it.) The result scales the colour in linear space; surfaces that glow
 //! are left bright. Only `color` changes: `object_id` and `depth` stay exact.
-//!
-//! The same taps give an approximate one-bounce indirect light ("bounce"): each tap that
-//! lies above the surface and faces it sends its own (already lit) colour back, weighted by
-//! both cosines and the same distance falloff. The sum is tinted by the receiving object's
-//! diffuse colour (from its material, by object ID) and added in linear space. Only what is
-//! on screen can bounce, so light from hidden or off-screen surfaces is missing.
 
 use std::sync::Arc;
 
-use crate::output::Readback;
+use crate::output::{srgb_level, srgb_lut, Readback};
+use crate::par;
 
 /// Camera and scale for one view.
 #[derive(Debug, Clone)]
@@ -31,10 +26,6 @@ pub struct AoParams {
     pub aspect: f32,
     /// World-space reach in metres: occluders further than this have no effect.
     pub radius: f32,
-    /// Darken by occlusion (the `ao` option).
-    pub occlusion: bool,
-    /// Diffuse colour per object ID (0: the floor): enables bounced light.
-    pub albedo: Option<Arc<Vec<[f32; 3]>>>,
     /// How far each object ID outshines its lighting, 0 to 1: occlusion skips that share,
     /// since it blocks arriving light, not emitted light.
     pub glow: Arc<Vec<f32>>,
@@ -43,30 +34,8 @@ pub struct AoParams {
 const TAPS: usize = 12;
 /// Side of the block of pixels that share out rotations and radii, and width of the blur.
 const SIDE: usize = 8;
-/// Scale of bounced light.
-const BOUNCE: f32 = 6.0;
 /// How dark a fully enclosed point gets (0 none, 1 black).
 const STRENGTH: f32 = 3.0;
-
-/// `f(0..n)` computed on up to 8 threads in contiguous chunks.
-fn par_map<T: Send + Copy + Default>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let mut out = vec![T::default(); n];
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |t| t.get())
-        .clamp(1, 8);
-    let chunk = n.div_ceil(threads).max(1);
-    std::thread::scope(|sc| {
-        for (ci, part) in out.chunks_mut(chunk).enumerate() {
-            let f = &f;
-            sc.spawn(move || {
-                for (k, v) in part.iter_mut().enumerate() {
-                    *v = f(ci * chunk + k);
-                }
-            });
-        }
-    });
-    out
-}
 
 /// The scale of contact shadows for a scene of this bounding radius.
 pub fn radius_for(scene_radius: f64) -> f32 {
@@ -87,7 +56,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         d != 0.0 && d.is_finite()
     };
     // View space: camera looks down -z.
-    let pos: Vec<[f32; 3]> = par_map(w * h, |i| {
+    let pos: Vec<[f32; 3]> = par::map(w * h, |i| {
         let d = depth(i);
         let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
         [
@@ -101,7 +70,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
 
     // Normals from the neighbour whose depth is closer on each axis, so silhouettes do not
     // bend them.
-    let normals: Vec<[f32; 3]> = par_map(w * h, |i| {
+    let normals: Vec<[f32; 3]> = par::map(w * h, |i| {
         if !valid(i) {
             return [0.0; 3];
         }
@@ -163,21 +132,11 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             })
         })
         .collect();
-    let lut: Vec<f32> = (0..256)
-        .map(|i| {
-            let c = i as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        })
-        .collect();
-    let bounce = p.albedo.is_some();
+    let lut = srgb_lut();
     let bias = 0.01 * p.radius;
-    // Per pixel: occlusion factor, then incoming bounced light (linear RGB).
-    const NONE: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
-    let occlusion = |i: usize| -> [f32; 4] {
+    // Per pixel: the share of light that is left.
+    const NONE: f32 = 1.0;
+    let occlusion = |i: usize| -> f32 {
         if !valid(i) {
             return NONE;
         }
@@ -190,7 +149,6 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         let (x, y) = (i % w, i / w);
         let (c, n) = (pos[i], normals[i]);
         let mut sum = 0.0;
-        let mut light = [0.0f32; 3];
         for &(ox, oy) in &taps[(x % SIDE) * SIDE + y % SIDE] {
             let qx = x as f32 + ox * px;
             let qy = y as f32 + oy * px;
@@ -210,42 +168,18 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             if cos > 0.0 {
                 let fall = 1.0 - vv / r2;
                 sum += cos * fall;
-                if bounce {
-                    // The tap's surface must face back toward this point.
-                    let cos_j = -dot(v, normals[j]) / vv.sqrt();
-                    if cos_j > 0.0 {
-                        let wt = cos * cos_j * fall;
-                        for (ch, l) in light.iter_mut().enumerate() {
-                            *l += wt * lut[rb.color[j * 4 + ch] as usize];
-                        }
-                    }
-                }
             }
         }
-        let ao = if p.occlusion {
-            (1.0 - STRENGTH * sum / TAPS as f32).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        let ao = (1.0 - STRENGTH * sum / TAPS as f32).clamp(0.0, 1.0);
         let glow = p.glow.get((rb.ids[i] & 0xffff) as usize).copied();
-        let ao = ao + (1.0 - ao) * glow.unwrap_or(0.0);
-        let k = BOUNCE / TAPS as f32;
-        [ao, light[0] * k, light[1] * k, light[2] * k]
+        ao + (1.0 - ao) * glow.unwrap_or(0.0)
     };
-    let raw = par_map(w * h, occlusion);
+    let raw = par::map(w * h, occlusion);
 
-    // Depth-aware blur along rows, then columns, then scale linear colour and add bounced
-    // light. Half weight on both ends makes each of the interleaved pixels count the same.
-    let to_srgb = |l: f32| -> u8 {
-        let c = if l <= 0.0031308 {
-            l * 12.92
-        } else {
-            1.055 * l.powf(1.0 / 2.4) - 0.055
-        };
-        (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-    };
-    let blur = |src: &[[f32; 4]], vertical: bool| {
-        par_map(w * h, |i| {
+    // Depth-aware blur along rows, then columns, then scale linear colour.
+    // Half weight on both ends makes each of the interleaved pixels count the same.
+    let blur = |src: &[f32], vertical: bool| {
+        par::map(w * h, |i| {
             if !valid(i) {
                 return NONE;
             }
@@ -258,7 +192,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             let (first, last) = (at.saturating_sub(half), (at + half).min(len - 1));
             let start = i - at * step;
             let d = depth(i);
-            let (mut acc, mut wsum) = ([0.0f32; 4], 0.0);
+            let (mut acc, mut wsum) = (0.0f32, 0.0);
             for k in first..=last {
                 let j = start + k * step;
                 if !valid(j) {
@@ -267,29 +201,18 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
                 let rel = (depth(j) - d).abs() / (0.02 * d + 1e-6);
                 let end = if k.abs_diff(at) == half { 0.5 } else { 1.0 };
                 let wt = end / (1.0 + rel * rel);
-                for (a, r) in acc.iter_mut().zip(src[j]) {
-                    *a += r * wt;
-                }
+                acc += src[j] * wt;
                 wsum += wt;
             }
-            acc.map(|a| a / wsum) // the pixel itself always counts
+            acc / wsum // the pixel itself always counts
         })
     };
     let blurred = blur(&blur(&raw, false), true);
-    for (i, px) in blurred.iter().enumerate() {
-        let ao = px[0];
-        let lit = px[1] + px[2] + px[3] > 1e-4;
-        if ao >= 0.999 && !lit {
-            continue;
-        }
-        let alb = p
-            .albedo
-            .as_ref()
-            .and_then(|a| a.get((rb.ids[i] & 0xffff) as usize).copied())
-            .unwrap_or([0.0; 3]);
-        for ch in 0..3 {
-            let k = i * 4 + ch;
-            rb.color[k] = to_srgb(lut[rb.color[k] as usize] * ao + alb[ch] * px[ch + 1]);
+    for (i, &ao) in blurred.iter().enumerate() {
+        if ao < 0.999 {
+            for c in &mut rb.color[i * 4..i * 4 + 3] {
+                *c = (srgb_level(lut[*c as usize] * ao) + 0.5) as u8;
+            }
         }
     }
 }
@@ -338,8 +261,6 @@ mod tests {
                 tan_v,
                 aspect: 1.0,
                 radius: 1.0,
-                occlusion: true,
-                albedo: None,
                 glow: Arc::new(Vec::new()),
             },
         );
@@ -380,8 +301,6 @@ mod tests {
                 tan_v: 0.35,
                 aspect: 1.5,
                 radius: 0.9,
-                occlusion: true,
-                albedo: None,
                 glow: Arc::new(vec![glow]),
             },
         );

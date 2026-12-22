@@ -78,7 +78,7 @@ pub struct RenderJob {
     pub ao: bool,
     /// Reflection probes: glossy and metal objects reflect the scene.
     pub reflections: bool,
-    /// Screen-space one-bounce indirect light.
+    /// Traced bounced light.
     pub bounce: bool,
     /// Halo around bright emissive materials.
     pub glow: bool,
@@ -729,6 +729,8 @@ impl Runtime {
             return Err(ErrorInfo::new(ErrorCode::GpuUnavailable, "this runtime has no renderer")
                 .with_hint("Start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
         };
+        // Traced light darkens corners and contacts by itself.
+        let bounce = req.bounce.unwrap_or(high_quality);
         let job = RenderJob {
             cameras,
             frames,
@@ -739,9 +741,9 @@ impl Runtime {
             high_quality,
             tonemap,
             ground: req.ground.unwrap_or(false),
-            ao: req.ao.unwrap_or(high_quality),
+            ao: req.ao.unwrap_or(high_quality && !bounce),
             reflections: req.reflections.unwrap_or(high_quality),
-            bounce: req.bounce.unwrap_or(high_quality),
+            bounce,
             glow: req.glow.unwrap_or(high_quality),
         };
         let out = if views.is_empty() {

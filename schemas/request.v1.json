@@ -2545,14 +2545,14 @@
           "additionalProperties": false,
           "properties": {
             "ao": {
-              "description": "Ambient occlusion: darkens creases, inside corners and the floor where objects touch\nit (contact shadows). Default on with `quality: \"high\"`, off otherwise. Changes only\nthe colour pass.",
+              "description": "Ambient occlusion: darkens creases, inside corners and the floor where objects touch\nit (contact shadows). A cheap stand-in for `bounce`, which does this by itself: default\non with `quality: \"high\"` and `bounce: false`, off otherwise. Changes only the colour\npass.",
               "type": [
                 "boolean",
                 "null"
               ]
             },
             "bounce": {
-              "description": "Approximate bounced light: surfaces pick up light, tinted by their own colour, from\nlit surfaces near them (a red wall tints a white floor). Screen-space, one bounce.\nDefault on with `quality: \"high\"`, off otherwise.",
+              "description": "Bounced light: rays through the whole scene find the light that reaches surfaces by way\nof others (a red wall tints a white floor; one lamp fills a room), with shadows, from\non and off screen. Emissive materials light the scene too, and the environment only\nlights what it can reach, so rooms need no fill lamps. Default on with `quality: \"high\"`, off otherwise.",
               "type": [
                 "boolean",
                 "null"

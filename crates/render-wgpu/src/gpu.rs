@@ -1,12 +1,14 @@
 //! Device, pipelines and GPU resource caches.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use engine3d_geometry::DrawMesh;
 use engine3d_scene::Scene;
 use wgpu::util::DeviceExt;
 
-use crate::textures::{decode_png, mip_chain};
+use crate::textures::{decode_png, mip_chain, SmallTexture};
 use crate::AdapterSummary;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -78,6 +80,8 @@ pub struct FrameUniform {
     pub light_axis: [[f32; 4]; MAX_LIGHTS],
     /// Spot lights: cosine of the inner half-angle, per light.
     pub light_inner: [f32; MAX_LIGHTS],
+    /// Traced bounced light: x = pixels per texel of its image (0: off).
+    pub gi: [f32; 4],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -92,13 +96,64 @@ pub struct GpuMesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub index_count: u32,
-    /// Source mesh vertex of each draw vertex (to expand skin weights).
-    pub source_vertex: Vec<u32>,
+    /// What was uploaded, for tracing light and to expand skin weights.
+    pub draw: Arc<DrawMesh>,
 }
 
 struct GpuTexture {
     linear: wgpu::TextureView,
     srgb: wgpu::TextureView,
+    small: Arc<SmallTexture>,
+}
+
+/// Joints and weights of each draw vertex of a skinned mesh.
+pub fn skin_vertices(mesh: &DrawMesh, skin: &engine3d_scene::Skin) -> Vec<SkinVertex> {
+    mesh.source_vertex
+        .iter()
+        .map(|&v| SkinVertex {
+            joints: skin.joint_indices[v as usize].map(u32::from),
+            weights: skin.weights[v as usize],
+        })
+        .collect()
+}
+
+/// One view's traced light on the GPU.
+pub struct GiTextures {
+    light: wgpu::TextureView,
+    surface: wgpu::TextureView,
+}
+
+impl GiTextures {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, image: &crate::gi::Image) -> Self {
+        let upload = |data: &[[f32; 4]]| {
+            device
+                .create_texture_with_data(
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("bounced light"),
+                        size: wgpu::Extent3d {
+                            width: image.width,
+                            height: image.height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    bytemuck::cast_slice(data),
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        Self {
+            light: upload(&image.light),
+            surface: upload(&image.surface),
+        }
+    }
 }
 
 /// Per-call counters reported in `RenderStats`.
@@ -161,6 +216,7 @@ pub struct Gpu {
     pub samples: u32,
     /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
     pub ground: GpuMesh,
+    gi_dummy: GiTextures,
 }
 
 impl Gpu {
@@ -261,6 +317,8 @@ impl Gpu {
                     count: None,
                 },
                 sampler(9, wgpu::SamplerBindingType::NonFiltering),
+                texture(10, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(11, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -657,9 +715,26 @@ impl Gpu {
                     usage: wgpu::BufferUsages::INDEX,
                 }),
                 index_count: 6,
-                source_vertex: Vec::new(),
+                draw: Arc::new(DrawMesh {
+                    positions: verts.iter().map(|v| v.position).collect(),
+                    normals: verts.iter().map(|v| v.normal).collect(),
+                    uvs: verts.iter().map(|v| v.uv).collect(),
+                    indices: idx.to_vec(),
+                    triangle_face: Vec::new(),
+                    source_vertex: Vec::new(),
+                }),
             }
         };
+        let gi_dummy = GiTextures::new(
+            &device,
+            &queue,
+            &crate::gi::Image {
+                width: 1,
+                height: 1,
+                light: vec![[0.0; 4]],
+                surface: vec![[0.0; 4]],
+            },
+        );
         let mut gpu = Gpu {
             adapter: AdapterSummary {
                 name: info.name.clone(),
@@ -707,6 +782,7 @@ impl Gpu {
             max_dim: limits.max_texture_dimension_2d,
             samples,
             ground,
+            gi_dummy,
         };
         // Warm the default material so the first draw does not pay for it.
         gpu.material_bind_group(
@@ -724,7 +800,9 @@ impl Gpu {
         shadow: &wgpu::TextureView,
         probes: bool,
         point_shadow: bool,
+        gi: Option<&GiTextures>,
     ) -> wgpu::BindGroup {
+        let gi = gi.unwrap_or(&self.gi_dummy);
         let probe = |i: usize| {
             wgpu::BindingResource::TextureView(if probes {
                 &self.probe_cubes[i]
@@ -787,8 +865,21 @@ impl Gpu {
                     binding: 9,
                     resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&gi.light),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&gi.surface),
+                },
             ],
         })
+    }
+
+    /// Small copy of a cached texture.
+    pub fn small_texture(&self, hash: &str) -> Option<Arc<SmallTexture>> {
+        self.textures.get(hash).map(|t| Arc::clone(&t.small))
     }
 
     /// Upload every mesh drawn nodes use that is not cached yet.
@@ -847,7 +938,7 @@ impl Gpu {
                     vertices,
                     indices,
                     index_count: dm.indices.len() as u32,
-                    source_vertex: dm.source_vertex,
+                    draw: Arc::new(dm),
                 },
             );
         }
@@ -863,17 +954,7 @@ impl Gpu {
         let Some(mesh) = self.meshes.get(mesh_hash) else {
             return key;
         };
-        let mut data: Vec<SkinVertex> = mesh
-            .source_vertex
-            .iter()
-            .map(|&v| {
-                let j = skin.joint_indices[v as usize];
-                SkinVertex {
-                    joints: j.map(u32::from),
-                    weights: skin.weights[v as usize],
-                }
-            })
-            .collect();
+        let mut data = skin_vertices(&mesh.draw, skin);
         if data.is_empty() {
             data.push(SkinVertex::zeroed());
         }
@@ -1057,8 +1138,9 @@ fn texture_desc(w: u32, h: u32, mips: u32) -> wgpu::TextureDescriptor<'static> {
     }
 }
 
-fn views(tex: &wgpu::Texture) -> GpuTexture {
+fn views(tex: &wgpu::Texture, small: SmallTexture) -> GpuTexture {
     GpuTexture {
+        small: Arc::new(small),
         linear: tex.create_view(&Default::default()),
         srgb: tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
@@ -1097,5 +1179,5 @@ fn upload_mips(
             },
         );
     }
-    views(&tex)
+    views(&tex, SmallTexture::new(rgba, w, h))
 }

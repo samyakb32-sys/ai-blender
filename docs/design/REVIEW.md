@@ -164,6 +164,10 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     rather than making the environment relatively dimmer. Emissive is display-referred: it is added after
     exposure, so `emissive: [1,1,1]` shows as white at any exposure. `glow` therefore ignores exposure too: it
     compares the emission with the tone mapper's white.
+    Bounced light (`bounce`, on with `high`) is traced on the CPU (`gi.rs`), not in screen space as first built: the
+    screen-space version could not see surfaces outside the picture, had no shadows, and needed fill lamps in rooms.
+    Hardware ray tracing was not used because the software adapters this must run on do not all have it.
+    With it, the environment only lights what it can reach, so `high` can be darker than `standard` indoors.
 23. **Batch queue.** Views go through a ring of in-flight slots (default 2, `E3_RENDER_SLOTS`; 3 and 4 measured no faster), so GPU work and
     readback overlap; PNG encoding uses up to 4 threads. Output order and bytes do not depend on the slot count.
 

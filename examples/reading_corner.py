@@ -550,9 +550,6 @@ def wall_things():
 
 def lights(x, z):
     op("light.point", id="lamp_light", position=[x, 1.57, z], lumens=1300, color=[1, 0.56, 0.25])
-    # What the fabric shade lets through, and the warm light the room sends back.
-    op("light.point", id="shade_glow", position=[x + 0.05, 1.5, z + 0.35], lumens=420, color=[1, 0.55, 0.24], shadows=False)
-    op("light.point", id="room_fill", position=[1.6, 2.2, 2.4], lumens=1050, color=[1, 0.66, 0.40], shadows=False)
     op("light.spot", id="dusk_light", position=[LEFT - 0.5, 2.2, -0.4], target=[-0.6, 0.2, 0.2], angle_deg=75, blend=0.8,
        lumens=320, color=[0.36, 0.55, 1], shadows=False)
 

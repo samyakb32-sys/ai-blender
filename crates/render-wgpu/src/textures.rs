@@ -58,6 +58,52 @@ pub fn mip_chain(rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
     out
 }
 
+/// A texture shrunk to at most 64 texels a side, linear RGBA: enough for the light a surface
+/// sends on.
+pub struct SmallTexture {
+    w: usize,
+    h: usize,
+    texels: Vec<[f32; 4]>,
+}
+
+impl SmallTexture {
+    /// From sRGB RGBA8.
+    pub fn new(rgba: &[u8], w: u32, h: u32) -> SmallTexture {
+        let (w, h) = (w as usize, h as usize);
+        let (nw, nh) = (w.clamp(1, 64), h.clamp(1, 64));
+        let lut = crate::output::srgb_lut();
+        let texels = (0..nw * nh)
+            .map(|i| {
+                let (x, y) = (i % nw, i / nw);
+                let mut sum = [0.0f32; 4];
+                let mut n = 0.0;
+                for sy in y * h / nh..((y + 1) * h / nh) {
+                    for sx in x * w / nw..((x + 1) * w / nw) {
+                        let p = &rgba[(sy * w + sx) * 4..];
+                        for c in 0..3 {
+                            sum[c] += lut[p[c] as usize];
+                        }
+                        sum[3] += p[3] as f32 / 255.0;
+                        n += 1.0;
+                    }
+                }
+                sum.map(|c| c / n)
+            })
+            .collect();
+        SmallTexture {
+            w: nw,
+            h: nh,
+            texels,
+        }
+    }
+
+    /// Nearest texel at a repeating UV.
+    pub fn at(&self, uv: [f32; 2]) -> [f32; 4] {
+        let k = |v: f32, n: usize| ((v.rem_euclid(1.0) * n as f32) as usize).min(n - 1);
+        self.texels[k(uv[1], self.h) * self.w + k(uv[0], self.w)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
