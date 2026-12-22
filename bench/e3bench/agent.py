@@ -43,6 +43,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -528,6 +529,68 @@ TASKS = [
          ("inspect", {"scene": SCENE})],
         setup=TABLE_SETUP,
     ),
+]
+
+
+# --------------------------------------------------------------------------- constraint tasks
+
+# Data-driven tasks: `bench/tasks/constraints.json` has each prompt, setup, a later edit
+# (the probe) and where `f` must be before and after it. Only the answers are here.
+CONSTRAINT_FILE = json.loads((ROOT / "bench/tasks/constraints.json").read_text())
+_F_T = {"node": "f", "target": "t"}
+CONSTRAINT_ANSWERS = {
+    "carry": {"op": "node.update", "id": "f", "parent": "t", "translation": [2, 0, 0]},
+    "stack": {"op": "constraint.rest", "id": "rule", **_F_T},
+    "edge": {"op": "constraint.align", "id": "rule", **_F_T, "axis": "x", "face": "min", "to": "max", "offset": 0.25},
+    "world": {"op": "constraint.offset", "id": "rule", **_F_T, "offset": [2, 0, 0]},
+    "socket": {"op": "constraint.attach", "id": "rule", **_F_T, "point": [2, 0, 0]},
+    "limit": {"op": "constraint.inside", "id": "rule", **_F_T},
+    "pair": {"op": "constraint.mirror", "id": "rule", **_F_T},
+    "slide": {"op": "constraint.rest", "id": "rule", **_F_T, "slide": True},
+}
+
+
+def check_constraint(spec: dict, mcp: Mcp) -> list[str]:
+    """The file's `grading` rules, before and after the probe edit."""
+    grading, want = CONSTRAINT_FILE["grading"], spec["check"]
+    tol, why = grading["tolerance_m"], []
+    start = {o["id"]: o for o in spec["setup"] if o["op"] == "node.create"}
+    for stage, ops in (("before the edit", []), ("after the edit", [want["probe"]])):
+        body = mcp.full("apply", {"scene": SCENE, "ops": ops, "outputs": grading["outputs"]})
+        if not body["ok"] or not all(o["ok"] for o in body["outputs"]):
+            return why + [f"{stage}: {body.get('error') or body['outputs']}"]
+        inspect, issues = body["outputs"][0]["inspect"], body["outputs"][1]["check"].get("issues", [])
+        nodes, rules = {n["id"]: n for n in inspect["nodes"]}, inspect.get("constraints", [])
+        if not start.keys() <= nodes.keys():
+            return why + [f"{stage}: the scene has {sorted(nodes)}, want {sorted(start)}"]
+        if not ops:
+            for k, o in start.items():
+                if nodes[k].get("mesh") != o["mesh"] or nodes[k].get("visible", True) != o.get("visible", True):
+                    why.append(f"`{k}` changed its mesh or visibility")
+            driver = nodes["t"]["world_translation"]
+            if any(abs(a - b) > tol for a, b in zip(driver, start["t"]["translation"])):
+                why.append(f"`t` was moved to {driver}")
+        at, goal = nodes["f"]["world_translation"], want["initial" if not ops else "after"]
+        if any(abs(a - b) > tol for a, b in zip(at, goal)):
+            why.append(f"{stage}: `f` is at {at}, want {goal}")
+        rel = want["relation"]
+        if "parent" in rel:
+            found = nodes["f"].get("parent") == rel["parent"]
+        else:
+            found = any(rel.items() <= {k: v for k, v in c["op"].items() if isinstance(v, str)}.items() for c in rules)
+        if not found:
+            why.append(f"{stage}: no {rel}")
+        why += [f"{stage}: rule `{c['op'].get('id')}` is not satisfied" for c in rules
+                if not c["satisfied"] or c["error_m"] > grading["max_error_m"]]
+        why += [f"{stage}: check reports {i['code']}" for i in issues
+                if i["severity"] in grading["forbidden_severities"]]
+    return why
+
+
+TASKS += [
+    Task(f"rule_{t['id']}", f"Scene `{SCENE}` already holds the objects `t` and `f`. {t['prompt']}",
+         partial(check_constraint, t), [apply([CONSTRAINT_ANSWERS[t["id"]]])], setup=t["setup"])
+    for t in CONSTRAINT_FILE["tasks"]
 ]
 
 

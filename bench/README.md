@@ -155,7 +155,7 @@ been recorded yet.
 
 `bench/tasks/constraints.json` holds eight agent tasks (carry, stack, edge, world, socket,
 limit, pair, slide) with setup ops, a probe edit and expected positions before and after.
-The Python grader that gives these prompts to an agent is not built yet. The task data
-itself is verified by `crates/runtime/tests/constraint_files.rs`, which solves each task
+The agent suite above runs them as `rule_carry`, `rule_stack` and so on. Real agents solved
+[8 of 8](results/agent3/summary.md), one trial each. The task data itself is also verified by `crates/runtime/tests/constraint_files.rs`, which solves each task
 with a reference answer, applies the probe and requires satisfied constraints and no
 `check` warning.

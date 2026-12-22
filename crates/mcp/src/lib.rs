@@ -355,7 +355,7 @@ whole protocol response. Full schema: resource engine3d://schema/request.";
 /// Shapes agents otherwise have to guess, stated once in the `apply` description
 /// (about 120 tokens). Each line answers a failure or question seen in the agent suite.
 pub const CONVENTIONS: &str = "Conventions: primitives are centred on their origin; sizes are full extents. \
-Colours are linear RGBA 0..1. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
+Colours are linear RGBA 0..1. Node translation, rotation and scale are relative to parent; changing parent keeps those numbers, so the node moves unless you set them too. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
 rotation_euler_deg [x,y,z] or rotation_axis_angle_deg [ax,ay,az,deg]. \
 track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis_angle_deg, \
 keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
@@ -364,8 +364,8 @@ in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
-constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: face min|center|max to target face), offset (world offset), attach (point in target space), \
-inside (keep box margin m inside target), mirror (reflect in plane axis=plane), \
+constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \
+inside (smallest move that keeps the box margin m inside target), mirror (position only, across the plane axis x = 0 unless axis, plane (a number) are given); these five move the node and keep its rotation; \
 line (nodes:[...] face to face along axis with gap, centred on target), circle (nodes:[...] evenly round target at radius, start_deg 0 = +X); \
 look_at (aim forward -Z at target; with camera or light instead of node it aims a camera or spot light), upright (top along normal in target space), yaw (face target, turning about +Y); \
 constraint.frame keeps target in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
@@ -571,7 +571,7 @@ fn tools() -> Value {
         },
         {
             "name": "inspect",
-            "description": "Report the scene: revision, hash, counts, and per node its world transform, exact world bounds (deformed, for skins) and topology.",
+            "description": "Report the scene: revision, hash, counts, and per node its world transform (rotation, scale and other fields at their defaults are left out in brief detail), exact world bounds (deformed, for skins) and topology.",
             "inputSchema": {"type": "object", "properties": {
                 "scene": {"type": "string"},
                 "nodes": {"type": "array", "items": {"type": "string"}, "description": "Default: all nodes."},
