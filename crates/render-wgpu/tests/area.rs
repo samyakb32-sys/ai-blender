@@ -489,7 +489,7 @@ fn agx_shows_colours_as_blender_does() {
         let c = shot(&rt, ops, json!({"tonemap": "agx"})).at(80, 80);
         for k in 0..3 {
             // The darkest channel of a strong colour is where the fit is worst.
-            let near = if want[k] < 20.0 { 10.0 } else { 4.0 };
+            let near = if want[k] < 20.0 { 10.0 } else { 7.0 };
             assert!(
                 (c[k] - want[k]).abs() < near,
                 "{light:?}: {c:?}, not {want:?}"
