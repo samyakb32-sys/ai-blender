@@ -7,6 +7,9 @@ use engine3d_protocol::{self as p, Interpolation, TrackPath};
 use glam::{DMat4, DQuat, DVec3};
 use std::collections::BTreeMap;
 
+/// Largest entry of a node's world matrix that outputs accept.
+const MAX_WORLD: f64 = 1e18;
+
 /// Sample a track at `ticks` (may be fractional). Holds the first/last value outside the keys.
 pub fn sample(track: &Track, ticks: f64) -> Vec<f64> {
     let keys = &track.keys;
@@ -85,14 +88,50 @@ impl Pose {
         frame: Option<f64>,
         ids: &[&str],
     ) -> Result<Pose, p::ErrorInfo> {
-        if scene.constraints.is_empty() {
-            return Ok(Self::evaluate_unconstrained(scene, frame, ids));
+        let pose = if scene.constraints.is_empty() {
+            Self::evaluate_unconstrained(scene, frame, ids)
+        } else {
+            crate::constrain::solve(scene, frame.map(Scene::frame_to_ticks)).map_err(|e| {
+                let mut info = e.info;
+                info.frame = frame;
+                info
+            })?
+        };
+        // Nested scales can multiply past any limit on single values.
+        let too_big = |m: &DMat4| {
+            m.to_cols_array()
+                .iter()
+                .any(|v| v.is_nan() || v.abs() > MAX_WORLD)
+        };
+        if let Some((id, _)) = pose.world.iter().find(|(_, m)| too_big(m)) {
+            let mut e = p::ErrorInfo::new(
+                p::ErrorCode::InvalidValue,
+                format!("node '{id}' is placed or scaled beyond {MAX_WORLD:e} m by its parents"),
+            )
+            .with_id(id)
+            .with_hint("Check the scales of the node and its ancestors: they multiply.");
+            e.frame = frame;
+            return Err(e);
         }
-        crate::constrain::solve(scene, frame.map(Scene::frame_to_ticks)).map_err(|e| {
-            let mut info = e.info;
-            info.frame = frame;
-            info
-        })
+        Ok(pose)
+    }
+
+    /// World rotation of an evaluated node. A scale track may pass through zero, where the
+    /// matrix no longer holds a rotation; the rotations down the hierarchy still do.
+    pub fn world_rotation(&self, scene: &Scene, id: &str) -> DQuat {
+        let (_, r, _) = self.world[id].to_scale_rotation_translation();
+        if r.is_finite() {
+            return r;
+        }
+        let mut q = DQuat::IDENTITY;
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if let Some(l) = self.local.get(c) {
+                q = DQuat::from_array(l.rotation) * q;
+            }
+            cur = scene.nodes.get(c).and_then(|n| n.parent.as_deref());
+        }
+        q.normalize()
     }
 
     /// The authored pose, ignoring constraints.
@@ -277,7 +316,8 @@ pub fn inspect(
     for id in ids {
         let node = &scene.nodes[id];
         let world = pose.world[id];
-        let (s, r, t) = world.to_scale_rotation_translation();
+        let (s, _, t) = world.to_scale_rotation_translation();
+        let r = pose.world_rotation(scene, id);
         let bounds = pose.node_bounds(scene, id);
         let visible = scene.effectively_visible(id);
         if let (Some(b), true) = (bounds, visible) {

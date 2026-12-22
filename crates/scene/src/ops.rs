@@ -27,6 +27,12 @@ pub const MAX_ID_LEN: usize = 128;
 /// Maximum keys in one track.
 pub const MAX_TRACK_KEYS: usize = 100_000;
 
+/// Largest magnitude of any length, position, factor or angle a request may give. Far
+/// beyond any real scene, and small enough that products of a few values stay finite.
+pub const MAX_VALUE: f64 = 1e12;
+/// Largest key frame (over ten years at 30 fps), so tick arithmetic never overflows.
+pub const MAX_FRAME: i64 = 10_000_000_000;
+
 /// IDs touched by a batch, reported in the response.
 #[derive(Debug, Default, Clone)]
 pub struct Changes {
@@ -38,36 +44,40 @@ pub struct Changes {
 
 impl Changes {
     fn create(&mut self, id: &str) {
+        // Deleted earlier in this batch: the ID was there before and is there after.
+        if let Some(i) = self.deleted.iter().position(|d| d == id) {
+            self.deleted.remove(i);
+            self.updated.insert(id.to_owned());
+            return;
+        }
         self.created.push(id.to_owned());
+    }
+    fn delete(&mut self, id: &str) {
+        match self.created.iter().position(|c| c == id) {
+            // Created earlier in this batch: it was never there as far as the caller knows.
+            Some(i) => {
+                self.created.remove(i);
+                self.updated.remove(id);
+            }
+            None => self.deleted.push(id.to_owned()),
+        }
     }
     fn update(&mut self, id: &str) {
         self.updated.insert(id.to_owned());
     }
 
     /// Final lists: an ID created in this batch is never also "updated"; an ID created
-    /// and deleted in the same batch is not reported at all.
+    /// and deleted in the same batch is not reported at all, and one deleted and created
+    /// again is "updated".
     pub fn finish(self) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
-        let deleted: BTreeSet<&String> = self.deleted.iter().collect();
-        let created: Vec<String> = self
-            .created
-            .iter()
-            .filter(|c| !deleted.contains(c))
-            .cloned()
-            .collect();
-        let created_set: BTreeSet<&String> = self.created.iter().collect();
+        let other: BTreeSet<&String> = self.created.iter().chain(&self.deleted).collect();
         let updated = self
             .updated
             .iter()
-            .filter(|u| !created_set.contains(u) && !deleted.contains(u))
+            .filter(|u| !other.contains(u))
             .cloned()
             .collect();
-        let deleted_out = self
-            .deleted
-            .iter()
-            .filter(|d| !created_set.contains(d))
-            .cloned()
-            .collect();
-        (created, updated, deleted_out, self.warnings)
+        (self.created, updated, self.deleted, self.warnings)
     }
 }
 
@@ -449,7 +459,7 @@ pub fn apply_op_with(
                     stack.extend(n.children.iter().cloned());
                 }
                 scene.tracks.retain(|(node, _), _| node != &id);
-                ch.deleted.push(id);
+                ch.delete(&id);
             }
         }
         Op::NodeMakeUnique(o) => {
@@ -1126,19 +1136,22 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+const OUT_OF_RANGE: &str = "numbers must be finite and at most 1e12 in size";
+
+/// Every value finite and within [`MAX_VALUE`].
+fn in_range(v: &[f64]) -> bool {
+    v.iter().all(|x| x.abs() <= MAX_VALUE)
+}
+
 fn finite(cx: &Ctx, field: &str, v: f64) -> Result<f64, ErrorInfo> {
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(cx.err(ErrorCode::InvalidValue, field, "value must be finite"))
-    }
+    finite3(cx, field, [v, 0.0, 0.0]).map(|v| v[0])
 }
 
 fn finite3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
-    if v.iter().all(|x| x.is_finite()) {
+    if in_range(&v) {
         Ok(v)
     } else {
-        Err(cx.err(ErrorCode::InvalidValue, field, "values must be finite"))
+        Err(cx.err(ErrorCode::InvalidValue, field, OUT_OF_RANGE))
     }
 }
 
@@ -1198,8 +1211,9 @@ fn set_material_fields(
 }
 
 fn quat_from_input(cx: &Ctx, field: &str, q: [f64; 4]) -> Result<DQuat, ErrorInfo> {
+    let in_range = in_range(&q);
     let q = DQuat::from_array(q);
-    if !q.is_finite() || q.length() < 1e-9 {
+    if !in_range || q.length() < 1e-9 {
         return Err(cx
             .err(
                 ErrorCode::InvalidValue,
@@ -1215,7 +1229,7 @@ fn quat_from_input(cx: &Ctx, field: &str, q: [f64; 4]) -> Result<DQuat, ErrorInf
 /// finite and non-zero.
 fn quat_from_axis_angle_input(cx: &Ctx, field: &str, v: [f64; 4]) -> Result<DQuat, ErrorInfo> {
     let axis = DVec3::new(v[0], v[1], v[2]);
-    if !axis.is_finite() || !v[3].is_finite() || axis.length() < 1e-9 {
+    if !in_range(&v) || axis.length() < 1e-9 {
         return Err(cx
             .err(
                 ErrorCode::InvalidValue,
@@ -1279,6 +1293,31 @@ fn set_trs(
     Ok(())
 }
 
+/// How many spans of at most 90 degrees a turn of `deg` between two keys `ticks` apart
+/// needs. Refused when they would not fit between the keys or in the track, which also
+/// stops a mistyped angle from filling memory.
+fn turn_pieces(
+    cx: &Ctx,
+    k: usize,
+    deg: f64,
+    ticks: i64,
+    keys_so_far: usize,
+) -> Result<i64, ErrorInfo> {
+    let pieces = (deg / 90.0).ceil().max(1.0) as i64;
+    if pieces > ticks || pieces > (MAX_TRACK_KEYS - keys_so_far.min(MAX_TRACK_KEYS)) as i64 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                &format!("keys/{k}/1"),
+                format!("a turn of {deg} degrees since the previous key is too large to animate"),
+            )
+            .with_hint(format!(
+                "Turns are stored as steps of 90 degrees: at most one per tick (1/{TICKS_PER_FRAME} frame) and {MAX_TRACK_KEYS} per track."
+            )));
+    }
+    Ok(pieces)
+}
+
 /// Validate and normalise a `track.set` into a stored track.
 fn build_track(
     cx: &Ctx,
@@ -1340,11 +1379,11 @@ fn build_track(
                 "key frames must be strictly increasing",
             ));
         }
-        if frame.unsigned_abs() > (i64::MAX / TICKS_PER_FRAME) as u64 {
+        if !(-MAX_FRAME..=MAX_FRAME).contains(frame) {
             return Err(cx.err(
                 ErrorCode::InvalidValue,
                 &format!("keys/{k}/0"),
-                "frame out of range",
+                format!("key frames must be within -{MAX_FRAME}..{MAX_FRAME}"),
             ));
         }
         prev_frame = *frame;
@@ -1355,11 +1394,11 @@ fn build_track(
                 format!("expected {width} values, got {}", value.len()),
             ));
         }
-        if value.iter().any(|v| !v.is_finite()) {
+        if !in_range(value) {
             return Err(cx.err(
                 ErrorCode::InvalidValue,
                 &format!("keys/{k}/1"),
-                "values must be finite",
+                OUT_OF_RANGE,
             ));
         }
         if o.path == TrackPath::Scale && value.contains(&0.0) {
@@ -1392,9 +1431,9 @@ fn build_track(
                     let (f0, v0) = &o.keys[k - 1];
                     let t0 = f0 * TICKS_PER_FRAME;
                     let span = (0..3).map(|a| (v[a] - v0[a]).abs()).fold(0.0, f64::max);
-                    let pieces = (span / 90.0).ceil().max(1.0) as i64;
+                    let pieces = turn_pieces(cx, k, span, t1 - t0, keys.len())?;
                     for s in 1..pieces {
-                        let t = t0 + (t1 - t0) * s / pieces;
+                        let t = t0 + ((t1 - t0) as i128 * s as i128 / pieces as i128) as i64;
                         let u = (t - t0) as f64 / (t1 - t0) as f64;
                         let e = [0, 1, 2].map(|a| v0[a] + (v[a] - v0[a]) * u);
                         keys.push((t, quat_from_euler_deg(e).to_array().to_vec()));
@@ -1420,9 +1459,9 @@ fn build_track(
                 // in pieces of at most 90 degrees that slerp reproduces exactly.
                 if let Some((t0, a0, deg0)) = prev {
                     if interpolation != Interpolation::Step && a0.dot(axis) > 1.0 - 1e-12 {
-                        let pieces = ((v[3] - deg0).abs() / 90.0).ceil().max(1.0) as i64;
+                        let pieces = turn_pieces(cx, k, (v[3] - deg0).abs(), t1 - t0, keys.len())?;
                         for s in 1..pieces {
-                            let t = t0 + (t1 - t0) * s / pieces;
+                            let t = t0 + ((t1 - t0) as i128 * s as i128 / pieces as i128) as i64;
                             let u = (t - t0) as f64 / (t1 - t0) as f64;
                             let d = deg0 + (v[3] - deg0) * u;
                             keys.push((

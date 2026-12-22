@@ -342,7 +342,7 @@ pub(super) fn constraint_delete(
         e.candidates = suggest(&o.id, scene.ids_of(Kind::Constraint));
         return Err(e);
     }
-    ch.deleted.push(o.id.clone());
+    ch.delete(&o.id);
     Ok(())
 }
 
@@ -581,6 +581,14 @@ pub fn blame(e: SolveError, ops: &[Op], scene: &Scene) -> ErrorInfo {
     }
     if hit.is_none() {
         hit = nearest_edit(&info.constraints, ops, scene);
+    }
+    // Deleting a rule can break another that relied on it, which no longer names it.
+    if hit.is_none() {
+        hit = ops
+            .iter()
+            .rposition(|op| matches!(op, Op::ConstraintDelete(_)))
+            .map(|i| (i, "id".to_owned()))
+            .or_else(|| ops.len().checked_sub(1).map(|i| (i, String::new())));
     }
     if let Some((i, field)) = hit {
         info.op_index = Some(i);

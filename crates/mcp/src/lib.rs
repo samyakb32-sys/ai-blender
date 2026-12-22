@@ -71,9 +71,15 @@ impl McpServer {
     }
 
     /// Serve newline-delimited JSON-RPC until `input` ends.
-    pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
+    pub fn serve(&self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            if input.read_until(b'\n', &mut bytes)? == 0 {
+                return Ok(());
+            }
+            // Bad UTF-8 becomes a parse or value error for that line, not the end of the server.
+            let line = String::from_utf8_lossy(&bytes);
             if line.trim().is_empty() {
                 continue;
             }
@@ -82,7 +88,6 @@ impl McpServer {
                 output.flush()?;
             }
         }
-        Ok(())
     }
 
     /// Handle one line; `None` for notifications (no reply).
@@ -249,7 +254,9 @@ impl McpServer {
                 .resolve_output(rel)
                 .map_err(|e| e.message)
                 .and_then(|p| {
-                    std::fs::write(&p, a.bytes.as_slice())
+                    p.parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|_| std::fs::write(&p, a.bytes.as_slice()))
                         .map(|_| p)
                         .map_err(|e| e.to_string())
                 }) {
@@ -267,7 +274,7 @@ impl McpServer {
             let max = args
                 .get("max_edge")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .map(|v| v.min(u32::MAX as u64) as u32);
             let png = match max {
                 Some(m) if m > 0 => downscale_png(&a.bytes, m).unwrap_or_else(|| a.bytes.to_vec()),
                 _ => a.bytes.to_vec(),

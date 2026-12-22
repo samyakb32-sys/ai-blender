@@ -602,7 +602,8 @@ adds one armature node, `<skin>_rig`.
 - Ops apply in order to a private copy, which is published as one new revision only if
   every op succeeds. Errors carry a stable `code`, the JSON pointer of the bad field
   (`/ops/2/mesh`), a `hint` and close-match `candidates`.
-- `request_id` makes retries safe. `base_revision` turns stale writes into
+- `request_id` makes retries safe: a request that succeeded is not run twice. One that
+  failed changed nothing, so it can be corrected and sent again under the same ID. `base_revision` turns stale writes into
   `REVISION_CONFLICT`.
 - `{"op":"history.undo"}` and `history.redo` restore earlier state under a new revision.
   The `scene_hash` matches the restored state.
@@ -621,6 +622,16 @@ adds one armature node, `<skin>_rig`.
 Conventions: metres, right-handed Y-up, XYZW quaternions (or `rotation_euler_deg`, applied
 X then Y then Z, or `rotation_axis_angle_deg` as `[axis_x, axis_y, axis_z, degrees]`),
 cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across kinds.
+
+Limits: every number must be finite and at most 1e12 in size, key frames within ±1e10, a
+pattern has at most 10,000 copies, and the operands of one boolean at most 5,000,000 faces
+together. A turn between two rotation keys may need at most one 90-degree step per tick
+(1/960 frame) and 100,000 steps per track. Imports refuse anything beyond these with an
+error and never trust the sizes a file claims. In imported files, a name that cannot be an
+ID is cleaned (control characters dropped, long names cut).
+
+glTF time starts at 0, so an export leaves out keys before frame 0 (the pose at frame 0 is
+kept) and says so in `warnings`.
 
 ## Workspace
 
@@ -645,6 +656,7 @@ cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
+python3 scripts/fuzz.py               # random and damaged input; needs cargo build -p engine3d-cli
 pytest crates/python/tests            # after installing the wheel
 pytest bridge/blender/tests           # needs Blender; skips without it
 ```

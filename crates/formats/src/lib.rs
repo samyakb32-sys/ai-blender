@@ -484,13 +484,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             if replaced {
                 continue; // replaced by a baked channel below
             }
-            let times: Vec<f32> = track
-                .keys
-                .iter()
-                .map(|(t, _)| scene.ticks_to_seconds(*t) as f32)
-                .collect();
-            let values: Vec<f32> = track
-                .keys
+            let (keys, note) = gltf_keys(scene, track);
+            if let Some(note) = note {
+                warnings.push(format!("track '{node}'/{path:?}: {note}"));
+            }
+            let times: Vec<f32> = keys.iter().map(|(t, _)| *t).collect();
+            let values: Vec<f32> = keys
                 .iter()
                 .flat_map(|(_, v)| v.iter().map(|x| *x as f32))
                 .collect();
@@ -537,7 +536,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             .flat_map(|t| t.keys.iter().map(|k| k.0));
         let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
         let f = |t: i64| t.div_euclid(engine3d_scene::TICKS_PER_FRAME);
-        [f(lo), ceil_frame(hi)]
+        // glTF time starts at 0: see `gltf_keys`.
+        [f(lo).max(0), ceil_frame(hi).max(0)]
     });
     let sidecar = json!({
         "engine3d_sidecar": 1,
@@ -617,6 +617,42 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     })
 }
 
+/// A track's keys as glTF seconds, with a note when they had to change. glTF times may not
+/// be negative and must increase as f32: keys before frame 0 are replaced by the value at
+/// frame 0, and keys that round to one time keep the last.
+#[allow(clippy::type_complexity)]
+fn gltf_keys(
+    scene: &Scene,
+    track: &engine3d_scene::model::Track,
+) -> (Vec<(f32, Vec<f64>)>, Option<String>) {
+    let mut keys: Vec<(i64, Vec<f64>)> = track.keys.clone();
+    let mut notes = Vec::new();
+    if keys.first().is_some_and(|k| k.0 < 0) {
+        let at_zero = engine3d_scene::eval::sample(track, 0.0);
+        keys.retain(|k| k.0 > 0);
+        keys.insert(0, (0, at_zero));
+        notes.push("keys before frame 0 left out (glTF time starts at 0)".to_owned());
+    }
+    let mut out: Vec<(f32, Vec<f64>)> = Vec::with_capacity(keys.len());
+    let mut merged = 0;
+    for (t, v) in keys {
+        let s = scene.ticks_to_seconds(t) as f32;
+        match out.last_mut() {
+            Some(last) if last.0 >= s => {
+                last.1 = v;
+                merged += 1;
+            }
+            _ => out.push((s, v)),
+        }
+    }
+    if merged > 0 {
+        notes.push(format!(
+            "{merged} key(s) too close together for glTF's 32-bit times merged"
+        ));
+    }
+    (out, (!notes.is_empty()).then(|| notes.join("; ")))
+}
+
 /// The first whole frame at or after `ticks`, without overflowing near `i64::MAX`.
 fn ceil_frame(ticks: i64) -> i64 {
     let tpf = engine3d_scene::TICKS_PER_FRAME;
@@ -640,7 +676,8 @@ fn bake(
         .values()
         .flat_map(|t| t.keys.iter().map(|k| k.0));
     let (lo, hi) = ticks.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
-    let (f0, f1) = (lo.div_euclid(tpf), ceil_frame(hi));
+    // glTF time starts at 0: see `gltf_keys`.
+    let (f0, f1) = (lo.div_euclid(tpf).max(0), ceil_frame(hi).max(0));
     // In i128: keys near the i64 limits must not wrap into a small or negative count.
     let count = (f1 as i128 - f0 as i128 + 1).min(i64::MAX as i128) as i64;
     if count > MAX_BAKE_FRAMES {

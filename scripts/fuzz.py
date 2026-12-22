@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Random and hostile requests against `engine3d serve` (no GPU).
+
+    python3 scripts/fuzz.py [--seconds 20] [--seed 1] [--exe target/debug/engine3d]
+
+Use a debug build: it stops on integer overflow. Two parts share the time:
+
+- ops: random edits drawn from the request schema, some with extreme numbers. After each,
+  a refused request must leave the scene hash alone and name a path; an accepted one must
+  undo and redo to the same hashes and be reported; inspect must hold no null (a
+  non-finite number); a GLB export must import again.
+- files: a valid GLB, OBJ and STL with random damage, imported and inspected.
+
+A crash, a reply slower than 15 s or more than 6 GB of memory is a failure too. Exits 1
+and prints the request behind each distinct finding. Same seed, same requests.
+"""
+
+import argparse
+import base64
+import copy
+import json
+import os
+import random
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFS = json.loads((ROOT / "schemas/request.v1.json").read_text())["$defs"]
+# Exercised on their own: files below, undo and redo after every edit.
+SKIP = {"mesh.import", "scene.import", "texture.create", "history.undo", "history.redo"}
+OPS = [o for o in DEFS["Op"]["oneOf"] if o["properties"]["op"]["const"] not in SKIP]
+
+NUMBERS = [0, -0.0, 5e-324, 1e-300, 1e-12, 1e12, 1e30, 1e39, 1e154, 1e200, 1e308, -1e308, -1, 90, 360, 2**53]
+INTEGERS = [0, 1, -1, 10**5, 10**6, 2**31, 2**32 - 1, 2**53, -(2**53), 2**63 - 1, -(2**63)]
+JUNK = [*NUMBERS, *INTEGERS, 2**63, 2**64 - 1, None, True, "", "x" * 300, "a\nb", [], {}, "SCALAR", "MAT4", "CUBICSPLINE", 5121, 5125]
+TAGS = ["all", "top", "bottom", "side", "left", "right", "surface"]
+
+START = [
+    {"op": "mesh.box", "id": "m_b"},
+    {"op": "mesh.cylinder", "id": "m_c", "rings": 3},
+    {"op": "mesh.sphere", "id": "m_s", "segments": 8, "rings": 4},
+    {"op": "material.create", "id": "mm"},
+    *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
+    {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
+    {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
+]  # fmt: skip
+SOURCE = [
+    {"op": "mesh.box", "id": "b"},
+    {"op": "mesh.cylinder", "id": "c", "rings": 3, "segments": 6},
+    {"op": "material.create", "id": "m", "emissive": [2, 3, 4]},
+    {"op": "node.create", "id": "n", "mesh": "b", "material": "m"},
+    {"op": "node.create", "id": "j0"},
+    {"op": "node.create", "id": "j1", "parent": "j0", "translation": [0, 0.5, 0]},
+    {"op": "node.create", "id": "s", "mesh": "c"},
+    {"op": "skin.create", "id": "sk", "node": "s", "joints": ["j0", "j1"]},
+    {"op": "track.set", "node": "j1", "path": "rotation_euler_deg", "keys": [[0, [0, 0, 0]], [20, [90, 0, 0]]]},
+    {"op": "track.set", "node": "n", "path": "translation", "keys": [[0, [0, 0, 0]], [20, [1, 0, 0]]]},
+]  # fmt: skip
+OBJ = b"o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nf 1/1 3/1 2/1\nf 1 2 4\nf -4 -1 -2\nf 2 3 4\n"
+STL = bytes(80) + struct.pack("<I", 2) + (struct.pack("<12f", 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + b"\0\0") * 2
+INSPECT = [{"kind": "inspect"}, {"kind": "inspect", "frame": 7}]
+GLB = {"kind": "export", "format": "glb", "inline": True}
+
+
+class Dead(Exception):
+    """The server crashed or did not answer."""
+
+
+class Server:
+    def __init__(self, exe):
+        self.exe, self.err = exe, tempfile.TemporaryFile()
+        self.start()
+
+    def start(self):
+        self.p = subprocess.Popen(
+            ["bash", "-c", 'ulimit -v 6000000; exec "$0" serve --no-gpu', self.exe],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, bufsize=0,
+        )  # fmt: skip
+
+    def ask(self, request):
+        self.p.stdin.write(json.dumps(request).encode() + b"\n")
+        reply, end = b"", time.time() + 15
+        while not reply.endswith(b"\n"):
+            ready = select.select([self.p.stdout], [], [], max(0, end - time.time()))[0]
+            chunk = os.read(self.p.stdout.fileno(), 1 << 20) if ready else b""
+            if not chunk:
+                self.p.kill()
+                self.p.wait()
+                self.err.seek(0)
+                said = self.err.read().decode(errors="replace")[-300:]
+                self.err.truncate(0)
+                self.start()
+                raise Dead(f"crash: {said}" if ready else "no reply in 15 s")
+            reply += chunk
+        return json.loads(reply)
+
+    def apply(self, scene, ops, outputs=()):
+        return self.ask({"version": 1, "scene": scene, "ops": ops, "outputs": list(outputs)})
+
+    def stop(self):
+        self.p.stdin.close()
+        self.p.wait()
+
+
+class Gen:
+    """Random ops from the schema, mostly naming things that exist."""
+
+    def __init__(self, rng, extreme):
+        self.r, self.extreme = rng, extreme
+        self.ids = {}
+        for op in START:
+            self.ids.setdefault(op["op"].split(".")[0], []).append(op["id"])
+
+    def op(self):
+        schema = self.r.choice(OPS)
+        name = schema["properties"]["op"]["const"]
+        op = self.value(schema, "", name)
+        if name == "track.set":
+            width = 4 if op["path"] in ("rotation", "rotation_axis_angle_deg") else 3
+            frames = sorted({self.r.randint(-5, 80) for _ in op["keys"]})
+            if self.r.random() < self.extreme:
+                frames[-1] = self.r.choice(INTEGERS)
+            op["keys"] = [[f, [self.number() for _ in range(width)]] for f in frames]
+        return op
+
+    def note(self, ops):
+        for op in ops:
+            kind, verb = op["op"].split(".")
+            ids = self.ids.setdefault(kind, [])
+            if verb == "delete" and op.get("id") in ids:
+                ids.remove(op["id"])
+            elif verb != "delete" and "id" in op and op["id"] not in ids:
+                ids.append(op["id"])
+
+    def number(self):
+        if self.r.random() < self.extreme:
+            return self.r.choice(NUMBERS)
+        return round(self.r.choice([self.r.uniform(-3, 3), self.r.uniform(0.05, 2), self.r.randint(1, 5)]), 3)
+
+    def text(self, field, name):
+        kind, verb = name.split(".")
+        pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
+        if name == "mesh.bevel" and field == "source":
+            return pick("mesh")
+        if field in ("mesh", "material", "skin", "camera", "light"):
+            return pick(field)
+        if field in ("node", "nodes", "target", "parent", "joints"):
+            return pick("node")
+        if field in ("tag", "between", "edges"):
+            return self.r.choice(TAGS)
+        if field == "id":
+            if verb in ("update", "delete", "make_unique", "pattern"):
+                return pick(kind)
+            if kind in ("light", "camera", "constraint") and self.r.random() < 0.5:
+                return pick(kind)
+        if self.r.random() < 0.02:
+            return self.r.choice(["", "a\n", "x" * 200, "../x"])
+        return f"{kind}{self.r.randint(0, 99)}"
+
+    def value(self, s, field, name, depth=0):
+        if "$ref" in s:
+            return self.value(DEFS[s["$ref"].split("/")[-1]], field, name, depth + 1)
+        for k in ("oneOf", "anyOf"):
+            if k in s:
+                return self.value(self.r.choice(s[k][:1] if depth > 6 else s[k]), field, name, depth + 1)
+        if "const" in s:
+            return s["const"]
+        if "enum" in s:
+            return self.r.choice(s["enum"])
+        t = s.get("type")
+        if isinstance(t, list):
+            t = "null" if self.r.random() < 0.05 else next(x for x in t if x != "null")
+        if t == "object":
+            need = s.get("required", [])
+            return {
+                k: self.value(v, k, name, depth + 1)
+                for k, v in s.get("properties", {}).items()
+                if k in need or self.r.random() < 0.35
+            }
+        if t == "array":
+            if "prefixItems" in s:
+                return [self.value(x, field, name, depth + 1) for x in s["prefixItems"]]
+            low = s.get("minItems", 1)
+            n = self.r.randint(low, min(s.get("maxItems", 4), max(4, low)))
+            return [self.value(s["items"], field, name, depth + 1) for _ in range(n)]
+        if t == "number":
+            return self.number()
+        if t == "integer":
+            if self.r.random() >= self.extreme:
+                return self.r.randint(1, 16)
+            v = self.r.choice(INTEGERS)
+            return min(abs(v), 2**32 - 1) if s.get("format") == "uint32" else v
+        if t == "boolean":
+            return self.r.random() < 0.5
+        return None if t == "null" else self.text(field, name)
+
+
+FOUND = {}
+
+
+def finding(kind, detail, request):
+    key = f"{kind}: {detail[:140]}"
+    if key not in FOUND:
+        print(f"FOUND {key}\n  {json.dumps(request)[:1500]}", flush=True)
+    FOUND[key] = FOUND.get(key, 0) + 1
+
+
+def nulls(v, at=""):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield from nulls(x, f"{at}/{k}")
+    elif isinstance(v, list):
+        for x in v:
+            yield from nulls(x, f"{at}/-")
+    elif v is None:
+        yield at
+
+
+def check_outputs(server, reply, request, scene):
+    """Inspect holds no nulls, and the exported GLB (last output) imports again."""
+    for out in reply["outputs"]:
+        for at in nulls(out.get("inspect", {})):
+            finding("null", at, request)
+    glb = reply["outputs"][-1]
+    if glb["ok"]:
+        data = glb["artifacts"][0]["data_base64"]
+        back = server.apply(f"{scene}-back", [{"op": "scene.import", "data_base64": data}])
+        # Constraints and patterns may add up to a place beyond the import limit.
+        if not back["ok"] and "beyond 1e12" not in back["error"]["message"]:
+            finding("reimport", back["error"]["message"], request)
+        server.ask({"control": "close", "scene": f"{scene}-back"})
+
+
+def fuzz_ops(server, rng, end):
+    n = 0
+    while time.time() < end:
+        scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15])), []
+        before = server.apply(scene, START)["scene_hash"]
+        for _ in range(25):
+            if time.time() > end:
+                break
+            n += 1
+            ops = [gen.op() for _ in range(rng.choice([1, 1, 2, 3]))]
+            request = {"earlier": log[-6:], "ops": ops}
+            try:
+                r = server.apply(scene, ops)
+                if not r["ok"]:
+                    if r["scene_hash"] != before:
+                        finding("a refused request changed the scene", "", request)
+                    if not r["error"].get("path") or r["error"]["code"] == "INTERNAL":
+                        finding("error", json.dumps(r["error"]), request)
+                    continue
+                gen.note(ops)
+                log.append(ops)
+                after = r["scene_hash"]
+                check_outputs(server, server.apply(scene, [], [*INSPECT, {"kind": "check"}, GLB]), request, scene)
+                u = server.apply(scene, [{"op": "history.undo"}])
+                if u["scene_hash"] != before:
+                    finding("undo", "a different hash", request)
+                if after != before and not (u["created"] or u["updated"] or u["deleted"]):
+                    finding("undo", f"no change reported for {ops[-1]['op']}", request)
+                if server.apply(scene, [{"op": "history.redo"}])["scene_hash"] != after:
+                    finding("redo", "a different hash", request)
+                before = after
+            except Dead as e:
+                finding("dead", str(e), request)
+                break
+        else:
+            server.ask({"control": "close", "scene": scene})
+    return n
+
+
+def pack(doc, bin_chunk):
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    bin_chunk += bytes(-len(bin_chunk) % 4)
+    return (
+        struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(bin_chunk))
+        + struct.pack("<I4s", len(text), b"JSON") + text
+        + struct.pack("<I4s", len(bin_chunk), b"BIN\0") + bin_chunk
+    )  # fmt: skip
+
+
+def slots(v):
+    """Every (container, key) in a JSON document."""
+    if isinstance(v, (dict, list)):
+        for k in list(v) if isinstance(v, dict) else range(len(v)):
+            yield v, k
+            yield from slots(v[k])
+
+
+def damage_json(rng, doc):
+    doc = copy.deepcopy(doc)
+    for _ in range(rng.randint(1, 3)):
+        holder, key = rng.choice(list(slots(doc)))
+        holder[key] = rng.choice(JUNK)
+    return doc
+
+
+def damage_bytes(rng, data):
+    data = bytearray(data)
+    for _ in range(rng.randint(1, 4)):
+        i = rng.randrange(len(data))
+        kind = rng.random()
+        if kind < 0.6:
+            data[i] = rng.choice([0, 127, 255, rng.randrange(256)])
+        elif kind < 0.8:
+            data[i:i] = rng.choice([b"1e308", b"-9223372036854775808", b"nan", b"/", b"\xff" * 4])
+        else:
+            del data[i : i + rng.randint(1, 8)]
+        data = data or bytearray(b"\0")
+    return bytes(data)
+
+
+def fuzz_files(server, rng, end):
+    made = server.apply("source", SOURCE, [GLB])
+    glb = base64.b64decode(made["outputs"][0]["artifacts"][0]["data_base64"])
+    size = struct.unpack("<I", glb[12:16])[0]
+    doc, bin_chunk = json.loads(glb[20 : 20 + size]), glb[28 + size :]
+    n = 0
+    while time.time() < end:
+        n += 1
+        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl"])
+        data = {
+            "json": lambda: pack(damage_json(rng, doc), bin_chunk),
+            "bin": lambda: pack(doc, damage_bytes(rng, bin_chunk)),
+            "glb": lambda: damage_bytes(rng, glb),
+            "obj": lambda: damage_bytes(rng, OBJ),
+            "stl": lambda: damage_bytes(rng, STL),
+        }[kind]()
+        data = base64.b64encode(data).decode()
+        fmt = kind if kind in ("obj", "stl") else "glb"
+        if fmt == "glb" and rng.random() < 0.7:
+            ops = [{"op": "scene.import", "format": "glb", "data_base64": data}]
+        else:
+            scale = rng.choice([1, 0.001, 1e12])
+            ops = [
+                {"op": "mesh.import", "id": "i", "format": fmt, "scale": scale, "data_base64": data},
+                {"op": "node.create", "id": "n", "mesh": "i"},
+            ]
+        scene = f"file{n}"
+        try:
+            r = server.apply(scene, ops, [*INSPECT, {"kind": "check"}, GLB])
+            if r["ok"]:
+                check_outputs(server, r, ops, scene)
+            elif not r["error"].get("path"):
+                finding("error", json.dumps(r["error"]), ops)
+            server.ask({"control": "close", "scene": scene})
+        except Dead as e:
+            finding("dead", str(e), ops)
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--seconds", type=float, default=20)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--exe", default=str(ROOT / "target/debug/engine3d"))
+    a = ap.parse_args()
+    server = Server(a.exe)
+    start = time.time()
+    edits = fuzz_ops(server, random.Random(a.seed), start + a.seconds * 0.6)
+    files = fuzz_files(server, random.Random(a.seed), start + a.seconds)
+    server.stop()
+    print(f"fuzz: seed {a.seed}, {edits} edit requests, {files} damaged files, {len(FOUND)} findings")
+    return 1 if FOUND else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

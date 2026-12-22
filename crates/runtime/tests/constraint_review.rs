@@ -147,11 +147,9 @@ fn overflowing_positions_are_not_called_singular() {
         {"op":"constraint.offset","id":"o","node":"n","target":"t","offset":[1e308,0,0]}
     ]));
     assert_eq!(r["ok"], false);
-    assert_eq!(r["error"]["code"], "CONSTRAINT_UNREACHABLE", "{r:#}");
-    assert!(r["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("not a finite"));
+    // Refused where it is given, before any solve.
+    assert_eq!(r["error"]["code"], "INVALID_VALUE", "{r:#}");
+    assert_eq!(r["error"]["path"], "/ops/1/translation");
 }
 
 #[test]
@@ -162,7 +160,7 @@ fn huge_key_ranges_report_the_frame_limit() {
             {"op":"mesh.box","id":"m","size":[1,1,1]},
             {"op":"node.create","id":"t","mesh":"m"},
             {"op":"node.create","id":"f","mesh":"m"},
-            {"op":"track.set","node":"t","path":"translation","keys":[[0,[0,0,0]],[9607679205057058i64,[1,0,0]]]},
+            {"op":"track.set","node":"t","path":"translation","keys":[[0,[0,0,0]],[10_000_000_000i64,[1,0,0]]]},
             {"op":"constraint.offset","id":"k","node":"f","target":"t","offset":[0,2,0]}
         ]),
         json!([{"kind":"export","format":"glb","inline":true}]),

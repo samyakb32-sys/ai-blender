@@ -116,13 +116,13 @@ pub(super) fn skin_create(
             }
             for (v, entry) in list.iter().enumerate() {
                 for (k, &(j, w)) in entry.iter().enumerate() {
-                    if j as usize >= o.joints.len() || !w.is_finite() || w < 0.0 {
+                    if j as usize >= o.joints.len() || !(0.0..=super::MAX_VALUE).contains(&w) {
                         return Err(cx
                             .err(
                                 ErrorCode::InvalidValue,
                                 &format!("weights/{v}/{k}"),
                                 format!(
-                                    "[{j}, {w}]: joint index must be < {} and weight finite and >= 0",
+                                    "[{j}, {w}]: joint index must be < {} and weight 0..=1e12",
                                     o.joints.len()
                                 ),
                             )
@@ -193,7 +193,7 @@ pub(super) fn skin_delete(
         Arc::make_mut(scene.nodes.get_mut(&id).unwrap()).skin = None;
         ch.update(&id);
     }
-    ch.deleted.push(o.id.clone());
+    ch.delete(&o.id);
     Ok(())
 }
 

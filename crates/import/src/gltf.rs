@@ -348,7 +348,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             if v.len() == 16 {
                 let (s, r, t) = DMat4::from_cols_slice(&v).to_scale_rotation_translation();
                 g.translation = t.to_array();
-                g.rotation = r.normalize().to_array();
+                g.rotation = unit(r).to_array();
                 g.scale = s.to_array();
             }
         } else {
@@ -356,9 +356,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             if let Some(q) = n["rotation"].as_array() {
                 let q: Vec<f64> = q.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
                 if q.len() == 4 {
-                    g.rotation = DQuat::from_xyzw(q[0], q[1], q[2], q[3])
-                        .normalize()
-                        .to_array();
+                    g.rotation = unit(DQuat::from_xyzw(q[0], q[1], q[2], q[3])).to_array();
                 }
             }
             g.scale = vec3(&n["scale"]).unwrap_or([1.0; 3]);
@@ -603,6 +601,16 @@ fn arr<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
     doc[key].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// `q` normalised, or no rotation when it has no direction (all zeros, a flat matrix).
+fn unit(q: DQuat) -> DQuat {
+    let n = q.normalize();
+    if n.is_finite() && n.length_squared() > 0.5 {
+        n
+    } else {
+        DQuat::IDENTITY
+    }
+}
+
 fn vec3(v: &Value) -> Option<[f64; 3]> {
     let a = v.as_array()?;
     (a.len() == 3).then(|| [0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0)))
@@ -620,6 +628,9 @@ fn uri_bytes(uri: &str, load: Loader) -> Result<Vec<u8>, String> {
     load(&uri.replace("%20", " "))
 }
 
+/// Most elements of an accessor without a bufferView (all zeros).
+const MAX_ZERO_ELEMENTS: usize = 1 << 20;
+
 struct Reader<'a> {
     doc: &'a Value,
     buffers: &'a [Vec<u8>],
@@ -635,7 +646,7 @@ impl Reader<'_> {
         let len = v["byteLength"].as_u64().unwrap_or(0) as usize;
         self.buffers
             .get(b)
-            .and_then(|buf| buf.get(off..off + len))
+            .and_then(|buf| buf.get(off..off.checked_add(len)?))
             .ok_or_else(|| format!("bufferView {i} is out of range"))
     }
 
@@ -666,6 +677,12 @@ impl Reader<'_> {
         };
         let norm = a["normalized"].as_bool().unwrap_or(false);
         let Some(vi) = a["bufferView"].as_u64() else {
+            // Zeros by definition, with no bytes in the file to bound the count.
+            if count > MAX_ZERO_ELEMENTS {
+                return Err(format!(
+                    "accessor {i} has no bufferView and {count} elements"
+                ));
+            }
             return Ok((vec![0.0; count * comps], comps));
         };
         let view = self.view(vi as usize)?;
@@ -674,7 +691,17 @@ impl Reader<'_> {
             .map(|s| s as usize)
             .unwrap_or(size * comps);
         let base = a["byteOffset"].as_u64().unwrap_or(0) as usize;
-        if count > 0 && base + (count - 1) * stride + comps * size > view.len() {
+        if stride < size * comps {
+            return Err(format!(
+                "accessor {i}: byteStride {stride} is smaller than one element"
+            ));
+        }
+        // Checked arithmetic: these numbers come from the file.
+        let end = (count.max(1) - 1)
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(base))
+            .and_then(|v| v.checked_add(comps * size));
+        if count > 0 && end.is_none_or(|e| e > view.len()) {
             return Err(format!("accessor {i} reads past its bufferView"));
         }
         let mut out = Vec::with_capacity(count * comps);
@@ -770,7 +797,7 @@ impl Reader<'_> {
             }
             _ => None,
         };
-        let tags = tag_runs(&p["extras"][TAGS_EXTRA]);
+        let tags = tag_runs(&p["extras"][TAGS_EXTRA], idx.len() / 3);
         let mut weld = Welder::default();
         let mut faces = Vec::with_capacity(idx.len() / 3);
         for (ti, t) in idx.chunks_exact(3).enumerate() {
@@ -791,7 +818,8 @@ impl Reader<'_> {
         // Influences follow the welded vertex: the first source vertex at each position.
         let skin_weights = influences.map(|(j, w)| {
             let mut out: Vec<Option<Vec<(u32, f64)>>> = vec![None; weld.positions.len()];
-            for &v in &idx {
+            // Whole triangles only, as above: stray trailing indices were never welded.
+            for &v in idx.chunks_exact(3).flatten() {
                 let wi = weld.index([pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]]) as usize;
                 if out[wi].is_none() {
                     out[wi] = Some(
@@ -815,7 +843,8 @@ impl Reader<'_> {
 }
 
 /// Expand `{"tags": [...], "runs": [[tag index or -1, triangle count], ...]}`.
-fn tag_runs(v: &Value) -> Option<Vec<Option<String>>> {
+/// At most one tag per triangle is read, whatever the runs claim.
+fn tag_runs(v: &Value, triangles: usize) -> Option<Vec<Option<String>>> {
     let tags: Vec<&str> = v["tags"]
         .as_array()?
         .iter()
@@ -824,7 +853,7 @@ fn tag_runs(v: &Value) -> Option<Vec<Option<String>>> {
     let mut out = Vec::new();
     for run in v["runs"].as_array()? {
         let t = run[0].as_i64()?;
-        let n = run[1].as_u64()? as usize;
+        let n = (run[1].as_u64()? as usize).min(triangles - out.len());
         let tag = usize::try_from(t)
             .ok()
             .and_then(|i| tags.get(i))

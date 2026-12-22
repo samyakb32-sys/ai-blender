@@ -27,6 +27,8 @@ run clippy cargo clippy --workspace --all-targets -- -D warnings
 run clippy_boolmesh cargo clippy -p engine3d-cli --no-default-features --features boolmesh --all-targets -- -D warnings
 run build_release cargo build --release -p engine3d-cli
 run tests cargo test --workspace
+# Random and damaged input against the debug build (overflow checks on).
+run fuzz bash -c "cargo build -q -p engine3d-cli && $PY scripts/fuzz.py --seconds 20"
 run schemas_current bash -c "./target/release/engine3d schema --write '$D/out/schemas' && diff -r '$D/out/schemas' schemas"
 
 # Stage examples. Some contain one deliberately rejected request, so the CLI exits 1;

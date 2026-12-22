@@ -203,8 +203,19 @@ fn cmd_serve(args: Args) -> Result<bool, String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut stdin = stdin.lock();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if stdin
+            .read_until(b'\n', &mut bytes)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Ok(true);
+        }
+        // Bad UTF-8 is an error in that line, not the end of the server.
+        let line = String::from_utf8_lossy(&bytes);
         if line.trim().is_empty() {
             continue;
         }
@@ -216,7 +227,6 @@ fn cmd_serve(args: Args) -> Result<bool, String> {
         writeln!(out, "{reply}").map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
     }
-    Ok(true)
 }
 
 fn control(rt: &Runtime, v: &Value) -> Value {

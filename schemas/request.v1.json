@@ -3074,7 +3074,7 @@
       "type": "array"
     },
     "request_id": {
-      "description": "Optional idempotency key. Repeating an ID with an identical payload returns the\nrecorded response; reusing it with a different payload is an error.",
+      "description": "Optional idempotency key. Repeating an ID with an identical payload returns the\nrecorded response; reusing it with a different payload is an error. A request that\nfailed changed nothing and leaves its ID free.",
       "type": [
         "string",
         "null"

@@ -382,7 +382,9 @@ impl Runtime {
         }
 
         let resp = self.apply_locked(&mut s, &req, &canonical, start);
-        if let Some(rid) = &req.request_id {
+        // A failed request changed nothing, so its ID stays free: the caller can correct the
+        // request, or send it again once the scene allows it, under the same ID.
+        if let (Some(rid), true) = (&req.request_id, resp.ok) {
             s.request_ids
                 .insert(rid.clone(), (payload_hash, resp.clone()));
             s.request_order.push_back(rid.clone());
@@ -593,7 +595,11 @@ impl Runtime {
             if !scene.cameras.contains_key(c) {
                 let mut e =
                     ErrorInfo::new(ErrorCode::UnknownCamera, format!("no camera named '{c}'"))
-                        .with_path(format!("/cameras/{i}"))
+                        .with_path(match (&req.camera, i) {
+                            (Some(_), 0) => "/camera".to_owned(),
+                            (Some(_), i) => format!("/cameras/{}", i - 1),
+                            (None, i) => format!("/cameras/{i}"),
+                        })
                         .with_id(c)
                         .with_hint("Create it with camera.look_at first.");
                 e.candidates = engine3d_scene::ops::suggest(c, scene.ids_of(Kind::Camera));
@@ -934,6 +940,12 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
         Arc::ptr_eq(x, y) || x == y
     });
     cmp(&mut ch, &a.cameras, &b.cameras, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    cmp(&mut ch, &a.skins, &b.skins, |x, y| {
+        Arc::ptr_eq(x, y) || x == y
+    });
+    cmp(&mut ch, &a.constraints, &b.constraints, |x, y| {
         Arc::ptr_eq(x, y) || x == y
     });
     for (key, t) in a.tracks.iter().chain(b.tracks.iter()) {

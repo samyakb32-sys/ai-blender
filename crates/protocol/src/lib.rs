@@ -33,7 +33,8 @@ pub struct Request {
     #[serde(default = "default_scene")]
     pub scene: String,
     /// Optional idempotency key. Repeating an ID with an identical payload returns the
-    /// recorded response; reusing it with a different payload is an error.
+    /// recorded response; reusing it with a different payload is an error. A request that
+    /// failed changed nothing and leaves its ID free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// If set, the request fails with `REVISION_CONFLICT` unless it equals the current revision.

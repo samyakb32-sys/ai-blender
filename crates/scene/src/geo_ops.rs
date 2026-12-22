@@ -23,8 +23,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub const MAX_PATTERN: usize = 10_000;
 /// Most cylinder segments.
 pub const MAX_SEGMENTS: u32 = 1024;
+/// Most faces the placed operands of one boolean may have together.
+pub const MAX_BOOLEAN_FACES: usize = 5_000_000;
 /// Boolean results kept in the process-wide geometry cache.
 const CACHE_ENTRIES: usize = 64;
+
+const OUT_OF_RANGE: &str = "the mesh would reach beyond 1e12 m";
+
+/// Every vertex finite and within [`super::MAX_VALUE`] of the origin on each axis.
+fn in_range(mesh: &Mesh) -> bool {
+    mesh.positions.iter().all(|p| super::in_range(p))
+}
 
 fn axis_vec(a: Axis) -> DVec3 {
     match a {
@@ -326,7 +335,9 @@ fn pattern_matrices(cx: &Ctx, field: &str, pat: &Pattern) -> Result<Vec<DMat4>, 
                     "every count must be at least 1",
                 ));
             }
-            let n = count.iter().map(|&c| c as usize).product::<usize>();
+            let n = count
+                .iter()
+                .fold(1usize, |n, &c| n.saturating_mul(c as usize));
             if n > MAX_PATTERN {
                 return Err(too_many(n));
             }
@@ -421,6 +432,28 @@ fn prefix_path(mut e: ErrorInfo, cx: &Ctx, field: &str) -> ErrorInfo {
     e
 }
 
+/// What the operands of one boolean may still use, checked before copies are made.
+struct Budget {
+    operands: usize,
+    faces: usize,
+}
+
+impl Budget {
+    fn take(&mut self, n: usize, faces_each: usize) -> Result<(), String> {
+        self.operands = self
+            .operands
+            .checked_sub(n)
+            .ok_or(format!("too many operands; the limit is {MAX_PATTERN}"))?;
+        self.faces = self
+            .faces
+            .checked_sub(n.saturating_mul(faces_each))
+            .ok_or(format!(
+                "the operands have too many faces together; the limit is {MAX_BOOLEAN_FACES}"
+            ))?;
+        Ok(())
+    }
+}
+
 struct Placed {
     mesh: Mesh,
     tag: Option<String>,
@@ -432,6 +465,7 @@ fn place(
     field: &str,
     o: &p::Operand,
     key: &mut blake3::Hasher,
+    budget: &mut Budget,
 ) -> Result<Vec<Placed>, ErrorInfo> {
     require(scene, cx, &format!("{field}/mesh"), &o.mesh, Kind::Mesh)?;
     let asset = &scene.meshes[&o.mesh];
@@ -453,6 +487,9 @@ fn place(
                 asset.topology.boundary_edges
             )));
     }
+    budget
+        .take(instances.len(), asset.mesh.faces.len())
+        .map_err(|m| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.mesh))?;
     key.update(asset.hash.as_bytes());
     key.update(o.tag.as_deref().unwrap_or("\0").as_bytes());
     let mut out = Vec::with_capacity(instances.len());
@@ -461,8 +498,14 @@ fn place(
         for v in world.to_cols_array() {
             key.update(&v.to_le_bytes());
         }
+        let mesh = asset.mesh.transformed(&world);
+        if !in_range(&mesh) {
+            return Err(cx
+                .err(ErrorCode::InvalidValue, field, OUT_OF_RANGE)
+                .with_id(&o.mesh));
+        }
         out.push(Placed {
-            mesh: asset.mesh.transformed(&world),
+            mesh,
             tag: o.tag.clone(),
         });
     }
@@ -514,18 +557,22 @@ pub(super) fn mesh_boolean(
     // Cache key: kernel, operator version, operation and every placed input.
     let mut key = blake3::Hasher::new();
     key.update(format!("bool/1/{}/{}/{:?}", kernel.name(), kernel.version(), op).as_bytes());
-    let base = place(scene, cx, "base", &o.base, &mut key)?;
-    let mut tools = Vec::new();
-    for (i, t) in o.tools.iter().enumerate() {
-        tools.extend(place(scene, cx, &format!("tools/{i}"), t, &mut key)?);
-    }
-    let total: usize = tools.len() + base.len();
-    if total > MAX_PATTERN {
+    let mut budget = Budget {
+        operands: MAX_PATTERN,
+        faces: MAX_BOOLEAN_FACES,
+    };
+    let mut base = place(scene, cx, "base", &o.base, &mut key, &mut budget)?;
+    if base.len() > 1 && op != BoolOp::Union {
         return Err(cx.err(
             ErrorCode::InvalidValue,
-            "tools",
-            format!("{total} operands; the limit is {MAX_PATTERN}"),
+            "base/pattern",
+            "only a union may pattern its base",
         ));
+    }
+    let mut tools = Vec::new();
+    for (i, t) in o.tools.iter().enumerate() {
+        let field = format!("tools/{i}");
+        tools.extend(place(scene, cx, &field, t, &mut key, &mut budget)?);
     }
     let key = key.finalize().to_hex().to_string();
     if let Some(hit) = cache_enabled()
@@ -536,19 +583,9 @@ pub(super) fn mesh_boolean(
         ch.create(&o.id);
         return Ok(());
     }
-    // A patterned base becomes extra tools for union (and is invalid otherwise).
-    let mut base = base;
+    // A patterned base becomes extra tools (union only, checked above).
     let first = base.remove(0);
-    if !base.is_empty() {
-        if op != BoolOp::Union {
-            return Err(cx.err(
-                ErrorCode::InvalidValue,
-                "base/pattern",
-                "only a union may pattern its base",
-            ));
-        }
-        tools.splice(0..0, base);
-    }
+    tools.splice(0..0, base);
     let tool_ops: Vec<csg::Operand> = tools
         .iter()
         .map(|t| csg::Operand {
@@ -634,7 +671,7 @@ pub(super) fn node_pattern(
         new_id_at(scene, cx, "prefix", &id)?;
         let (_, pr, _) = m.to_scale_rotation_translation();
         let mut n = (*src).clone();
-        n.local.translation = m.transform_point3(t).to_array();
+        n.local.translation = finite3(cx, "pattern", m.transform_point3(t).to_array())?;
         n.local.rotation = (pr * r).normalize().to_array();
         n.children = Vec::new();
         scene.nodes.insert(id.clone(), Arc::new(n));
@@ -776,6 +813,11 @@ pub(super) fn mesh_import(
         )
         .with_id(&o.id)
     })?;
+    if !in_range(&parsed.mesh) {
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "scale", OUT_OF_RANGE)
+            .with_id(&o.id));
+    }
     if parsed.mesh.faces.is_empty() {
         return Err(cx
             .err(ErrorCode::EmptyResult, "", "the file has no faces")
@@ -792,6 +834,22 @@ pub(super) fn mesh_import(
         .insert(o.id.clone(), MeshAsset::new(parsed.mesh));
     ch.create(&o.id);
     Ok(())
+}
+
+/// A name from a file as an ID part of at most `room` bytes: control characters dropped,
+/// the end cut if it does not fit, and `unnamed` when nothing is left.
+fn usable_name(name: &str, room: usize) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > room {
+            break;
+        }
+        out.push(c);
+    }
+    if out.is_empty() {
+        out.push_str("unnamed");
+    }
+    out
 }
 
 pub(super) fn scene_import(
@@ -913,12 +971,18 @@ pub(super) fn scene_import(
     }
     let prefix = o.prefix.clone().unwrap_or_default();
     let mut taken: BTreeSet<String> = BTreeSet::new();
+    // The next number to try for each repeated name, so many equal names stay fast.
+    let mut next: HashMap<String, usize> = HashMap::new();
     let mut fresh = |scene: &Scene, base: String| -> Result<String, ErrorInfo> {
-        let mut id = format!("{prefix}{base}");
-        let mut k = 2;
+        let named = |suffix: &str| {
+            let room = super::MAX_ID_LEN.saturating_sub(prefix.len() + suffix.len());
+            format!("{prefix}{}{suffix}", usable_name(&base, room))
+        };
+        let mut id = named("");
+        let k = next.entry(id.clone()).or_insert(2);
         while scene.kind_of(&id).is_some() || taken.contains(&id) {
-            id = format!("{prefix}{base}_{k}");
-            k += 1;
+            id = named(&format!("_{k}"));
+            *k += 1;
         }
         new_id_at(scene, cx, "prefix", &id)?;
         taken.insert(id.clone());
@@ -960,7 +1024,7 @@ pub(super) fn scene_import(
             base_color: gm.base_color.map(clamp),
             metallic: clamp(gm.metallic),
             roughness: clamp(gm.roughness),
-            emissive: gm.emissive.map(|e| e.max(0.0)),
+            emissive: gm.emissive.map(|e| e.clamp(0.0, super::MAX_VALUE)),
             alpha_cutoff: gm.alpha_cutoff.map(clamp),
             double_sided: gm.double_sided,
             ..Material::default()
@@ -982,6 +1046,17 @@ pub(super) fn scene_import(
         for (j, pr) in gm.primitives.iter().enumerate() {
             if pr.mesh.faces.is_empty() {
                 continue;
+            }
+            if !in_range(&pr.mesh) {
+                return Err(cx.err(
+                    ErrorCode::InvalidValue,
+                    if o.path.is_some() {
+                        "path"
+                    } else {
+                        "data_base64"
+                    },
+                    format!("mesh {i} ('{base}'): {OUT_OF_RANGE}"),
+                ));
             }
             let id = fresh(
                 scene,
@@ -1019,6 +1094,17 @@ pub(super) fn scene_import(
             .cloned()
             .or_else(|| g.name.clone())
             .unwrap_or_else(|| format!("node{i}"));
+        if !super::in_range(&g.translation) || !super::in_range(&g.scale) {
+            return Err(cx.err(
+                ErrorCode::InvalidValue,
+                if o.path.is_some() {
+                    "path"
+                } else {
+                    "data_base64"
+                },
+                format!("node {i} ('{base}') is placed or scaled beyond 1e12"),
+            ));
+        }
         let id = fresh(scene, base)?;
         let prims: &[(String, Option<String>)] =
             g.mesh.map(|m| prim_ids[m].as_slice()).unwrap_or(&[]);
@@ -1163,7 +1249,7 @@ pub(super) fn scene_import(
             };
             if c.times.len() > MAX_TRACK_KEYS
                 || c.times.iter().any(|t| !t.is_finite() || t.abs() > 1e9)
-                || c.values.iter().flatten().any(|v| !v.is_finite())
+                || c.values.iter().any(|v| !super::in_range(v))
             {
                 warnings.push(format!(
                     "animation channel {node}/{path:?} has too many or non-finite keys; skipped"
