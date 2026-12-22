@@ -54,6 +54,7 @@ START = [
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
+    {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
 ]  # fmt: skip
 SOURCE = [
     {"op": "mesh.box", "id": "b"},

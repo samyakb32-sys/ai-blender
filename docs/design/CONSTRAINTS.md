@@ -100,7 +100,7 @@ wins.
   end-on subjects warn `FRAME_NEAR`.
 - `constraint.frame` (camera, target, direction, up, margin, aspect, bounds) drives the
   camera's eye and aim with its own FOV and clips. `constraint.look_at` with `camera` drives
-  the aim; with `light` it aims a spot light. Point and directional lights are `WRONG_KIND`
+  the aim; with `light` it aims a spot light (later also an area light). Point and directional lights are `WRONG_KIND`
   at `light` (decision 11). Errors: `CONSTRAINT_UNREACHABLE` at `camera` (subject past the
   far clip, with the far it needs) or `target`/`up`; `CONSTRAINT_BOUNDS` at `target` for an
   empty selection; `CONSTRAINT_CONFLICT` for two aims on one camera or light; turning an

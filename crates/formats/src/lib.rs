@@ -7,7 +7,7 @@
 
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::{Light, Pose, Scene};
-use glam::{DMat4, DQuat, DVec3};
+use glam::DMat4;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -418,9 +418,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     // the node's translation (intensity in candela = lumens / 4 pi).
     let mut lights: Vec<Value> = Vec::new();
     for (id, light) in &viewed.lights {
+        let mut area = None;
         let node = match light.as_ref() {
             Light::Directional {
-                direction,
+                direction: _,
                 lux,
                 color,
                 shadows: _,
@@ -428,8 +429,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 lights.push(
                     json!({"name": id, "type": "directional", "color": color, "intensity": lux}),
                 );
-                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
-                json!({"name": id, "rotation": r.to_array()})
+                json!({"name": id, "rotation": light.rotation().to_array()})
             }
             Light::Point {
                 position,
@@ -449,7 +449,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             }
             Light::Spot {
                 position,
-                direction,
+                direction: _,
                 lumens,
                 color,
                 range,
@@ -467,8 +467,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 }
                 lights.push(l);
                 // Spots shine along local -Z, like directional lights.
-                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction));
-                json!({"name": id, "translation": position, "rotation": r.to_array()})
+                json!({"name": id, "translation": position, "rotation": light.rotation().to_array()})
+            }
+            // glTF has no area lights: the nearest is the widest spot there is, as bright
+            // straight ahead. The sidecar keeps what it was.
+            Light::Area {
+                position,
+                direction: _,
+                size,
+                roll_deg: _,
+                lumens,
+                color,
+                shadows: _,
+            } => {
+                lights.push(json!({"name": id, "type": "spot", "color": color,
+                    "intensity": lumens / std::f64::consts::PI,
+                    "spot": {"innerConeAngle": 0.0, "outerConeAngle": std::f64::consts::FRAC_PI_2}}));
+                area = Some(json!({"size": size, "lumens": lumens}));
+                json!({"name": id, "translation": position, "rotation": light.rotation().to_array()})
             }
         };
         let mut node = node;
@@ -476,7 +492,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         nodes.push(node);
         view_index.insert(id, nodes.len() - 1);
         scene_roots.push(nodes.len() - 1);
-        side_nodes.push(json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"}));
+        let mut entry = json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"});
+        if let Some(a) = area {
+            entry["area"] = a;
+        }
+        side_nodes.push(entry);
     }
 
     // Animation.
@@ -764,14 +784,13 @@ fn bake(
             })?
         };
         for (n, path, v) in &mut per_node {
-            // A camera's or spot light's transform, or a node's local one.
+            // A camera's or light's transform, or a node's local one.
             let (translation, rotation) = if let Some(cam) = views.cameras.get(n.as_str()) {
                 let (_, r, t) = cam.view().inverse().to_scale_rotation_translation();
                 (t.to_array(), r.normalize().to_array())
             } else if let Some(l) = views.lights.get(n.as_str()) {
-                let (p, d) = l.as_ref_spot().expect("only spot lights are aimed");
-                let r = DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(d));
-                (p, r.to_array())
+                let (p, _) = l.aim().expect("only spot and area lights are aimed");
+                (p, l.rotation().to_array())
             } else {
                 let local = &pose.local[n.as_str()];
                 (local.translation, local.rotation)
@@ -834,6 +853,7 @@ mod tests {
     use super::*;
     use engine3d_protocol::Op;
     use engine3d_scene::{apply_op, Changes};
+    use glam::{DQuat, DVec3};
 
     fn build(ops: &[&str]) -> Scene {
         let mut s = Scene::default();
@@ -857,6 +877,7 @@ mod tests {
             r#"{"op":"light.directional","id":"sun"}"#,
             r#"{"op":"light.point","id":"bulb","position":[0,2,0],"lumens":1600,"range":5}"#,
             r#"{"op":"light.spot","id":"spot","position":[1,2,0],"target":[1,0,0],"angle_deg":60,"blend":0.5}"#,
+            r#"{"op":"light.area","id":"panel","position":[0,1,0],"direction":[1,0,0],"size":[2,0.5],"lumens":1000}"#,
             r#"{"op":"track.set","node":"car","path":"translation","keys":[[0,[0,0,0]],[30,[1,0,0]]]}"#,
         ]);
         let out = export_glb(&s, GlbOptions::default()).unwrap();
@@ -867,7 +888,7 @@ mod tests {
             1,
             "both wheels share one glTF mesh"
         );
-        assert_eq!(doc["nodes"].as_array().unwrap().len(), 7);
+        assert_eq!(doc["nodes"].as_array().unwrap().len(), 8);
         // The point light: candela = lumens / 4 pi, at the node's translation.
         let lights = doc["extensions"]["KHR_lights_punctual"]["lights"]
             .as_array()
@@ -899,6 +920,17 @@ mod tests {
         let q: Vec<f64> = serde_json::from_value(node["rotation"].clone()).unwrap();
         let aim = DQuat::from_xyzw(q[0], q[1], q[2], q[3]) * DVec3::NEG_Z;
         assert!((aim - DVec3::NEG_Y).length() < 1e-9, "{aim}");
+        // The area light: the widest spot, as bright straight ahead; its width stays level.
+        let panel = lights.iter().find(|l| l["name"] == "panel").unwrap();
+        assert_eq!(panel["type"], "spot");
+        let cd = panel["intensity"].as_f64().unwrap();
+        assert!((cd - 1000.0 / std::f64::consts::PI).abs() < 1e-9);
+        let nodes = doc["nodes"].as_array().unwrap();
+        let node = nodes.iter().find(|n| n["name"] == "panel").unwrap();
+        let q: Vec<f64> = serde_json::from_value(node["rotation"].clone()).unwrap();
+        let turn = DQuat::from_xyzw(q[0], q[1], q[2], q[3]);
+        assert!((turn * DVec3::NEG_Z - DVec3::X).length() < 1e-9);
+        assert!((turn * DVec3::X - DVec3::Z).length() < 1e-9);
         assert_eq!(doc["nodes"][0]["children"], json!([1, 2]));
         assert_eq!(
             doc["animations"][0]["channels"][0]["target"]["path"],

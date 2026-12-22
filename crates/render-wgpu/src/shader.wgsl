@@ -1,7 +1,7 @@
 // Stage 3 forward shader.
 //
 // Metallic-roughness PBR: Lambert diffuse plus GGX specular with height-correlated Smith
-// visibility and Schlick Fresnel, for up to 16 directional, point or spot lights (the
+// visibility and Schlick Fresnel, for up to 16 directional, point, spot or area lights (the
 // first may cast a sun shadow, filtered with 3x3 PCF or PCSS; every point or spot light may
 // cast shadows through its own cube map). Image-based light comes from an analytic studio
 // environment: a sky/ground gradient with two soft boxes whose lobes widen with
@@ -17,9 +17,11 @@ struct Frame {
     light_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
     // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
-    // w = 2: spot light at xyz (cone in light_axis, light_inner)
+    // w = 2: spot light at xyz (cone in light_axis, light_inner);
+    // w = 3: area light with its centre at xyz (sides in light_axis, light_inner)
     light_dir: array<vec4<f32>, 16>,
-    // rgb: colour * lux (point: candela) * exposure; w: point light range (0: unlimited)
+    // rgb: colour * lux (point: candela, area: cd/m2) * exposure; w: point light range (0:
+    // unlimited), or an area light's layer in gi_panels + 1 (0: none)
     light_color: array<vec4<f32>, 16>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
     // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX),
@@ -34,8 +36,10 @@ struct Frame {
     // w cube in the shadow array + 1 (0: no shadow).
     light_shadow: array<vec4<f32>, 16>,
     // Spot lights: cone axis (xyz) and cosine of the outer half-angle (w).
+    // Area lights: from the centre to the middle of the right edge.
     light_axis: array<vec4<f32>, 16>,
-    // x: spot lights: cosine of the inner half-angle
+    // x: spot lights: cosine of the inner half-angle.
+    // Area lights: from the centre to the middle of the top edge.
     light_inner: array<vec4<f32>, 16>,
     // x: rendered pixels per texel of the traced bounced light (0: none); y: 1 with an image
     // of traced reflections and glass (`shine`), whose corner is at pixel zw
@@ -50,6 +54,10 @@ struct Frame {
 @group(0) @binding(3) var shine: texture_2d<f32>;
 // Per texel of gi_surface: colour of the lamps' light after the glass it passes on its way.
 @group(0) @binding(4) var gi_through: texture_2d<f32>;
+// Per texel of gi_surface and area light with shadows: share of its light that arrives.
+@group(0) @binding(5) var gi_panels: texture_2d_array<f32>;
+// How rough surfaces mirror area lights (area.rs).
+@group(0) @binding(6) var area_table: texture_2d<f32>;
 // Point and spot light shadows, one cube per light: depth of the nearest caster along each
 // direction from the light.
 @group(0) @binding(8) var point_shadow_map: texture_depth_cube_array;
@@ -341,7 +349,8 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
 // from points within the angle radius * (1 / b - 1 / |v|) of it, seen from the light: first
 // find the mean distance of such blockers, then filter over that angle. Taps are compared
 // with the receiver's own plane, so a wide filter does not make a surface shadow itself.
-fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, texel: f32, pos: vec4<f32>) -> f32 {
+// Looks for blockers in twice `taps` places and filters over three times as many.
+fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t2: vec3<f32>, texel: f32, pos: vec4<f32>, taps: i32) -> f32 {
     let near = ps.x;
     let far = ps.y;
     let radius = ps.z;
@@ -353,10 +362,10 @@ fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t
     let search = clamp(radius * 9.0 / dist, texel * 2.0, 0.35);
     var blockers = 0.0;
     var inverse = 0.0;
-    for (var i = 0; i < 16; i = i + 1) {
+    for (var i = 0; i < taps * 2; i = i + 1) {
         // Golden-angle spiral. Blockers close to the surface count only within a texel or two
         // of the middle, so three taps stay there however wide the search is.
-        let r = select((f32(i) - 2.5) / 13.0 * search, f32(i) * texel * 0.9, i < 3);
+        let r = select((f32(i) - 2.5) / (f32(taps) * 2.0 - 3.0) * search, f32(i) * texel * 0.9, i < 3);
         let a = spin + f32(i) * 2.3999632;
         let d = axis + (t1 * cos(a) + t2 * sin(a)) * r;
         let m = abs(d);
@@ -373,13 +382,13 @@ fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t
     if (blockers < 0.5) {
         return 1.0;
     }
-    if (blockers > 15.5) {
+    if (blockers > f32(taps) * 2.0 - 0.5) {
         return 0.0;
     }
     let width = clamp(radius * (inverse / blockers - 1.0 / dist), texel * 1.5, 0.35);
     var sum = 0.0;
-    for (var i = 0; i < 24; i = i + 1) {
-        let r = sqrt((f32(i) + 0.5) / 24.0) * width;
+    for (var i = 0; i < taps * 3; i = i + 1) {
+        let r = sqrt((f32(i) + 0.5) / (f32(taps) * 3.0)) * width;
         let a = spin + f32(i) * 2.3999632;
         let d = axis + (t1 * cos(a) + t2 * sin(a)) * r;
         let own = clamp(plane / min(dot(d, n), -1e-4), 0.5 * dist, 1.5 * dist);
@@ -389,12 +398,12 @@ fn soft_point_shadow(ps: vec4<f32>, v: vec3<f32>, n: vec3<f32>, t1: vec3<f32>, t
         let ref_depth = min(far / (far - near) * (1.0 - near / max(major, near)), 1.0);
         sum = sum + textureSampleCompareLevel(point_shadow_map, shadow_sampler, d, i32(ps.w) - 1, ref_depth);
     }
-    return sum / 24.0;
+    return sum / (f32(taps) * 3.0);
 }
 
 // Cube shadow for the point light at `light_pos`: 8 taps on a small disc perpendicular to
 // the light ray, each compared at the depth its cube face stores.
-fn point_shadow_factor(ps: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>, pos: vec4<f32>) -> f32 {
+fn point_shadow_factor(ps: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>, light_pos: vec3<f32>, pos: vec4<f32>, taps: i32) -> f32 {
     let near = ps.x;
     let far = ps.y;
     // World size of one texel at this distance (a face spans 90 degrees).
@@ -408,7 +417,7 @@ fn point_shadow_factor(ps: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>, light_
     let t1 = normalize(cross(axis, helper));
     let t2 = cross(axis, t1);
     if (ps.z > 0.0) {
-        return soft_point_shadow(ps, v, n, t1, t2, texel / length(v), pos);
+        return soft_point_shadow(ps, v, n, t1, t2, texel / length(v), pos, taps);
     }
     var disk = array<vec2<f32>, 8>(
         vec2<f32>(-0.942, -0.399), vec2<f32>(0.946, -0.769), vec2<f32>(-0.094, -0.929),
@@ -524,6 +533,95 @@ struct Around {
     through: vec3<f32>,
 };
 
+// How much texel `p` says about a point at texel coordinates `at`.
+fn texel_weight(p: vec2<i32>, at: vec2<f32>, ring: i32, reach: f32, pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    let s = textureLoad(gi_surface, p, 0);
+    if (s.w < 0.5) {
+        return 0.0;
+    }
+    let d = abs(at - vec2<f32>(p));
+    let near = max(1.0 - d / f32(ring + 1), vec2<f32>(0.0)) + 0.01;
+    let m = unpack_normal(s.w);
+    let off = abs(dot(pos - s.xyz, m)) / reach;
+    let facing = max(dot(n, m), 0.0);
+    // The tiny floor keeps a value where nothing matches.
+    return near.x * near.y * (exp(-off * off) * pow(facing, 16.0) + 1e-6);
+}
+
+// Share of an area light's light that arrives, found like the bounced light.
+fn panel_shadow(layer: i32, clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let at = clip.xy / frame.gi.x - 0.5;
+    let size = vec2<i32>(textureDimensions(gi_surface));
+    let base = vec2<i32>(floor(at));
+    let reach = distance(pos, frame.camera_pos.xyz) * 0.01 + 1e-5;
+    var acc = vec3<f32>(0.0);
+    var sum = 0.0;
+    for (var ring = 0; ring < 2; ring = ring + 1) {
+        for (var y = -ring; y <= ring + 1; y = y + 1) {
+            for (var x = -ring; x <= ring + 1; x = x + 1) {
+                let p = clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1);
+                let w = texel_weight(p, at, ring, reach, pos, n);
+                acc = acc + textureLoad(gi_panels, p, layer, 0).rgb * w;
+                sum = sum + w;
+            }
+        }
+        if (sum > 0.02) {
+            break;
+        }
+    }
+    return select(vec3<f32>(1.0), acc / max(sum, 1e-12), sum > 0.0);
+}
+
+// Share of a clamped cosine lobe about z that an area light fills, after `m` turns the
+// directions to it into the lobe's frame: `Panel::share` in area.rs.
+fn panel_share(i: u32, pos: vec3<f32>, m: mat3x3<f32>) -> f32 {
+    let c = frame.light_dir[i].xyz - pos;
+    let sx = frame.light_axis[i].xyz;
+    let sy = frame.light_inner[i].xyz;
+    if (dot(c, cross(sy, sx)) >= 0.0) {
+        return 0.0;
+    }
+    var corners = array<vec3<f32>, 4>(m * (c - sx - sy), m * (c - sx + sy), m * (c + sx + sy), m * (c + sx - sy));
+    // The part above the horizon.
+    var above: array<vec3<f32>, 5>;
+    var n = 0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let a = corners[k];
+        let b = corners[(k + 1) % 4];
+        if (a.z > 0.0) {
+            above[n] = normalize(a);
+            n = n + 1;
+        }
+        if ((a.z > 0.0) != (b.z > 0.0)) {
+            above[n] = normalize(a + (b - a) * (a.z / (a.z - b.z)));
+            n = n + 1;
+        }
+    }
+    if (n < 3) {
+        return 0.0;
+    }
+    var sum = 0.0;
+    for (var k = 0; k < n; k = k + 1) {
+        let a = above[k];
+        let b = above[(k + 1) % n];
+        let across = cross(a, b);
+        let s = length(across);
+        sum = sum + across.z * select(1.0, atan2(s, dot(a, b)) / max(s, 1e-6), s > 1e-6);
+    }
+    return abs(sum) / (2.0 * PI);
+}
+
+fn area_cell(p: vec2<i32>, below: i32) -> vec4<f32> {
+    return textureLoad(area_table, p + vec2<i32>(0, below), 0);
+}
+
+fn area_look_up(at: vec2<f32>, below: i32) -> vec4<f32> {
+    let p = min(vec2<i32>(at), vec2<i32>(30));
+    let f = at - vec2<f32>(p);
+    return mix(mix(area_cell(p, below), area_cell(p + vec2<i32>(1, 0), below), f.x),
+               mix(area_cell(p + vec2<i32>(0, 1), below), area_cell(p + vec2<i32>(1, 1), below), f.x), f.y);
+}
+
 fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> Around {
     let at = clip.xy / frame.gi.x - 0.5;
     let size = vec2<i32>(textureDimensions(gi_light));
@@ -538,17 +636,7 @@ fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> Around {
         for (var y = -ring; y <= ring + 1; y = y + 1) {
             for (var x = -ring; x <= ring + 1; x = x + 1) {
                 let p = clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1);
-                let s = textureLoad(gi_surface, p, 0);
-                if (s.w < 0.5) {
-                    continue;
-                }
-                let d = abs(at - vec2<f32>(p));
-                let near = max(1.0 - d / f32(ring + 1), vec2<f32>(0.0)) + 0.01;
-                let m = unpack_normal(s.w);
-                let off = abs(dot(pos - s.xyz, m)) / reach;
-                let facing = max(dot(n, m), 0.0);
-                // The tiny floor keeps a value where nothing matches.
-                let w = near.x * near.y * (exp(-off * off) * pow(facing, 16.0) + 1e-6);
+                let w = texel_weight(p, at, ring, reach, pos, n);
                 acc = acc + textureLoad(gi_light, p, 0) * w;
                 if (glass) {
                     through = through + textureLoad(gi_through, p, 0).rgb * w;
@@ -587,9 +675,49 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let f0 = mix(vec3<f32>(dielectric), s.base.rgb, s.metallic);
     let diffuse_color = s.base.rgb * (1.0 - s.metallic) * (1.0 - clear);
 
+    // Traced reflections and glass, which hold the area lights if the surface is smooth.
+    var p = vec4<f32>(0.0);
+    if ((in.object_id >> 16u) > 0u) {
+        p = traced(in.clip, in.object_id & 0xffffu);
+    }
+    let mirrors_panels = p.a > 0.0 && s.rough < 0.08;
+    let flat_n = normalize(in.normal);
+    let side_n = flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0);
+
     var direct = vec3<f32>(0.0);
+    // Area lights with traced shadows, which have the colour of glass in them.
+    var panels = vec3<f32>(0.0);
     for (var i = 0u; i < frame.counts.x; i = i + 1u) {
         let ld = frame.light_dir[i];
+        if (ld.w > 2.5) {
+            let t0 = v - n * dot(n, v);
+            let t1 = select(normalize(cross(n, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9))),
+                            normalize(t0), dot(t0, t0) > 1e-10);
+            let turn = transpose(mat3x3<f32>(t1, cross(n, t1), n));
+            let at = vec2<f32>(s.rough, sqrt(1.0 - min(n_dot_v, 1.0))) * 31.0;
+            let c = area_look_up(at, 0);
+            let total = area_look_up(at, 32);
+            let f = f0 + (1.0 - f0) * total.y / max(total.x, 1e-4);
+            var got = (1.0 - f) * diffuse_color * panel_share(i, in.world_pos, turn);
+            if (!mirrors_panels) {
+                let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
+                got = got + f * total.x * panel_share(i, in.world_pos, m * turn);
+            }
+            if (all(got <= vec3<f32>(0.0))) {
+                continue;
+            }
+            got = got * frame.light_color[i].rgb;
+            let layer = i32(frame.light_color[i].w) - 1;
+            if (layer >= 0 && clear <= 0.5) {
+                panels = panels + got * panel_shadow(layer, in.clip, in.world_pos, side_n);
+                continue;
+            }
+            if (frame.light_shadow[i].w > 0.5) {
+                got = got * point_shadow_factor(frame.light_shadow[i], in.world_pos, flat_n, ld.xyz, in.clip, 24);
+            }
+            direct = direct + got;
+            continue;
+        }
         var l = -ld.xyz;
         var atten = 1.0;
         if (ld.w > 0.5) {
@@ -632,7 +760,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
         }
         if (frame.light_shadow[i].w > 0.5) {
-            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip);
+            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
     }
@@ -645,15 +773,13 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     around.through = vec3<f32>(1.0);
     // The image is made without the glass, so it holds nothing for glass itself.
     if (frame.gi.x > 0.0 && clear <= 0.5) {
-        let flat_n = normalize(in.normal);
-        around = bounced_light(in.clip, in.world_pos, flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0));
+        around = bounced_light(in.clip, in.world_pos, side_n);
         direct = direct * around.through;
     }
     let irradiance = environment(n, 1.0) * frame.env.x * around.light.a + around.light.rgb;
     var prefiltered = environment(r, s.rough) * frame.env.x * around.light.a + around.light.rgb;
     var glass = vec3<f32>(0.0);
     if ((in.object_id >> 16u) > 0u) {
-        let p = traced(in.clip, in.object_id & 0xffffu);
         if (clear > 0.0) {
             // The rays saw everything but the lamps' highlights and the solid part.
             if (p.a > 0.0) {
@@ -671,7 +797,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ;
 
     var o: Shaded;
-    o.hdr = direct + ambient + glass + s.emissive;
+    o.hdr = direct + panels + ambient + glass + s.emissive;
     o.alpha = 1.0;
     if (in.ground > 0.5) {
         o.alpha = 1.0 - smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);

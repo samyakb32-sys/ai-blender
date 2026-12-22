@@ -60,13 +60,13 @@ transaction: all apply or none do. Outputs run on the committed revision.
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.bevel`, `mesh.boolean`, `mesh.import`,
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
-`material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`,
+`material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
 `constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
 
 Constraints: `constraint.rest` keeps a node on top of another through moves, scaling,
 animation, undo and export; `align`, `offset`, `attach`, `inside`, `mirror`, `line` and `circle` cover the other
-translation rules, `look_at`, `upright` and `yaw` turn nodes, and `frame` and `look_at` also drive cameras and spot lights. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
+translation rules, `look_at`, `upright` and `yaw` turn nodes, and `frame` and `look_at` also drive cameras and spot or area lights. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
 constraints design, with the owner-approved changes in
 `docs/design/CONSTRAINTS.md`.
 
@@ -111,8 +111,8 @@ objects in the sun, and close to Cycles in a lamp-lit room, bounced light includ
 of the room are within about 8 sRGB levels of a converged Cycles render on average).
 
 Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
-colours with depth, sun, point and spot lights (no area
-lights; at most 16 lights, all lamps but only one sun casting shadows), no alpha blending.
+colours with depth, area lights
+are rectangles only (at most 16 lights, all lamps but only one sun casting shadows), no alpha blending.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

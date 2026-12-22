@@ -161,3 +161,37 @@ def test_engine_to_blender_to_engine(tmp_path):
         for node in ("arm", "lid"):
             a, c = engine_bounds(s, node, f), engine_bounds(b, node, f)
             assert close(a[0], c[0]) and close(a[1], c[1]), (node, f, a, c)
+
+
+def test_area_light(tmp_path):
+    """glTF has no area lights: the sidecar brings one back, and the way out says it is lost."""
+    eng = engine3d.Engine(gpu=False, out=str(tmp_path), assets=str(tmp_path))
+    eng.scene("lit").apply(
+        [{"op": "light.area", "id": "panel", "position": [1, 2, 3], "direction": [1, 0, 0],
+          "size": [2, 0.5], "lumens": 1366, "color": [1, 0.5, 0.25]}],
+        outputs=[{"kind": "export", "format": "glb", "sidecar": True, "path": "lit.glb"}])
+    script = tmp_path / "look.py"
+    script.write_text(f"""
+import json, sys, bpy
+sys.path.insert(0, {str(BRIDGE.parent)!r})
+import engine3d_bridge as e3
+bpy.ops.wm.read_factory_settings(use_empty=True)
+e3.import_glb("lit.glb")
+ob, = [o for o in bpy.data.objects if o.type == "LIGHT"]
+l, m = ob.data, ob.matrix_world
+json.dump({{"type": l.type, "shape": l.shape, "size": [l.size, l.size_y], "energy": l.energy,
+           "color": list(l.color), "at": list(m.translation), "width": list(m.col[0])[:3],
+           "back": list(m.col[2])[:3]}}, open("look.json", "w"))
+e3.export_glb("back.glb")
+print("ENGINE3D_BRIDGE_OK")
+""")
+    blender([], script=script, cwd=tmp_path)
+    r = json.loads((tmp_path / "look.json").read_text())
+    assert (r["type"], r["shape"]) == ("AREA", "RECTANGLE")
+    assert close(r["size"], [2, 0.5]) and close(r["color"], [1, 0.5, 0.25])
+    assert close([r["energy"]], [2.0])  # 683 lumens per watt, as for other glTF lights
+    # Blender is Z up: engine (x, y, z) is Blender (x, -z, y).
+    assert close(r["at"], [1, -3, 2]) and close(r["back"], [-1, 0, 0])
+    assert close([abs(v) for v in r["width"]], [0, 1, 0])
+    side = json.loads((tmp_path / "back.sidecar.json").read_text())
+    assert any("light.area" in d for d in side["dropped"]), side["dropped"]

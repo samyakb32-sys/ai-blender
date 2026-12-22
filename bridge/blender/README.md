@@ -59,6 +59,7 @@ It carries what the GLB cannot:
 | `fps`, `frame_range` | Blender's importer converts key times with the scene's current frame rate (24 by default), so the bridge sets it first. |
 | `unit_scale` | glTF is always metres; Blender's `scale_length` is recorded. |
 | `rest_is_bind_pose` | Always true for engine3d. Picks the importer's bind-pose mode (`guess_original_bind_pose = False`) so bones sit at the real joint positions. |
+| `nodes[].area` | `size` and `lumens` of an area light, which glTF can only hold as a wide spot; the bridge turns it back into a Blender area light. |
 | `dropped` | What the writer could not carry: Blender modifiers (applied), constraints (baked), shape keys, curves (converted). |
 
 ## Known differences
@@ -70,6 +71,8 @@ It carries what the GLB cannot:
   at the midpoint of a 90-degree, two-key bend). Dense keys hide this.
 - Blender's bone axes differ from the glTF joint axes by a constant correction. It cancels
   out in world-space positions and bounds, which is what the tests compare.
+- Area lights go to Blender but not back: Blender's exporter leaves them out, and the bridge
+  lists them in `dropped`.
 
 ## Tests
 
@@ -77,7 +80,7 @@ It carries what the GLB cannot:
 pytest bridge/blender/tests          # set BLENDER_BIN if blender is not on PATH
 ```
 
-Three tests: engine3d to Blender, Blender to engine3d (a scene built natively in bpy:
+Four tests: area lights, engine3d to Blender, Blender to engine3d (a scene built natively in bpy:
 `tests/native_scene.py`), and engine3d to Blender to engine3d. The scene has a transformed
 parent, a child with an image texture, and a two-joint skinned arm whose elbow bends 90
 degrees. The tests compare hierarchy, IDs, the texture, and the deformed world bounds at

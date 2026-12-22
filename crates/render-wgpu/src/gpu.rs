@@ -79,9 +79,11 @@ pub struct FrameUniform {
     /// Point and spot light shadows: near, far, bulb radius in metres (0: hard edges),
     /// cube in the shadow array + 1 (0: no shadow).
     pub light_shadow: [[f32; 4]; MAX_LIGHTS],
-    /// Spot lights: cone axis (unit, xyz) and cosine of the outer half-angle (w).
+    /// Spot lights: cone axis (unit, xyz) and cosine of the outer half-angle (w). Area
+    /// lights: from the centre to the middle of the right edge.
     pub light_axis: [[f32; 4]; MAX_LIGHTS],
-    /// Spot lights: x = cosine of the inner half-angle.
+    /// Spot lights: x = cosine of the inner half-angle. Area lights: from the centre to the
+    /// middle of the top edge.
     pub light_inner: [[f32; 4]; MAX_LIGHTS],
     /// Traced light: x = pixels per texel of the bounced light image (0: off); y = 1 with a
     /// traced reflection and glass image, whose corner is at pixel (z, w).
@@ -141,28 +143,37 @@ pub fn float_image(
     [width, height]: [u32; 2],
     data: &[[f32; 4]],
 ) -> wgpu::TextureView {
-    device
-        .create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("traced light"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(data),
-        )
+    float_images(device, queue, [width, height], data)
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Texture with as many layers of this size as `data` fills.
+fn float_images(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [width, height]: [u32; 2],
+    data: &[[f32; 4]],
+) -> wgpu::Texture {
+    device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("traced light"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: data.len() as u32 / (width * height),
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(data),
+    )
 }
 
 /// One view's traced light on the GPU: bounced light, the surface each of its texels belongs
@@ -171,6 +182,8 @@ pub struct GiTextures {
     light: wgpu::TextureView,
     surface: wgpu::TextureView,
     through: wgpu::TextureView,
+    /// A layer for each area light with shadows.
+    panels: wgpu::TextureView,
 }
 
 impl GiTextures {
@@ -183,6 +196,17 @@ impl GiTextures {
                 float_image(device, queue, [1, 1], &[[1.0; 4]])
             } else {
                 float_image(device, queue, size, &image.through)
+            },
+            panels: {
+                let t = if image.panels.is_empty() {
+                    float_images(device, queue, [1, 1], &[[1.0; 4]])
+                } else {
+                    float_images(device, queue, size, &image.panels)
+                };
+                t.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                })
             },
         }
     }
@@ -238,6 +262,8 @@ pub struct Gpu {
     pub ground: GpuMesh,
     gi_dummy: GiTextures,
     shine_dummy: wgpu::TextureView,
+    /// How surfaces mirror area lights (`area::table`).
+    area_table: wgpu::TextureView,
 }
 
 /// Cube shadow maps of point and spot lights, in one array.
@@ -404,6 +430,17 @@ impl Gpu {
                 sampler(2, wgpu::SamplerBindingType::Comparison),
                 texture(3, wgpu::TextureSampleType::Float { filterable: false }),
                 texture(4, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                texture(6, wgpu::TextureSampleType::Float { filterable: false }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -696,9 +733,12 @@ impl Gpu {
                 light: vec![[0.0; 4]],
                 surface: vec![[0.0; 4]],
                 through: Vec::new(),
+                panels: Vec::new(),
             },
         );
         let shine_dummy = float_image(&device, &queue, [1, 1], &[[0.0; 4]]);
+        let n = crate::area::TABLE as u32;
+        let area_table = float_image(&device, &queue, [n, n * 2], &crate::area::table());
         let mut gpu = Gpu {
             adapter: AdapterSummary {
                 name: info.name.clone(),
@@ -739,6 +779,7 @@ impl Gpu {
             ground,
             gi_dummy,
             shine_dummy,
+            area_table,
         };
         // Warm the default material so the first draw does not pay for it.
         gpu.material_bind_group(
@@ -791,6 +832,14 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&gi.through),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&gi.panels),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&self.area_table),
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,

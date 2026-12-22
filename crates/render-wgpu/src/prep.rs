@@ -274,11 +274,12 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
 pub struct RenderLight {
     pub kind: LightKind,
     pub color: [f64; 3],
-    /// Lux for a directional light, candela for a point light.
+    /// Lux for a directional light, candela for a point light, cd/m2 for an area light.
     pub intensity: f64,
     /// Point lights: cut-off distance in metres.
     pub range: Option<f64>,
-    /// Point and spot lights: bulb radius in metres, for soft shadows.
+    /// Point and spot lights: bulb radius in metres, for soft shadows. Area lights: that of
+    /// a disc as big.
     pub radius: f64,
     pub shadows: bool,
     /// Illuminance it gives the scene, in lux: for a point light, at the scene's centre
@@ -300,21 +301,29 @@ pub enum LightKind {
         cos_outer: f64,
         cos_inner: f64,
     },
+    /// A rectangle: its centre, and the way from there to its right and top edge. Shines
+    /// along `y` x `x`.
+    Area { pos: DVec3, x: DVec3, y: DVec3 },
 }
 
 impl RenderLight {
     pub fn sun_dir(&self) -> Option<DVec3> {
         match self.kind {
             LightKind::Directional(d) => Some(d),
-            LightKind::Point(_) | LightKind::Spot { .. } => None,
+            _ => None,
         }
     }
-    /// Position of a point or spot light (these cast shadows through cube maps).
+    /// Position of a point, spot or area light (these cast shadows through cube maps).
     pub fn point_pos(&self) -> Option<DVec3> {
         match self.kind {
-            LightKind::Point(p) | LightKind::Spot { pos: p, .. } => Some(p),
+            LightKind::Point(p)
+            | LightKind::Spot { pos: p, .. }
+            | LightKind::Area { pos: p, .. } => Some(p),
             LightKind::Directional(_) => None,
         }
+    }
+    pub fn is_area(&self) -> bool {
+        matches!(self.kind, LightKind::Area { .. })
     }
 }
 
@@ -404,6 +413,33 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
                     radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
                     key_lux: cd / d2,
+                }
+            }
+            Light::Area {
+                position,
+                direction: _,
+                size: [w, h],
+                roll_deg: _,
+                lumens,
+                color,
+                shadows,
+            } => {
+                let pos = DVec3::from_array(*position);
+                let d2 = pos.distance_squared(center).max((0.25 * radius).powi(2));
+                let turn = l.rotation();
+                RenderLight {
+                    kind: LightKind::Area {
+                        pos,
+                        x: turn * DVec3::X * (w * 0.5),
+                        y: turn * DVec3::Y * (h * 0.5),
+                    },
+                    color: *color,
+                    intensity: lumens / (std::f64::consts::PI * w * h),
+                    range: None,
+                    radius: (w * h / std::f64::consts::PI).sqrt(),
+                    shadows: *shadows,
+                    // Of a disc as big, seen face on.
+                    key_lux: lumens / (std::f64::consts::PI * d2 + w * h),
                 }
             }
         })
@@ -549,7 +585,7 @@ pub fn with_ground_shadow(bounds: &Aabb, dir: DVec3, floor_y: f64) -> Aabb {
 }
 
 /// Inputs for one view's uniform.
-/// A point or spot light's cube shadow map.
+/// A lamp's cube shadow map.
 #[derive(Clone, Copy, Debug)]
 pub struct LampShadow {
     /// Index into the frame's lights.
@@ -579,6 +615,8 @@ pub struct ViewSetup<'a> {
     pub lamp_shadows: &'a [LampShadow],
     /// Rendered pixels per texel of the traced bounced light (0: none).
     pub gi_texel: u32,
+    /// The traced light includes the shadows of area lights.
+    pub traced_panels: bool,
 }
 
 /// Environment luminance follows the key light: 0.3 of a white surface's luminance under it,
@@ -607,6 +645,11 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
                 u.light_inner[i][0] = cos_inner as f32;
                 pos.as_vec3().extend(2.0).to_array()
             }
+            LightKind::Area { pos, x, y } => {
+                u.light_axis[i] = x.as_vec3().extend(0.0).to_array();
+                u.light_inner[i] = y.as_vec3().extend(0.0).to_array();
+                pos.as_vec3().extend(3.0).to_array()
+            }
         };
         let s = l.intensity * v.exposure;
         u.light_color[i] = [
@@ -615,6 +658,12 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             (l.color[2] * s) as f32,
             l.range.unwrap_or(0.0) as f32,
         ];
+    }
+    if v.traced_panels {
+        let traced = v.lights.iter().enumerate();
+        for (k, (i, _)) in traced.filter(|(_, l)| l.is_area() && l.shadows).enumerate() {
+            u.light_color[i][3] = k as f32 + 1.0;
+        }
     }
     u.gi[0] = v.gi_texel as f32;
     if let Some([x, y]) = v.shine_at {
@@ -641,8 +690,9 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     }
     u.counts[0] = v.lights.len() as u32;
     for s in v.lamp_shadows {
-        let radius = if v.soft_shadows {
-            v.lights[s.light].radius
+        let light = &v.lights[s.light];
+        let radius = if v.soft_shadows || light.is_area() {
+            light.radius
         } else {
             0.0
         };

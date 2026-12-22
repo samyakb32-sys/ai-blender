@@ -204,6 +204,42 @@ fn a_glass_ball_turns_the_picture_round() {
     assert!(l > r + 60.0, "a lens swaps the sides, {l} {r}");
 }
 
+/// Surfaces nearer to each other than a ray's first step off them were met in turns for ever,
+/// and came out black.
+#[test]
+fn water_may_touch_its_glass() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let block = |name: &str, water: Value| {
+        let mut ops = json!([
+            glass("g", json!({})),
+            glass("w", json!({"ior": 1.33})),
+            {"op": "mesh.box", "id": "outer", "size": [0.5, 2, 2]},
+            {"op": "node.create", "id": "a", "mesh": "outer", "material": "g", "translation": [0, 0, 0]}
+        ]);
+        ops.as_array_mut()
+            .unwrap()
+            .extend(water.as_array().unwrap().iter().cloned());
+        let (_, p) = striped(&rt, name, ops, json!({"quality": "standard"}));
+        mean(&p[0], [40, 50, 60, 78])
+    };
+    let alone = block("alone", json!([]));
+    assert!(alone[1] > 100.0, "{alone:?}");
+    // Just inside each other, just apart, and exactly touching.
+    for (k, gap) in [-2e-5, 2e-5, 0.0].into_iter().enumerate() {
+        let with = block(
+            &format!("with{k}"),
+            json!([
+                {"op": "mesh.box", "id": "inner", "size": [0.5, 2, 0.5]},
+                {"op": "node.create", "id": "b", "mesh": "inner", "material": "w",
+                 "translation": [0, 0, 1.25 + gap]}
+            ]),
+        );
+        assert!(with[1] > alone[1] * 0.85, "{gap}: {with:?} for {alone:?}");
+    }
+}
+
 #[test]
 fn colour_deepens_by_object_not_by_surface() {
     let Some(rt) = runtime_with(1, Config::default()) else {

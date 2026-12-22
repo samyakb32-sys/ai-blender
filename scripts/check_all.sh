@@ -52,6 +52,7 @@ run example_stage4 example examples/stage4_plate.jsonl UNKNOWN_TAG
 run example_stage5 example examples/stage5_arm.jsonl IN_USE
 run example_smooth_shapes example examples/smooth_shapes.jsonl ""
 run example_glass example examples/glass.jsonl ""
+run example_area_lights example examples/area_lights.jsonl ""
 run example_constraints example examples/constraints_dining.jsonl IN_USE
 run example_constraint_rules example examples/constraints_rules.jsonl CONSTRAINT_UNREACHABLE
 run example_constraint_orientation example examples/constraints_orientation.jsonl CONSTRAINT_CYCLE

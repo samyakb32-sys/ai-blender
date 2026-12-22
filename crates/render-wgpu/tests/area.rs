@@ -1,0 +1,255 @@
+//! Area lights in renders: brightness, one-sidedness, soft shadows at both qualities, what
+//! mirrors show, bounced light, and shadows through glass.
+//!
+//! GPU handling as in stage2.rs: `SKIPPED` without an adapter unless `E3_REQUIRE_GPU=1`.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use engine3d_render_wgpu::GpuRenderer;
+use engine3d_runtime::{Config, Runtime};
+use serde_json::{json, Value};
+
+fn runtime() -> Option<Runtime> {
+    let r = Arc::new(GpuRenderer::with_slots(1));
+    if let Err(e) = r.init() {
+        if std::env::var("E3_REQUIRE_GPU").is_ok_and(|v| v == "1") {
+            panic!("E3_REQUIRE_GPU=1 but no GPU: {}", e.message);
+        }
+        eprintln!("SKIPPED: no GPU adapter ({})", e.message);
+        return None;
+    }
+    Some(Runtime::new(Config::default()).with_renderer(r))
+}
+
+struct Picture {
+    width: usize,
+    rgb: Vec<[f64; 3]>,
+}
+
+impl Picture {
+    fn at(&self, x: usize, y: usize) -> [f64; 3] {
+        self.rgb[y * self.width + x]
+    }
+    /// Green at a place given as shares of the width and height.
+    fn green(&self, x: f64, y: f64) -> f64 {
+        let h = self.rgb.len() / self.width;
+        self.at((x * self.width as f64) as usize, (y * h as f64) as usize)[1]
+    }
+}
+
+/// Render `ops` as a new scene seen by camera `cam`, lit by its own lights only.
+fn shot(rt: &Runtime, ops: Vec<Value>, look: Value) -> Picture {
+    let mut out = json!({"kind": "render", "camera": "cam", "size": [160, 160],
+        "preset": "none", "exposure_ev100": 6});
+    out.as_object_mut()
+        .unwrap()
+        .extend(look.as_object().unwrap().clone());
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scene = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let r = rt.apply_value(
+        json!({"version": 1, "scene": format!("s{scene}"), "ops": ops, "outputs": [out]}),
+    );
+    let v = serde_json::to_value(r).unwrap();
+    assert_eq!(v["ok"], true, "{v:#}");
+    let o = &v["outputs"][0];
+    assert_eq!(o["ok"], true, "{o:#}");
+    let png = rt
+        .artifact(o["artifacts"][0]["id"].as_str().unwrap())
+        .unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(&png.bytes[..]))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let step = info.color_type.samples();
+    Picture {
+        width: info.width as usize,
+        rgb: buf[..info.buffer_size()]
+            .chunks_exact(step)
+            .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+            .collect(),
+    }
+}
+
+fn floor() -> Vec<Value> {
+    vec![
+        json!({"op": "material.create", "id": "white", "base_color": [0.6, 0.6, 0.6, 1], "roughness": 1}),
+        json!({"op": "mesh.plane", "id": "p", "size": [8, 8]}),
+        json!({"op": "node.create", "id": "f", "mesh": "p", "material": "white"}),
+        json!({"op": "camera.look_at", "id": "cam", "eye": [0, 8, 0], "target": [0, 0, 0],
+               "up": [0, 0, -1], "vertical_fov_deg": 28}),
+    ]
+}
+
+fn with(mut ops: Vec<Value>, more: Value) -> Vec<Value> {
+    ops.extend(more.as_array().unwrap().iter().cloned());
+    ops
+}
+
+/// The floor picture is 4 m wide: share of it for a place in metres.
+fn on(x: f64) -> f64 {
+    0.5 + x / (2.0 * 8.0 * 14f64.to_radians().tan())
+}
+
+#[test]
+fn a_small_panel_is_as_bright_as_a_lamp_with_the_same_candela() {
+    let Some(rt) = runtime() else { return };
+    // Straight ahead a panel sends lumens / pi candela, a bulb lumens / (4 pi).
+    let panel = json!([{"op": "light.area", "id": "l", "position": [0, 2, 0], "size": [0.05, 0.05], "lumens": 1000}]);
+    let bulb = json!([{"op": "light.point", "id": "l", "position": [0, 2, 0], "lumens": 4000}]);
+    for quality in ["standard", "high"] {
+        let look = json!({"quality": quality, "bounce": false});
+        let a = shot(&rt, with(floor(), panel.clone()), look.clone());
+        let b = shot(&rt, with(floor(), bulb.clone()), look);
+        let (a0, b0) = (a.green(0.5, 0.5), b.green(0.5, 0.5));
+        assert!(b0 > 60.0 && (a0 - b0).abs() <= 2.0, "{quality}: {a0} {b0}");
+        // To the side the panel is seen at an angle and gives less.
+        let (a1, b1) = (a.green(on(1.7), 0.5), b.green(on(1.7), 0.5));
+        assert!(a1 < b1 - 8.0, "{quality}: {a1} {b1}");
+    }
+}
+
+#[test]
+fn it_shines_forwards_only_and_size_does_not_change_its_power() {
+    let Some(rt) = runtime() else { return };
+    let panel = |extra: Value| {
+        let mut l = json!({"op": "light.area", "id": "l", "position": [0, 3, 0], "lumens": 4000});
+        l.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        shot(&rt, with(floor(), json!([l])), json!({}))
+    };
+    let up = panel(json!({"direction": [0, 1, 0]}));
+    assert_eq!(up.green(0.5, 0.5), 0.0, "nothing behind it");
+    let small = panel(json!({"size": [0.2, 0.2]})).green(0.5, 0.5);
+    let big = panel(json!({"size": [0.8, 0.8]})).green(0.5, 0.5);
+    assert!(
+        small > 50.0 && big < small && big > small * 0.93,
+        "{small} {big}"
+    );
+    // A long strip lights a longer patch along its width: X, or Z when rolled by 90.
+    let strip = panel(json!({"size": [3.5, 0.05], "position": [0, 0.8, 0], "lumens": 1500}));
+    assert!(strip.green(on(1.2), 0.5) > strip.green(0.5, on(1.2)) + 20.0);
+    let turned = panel(
+        json!({"size": [3.5, 0.05], "position": [0, 0.8, 0], "lumens": 1500, "roll_deg": 90}),
+    );
+    assert!(turned.green(0.5, on(1.2)) > turned.green(on(1.2), 0.5) + 20.0);
+}
+
+#[test]
+fn bigger_panels_cast_softer_shadows_at_both_qualities() {
+    let Some(rt) = runtime() else { return };
+    let ops = |size: f64, shadows: bool| {
+        with(
+            floor(),
+            json!([
+                {"op": "mesh.box", "id": "b", "size": [0.8, 0.05, 6]},
+                {"op": "node.create", "id": "bar", "mesh": "b", "translation": [-1.2, 1, 0]},
+                {"op": "light.area", "id": "l", "position": [-1.2, 3, 0], "size": [size, 0.3],
+                 "lumens": 9000, "shadows": shadows}
+            ]),
+        )
+    };
+    for quality in ["standard", "high"] {
+        let look = json!({"quality": quality, "bounce": quality == "high", "ao": false});
+        let width = |size: f64| {
+            let (dark, open) = (
+                shot(&rt, ops(size, true), look.clone()),
+                shot(&rt, ops(size, false), look.clone()),
+            );
+            // From the edge of the bar at x = -0.8 outwards.
+            let share: Vec<f64> = ((on(-0.75) * 160.0) as usize..160)
+                .map(|x| dark.at(x, 80)[1] / open.at(x, 80)[1])
+                .collect();
+            assert!(
+                *share.last().unwrap() > 0.9,
+                "{quality}: open floor {share:?}"
+            );
+            share.iter().filter(|s| **s > 0.35 && **s < 0.9).count()
+        };
+        let (small, big) = (width(0.05), width(1.2));
+        // A pixel is 25 mm and the full soft edge 0.6 m, about half of it in this range.
+        // Standard takes the panel for a disc of the same area, 0.68 m across.
+        let more = if quality == "high" { 6 } else { 4 };
+        assert!(big >= small + more, "{quality}: {small} {big}");
+    }
+}
+
+#[test]
+fn mirrors_show_the_panel_unless_something_hides_it() {
+    let Some(rt) = runtime() else { return };
+    // A mirror on the floor, seen from the side; the panel stands behind it, facing the camera.
+    let ops = |screen: bool| {
+        let mut ops = vec![
+            json!({"op": "material.create", "id": "mirror", "metallic": 1, "roughness": 0}),
+            json!({"op": "material.create", "id": "black", "base_color": [0, 0, 0, 1], "roughness": 1}),
+            json!({"op": "mesh.plane", "id": "p", "size": [4, 4]}),
+            json!({"op": "node.create", "id": "f", "mesh": "p", "material": "mirror"}),
+            json!({"op": "light.area", "id": "l", "position": [0, 1, -3], "direction": [0, 0, 1],
+                   "size": [1, 0.6], "lumens": 4000}),
+            json!({"op": "camera.look_at", "id": "cam", "eye": [0, 1, 3], "target": [0, 0, 0],
+                   "vertical_fov_deg": 40}),
+        ];
+        if screen {
+            // In front of the right half of the panel.
+            ops.push(json!({"op": "mesh.box", "id": "b", "size": [1, 1.2, 0.02]}));
+            ops.push(
+                json!({"op": "node.create", "id": "s", "mesh": "b", "material": "black",
+                            "translation": [0.5, 1, -2.5]}),
+            );
+        }
+        ops
+    };
+    let look = json!({"quality": "high"});
+    let open = shot(&rt, ops(false), look.clone());
+    assert!(open.green(0.5, 0.5) > 200.0);
+    assert!(open.green(0.25, 0.5) < 40.0, "its edge is sharp");
+    let half = shot(&rt, ops(true), look);
+    assert!(half.green(0.45, 0.5) > 200.0 && half.green(0.55, 0.5) < 40.0);
+    // Without tracing the highlight has the same place and shape.
+    let fast = shot(&rt, ops(false), json!({}));
+    assert!(fast.green(0.5, 0.5) > 200.0 && fast.green(0.25, 0.5) < 40.0);
+}
+
+#[test]
+fn its_light_bounces_and_is_tinted_by_glass() {
+    let Some(rt) = runtime() else { return };
+    // A red wall beside the floor, lit by a panel that cannot reach the floor itself.
+    let wall = with(
+        floor(),
+        json!([
+            {"op": "material.create", "id": "red", "base_color": [0.8, 0.02, 0.02, 1], "roughness": 1},
+            {"op": "mesh.box", "id": "b", "size": [0.1, 3, 6]},
+            {"op": "node.create", "id": "w", "mesh": "b", "material": "red", "translation": [-1.5, 1.5, 0]},
+            {"op": "light.area", "id": "l", "position": [1.5, 0.01, 0], "direction": [-1, 0.02, 0],
+             "size": [2, 0.01], "lumens": 9000}
+        ]),
+    );
+    let p = shot(&rt, wall, json!({"quality": "high", "exposure_ev100": 4}));
+    let c = p.at((on(-0.8) * 160.0) as usize, 80);
+    assert!(c[0] > 30.0 && c[0] > c[1] * 1.3, "red from the wall: {c:?}");
+    let pane = |quality: &str| {
+        let ops = with(
+            floor(),
+            json!([
+                {"op": "material.create", "id": "green", "base_color": [0.1, 0.9, 0.2, 1],
+                 "transmission": 1, "roughness": 0},
+                {"op": "mesh.plane", "id": "q", "size": [1, 1]},
+                {"op": "node.create", "id": "pane", "mesh": "q", "material": "green", "translation": [1.2, 1, 0]},
+                {"op": "light.area", "id": "l", "position": [1.2, 1.6, 0], "size": [0.2, 0.2], "lumens": 1500}
+            ]),
+        );
+        shot(
+            &rt,
+            ops,
+            json!({"quality": quality, "bounce": quality == "high"}),
+        )
+    };
+    for quality in ["standard", "high"] {
+        // Beside the pane as the camera sees it, but in its shadow, which is larger.
+        let p = pane(quality);
+        let c = p.at((on(0.3) * 160.0) as usize, 80);
+        assert!(c[1] > c[0] * 1.8 && c[1] > 25.0, "{quality}: {c:?}");
+    }
+}

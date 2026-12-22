@@ -104,6 +104,8 @@ pub enum Op {
     LightPoint(LightPoint),
     #[serde(rename = "light.spot")]
     LightSpot(LightSpot),
+    #[serde(rename = "light.area")]
+    LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
     #[serde(rename = "camera.frame")]
@@ -179,6 +181,7 @@ impl Op {
             Op::LightDirectional(_) => "light.directional",
             Op::LightPoint(_) => "light.point",
             Op::LightSpot(_) => "light.spot",
+            Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
@@ -1038,6 +1041,41 @@ pub struct LightSpot {
     pub shadows: Option<bool>,
 }
 
+/// Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines
+/// from its front only, softly, and shows in reflections as a bright rectangle, but is not
+/// itself seen by the camera. Aim it with `direction` or `target` (not both; default
+/// straight down). Creates or replaces the light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightArea {
+    pub id: String,
+    /// World-space centre of the rectangle in metres.
+    pub position: Vec3,
+    /// Direction its front faces, default `[0,-1,0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Point to face, instead of `direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Vec3>,
+    /// Width and height in metres, default `[1,1]`. The width is level; for a light facing
+    /// straight up or down it runs along X and the height along Z. Bigger is softer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
+    /// Turn about the facing direction in degrees, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll_deg: Option<f64>,
+    /// Luminous power in lumens, all of it sent forwards; default 800. The size does not
+    /// change it: a bigger light is softer, not brighter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lumens: Option<f64>,
+    /// Linear RGB tint, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
+    /// Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
 /// Persistent constraint: keep `node` resting on top of `target`. The node's bounding box
 /// bottom sits `gap` above the target's top, and its centre follows the target's centre at
 /// `offset`, so moving, scaling or animating the target carries the node along. Creates or
@@ -1216,7 +1254,7 @@ pub struct ConstraintMirror {
 
 /// Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target
 /// and top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,
-/// drives where it looks) or `light` (a spot light's direction; point and directional
+/// drives where it looks) or `light` (the direction of a spot or area light; point and directional
 /// lights have no direction to aim).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2042,13 +2080,16 @@ pub struct ConstraintReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LightReport {
     pub id: String,
-    /// `directional`, `point` or `spot`.
+    /// `directional`, `point`, `spot` or `area`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Vec3>,
-    /// Unit direction the light travels (directional and spot).
+    /// Unit direction the light travels (directional and spot) or faces (area).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<Vec3>,
+    /// Width and height in metres (area).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2199,6 +2240,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
     Some(match name {
         "light.spot" => {
             r#"{"op":"light.spot","id":"key","position":[2,3,2],"target":[0,0.5,0],"angle_deg":40,"lumens":3000}"#
+        }
+        "light.area" => {
+            r#"{"op":"light.area","id":"window","position":[-2,1.5,0],"target":[0,0.5,0],"size":[1.2,1.5],"lumens":4000}"#
         }
         "light.point" => r#"{"op":"light.point","id":"lamp","position":[0,2.5,0],"lumens":1600}"#,
         "track.set" => {

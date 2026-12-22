@@ -4,8 +4,8 @@
 //! returns PNG images of three passes:
 //!
 //! - `color`: 8-bit sRGB RGB, 4x MSAA where supported. Metallic-roughness PBR (GGX) with
-//!   up to 16 directional, point or spot lights (the strongest sun with shadows uses a
-//!   shadow map, every point or spot light with shadows its own cube shadow map), a built-in studio environment for
+//!   up to 16 directional, point, spot or area lights (the strongest sun with shadows uses a
+//!   shadow map, every other light with shadows its own cube shadow map), a built-in studio environment for
 //!   diffuse and specular image-based light, textures, physical exposure (EV100) and
 //!   ACES tone mapping.
 //! - `object_id`: 16-bit greyscale, single-sampled so values are exact. 0 is background,
@@ -22,6 +22,7 @@
 //! threads) overlap. Responses report what was reused in `RenderStats`.
 
 mod ao;
+mod area;
 mod bvh;
 mod gi;
 mod glow;
@@ -430,11 +431,28 @@ fn render(
                     )?),
                     _ => None,
                 };
+                let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
+                // Everything traced: bounced light, reflections and glass.
+                let world = if (job.bounce || !shiny.is_empty()) && !draw.bounds.is_empty() {
+                    let sources = gi_sources(gpu, scene, &draw_ids, &draw, !shiny.is_empty());
+                    let world = gi::Scene::new(sources, r as f32);
+                    *too_big |= world.is_none();
+                    world
+                } else {
+                    None
+                };
                 // Lamp shadow maps cover the scene and the floor near it.
+                // The traced light has the shadows of area lights in it.
+                let traced_panels = job.bounce && world.is_some();
+                let mapped: Vec<_> = lamps
+                    .iter()
+                    .copied()
+                    .filter(|(i, _)| !(traced_panels && lights[*i].is_area()))
+                    .collect();
                 let lamp_shadows = match &instances {
                     Some(inst) => lamp_shadow_pass(
                         gpu,
-                        &lamps,
+                        &mapped,
                         &shadow_fit,
                         &draw,
                         inst,
@@ -448,26 +466,21 @@ fn render(
                 } else {
                     &gpu.shadow_dummy_view
                 };
-                let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
                 let mut near = vec![1e-3; lights.len()];
                 for s in &lamp_shadows {
                     near[s.light] = s.near as f32;
                 }
+                let panels: Vec<_> = lights
+                    .iter()
+                    .map(|l| area::Panel::new(l, exposure))
+                    .collect();
                 let lighting = gi::Lighting {
                     lights: &lights,
                     exposure,
                     env: prep::env_scale(&lights, exposure) as f32,
                     preset,
                     near: &near,
-                };
-                // Everything traced: bounced light, reflections and glass.
-                let world = if (job.bounce || !shiny.is_empty()) && !draw.bounds.is_empty() {
-                    let sources = gi_sources(gpu, scene, &draw_ids, &draw, !shiny.is_empty());
-                    let world = gi::Scene::new(sources, r as f32);
-                    *too_big |= world.is_none();
-                    world
-                } else {
-                    None
+                    panels: &panels,
                 };
                 let (traced, around) = match &world {
                     Some(world) if job.bounce || glass => {
@@ -525,6 +538,7 @@ fn render(
                         shine_at: shine.as_ref().map(|s| s.at),
                         lamp_shadows: &lamp_shadows,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
+                        traced_panels,
                     });
                     let shine =
                         shine.map(|s| gpu::float_image(&gpu.device, &gpu.queue, s.size, &s.data));

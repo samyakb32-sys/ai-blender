@@ -29,6 +29,8 @@ const ROUGH_RAYS: usize = 24;
 const SPLIT_RAYS: f32 = 12.0;
 /// Surfaces smoother than this take one ray.
 const ROUGH: f32 = 0.08;
+/// Rays to an area light from a surface seen in a mirror or through glass, along each side.
+const PANEL_RAYS: usize = 4;
 
 /// Part of a view, at rendered (supersampled) resolution.
 pub struct Image {
@@ -109,16 +111,39 @@ struct Path {
     rough: f32,
     /// One of several rays from a rough surface.
     split: bool,
+    crossed: Crossed,
+    /// Sees area lights: comes from a surface too smooth to have their highlights added.
+    panels: bool,
 }
 
-/// The surface a ray starts at and goes through. It starts just before it, so that it also
-/// meets what touches the surface from behind, like the table a glass stands on.
-#[derive(Clone, Copy)]
+/// Surfaces a ray went through just now, latest first. It goes on from just before the latest,
+/// so that it also meets what touches that from behind, like the table a glass stands on, and
+/// must not meet again what it has passed, like the wall of a glass around its water.
+#[derive(Clone, Copy, Default)]
 struct Crossed {
-    object: u32,
-    front: bool,
-    /// The surface is no further than this.
+    surfaces: [Option<(u32, bool)>; 4],
+    /// They are no further than this from where the ray goes on.
     reach: f32,
+}
+
+impl Crossed {
+    fn has(&self, surface: (u32, bool)) -> bool {
+        self.surfaces.contains(&Some(surface))
+    }
+
+    /// With one more, which the ray met `far` from where it went on. The others stay if
+    /// that was close to them.
+    fn and(self, surface: (u32, bool), far: f32) -> Crossed {
+        let [a, b, c, _] = if far < self.reach {
+            self.surfaces
+        } else {
+            [None; 4]
+        };
+        Crossed {
+            surfaces: [Some(surface), a, b, c],
+            ..self
+        }
+    }
 }
 
 impl Path {
@@ -304,6 +329,8 @@ impl<'a> Tracer<'a> {
                         inside: Inside::default(),
                         rough: s.rough,
                         split: s.rough >= ROUGH,
+                        crossed: Crossed::default(),
+                        panels: false,
                         turn: (
                             (turn.0 + j * 0.754_877_7).fract(),
                             (turn.1 + j * 0.569_840_3).fract(),
@@ -363,18 +390,35 @@ impl<'a> Tracer<'a> {
     }
 
     /// Light a ray brings back.
-    fn follow(&self, org: Vec3, dir: Vec3, crossed: Option<Crossed>, p: Path) -> Vec3 {
+    fn follow(&self, org: Vec3, dir: Vec3, p: Path) -> Vec3 {
         let hit = self.scene.trace_past(org, dir, |h| {
-            crossed.is_some_and(|c| {
-                h.t < c.reach
-                    && self.scene.index(h.tri) == c.object
-                    && (self.scene.geometric(h.tri).dot(dir) < 0.0) == c.front
-            })
+            h.t < p.crossed.reach
+                && p.crossed.has((
+                    self.scene.index(h.tri),
+                    self.scene.geometric(h.tri).dot(dir) < 0.0,
+                ))
         });
+        if p.panels && !p.straight {
+            let far = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
+            let lights = self.light.panels.iter().flatten();
+            let met = lights.filter_map(|l| l.hit(org, dir).map(|t| (t, l.light)));
+            if let Some((_, c)) = met
+                .filter(|(t, _)| *t < far)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                // Few of the rays from a rough surface would find it.
+                let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
+                return c.min(Vec3::splat(most));
+            }
+        }
         let Some(h) = hit else {
             return self.nothing(dir, p.straight);
         };
         let s = self.surface(&h, org, dir);
+        let p = Path {
+            crossed: p.crossed.and((s.object, s.front), h.t),
+            ..p
+        };
         let c = self.shade(&s, dir, p);
         if s.cover >= 1.0 {
             return c;
@@ -490,9 +534,11 @@ impl<'a> Tracer<'a> {
         let org = s.pos + s.geo * self.scene.skin(s.pos);
         let p = Path {
             straight: false,
+            panels: s.rough < ROUGH,
+            crossed: Crossed::default(),
             ..p
         };
-        self.follow(org, r, None, p)
+        self.follow(org, r, p)
     }
 
     /// Everything seen in and through glass, except the lamps' highlights and what its own
@@ -553,12 +599,12 @@ impl<'a> Tracer<'a> {
             }
             let t = t.normalize();
             let skin = self.scene.skin(s.pos);
-            let crossed = Crossed {
-                object: s.object,
-                front: s.front,
-                reach: 4.0 * skin / -t.dot(s.geo),
-            };
-            sum += k * self.follow(s.pos + s.geo * skin, t, Some(crossed), q);
+            let mut q = q;
+            if q.crossed.surfaces[0].is_none() {
+                q.crossed.surfaces[0] = Some((s.object, s.front));
+            }
+            q.crossed.reach = 4.0 * skin / -t.dot(s.geo);
+            sum += k * self.follow(s.pos + s.geo * skin, t, q);
         }
         sum
     }
@@ -576,8 +622,34 @@ impl<'a> Tracer<'a> {
                 return c;
             }
         }
+        let mirror = env_brdf(f0, s.rough, n_dot_v);
+        let next = p.next(mirror.max_element());
+        let followed = s.glass == 0.0
+            && prep::is_shiny(s.metallic, s.rough)
+            && next.weight > 0.03
+            && next.depth < DEPTH;
+        // The few rays from a rough surface hit or miss another one's highlight.
+        let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
         let a2 = s.rough.max(p.rough).powi(4);
         for i in 0..self.light.lights.len() {
+            if let Some(l) = self.light.panel(i) {
+                if !l.reaches(s.pos, n) {
+                    continue;
+                }
+                let rough = s.rough.max(p.rough);
+                let (shine, f) = l.mirrored(s.pos, n, v, rough, f0);
+                let mut k = (Vec3::ONE - f) * diffuse * l.diffuse(s.pos, n);
+                if s.rough >= ROUGH || !(followed || s.glass > 0.0) {
+                    k += shine.min(Vec3::splat(most));
+                }
+                if self.light.lights[i].shadows {
+                    let rays = if p.split { 1 } else { PANEL_RAYS };
+                    let many = if p.split { 1 } else { PANEL_RAYS * 2 };
+                    k *= self.scene.panel_share(l, s.pos, s.geo, p.turn, rays, many);
+                }
+                c += k;
+                continue;
+            }
             let l = self.light.arriving(i, s.pos, p.turn);
             let n_dot_l = n.dot(l.dir);
             if n_dot_l <= 0.0 || l.light == Vec3::ZERO || s.geo.dot(l.dir) <= 0.0 {
@@ -591,8 +663,6 @@ impl<'a> Tracer<'a> {
                     + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
             let f = f0 + (Vec3::ONE - f0) * (1.0 - v.dot(h).max(0.0)).powi(5);
             let k = l.light * n_dot_l;
-            // The few rays from a rough surface hit or miss another one's highlight.
-            let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
             let shine = (f * (d * vis) * k).min(Vec3::splat(most));
             let k = (Vec3::ONE - f) * diffuse * std::f32::consts::FRAC_1_PI * k + shine;
             c += k * self.scene.lit(s.pos, s.geo, i, &l, self.light);
@@ -601,14 +671,12 @@ impl<'a> Tracer<'a> {
         if s.glass > 0.0 {
             return c;
         }
-        let k = env_brdf(f0, s.rough, n_dot_v);
-        let q = p.next(k.max_element());
-        let around = if prep::is_shiny(s.metallic, s.rough) && q.weight > 0.03 && q.depth < DEPTH {
-            self.spread(s, q, |q| self.mirrored(s, dir, q))
+        let around = if followed {
+            self.spread(s, next, |q| self.mirrored(s, dir, q))
         } else {
             self.about(s, dir - n * (2.0 * dir.dot(n)), s.rough)
         };
-        c + k * around
+        c + mirror * around
     }
 }
 

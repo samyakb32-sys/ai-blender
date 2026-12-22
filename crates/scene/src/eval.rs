@@ -450,6 +450,11 @@ fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
     use crate::model::Light;
     let (kind, position, direction) = match l {
         Light::Directional { direction, .. } => ("directional", None, Some(*direction)),
+        Light::Area {
+            position,
+            direction,
+            ..
+        } => ("area", Some(*position), Some(*direction)),
         Light::Point { position, .. } => ("point", Some(*position), None),
         Light::Spot {
             position,
@@ -462,6 +467,10 @@ fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
         kind: kind.to_owned(),
         position: position.map(|v| v.map(clean)),
         direction: direction.map(|v| v.map(clean)),
+        size: match l {
+            Light::Area { size, .. } => Some(*size),
+            _ => None,
+        },
     }
 }
 

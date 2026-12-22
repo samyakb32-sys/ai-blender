@@ -82,6 +82,19 @@ def to_gltf(v):
 # ---------------------------------------------------------------------------
 
 
+def _restore_area(ob, area: dict):
+    """glTF has no area lights, so engine3d writes a wide spot and the sidecar says what it was."""
+    old = ob.data
+    light = bpy.data.lights.new(old.name, "AREA")
+    light.shape = "RECTANGLE"
+    light.size, light.size_y = area["size"]
+    light.color = old.color
+    # Lumens to watts as Blender's glTF importer converts them for the other lights.
+    light.energy = area["lumens"] / 683.0
+    ob.data = light
+    bpy.data.lights.remove(old)
+
+
 def import_glb(path: str, sidecar: str | dict | None = None) -> dict:
     """Import a GLB (and its sidecar, if any) into the current scene.
 
@@ -129,6 +142,8 @@ def import_glb(path: str, sidecar: str | dict | None = None) -> dict:
             ob[ID_PROP] = eid
             out_objects[eid] = ob.name
             obj_of_id[eid] = ob
+            if "area" in info and ob.type == "LIGHT":
+                _restore_area(ob, info["area"])
             continue
         hit = _match(name, bones)
         if hit is not None:
@@ -190,6 +205,8 @@ def export_glb(path: str) -> dict:
             dropped.append(f"object '{ob.name}': constraints are baked into the animation, not kept")
         if ob.type == "MESH" and ob.data.shape_keys:
             dropped.append(f"object '{ob.name}': shape keys (engine3d has no morph targets)")
+        if ob.type == "LIGHT" and ob.data.type == "AREA":
+            dropped.append(f"object '{ob.name}': glTF has no area lights; add it again with light.area")
         if ob.type in ("CURVE", "SURFACE", "META", "FONT"):
             dropped.append(f"object '{ob.name}': {ob.type.lower()} is converted to a mesh")
     bpy.ops.export_scene.gltf(

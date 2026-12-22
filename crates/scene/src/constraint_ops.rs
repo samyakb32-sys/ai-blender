@@ -306,10 +306,10 @@ fn members(scene: &Scene, cx: &Ctx, nodes: &[String]) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
-/// Only spot lights have a direction to aim.
+/// Only spot and area lights can be aimed.
 fn not_aimable(scene: &Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
     let what = match scene.lights[id].as_ref() {
-        Light::Spot { .. } => return Ok(()),
+        Light::Spot { .. } | Light::Area { .. } => return Ok(()),
         Light::Point { .. } => "a point light shines every way",
         Light::Directional { .. } => "a directional light has no position to aim from",
     };
@@ -320,7 +320,7 @@ fn not_aimable(scene: &Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
             format!("'{id}' cannot be aimed: {what}"),
         )
         .with_id(id)
-        .with_hint("Aim a spot light (light.spot) instead: it has a position and a cone."))
+        .with_hint("Aim a spot light (light.spot) or an area light (light.area) instead."))
 }
 
 pub(super) fn constraint_delete(
@@ -539,10 +539,7 @@ fn masked_views(before: &Scene, after: &Scene, ch: &mut Changes) {
                 let (Some(a), Some(b)) = (before.lights.get(id), after.lights.get(id)) else {
                     continue;
                 };
-                (
-                    "direction",
-                    a.as_ref_spot().map(|s| s.1) != b.as_ref_spot().map(|s| s.1),
-                )
+                ("direction", a.aim().map(|s| s.1) != b.aim().map(|s| s.1))
             }
         };
         if changed {
@@ -698,6 +695,7 @@ fn touches(op: &Op, node: &str, field: &str) -> Option<String> {
         Op::LightDirectional(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::LightPoint(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::LightSpot(o) if field == "kind" && o.id == node => Some(String::new()),
+        Op::LightArea(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::TrackSet(o) if o.node == node && field != "parent" && field != "mesh" => {
             Some(String::new())
         }

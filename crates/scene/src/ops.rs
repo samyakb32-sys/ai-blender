@@ -607,36 +607,7 @@ pub fn apply_op_with(
             };
             let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
             let radius = light_radius(&cx, &o.id, o.radius)?;
-            let dir = match (o.direction, o.target) {
-                (Some(_), Some(_)) => {
-                    return Err(cx
-                        .err(
-                            ErrorCode::InvalidValue,
-                            "target",
-                            "give direction or target, not both",
-                        )
-                        .with_id(&o.id))
-                }
-                (Some(d), None) => DVec3::from_array(finite3(&cx, "direction", d)?),
-                (None, Some(t)) => {
-                    DVec3::from_array(finite3(&cx, "target", t)?) - DVec3::from_array(position)
-                }
-                (None, None) => DVec3::NEG_Y,
-            };
-            if dir.length() < 1e-12 {
-                let field = if o.target.is_some() {
-                    "target"
-                } else {
-                    "direction"
-                };
-                return Err(cx
-                    .err(
-                        ErrorCode::InvalidValue,
-                        field,
-                        "the spot must point somewhere: direction is zero or target equals position",
-                    )
-                    .with_id(&o.id));
-            }
+            let dir = light_aim(&cx, &o.id, position, o.direction, o.target)?;
             let angle_deg = finite(&cx, "angle_deg", o.angle_deg.unwrap_or(45.0))?;
             if angle_deg <= 0.0 || angle_deg >= 180.0 {
                 return Err(cx
@@ -662,6 +633,42 @@ pub fn apply_op_with(
                 radius,
                 angle_deg,
                 blend,
+                shadows: o.shadows.unwrap_or(true),
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
+        Op::LightArea(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            let position = finite3(&cx, "position", o.position)?;
+            let bad = |field: &str, message: &str| {
+                cx.err(ErrorCode::InvalidValue, field, message)
+                    .with_id(&o.id)
+            };
+            let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
+            if lumens < 0.0 {
+                return Err(bad("lumens", "lumens must be >= 0"));
+            }
+            let size = o.size.unwrap_or([1.0, 1.0]);
+            for (i, v) in size.into_iter().enumerate() {
+                let field = format!("size/{i}");
+                if finite(&cx, &field, v)? < 1e-4 {
+                    return Err(bad(&field, "width and height must be at least 0.0001 m"));
+                }
+            }
+            let light = Light::Area {
+                position,
+                direction: light_aim(&cx, &o.id, position, o.direction, o.target)?
+                    .normalize()
+                    .to_array(),
+                size,
+                roll_deg: finite(&cx, "roll_deg", o.roll_deg.unwrap_or(0.0))?,
+                lumens,
+                color: non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?,
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
@@ -1166,6 +1173,43 @@ fn finite3(cx: &Ctx, field: &str, v: [f64; 3]) -> Result<[f64; 3], ErrorInfo> {
     } else {
         Err(cx.err(ErrorCode::InvalidValue, field, OUT_OF_RANGE))
     }
+}
+
+/// Where a spot or area light points: `direction`, or towards `target`, or down.
+fn light_aim(
+    cx: &Ctx,
+    id: &str,
+    position: [f64; 3],
+    direction: Option<[f64; 3]>,
+    target: Option<[f64; 3]>,
+) -> Result<DVec3, ErrorInfo> {
+    let (field, dir) = match (direction, target) {
+        (Some(_), Some(_)) => {
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "target",
+                    "give direction or target, not both",
+                )
+                .with_id(id))
+        }
+        (Some(d), None) => ("direction", DVec3::from_array(finite3(cx, "direction", d)?)),
+        (None, Some(t)) => (
+            "target",
+            DVec3::from_array(finite3(cx, "target", t)?) - DVec3::from_array(position),
+        ),
+        (None, None) => ("direction", DVec3::NEG_Y),
+    };
+    if dir.length() < 1e-12 {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                field,
+                "the light must point somewhere: direction is zero or target equals position",
+            )
+            .with_id(id));
+    }
+    Ok(dir)
 }
 
 /// A point or spot light's bulb radius: finite and not negative, if given.

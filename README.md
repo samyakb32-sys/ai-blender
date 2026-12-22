@@ -66,7 +66,7 @@ camera × frame × pass, in that order:
 
 | Pass | Format | Content |
 |---|---|---|
-| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 16 directional, point or spot lights, studio environment, sun and point/spot shadows, 4x MSAA, physical exposure, ACES tone mapping |
+| `color` | 8-bit sRGB RGB | Metal/roughness PBR (GGX), up to 16 directional, point, spot or area lights, studio environment, shadows from the sun and every lamp, 4x MSAA, physical exposure, ACES tone mapping |
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
@@ -102,7 +102,7 @@ PNGs on the same machine.
 
 ### Lights
 
-Three kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
+Four kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
 
 - `light.directional`: the sun. `direction`, `lux` (default 10000). The strongest sun with
   `shadows` on uses the 2048² shadow map; a second sun lights without shadows (with a warning).
@@ -118,6 +118,8 @@ Three kinds, up to 16 lights in all (more are dropped, strongest first, with a w
 - `light.spot`: a point light masked to a cone, aimed with `direction` (default straight
   down) or `target`. `angle_deg` is the full cone (default 45), `blend` the edge softness
   0..1 (default 0.15), as in Blender; `lumens`, `range`, `radius` and `shadows` as for points.
+- `light.area`: a glowing rectangle, for windows, softboxes and ceiling panels; see
+  [Area lights](#area-lights).
 
 With no lights the renderer adds a default sun. The studio environment always adds soft
 fill; render with `"preset": "none"` for a night or interior look lit by the scene's own
@@ -139,6 +141,38 @@ the scene.
 Both: `"preset": "none"`, `quality: "high"`, `tonemap: "agx"`. GLB export writes them as
 `KHR_lights_punctual` point and spot lights (candela = lumens / 4π), which Blender imports
 with the same cone, blend and aim. glTF has no field for the bulb's `radius`, so that is not exported.
+
+### Area lights
+
+![A vase, a steel cloche, a copper ball, a glass of water and a lemon in window light](docs/images/area_lights.jpg)
+*[`examples/area_lights.jsonl`](examples/area_lights.jsonl): a large window on the left and a
+narrow blue strip on the right. Both show in the steel.*
+
+```json
+{"op": "light.area", "id": "window", "position": [-2, 1.5, 0], "target": [0, 0.5, 0], "size": [1.2, 1.5], "lumens": 4000}
+```
+
+`position` is the centre and the light shines from the front only, aimed with `direction`
+(default straight down) or `target`. `size` is width and height in metres (default 1 x 1), the
+width level; `roll_deg` turns it. A bigger light is softer, not brighter: `lumens` (default
+800) is its whole output. `constraint.look_at` with `light` keeps it aimed at a node.
+
+- The camera does not see the light itself, but mirrors and glossy surfaces show it in its
+  true shape. For a panel that can be seen, put a plane with an `emissive` material just
+  behind it.
+- Unshadowed light is exact for matte surfaces and closely fitted for glossy ones (linearly
+  transformed cosines). With a bulb as the yardstick, brightness over a floor
+  matches Blender Cycles to within 1% (median).
+- With `quality: "high"` shadows are traced to the whole rectangle and pick up the colour of
+  glass. At `standard`, with `"bounce": false` or above 3 million triangles, they come from a
+  shadow map that takes the light for a disc of the same area: soft, but a long strip
+  softens its shadows evenly in all directions, and wide ones can look grainy.
+- Rectangles only: no discs, no picture on the light.
+- glTF has no area lights. GLB files get the nearest it has, a spot of 180 degrees; the
+  Blender bridge restores the real area light from the sidecar.
+
+On llvmpipe each one added about 0.35 s to a 900x600 `standard` frame and 0.65 s to a `high`
+one, against about 0.02 s and 0.14 s for a bulb. Tests: `crates/render-wgpu/tests/area.rs`.
 
 ### A whole room
 
@@ -537,7 +571,7 @@ books still stand evenly spaced.*
 
 Cameras and spot lights follow nodes too. `constraint.frame` keeps a node (or, by `bounds`,
 its group) in view of a camera at every frame, using the camera's own lens and clips;
-`constraint.look_at` with `"camera"` aims a camera, and with `"light"` aims a spot light
+`constraint.look_at` with `"camera"` aims a camera, and with `"light"` aims a spot or area light
 (point and directional lights are `WRONG_KIND`). Renders, `inspect` (`cameras`, `lights`)
 and GLB export (baked camera and spot channels) all use the solved views. A render narrower
 than a frame constraint's `aspect` warns `CONSTRAINT_ASPECT`. `camera.frame` uses the same
@@ -704,7 +738,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

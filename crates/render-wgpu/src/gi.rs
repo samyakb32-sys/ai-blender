@@ -31,6 +31,7 @@ use std::sync::Arc;
 use engine3d_geometry::DrawMesh;
 use glam::{DMat4, DVec3, Mat3, Mat4, Vec3};
 
+use crate::area::Panel;
 use crate::bvh::{Bvh, Tri};
 use crate::gpu::Instance;
 use crate::par;
@@ -131,12 +132,19 @@ pub struct Lighting<'a> {
     pub preset: u32,
     /// Per light: shadow rays stop this far from a point light, like its shadow map's near plane.
     pub near: &'a [f32],
+    /// Per light: the rectangle of an area light.
+    pub panels: &'a [Option<Panel>],
 }
 
 /// Angular radius of the sun, as in shader.wgsl.
 const SUN_ANGLE: f32 = 0.02;
 /// Rays to each lamp for the shadows of glass, per texel.
 const GLASS_RAYS: usize = 6;
+/// Rays to each area light per texel along each side, and more where some are blocked.
+const PANEL_RAYS: usize = 3;
+const PANEL_RAYS_EDGE: usize = 8;
+/// The same from a patch that only passes light on.
+const PATCH_RAYS: usize = 2;
 
 /// A lamp's light at a point.
 pub struct Arriving {
@@ -149,7 +157,18 @@ pub struct Arriving {
 }
 
 impl Lighting<'_> {
-    /// Light from lamp `i`. `at` picks a place on the lamp: (0, 0) is its middle.
+    pub fn panel(&self, i: usize) -> Option<&Panel> {
+        self.panels.get(i)?.as_ref()
+    }
+
+    /// Area lights whose shadows are traced, in the order of [`Image::panels`].
+    fn shadowing(&self) -> impl Iterator<Item = &Panel> {
+        (0..self.lights.len())
+            .filter(|&i| self.lights[i].shadows)
+            .filter_map(|i| self.panel(i))
+    }
+
+    /// Light from lamp `i`, other than an area light. `at` picks a place on the lamp: (0, 0) is its middle.
     pub fn arriving(&self, i: usize, pos: Vec3, at: (f32, f32)) -> Arriving {
         let light = &self.lights[i];
         // A disc about the direction `d`, for lamps with a size.
@@ -176,6 +195,7 @@ impl Lighting<'_> {
                 let d = to.length().max(1e-3);
                 (to / d, d - near, k)
             }
+            LightKind::Area { .. } => (Vec3::Y, 0.0, 0.0),
         };
         if let LightKind::Spot {
             dir: axis,
@@ -268,6 +288,9 @@ pub struct Image {
     pub surface: Vec<[f32; 4]>,
     /// Colour the lamps' light takes on in glass on its way. Empty without glass.
     pub through: Vec<[f32; 4]>,
+    /// For each area light with shadows, one image after the other: the share of its light
+    /// that arrives, with the colour it took on in glass. Empty if not traced.
+    pub panels: Vec<[f32; 4]>,
 }
 
 /// Bounced light everywhere, for points no camera sees directly: like [`Image::light`] per
@@ -862,14 +885,69 @@ impl Scene {
     /// Light the lamps send to a surface facing `n`, divided by pi, exposure applied.
     fn direct(&self, pos: Vec3, n: Vec3, l: &Lighting) -> Vec3 {
         let mut sum = Vec3::ZERO;
+        let mut panels = Vec3::ZERO;
         for i in 0..l.lights.len() {
+            if let Some(p) = l.panel(i) {
+                if p.reaches(pos, n) {
+                    let turn = hash2((pos.x * 977.0 + pos.y * 431.0 + pos.z * 199.0).to_bits());
+                    let share = if l.lights[i].shadows {
+                        self.panel_share(p, pos, n, turn, PATCH_RAYS, PATCH_RAYS)
+                    } else {
+                        Vec3::ONE
+                    };
+                    panels += p.diffuse(pos, n) * share;
+                }
+                continue;
+            }
             let a = l.arriving(i, pos, (0.0, 0.0));
             let k = a.light * n.dot(a.dir).max(0.0);
             if k != Vec3::ZERO {
                 sum += k * self.lit(pos, n, i, &a, l);
             }
         }
-        sum * std::f32::consts::FRAC_1_PI
+        sum * std::f32::consts::FRAC_1_PI + panels
+    }
+
+    /// Share of an area light's light that gets to a point facing `n`, with its colour after
+    /// glass. Casts `few` x `few` rays, and `many` x `many` if they disagree.
+    pub fn panel_share(
+        &self,
+        p: &Panel,
+        pos: Vec3,
+        n: Vec3,
+        turn: (f32, f32),
+        few: usize,
+        many: usize,
+    ) -> Vec3 {
+        let org = pos + n * self.skin(pos);
+        let mut share = Vec3::ONE;
+        for side in [few, many] {
+            let (mut open, mut left) = (0.0, Vec3::ZERO);
+            for k in 0..side * side {
+                // One ray for each tile of the light, at the same place in all of them.
+                let at = |i: usize, turn: f32| (i as f32 + turn) / side as f32;
+                let to = p.at((at(k % side, turn.0), at(k / side, turn.1))) - org;
+                let d2 = to.length_squared().max(1e-12);
+                let d = d2.sqrt();
+                let dir = to / d;
+                let w = dir.dot(n).max(0.0) * -dir.dot(p.front) / d2;
+                if w <= 0.0 {
+                    continue;
+                }
+                open += w;
+                // Stops just short of the light, which may lie on a surface.
+                if let Some(c) = self.passes(org, dir, d * 0.999 - self.skin(pos)) {
+                    left += c * w;
+                }
+            }
+            if open > 0.0 {
+                share = left / open;
+            }
+            if many <= few || share == Vec3::ZERO || share == Vec3::ONE {
+                break;
+            }
+        }
+        share
     }
 
     /// Share of a lamp's light that gets to a point facing `n`.
@@ -881,12 +959,41 @@ impl Scene {
             .unwrap_or(Vec3::ZERO)
     }
 
-    /// Colour the lamps' light takes on in glass on its way to a surface.
-    fn through(&self, pos: Vec3, n: Vec3, turn: (f32, f32), l: &Lighting) -> Vec3 {
+    /// Colour the lamps' light takes on in glass on its way to a surface; that of area lights
+    /// only with `panels`.
+    fn through(&self, pos: Vec3, n: Vec3, turn: (f32, f32), l: &Lighting, panels: bool) -> Vec3 {
         let (mut open, mut left) = (0.0, Vec3::ZERO);
         let org = pos + n * self.skin(pos);
         let mut tinted = false;
         for (i, light) in l.lights.iter().enumerate() {
+            if let Some(p) = l.panel(i) {
+                if !panels || !p.reaches(pos, n) {
+                    continue;
+                }
+                let e = luminance(p.diffuse(pos, n)) * std::f32::consts::PI;
+                let to = p.center - org;
+                let d = to.length();
+                let wide = light.radius as f32 * 1.5;
+                if !light.shadows || !self.near_glass(org, to / d, d, wide) {
+                    open += e;
+                    left += e;
+                    continue;
+                }
+                tinted = true;
+                for k in 0..GLASS_RAYS {
+                    let u = (
+                        turn.0 + k as f32 * 0.754_877_7,
+                        turn.1 + k as f32 * 0.569_840_3,
+                    );
+                    let to = p.at((u.0.fract(), u.1.fract())) - org;
+                    let d = to.length();
+                    if let Some(c) = self.passes(org, to / d, d * 0.999) {
+                        open += e / GLASS_RAYS as f32;
+                        left += c * (e / GLASS_RAYS as f32);
+                    }
+                }
+                continue;
+            }
             let a = l.arriving(i, pos, (0.0, 0.0));
             let e = luminance(a.light) * n.dot(a.dir).max(0.0);
             if e <= 0.0 {
@@ -1276,9 +1383,73 @@ impl View {
         self.finish(scene, light, l)
     }
 
+    /// Texels within `reach` of texel `i`, itself included.
+    fn nearby(&self, i: usize, reach: usize) -> impl Iterator<Item = usize> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(reach)..(y + reach + 1).min(h)).flat_map(move |v| {
+            (x.saturating_sub(reach)..(x + reach + 1).min(w)).map(move |u| v * w + u)
+        })
+    }
+
+    /// Share of an area light's light that arrives at each texel: a few rays each, more where
+    /// those of nearby texels disagree, then an average over the surface that keeps edges.
+    fn panel_shadow(&self, scene: &Scene, p: &Panel) -> Vec<[f32; 4]> {
+        let w = self.width as usize;
+        let cast = |i: usize, rays: usize| {
+            let t = &self.texels[i];
+            if t.normal == Vec3::ZERO || !p.reaches(t.pos, t.normal) {
+                return None;
+            }
+            let turn = lattice(i % w, i / w);
+            Some(scene.panel_share(p, t.pos, t.normal, turn, rays, rays))
+        };
+        let first = par::map(self.texels.len(), |i| cast(i, PANEL_RAYS));
+        let edge = par::map(self.texels.len(), |i| {
+            first[i].is_some_and(|c| {
+                self.nearby(i, 2).any(|k| {
+                    first[k].is_some_and(|d| d != c || (d != Vec3::ONE && d != Vec3::ZERO))
+                })
+            })
+        });
+        let share = par::map(self.texels.len(), |i| {
+            if edge[i] {
+                cast(i, PANEL_RAYS_EDGE)
+            } else {
+                first[i]
+            }
+        });
+        par::map(self.texels.len(), |i| {
+            let Some(c) = share[i] else {
+                return [1.0; 4];
+            };
+            if !edge[i] {
+                return c.extend(1.0).to_array();
+            }
+            let t = &self.texels[i];
+            let (mut sum, mut total) = (Vec3::ZERO, 0.0);
+            for k in self.nearby(i, 2) {
+                let (Some(d), u) = (share[k], &self.texels[k]) else {
+                    continue;
+                };
+                let off = (u.pos - t.pos).dot(t.normal).abs();
+                if u.normal.dot(t.normal) < 0.95 || off > t.size {
+                    continue;
+                }
+                // Rays leave an error of about a tenth; more than that is an edge.
+                let step = (d - c).abs().max_element() / 0.12;
+                let k = (-step * step).exp();
+                sum += d * k;
+                total += k;
+            }
+            (sum / total).extend(1.0).to_array()
+        })
+    }
+
     /// The image with this light (none given: nothing bounced, all of the environment).
     fn finish(&self, scene: &Scene, mut light: Vec<[f32; 4]>, l: &Lighting) -> Image {
-        if light.is_empty() {
+        let gathered = !light.is_empty();
+        if !gathered {
             light = vec![[0.0, 0.0, 0.0, 1.0]; self.texels.len()];
         }
         let w = self.width as usize;
@@ -1290,13 +1461,17 @@ impl View {
                 }
                 let turn = lattice(i % w, i / w);
                 scene
-                    .through(t.pos, t.normal, turn, l)
+                    .through(t.pos, t.normal, turn, l, !gathered)
                     .extend(1.0)
                     .to_array()
             })
         } else {
             Vec::new()
         };
+        let mut panels = Vec::new();
+        for p in l.shadowing().filter(|_| gathered) {
+            panels.extend(self.panel_shadow(scene, p));
+        }
         let surface = self
             .texels
             .iter()
@@ -1308,6 +1483,7 @@ impl View {
             light,
             surface,
             through,
+            panels,
         }
     }
 }
@@ -1400,6 +1576,7 @@ mod tests {
         env: 1.0,
         preset: 0,
         near: &[],
+        panels: &[],
     };
 
     /// Inside a sphere every patch lights every point equally, so the exact answer is

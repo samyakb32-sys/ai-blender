@@ -1757,6 +1757,110 @@
         },
         {
           "additionalProperties": false,
+          "description": "Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines\nfrom its front only, softly, and shows in reflections as a bright rectangle, but is not\nitself seen by the camera. Aim it with `direction` or `target` (not both; default\nstraight down). Creates or replaces the light.",
+          "properties": {
+            "color": {
+              "description": "Linear RGB tint, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "direction": {
+              "description": "Direction its front faces, default `[0,-1,0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lumens": {
+              "description": "Luminous power in lumens, all of it sent forwards; default 800. The size does not\nchange it: a bigger light is softer, not brighter.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.area",
+              "type": "string"
+            },
+            "position": {
+              "description": "World-space centre of the rectangle in metres.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "roll_deg": {
+              "description": "Turn about the facing direction in degrees, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "shadows": {
+              "description": "Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Width and height in metres, default `[1,1]`. The width is level; for a light facing\nstraight up or down it runs along X and the height along Z. Bigger is softer.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "target": {
+              "description": "Point to face, instead of `direction`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "position"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Perspective camera placed at `eye` looking at `target`. Creates or replaces the camera.",
           "properties": {
             "eye": {
@@ -2474,7 +2578,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target\nand top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,\ndrives where it looks) or `light` (a spot light's direction; point and directional\nlights have no direction to aim).",
+          "description": "Aim at `target`'s origin. Give one follower: `node` (forward, local -Z, at the target\nand top, +Y, leaning toward `up`; drives the whole rotation), `camera` (keeps its eye,\ndrives where it looks) or `light` (the direction of a spot or area light; point and directional\nlights have no direction to aim).",
           "properties": {
             "camera": {
               "type": [

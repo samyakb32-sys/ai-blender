@@ -266,6 +266,13 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     Not done: caustics, absorption by depth (`KHR_materials_volume`), transmission textures; import warns about the
     last two. The stat `reflection_probes` is now `traced_objects`. On the way: tangent-space normal maps leaned the
     wrong way along u; now they agree with Blender (tested directly and in a mirror).
+44. **Area lights** (`light.area`) are shaded in closed form: the polygon formula for matte surfaces, linearly
+    transformed cosines for highlights, with our own fitted table (`scripts/ltc_table.py`). GPU and CPU use the same
+    formulas. Shadows at `high` are rays per 2x2 pixels, more where neighbours disagree, then averaged over the
+    surface; across a test soft edge they are within about 5 points of 100 of the exact share. Checked against
+    Cycles through the bridge: brightness over a floor differs from a bulb's by less than 1% either way.
+    Not done: discs, textures on the light, a visible panel. On the way: water that touched its glass closer than a
+    ray's first step rendered as a black band; rays now remember what they just crossed.
 
 ## C. Risks to watch
 

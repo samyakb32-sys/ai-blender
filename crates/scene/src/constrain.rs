@@ -794,7 +794,7 @@ fn view_slots(c: &Constraint) -> &'static [&'static str] {
     }
 }
 
-/// Solve every constrained camera and spot light against the solved node `pose`.
+/// Solve every constrained camera and light against the solved node `pose`.
 pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
     let mut views = Views::default();
     let mut writer: BTreeMap<(&str, &str), &str> = BTreeMap::new();
@@ -898,24 +898,29 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
             }
             Follower::Light => {
                 let mut light = scene.lights[c.node.as_str()].as_ref().clone();
-                let Light::Spot {
+                let (Light::Spot {
                     position,
                     direction,
                     ..
-                } = &mut light
+                }
+                | Light::Area {
+                    position,
+                    direction,
+                    ..
+                }) = &mut light
                 else {
                     return Err(SolveError::new(
                         ErrorCode::WrongKind,
                         cid,
                         "light",
                         format!(
-                            "'{}' is no longer a spot light, so it cannot be aimed",
+                            "'{}' is no longer a spot or area light, so it cannot be aimed",
                             c.node
                         ),
                     )
                     .id(&c.node)
                     .cause(&c.node, "kind")
-                    .hint("Keep it a spot light (light.spot), or delete the constraint first."));
+                    .hint("Keep it a spot or area light, or delete the constraint first."));
                 };
                 *direction = away("position", DVec3::from_array(*position))?.to_array();
                 views.lights.insert(c.node.clone(), light);
@@ -1023,7 +1028,7 @@ pub fn measure_view(
                 _ => (0.0, Some(angle(look, target - eye))),
             }
         }
-        _ => match views.lights.get(&c.node).map(|l| l.as_ref_spot()) {
+        _ => match views.lights.get(&c.node).map(|l| l.aim()) {
             Some(Some((p, d))) => (
                 0.0,
                 Some(angle(DVec3::from_array(d), target - DVec3::from_array(p))),

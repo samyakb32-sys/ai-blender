@@ -5,7 +5,7 @@
 
 use engine3d_geometry::{Aabb, Mesh, TopologyInfo};
 use engine3d_protocol::{Axis, BoundsMode, Face, Interpolation, TrackPath};
-use glam::{DMat4, DQuat, DVec3};
+use glam::{DMat3, DMat4, DQuat, DVec3};
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -231,18 +231,63 @@ pub enum Light {
         blend: f64,
         shadows: bool,
     },
+    /// A rectangle shining from its front.
+    Area {
+        position: [f64; 3],
+        /// Unit direction the front faces.
+        direction: [f64; 3],
+        /// Width and height in metres.
+        size: [f64; 2],
+        /// Turn about `direction` in degrees.
+        #[serde(skip_serializing_if = "is_zero")]
+        roll_deg: f64,
+        lumens: f64,
+        color: [f64; 3],
+        shadows: bool,
+    },
 }
 
 impl Light {
-    /// A spot light's `(position, direction)`.
-    pub fn as_ref_spot(&self) -> Option<([f64; 3], [f64; 3])> {
+    /// `(position, direction)` of a light that can be aimed: a spot or area light.
+    pub fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
         match self {
             Light::Spot {
                 position,
                 direction,
                 ..
+            }
+            | Light::Area {
+                position,
+                direction,
+                ..
             } => Some((*position, *direction)),
             _ => None,
+        }
+    }
+
+    /// Rotation of a light that shines along its own -Z. An area light's width runs along
+    /// its X and its height along its Y.
+    pub fn rotation(&self) -> DQuat {
+        match self {
+            Light::Point { .. } => DQuat::IDENTITY,
+            Light::Directional { direction, .. } | Light::Spot { direction, .. } => {
+                DQuat::from_rotation_arc(DVec3::NEG_Z, DVec3::from_array(*direction))
+            }
+            Light::Area {
+                direction,
+                roll_deg,
+                ..
+            } => {
+                let back = -DVec3::from_array(*direction);
+                let right = DVec3::Y.cross(back);
+                let right = if right.length() < 1e-6 {
+                    DVec3::X
+                } else {
+                    right.normalize()
+                };
+                let turn = DQuat::from_mat3(&DMat3::from_cols(right, back.cross(right), back));
+                (turn * DQuat::from_rotation_z(roll_deg.to_radians())).normalize()
+            }
         }
     }
 }
