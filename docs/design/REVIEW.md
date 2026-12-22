@@ -286,6 +286,14 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     surface. What a mirror shows gets at least 9 rays per light, however dark (a third agent's picture had a
     hatch in a dark reflection). Traced images are one texel per output pixel (was 2x2), which removes dashed
     outlines.
+47. **Samples where the picture needs them.** Glass and mirrors took 4 samples in every pixel. Now a calm pixel
+    takes about half and shares them with its neighbours, and one on an outline gets up to 32 (64 at `high`)
+    until their average settles. The ray tree has four children per node and tests four boxes or triangles at
+    once. Of surfaces at the same distance glass comes first; for a glass standing on a table that had been
+    left to chance. A glass of juice in window light, 640x640 on 4 CPU cores: 16.9 to 7.9 s at `standard`,
+    18.2 to 11.7 s at `high`; other scenes gain 0 to 15%. Pixels more than 20 levels off a picture with 64
+    samples: 606 to 182 at `standard`. Tried and dropped: following one random branch at faint surfaces
+    (streaks, not faster), fewer shadow rays inside glass (streaks).
 
 ## C. Risks to watch
 

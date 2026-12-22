@@ -26,11 +26,10 @@ Fixed from the agents' notes:
 - (1) A hatch in area-light shadows and in rough mirrors, and dashed outlines.
 - (1) Tool text on lathe walls, bright windows, exposure and replacing by ID.
 - After round 2: a fold where a bevelled inside corner meets a face; a hatch in dark
-  reflections; edge selectors `convex` and `concave`. Not measured with agents again.
+  reflections; edge selectors `convex` and `concave`; specks along the outline of glass, and its
+  render time about halved, with a hint in the tool text. Not measured with agents again.
 
 Open, from the agents' notes:
-- High-quality pictures of glass can take minutes on this CPU renderer; nothing warns of it.
-- Dashed specks along the outline of glass.
 - `visible_pixels` is 0 for what is seen through glass.
 - No background colour for a render, no way to keep render settings in the scene, no
   `mesh.delete`.

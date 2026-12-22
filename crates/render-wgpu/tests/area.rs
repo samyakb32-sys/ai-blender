@@ -291,3 +291,36 @@ fn a_soft_shadow_seen_in_a_mirror_has_no_grain() {
     assert!(most > least + 40.0, "no shadow in view: {least} to {most}");
     assert!(grain < 0.02 * light, "grain {grain} of {light}");
 }
+
+#[test]
+fn the_outline_of_glass_has_no_specks() {
+    let Some(rt) = runtime() else { return };
+    // A tumbler on a table by a window, in a small picture and in one with nine times the
+    // pixels: averaged, that shows what the small one should.
+    let ops = json!([
+        {"op": "material.create", "id": "wood", "base_color": [0.4, 0.25, 0.15, 1], "roughness": 0.8},
+        {"op": "material.create", "id": "clear", "transmission": 1, "roughness": 0, "ior": 1.5},
+        {"op": "mesh.plane", "id": "p", "size": [2, 2]},
+        {"op": "node.create", "id": "table", "mesh": "p", "material": "wood"},
+        {"op": "mesh.lathe", "id": "t", "segments": 128, "profile": [[0, 0], [0.03, 0], [0.03, 0],
+            [0.036, 0.12], [0.036, 0.12], [0.034, 0.12], [0.034, 0.12], [0.028, 0.01], [0.028, 0.01], [0, 0.01]]},
+        {"op": "node.create", "id": "glass", "mesh": "t", "material": "clear"},
+        {"op": "light.area", "id": "l", "position": [-0.8, 0.5, 0.1], "target": [0, 0.05, 0],
+         "size": [0.7, 0.9], "lumens": 3000},
+        {"op": "camera.look_at", "id": "cam", "eye": [0, 0.17, 0.4], "target": [0, 0.055, 0],
+         "vertical_fov_deg": 22}
+    ]);
+    let look =
+        |n: u32| json!({"size": [n, n], "bounce": false, "exposure_ev100": 9, "preset": "studio"});
+    let small = shot(&rt, with(vec![], ops.clone()), look(160));
+    let big = shot(&rt, with(vec![], ops), look(480));
+    let mut specks = 0;
+    for y in 0..160 {
+        for x in 0..160 {
+            let sum = (0..9).map(|k| big.at(x * 3 + k % 3, y * 3 + k / 3)[1]);
+            specks += ((small.at(x, y)[1] - sum.sum::<f64>() / 9.0).abs() > 25.0) as u32;
+        }
+    }
+    println!("{specks} specks");
+    assert!(specks <= 10, "{specks} specks");
+}

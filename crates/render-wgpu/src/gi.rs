@@ -409,7 +409,10 @@ struct Fan {
 
 impl Scene {
     /// `None` when there are more triangles than [`MAX_TRIANGLES`].
-    pub fn new(sources: Vec<Source>, radius: f32) -> Option<Scene> {
+    pub fn new(mut sources: Vec<Source>, radius: f32) -> Option<Scene> {
+        // Glass first: a ray inside one that stands on a table leaves the glass before it
+        // meets the table, though both are at the same distance.
+        sources.sort_by_key(|s| !s.instance.is_clear());
         let total: usize = sources.iter().map(|s| s.mesh.indices.len() / 3).sum();
         if total > MAX_TRIANGLES {
             return None;

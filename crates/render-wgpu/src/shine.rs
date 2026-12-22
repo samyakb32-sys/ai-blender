@@ -19,6 +19,13 @@ use crate::{glow, prep, BACKGROUND};
 
 /// Surfaces a ray is followed over at most. Light caught in the wall of a glass meets many.
 const DEPTH: u8 = 32;
+/// Neighbouring samples of a smooth surface that differ by less than this, as shown on screen
+/// (0..1), need no more between them.
+const CALM: f32 = 0.02;
+/// Most samples in an output pixel, and how close to the true average they should get, in
+/// standard and in high quality. A pixel gets more until its samples agree that well.
+const MOST: [usize; 2] = [32, 64];
+const SETTLED: [f32; 2] = [0.015, 0.008];
 /// Rays that carry less than this share of what the pixel shows are not followed.
 const FAINT: f32 = 0.01;
 /// Brightest light a ray brings back, so a rare bright hit leaves no speckle.
@@ -116,6 +123,82 @@ struct Path {
     crossed: Crossed,
     /// Sees area lights: comes from a surface too smooth to have their highlights added.
     panels: bool,
+}
+
+/// Samples of one pixel, added up.
+#[derive(Clone)]
+struct Pixel {
+    sum: Vec3,
+    weight: f32,
+    /// How many, and the sum of their brightness on screen and of its square.
+    count: f32,
+    light: f32,
+    square: f32,
+    /// Darkest and brightest, as shown on screen.
+    least: Vec3,
+    most: Vec3,
+    /// What the first sample met.
+    object: u32,
+    n: Vec3,
+    rough: f32,
+}
+
+impl Default for Pixel {
+    fn default() -> Pixel {
+        Pixel {
+            sum: Vec3::ZERO,
+            weight: 0.0,
+            count: 0.0,
+            light: 0.0,
+            square: 0.0,
+            least: Vec3::INFINITY,
+            most: Vec3::NEG_INFINITY,
+            object: 0,
+            n: Vec3::ZERO,
+            rough: 0.0,
+        }
+    }
+}
+
+impl Pixel {
+    /// Bright samples count for less: a lamp caught by one of a few would leave a speck.
+    fn add(&mut self, c: Vec3, tonemap: Tonemap) {
+        let k = if self.rough < ROUGH {
+            1.0 / (1.0 + c.max_element())
+        } else {
+            1.0
+        };
+        self.sum += c * k;
+        self.weight += k;
+        let shown = Vec3::from_array(c.to_array().map(|v| glow::shown(tonemap, v)));
+        let light = shown.element_sum() / 3.0;
+        self.count += 1.0;
+        self.light += light;
+        self.square += light * light;
+        self.least = self.least.min(shown);
+        self.most = self.most.max(shown);
+    }
+
+    fn join(&mut self, b: &Pixel) {
+        self.sum += b.sum;
+        self.weight += b.weight;
+        self.count += b.count;
+        self.light += b.light;
+        self.square += b.square;
+        self.least = self.least.min(b.least);
+        self.most = self.most.max(b.most);
+    }
+
+    /// How far the average is likely to be off.
+    fn error(&self) -> f32 {
+        let n = self.count.max(1.0);
+        let spread = self.square / n - (self.light / n).powi(2);
+        (spread.max(0.0) / n).sqrt()
+    }
+
+    fn range(&self) -> f32 {
+        (self.most - self.least).max_element()
+    }
 }
 
 /// Surfaces a ray went through just now, latest first. It goes on from just before the latest,
@@ -266,58 +349,57 @@ impl<'a> Tracer<'a> {
         })?;
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let inv = view_proj.inverse();
-        // Per pixel: light and object, normal and roughness.
-        let mut out = par::map(w * h, |i| {
+        // The surface at sample `k` of a pixel: also its object, and the way there.
+        let first = |i: usize, k: usize| {
             let (x, y) = (x0 + (i % w) as u32, y0 + (i / w) as u32);
-            if !boxes
-                .iter()
-                .any(|b| x >= b[0] && y >= b[1] && x < b[2] && y < b[3])
-            {
-                return ([0.0f32; 4], Vec3::ZERO, 0.0f32);
-            }
-            let turn = lattice(x as usize, y as usize);
-            let first = |k: usize| {
-                let (dx, dy) = if samples == 1 {
-                    (0.5, 0.5)
-                } else {
-                    // A turned square: no two samples share a row or column.
-                    [
-                        (0.375, 0.125),
-                        (0.875, 0.375),
-                        (0.625, 0.875),
-                        (0.125, 0.625),
-                    ][k % 4]
-                };
-                let c = DVec3::new(
-                    (x as f64 + dx) * 2.0 / size[0] as f64 - 1.0,
-                    1.0 - (y as f64 + dy) * 2.0 / size[1] as f64,
-                    0.0,
-                );
-                let near = inv.project_point3(c);
-                let dir = (inv.project_point3(c.with_z(0.999)) - near)
-                    .normalize()
-                    .as_vec3();
-                let near = near.as_vec3();
-                let h = self.scene.trace(near, dir, f32::INFINITY, false, true)?;
-                let s = self.surface(&h, near, dir);
-                let id = self.scene.objects[s.object as usize]
-                    .source
-                    .instance
-                    .object_id;
-                (id > 0xffff).then_some((s, dir, id & 0xffff))
+            let (dx, dy) = if k >= samples {
+                let (a, b) = lattice(x as usize, y as usize);
+                let (c, d) = lattice(k, 0);
+                ((a + c).fract(), (b + d).fract())
+            } else if samples == 1 {
+                (0.5, 0.5)
+            } else {
+                // A turned square: no two samples share a row or column.
+                [
+                    (0.375, 0.125),
+                    (0.625, 0.875),
+                    (0.875, 0.375),
+                    (0.125, 0.625),
+                ][k % 4]
             };
-            let mut found = 0u32;
-            let mut sum = Vec3::ZERO;
-            let mut count = 0.0;
-            let mut look = (Vec3::ZERO, 0.0);
-            for k in 0..samples {
-                let Some((s, dir, id)) = first(k) else {
+            let c = DVec3::new(
+                (x as f64 + dx as f64) * 2.0 / size[0] as f64 - 1.0,
+                1.0 - (y as f64 + dy as f64) * 2.0 / size[1] as f64,
+                0.0,
+            );
+            let near = inv.project_point3(c);
+            let dir = (inv.project_point3(c.with_z(0.999)) - near)
+                .normalize()
+                .as_vec3();
+            let near = near.as_vec3();
+            let h = self.scene.trace(near, dir, f32::INFINITY, false, true)?;
+            let s = self.surface(&h, near, dir);
+            let id = self.scene.objects[s.object as usize]
+                .source
+                .instance
+                .object_id;
+            (id > 0xffff).then_some((s, dir, id & 0xffff))
+        };
+        // Add samples to a pixel. Those that meet another object than the first did not count.
+        let add = |i: usize, at: &mut Pixel, ks: std::ops::Range<usize>, look_only: bool| {
+            let turn = lattice(x0 as usize + i % w, y0 as usize + i / w);
+            for k in ks {
+                let (a, b) = lattice(k, 0);
+                let own = ((turn.0 + a).fract(), (turn.1 + b).fract());
+                let Some((s, dir, id)) = first(i, k) else {
                     continue;
                 };
-                if found == 0 {
-                    found = id;
-                    look = (s.n, s.rough);
-                } else if found != id {
+                if at.object == 0 {
+                    (at.object, at.n, at.rough) = (id, s.n, s.rough);
+                } else if at.object != id {
+                    continue;
+                }
+                if look_only && s.rough < ROUGH {
                     continue;
                 }
                 let rays = if s.rough < ROUGH {
@@ -325,6 +407,7 @@ impl<'a> Tracer<'a> {
                 } else {
                     (ROUGH_RAYS / samples / if samples == 1 { 4 } else { 1 }).max(1)
                 };
+                let mut sum = Vec3::ZERO;
                 for r in 0..rays {
                     let path = Path {
                         weight: 1.0,
@@ -335,7 +418,11 @@ impl<'a> Tracer<'a> {
                         split: s.rough >= ROUGH,
                         crossed: Crossed::default(),
                         panels: false,
-                        turn: spread(r * samples + k, rays * samples, turn),
+                        turn: if s.rough < ROUGH {
+                            own
+                        } else {
+                            spread(r * samples + k, rays * samples, turn)
+                        },
                     };
                     let c = if s.glass > 0.0 {
                         self.glass(&s, dir, path)
@@ -345,15 +432,87 @@ impl<'a> Tracer<'a> {
                     };
                     sum += c.min(Vec3::splat(BRIGHTEST)) / rays as f32;
                 }
-                count += 1.0;
+                at.add(sum, self.tonemap);
             }
-            if found == 0 {
+        };
+        // First half of the samples, or every other pixel; then, of what is smooth, only
+        // places where the picture changes get the rest, and more where it changes a lot.
+        let half = par::map(w * h, |i| {
+            let (u, v) = (i % w, i / w);
+            let (x, y) = (x0 + u as u32, y0 + v as u32);
+            let mut at = Pixel::default();
+            if boxes
+                .iter()
+                .any(|b| x >= b[0] && y >= b[1] && x < b[2] && y < b[3])
+            {
+                add(
+                    i,
+                    &mut at,
+                    0..samples.div_ceil(2),
+                    samples == 1 && (u + v) % 2 == 1,
+                );
+                if at.rough >= ROUGH {
+                    add(i, &mut at, samples.div_ceil(2)..samples, false);
+                }
+            }
+            at
+        });
+        // Per pixel: light and object, normal and roughness.
+        let mut out = par::map(w * h, |i| {
+            let mut at = half[i].clone();
+            if at.object == 0 && samples > 1 {
+                add(i, &mut at, samples / 2..samples, false);
+            }
+            if at.object == 0 {
                 return ([0.0; 4], Vec3::ZERO, 0.0);
             }
+            if at.rough < ROUGH {
+                let (u, v) = (i % w, i / w);
+                let mut near = at.clone();
+                let mut alike = 0;
+                for (du, dv) in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+                    let (u, v) = (u + du, v + dv);
+                    if u > 0 && v > 0 && u <= w && v <= h {
+                        let b = &half[(v - 1) * w + u - 1];
+                        if b.object == at.object && b.n.dot(at.n) > 0.9 {
+                            near.join(b);
+                            alike += 1;
+                        }
+                    }
+                }
+                if alike == 4 && near.range() < CALM {
+                    at = near;
+                } else {
+                    let had = if at.count == 0.0 {
+                        0
+                    } else {
+                        samples.div_ceil(2)
+                    };
+                    add(i, &mut at, had..samples, false);
+                    // High quality has four pixels with one sample each for one in the output.
+                    let high = usize::from(samples == 1);
+                    let (most, settled) = (MOST[high] * samples / 4, SETTLED[high]);
+                    // Of a pixel with one sample, its neighbours tell more than that one.
+                    let mut open = if samples > 1 {
+                        at.error()
+                    } else {
+                        near.error()
+                    } > settled;
+                    let step = samples.max(2);
+                    let mut k = samples;
+                    while k < most && open {
+                        add(i, &mut at, k..k + step, false);
+                        k += step;
+                        open = at.error() > settled;
+                    }
+                }
+            }
             (
-                (sum / count).extend(found as f32).to_array(),
-                look.0,
-                look.1,
+                (at.sum / at.weight.max(1e-6))
+                    .extend(at.object as f32)
+                    .to_array(),
+                at.n,
+                at.rough,
             )
         });
         if out.iter().any(|(_, _, rough)| *rough >= ROUGH) {
@@ -650,7 +809,8 @@ impl<'a> Tracer<'a> {
                     let part = (k.max_element() * p.weight).min(1.0).sqrt();
                     let (least, most) = match p.split {
                         true => (1.0, 1.0),
-                        false if p.weight < 0.2 => (1.0, PANEL_RAYS),
+                        // Seen in glass, many paths add up.
+                        false if p.weight < 0.2 || p.depth > 1 => (1.0, PANEL_RAYS),
                         false => (PANEL_RAYS_DARK, PANEL_RAYS),
                     };
                     let rays = (most * part).ceil().max(least) as usize;

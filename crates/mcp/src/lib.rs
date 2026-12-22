@@ -545,7 +545,7 @@ fn tools() -> Value {
                    "description": "Default [\"color\"]. object_id and depth are lossless 16-bit PNG artifacts."},
         "preset": {"enum": ["studio", "flat", "none"]},
         "quality": {"enum": ["standard", "high"],
-                    "description": "high: supersampled edges and soft shadows for final images (~3x slower). Stats are unchanged."},
+                    "description": "high: supersampled edges and soft shadows for final images (~3x slower). Glass and mirrors are traced on the CPU at either quality: close-ups of glass take seconds to tens of seconds, so try small sizes first. Stats are unchanged."},
         "tonemap": {"enum": ["aces", "neutral", "agx"], "description": "neutral keeps base colours as set; agx matches Blender's photographic look; aces (default) is filmic."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high when bounce is false; bounce already darkens contacts."},

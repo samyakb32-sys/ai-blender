@@ -1,9 +1,10 @@
 //! Bounding volume hierarchy over world-space triangles, for light rays on the CPU.
 //!
-//! Binary, binned surface-area heuristic, built on several threads. Rays are single
-//! precision, like the vertices the GPU draws.
+//! Binned surface-area heuristic, built as a binary tree on several threads and then
+//! flattened to four children per node, so that a ray tests four boxes or triangles at
+//! once. Rays are single precision, like the vertices the GPU draws.
 
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 
 /// A triangle as Möller-Trumbore wants it: one corner and two edges.
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,11 +40,55 @@ pub struct Hit {
     pub v: f32,
 }
 
+/// Four boxes, one coordinate per vector. Unused ones are inside out: no ray meets them.
+struct Wide {
+    min: [Vec4; 3],
+    max: [Vec4; 3],
+    /// Index of a node, or of a leaf with [`IS_LEAF`] set.
+    child: [u32; 4],
+}
+
+const IS_LEAF: u32 = 1 << 31;
+
+impl Default for Wide {
+    fn default() -> Wide {
+        Wide {
+            min: [Vec4::INFINITY; 3],
+            max: [Vec4::NEG_INFINITY; 3],
+            child: [IS_LEAF; 4],
+        }
+    }
+}
+
+/// Up to four triangles, one coordinate per vector, and the index each had in the input.
+/// Unused ones have no area: no ray meets them.
+struct Leaf {
+    v0: [Vec4; 3],
+    e1: [Vec4; 3],
+    e2: [Vec4; 3],
+    id: [u32; 4],
+}
+
 pub struct Bvh {
-    nodes: Vec<Node>,
-    /// Triangles in leaf order, and the index each had in the input.
-    tris: Vec<Tri>,
-    order: Vec<u32>,
+    nodes: Vec<Wide>,
+    leaves: Vec<Leaf>,
+}
+
+/// Four vectors, one coordinate each per result.
+fn turned(v: [Vec3; 4]) -> [Vec4; 3] {
+    [0, 1, 2].map(|k| Vec4::from_array(v.map(|v| v[k])))
+}
+
+fn cross(a: [Vec4; 3], b: [Vec4; 3]) -> [Vec4; 3] {
+    [
+        a[1] * b[2] - b[1] * a[2],
+        a[2] * b[0] - b[2] * a[0],
+        a[0] * b[1] - b[0] * a[1],
+    ]
+}
+
+fn dot(a: [Vec4; 3], b: [Vec4; 3]) -> Vec4 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 const BINS: usize = 12;
@@ -202,8 +247,7 @@ impl Bvh {
         if items.is_empty() {
             return Bvh {
                 nodes: Vec::new(),
-                tris: Vec::new(),
-                order: Vec::new(),
+                leaves: Vec::new(),
             };
         }
         // The top of the tree here, then its subtrees in parallel, then join them.
@@ -235,14 +279,62 @@ impl Bvh {
                 }
             }
         }
-        Bvh {
-            nodes,
-            tris: items.iter().map(|i| input[i.id as usize]).collect(),
-            order: items.iter().map(|i| i.id).collect(),
-        }
+        Bvh::flatten(&nodes, &items, input)
     }
 
-    /// The nearest triangle along the ray closer than `max`, among those `accept` takes
+    fn flatten(binary: &[Node], items: &[Item], input: &[Tri]) -> Bvh {
+        let mut out = Bvh {
+            nodes: Vec::with_capacity(binary.len() / 4 + 1),
+            leaves: Vec::with_capacity(binary.len() / 2 + 1),
+        };
+        // A place in `nodes` and the binary node it stands for.
+        let mut stack = vec![(0, 0u32)];
+        out.nodes.push(Wide::default());
+        while let Some((at, root)) = stack.pop() {
+            let mut kids = vec![root];
+            // Open the biggest until there are four.
+            while kids.len() < 4 {
+                let inner = kids.iter().enumerate();
+                let inner = inner.filter(|(_, k)| binary[**k as usize].count == 0);
+                let size = |k: u32| area(binary[k as usize].min, binary[k as usize].max);
+                let Some((i, _)) = inner.max_by(|a, b| size(*a.1).total_cmp(&size(*b.1))) else {
+                    break;
+                };
+                let first = binary[kids[i] as usize].first;
+                kids[i] = first;
+                kids.push(first + 1);
+            }
+            let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
+            for (i, &k) in kids.iter().enumerate() {
+                let n = &binary[k as usize];
+                (min[i], max[i]) = (n.min, n.max);
+                let child = if n.count == 0 {
+                    let to = out.nodes.len();
+                    out.nodes.push(Wide::default());
+                    stack.push((to, k));
+                    to as u32
+                } else {
+                    let (mut t, mut id) = ([Tri::default(); LEAF], [0; LEAF]);
+                    let of = &items[n.first as usize..(n.first + n.count) as usize];
+                    for (j, item) in of.iter().enumerate() {
+                        (t[j], id[j]) = (input[item.id as usize], item.id);
+                    }
+                    out.leaves.push(Leaf {
+                        v0: turned(t.map(|t| t.v0)),
+                        e1: turned(t.map(|t| t.e1)),
+                        e2: turned(t.map(|t| t.e2)),
+                        id,
+                    });
+                    IS_LEAF | (out.leaves.len() - 1) as u32
+                };
+                out.nodes[at].child[i] = child;
+            }
+            (out.nodes[at].min, out.nodes[at].max) = (turned(min), turned(max));
+        }
+        out
+    }
+
+    /// The nearest triangle along the ray no further than `max`, among those `accept` takes
     /// (called with a candidate hit). With `any`, the first one found.
     pub fn trace(
         &self,
@@ -255,93 +347,95 @@ impl Bvh {
         if self.nodes.is_empty() {
             return None;
         }
-        let inv = dir.recip();
-        let mut best: Option<Hit> = None;
-        let mut limit = max;
-        // Entry distance into a box, or infinity.
-        let enter = |n: &Node, limit: f32| {
-            let a = (n.min - org) * inv;
-            let b = (n.max - org) * inv;
-            let near = a.min(b).max_element().max(0.0);
-            let far = a.max(b).min_element();
-            if near <= far * 1.000_001 && near < limit {
-                near
+        // No component is zero: that would make 0 * infinity of a ray along a box's side.
+        let safe = |d: f32| {
+            if d.abs() < 1e-30 {
+                1e-30f32.copysign(d)
             } else {
-                f32::INFINITY
+                d
             }
         };
-        let mut stack = [(0u32, 0.0f32); 96];
-        let mut top = 0;
-        let mut at = 0u32;
-        if enter(&self.nodes[0], limit) == f32::INFINITY {
-            return None;
-        }
-        loop {
-            let n = &self.nodes[at as usize];
-            if n.count > 0 {
-                for i in n.first..n.first + n.count {
-                    let t = &self.tris[i as usize];
-                    let p = dir.cross(t.e2);
-                    let det = t.e1.dot(p);
-                    if det == 0.0 {
-                        continue;
-                    }
-                    let f = 1.0 / det;
-                    let s = org - t.v0;
-                    let u = f * s.dot(p);
-                    if !(0.0..=1.0).contains(&u) {
-                        continue;
-                    }
-                    let q = s.cross(t.e1);
-                    let v = f * dir.dot(q);
-                    if v < 0.0 || u + v > 1.0 {
-                        continue;
-                    }
-                    let d = f * t.e2.dot(q);
-                    if d > 0.0 && d < limit {
-                        let hit = Hit {
-                            t: d,
-                            tri: self.order[i as usize],
-                            u,
-                            v,
-                        };
-                        if accept(&hit) {
-                            if any {
-                                return Some(hit);
-                            }
-                            limit = d;
-                            best = Some(hit);
-                        }
-                    }
-                }
-            } else {
-                let (mut a, mut b) = (n.first, n.first + 1);
-                let mut da = enter(&self.nodes[a as usize], limit);
-                let mut db = enter(&self.nodes[b as usize], limit);
-                if db < da {
-                    std::mem::swap(&mut a, &mut b);
-                    std::mem::swap(&mut da, &mut db);
-                }
-                if da < f32::INFINITY {
-                    if db < f32::INFINITY && top < stack.len() {
-                        stack[top] = (b, db);
-                        top += 1;
-                    }
-                    at = a;
-                    continue;
-                }
+        let inv = [0, 1, 2].map(|k| Vec4::splat(1.0 / safe(dir[k])));
+        let from = [0, 1, 2].map(|k| Vec4::splat(org[k]));
+        let along = [0, 1, 2].map(|k| Vec4::splat(dir[k]));
+        let (zero, one) = (Vec4::ZERO, Vec4::ONE);
+        let mut best: Option<Hit> = None;
+        let mut limit = max;
+        let mut stack = [(0u32, 0.0f32); 192];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let (at, near) = stack[top];
+            if near > limit {
+                continue;
             }
-            loop {
-                if top == 0 {
-                    return best;
+            if at & IS_LEAF != 0 {
+                let l = &self.leaves[(at & !IS_LEAF) as usize];
+                let p = cross(along, l.e2);
+                let f = dot(l.e1, p).recip();
+                let s = [0, 1, 2].map(|k| from[k] - l.v0[k]);
+                let u = f * dot(s, p);
+                let q = cross(s, l.e1);
+                let v = f * dot(along, q);
+                let d = f * dot(l.e2, q);
+                // Without area `f` is infinite and these are not numbers: no hit.
+                let met = u.cmpge(zero)
+                    & u.cmple(one)
+                    & v.cmpge(zero)
+                    & (u + v).cmple(one)
+                    & d.cmpgt(zero)
+                    & d.cmple(Vec4::splat(limit));
+                let mut lanes = met.bitmask();
+                while lanes != 0 {
+                    let i = lanes.trailing_zeros() as usize;
+                    lanes &= lanes - 1;
+                    // Of two at the same distance the one listed first, whatever the tree.
+                    let tie = || best.is_some_and(|b| b.tri < l.id[i]);
+                    if d[i] > limit || d[i] == limit && tie() {
+                        continue;
+                    }
+                    let hit = Hit {
+                        t: d[i],
+                        tri: l.id[i],
+                        u: u[i],
+                        v: v[i],
+                    };
+                    if accept(&hit) {
+                        if any {
+                            return Some(hit);
+                        }
+                        limit = d[i];
+                        best = Some(hit);
+                    }
                 }
-                top -= 1;
-                if stack[top].1 < limit {
-                    at = stack[top].0;
+                continue;
+            }
+            let n = &self.nodes[at as usize];
+            let a = [0, 1, 2].map(|k| (n.min[k] - from[k]) * inv[k]);
+            let b = [0, 1, 2].map(|k| (n.max[k] - from[k]) * inv[k]);
+            let near = a[0].min(b[0]).max(a[1].min(b[1])).max(a[2].min(b[2]));
+            let near = near.max(zero);
+            let far = a[0].max(b[0]).min(a[1].max(b[1])).min(a[2].max(b[2]));
+            let met = near.cmple(far * 1.000_001) & near.cmple(Vec4::splat(limit));
+            // Nearest on top.
+            let first = top;
+            let mut lanes = met.bitmask();
+            while lanes != 0 {
+                let i = lanes.trailing_zeros() as usize;
+                lanes &= lanes - 1;
+                if top == stack.len() {
                     break;
                 }
+                let mut j = top;
+                while j > first && stack[j - 1].1 < near[i] {
+                    stack[j] = stack[j - 1];
+                    j -= 1;
+                }
+                stack[j] = (n.child[i], near[i]);
+                top += 1;
             }
         }
+        best
     }
 }
 
@@ -402,5 +496,56 @@ mod tests {
         let bvh = Bvh::new(&vec![t; 1000]);
         let h = bvh.trace(Vec3::ZERO, Vec3::X, 9.0, false, |_| true);
         assert_eq!(h.map(|h| h.t), Some(1.0));
+    }
+
+    /// A glass: long thin triangles that share edges, walls close together.
+    fn tumbler() -> Vec<Tri> {
+        let at = |r: f32, y: f32, k: usize| {
+            let (s, c) = (k as f32 * std::f32::consts::TAU / 256.0).sin_cos();
+            Vec3::new(r * c, y, r * s)
+        };
+        let rings = [
+            (0.0313, 0.002),
+            (0.0365, 0.119),
+            (0.0346, 0.119),
+            (0.0299, 0.0115),
+        ];
+        let mut tris = Vec::new();
+        for w in rings.windows(2) {
+            for k in 0..256 {
+                let [a, b] = [at(w[0].0, w[0].1, k), at(w[0].0, w[0].1, k + 1)];
+                let [c, d] = [at(w[1].0, w[1].1, k), at(w[1].0, w[1].1, k + 1)];
+                for [p, q, r] in [[a, b, c], [b, d, c]] {
+                    tris.push(Tri {
+                        v0: p,
+                        e1: q - p,
+                        e2: r - p,
+                    });
+                }
+            }
+        }
+        tris
+    }
+
+    #[test]
+    fn ties_and_shared_edges_do_not_depend_on_the_tree() {
+        // Twice the same glass: every hit is a tie.
+        let one = tumbler();
+        let two: Vec<Tri> = one.iter().chain(&one).copied().collect();
+        let (one, two) = (Bvh::new(&one), Bvh::new(&two));
+        let mut s = 3;
+        let mut v = |k: f32| Vec3::new(rng(&mut s) - 0.5, rng(&mut s), rng(&mut s) - 0.5) * k;
+        let mut hits = 0;
+        for _ in 0..4000 {
+            let (org, to) = (v(0.4), v(0.08));
+            let dir = (to - org).normalize();
+            let hit = |b: &Bvh| {
+                b.trace(org, dir, f32::INFINITY, false, |_| true)
+                    .map(|h| (h.t, h.tri))
+            };
+            assert_eq!(hit(&one), hit(&two));
+            hits += hit(&one).is_some() as u32;
+        }
+        assert!(hits > 2000, "{hits}");
     }
 }
