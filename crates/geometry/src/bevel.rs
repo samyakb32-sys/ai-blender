@@ -1,4 +1,5 @@
-//! Edge bevel for convex meshes, as a sequence of half-space clips.
+//! Edge bevel. Convex meshes are done here, as a sequence of half-space clips; all others
+//! by [`bevel_solid`].
 //!
 //! For each selected edge between faces with outward normals `n1` and `n2`, the fillet
 //! circle touches both faces at distance `width` from the edge. With `segments = k` the
@@ -8,8 +9,9 @@
 //! the mesh closed by construction: clipping a convex polyhedron by a plane yields a
 //! convex polyhedron. Where several bevelled edges meet, their planes trim each other.
 
+use crate::bevel_solid::bevel_solid;
 use crate::select::{edge_faces, Edge};
-use crate::{Face, Mesh};
+use crate::{Face, Mesh, AUTO_SMOOTH_DEG};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -17,10 +19,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub enum BevelError {
     /// The mesh is not a closed manifold.
     NotClosed,
-    /// The mesh is not convex (or has a non-planar face).
-    NotConvex,
     /// The bevel consumes a whole original face; the width must be smaller.
-    TooWide { face: usize, tag: Option<String> },
+    TooWide {
+        face: usize,
+        tag: Option<String>,
+        /// About the largest width that works, if any was found.
+        fits: Option<f64>,
+    },
+    /// None of the edges is sharp: the faces beside them are shaded as one smooth surface.
+    NoneSharp,
     /// Too many edges times segments for this method, which cuts every face with every plane.
     TooMany { cuts: usize },
     /// The clipped result was not a valid closed mesh (numerical degeneracy).
@@ -31,17 +38,20 @@ impl std::fmt::Display for BevelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BevelError::NotClosed => write!(f, "bevel needs a closed mesh"),
-            BevelError::NotConvex => write!(
+            BevelError::NoneSharp => write!(
                 f,
-                "bevel currently supports convex meshes only; bevel primitives before booleans"
+                "none of the selected edges is sharp: their faces meet at less than {AUTO_SMOOTH_DEG} degrees"
             ),
-            BevelError::TooWide { face, tag } => write!(
-                f,
-                "the bevel width removes face {face}{}; use a smaller width",
-                tag.as_ref()
-                    .map(|t| format!(" (tag '{t}')"))
-                    .unwrap_or_default()
-            ),
+            BevelError::TooWide { face, tag, fits } => {
+                write!(f, "the bevel width removes face {face}")?;
+                if let Some(t) = tag {
+                    write!(f, " (tag '{t}')")?;
+                }
+                match fits {
+                    Some(w) => write!(f, "; about {w:.3e} m is the most that fits here"),
+                    None => write!(f, "; use a smaller width"),
+                }
+            }
             BevelError::TooMany { cuts } => write!(
                 f,
                 "edges times segments make {cuts} cuts, too many for this mesh; use fewer segments or edges (mesh.subdivide rounds a whole mesh)"
@@ -50,6 +60,9 @@ impl std::fmt::Display for BevelError {
         }
     }
 }
+
+/// Faces that meet at less than this (radians) are coplanar: `acos` is no better near 0.
+const FLAT: f64 = 1e-6;
 
 /// Most face-by-plane cuts (a few seconds).
 const MAX_WORK: usize = 100_000_000;
@@ -64,7 +77,7 @@ struct Poly {
     strip: Option<Edge>,
 }
 
-/// Bevel `edges` of a convex closed `mesh`. New faces are tagged `bevel`. Where three round
+/// Bevel `edges` of a closed `mesh`. New faces are tagged `bevel`. Where three round
 /// bevels of equal radius meet, the corner becomes part of a sphere.
 pub fn bevel(
     mesh: &Mesh,
@@ -72,25 +85,63 @@ pub fn bevel(
     width: f64,
     segments: u32,
 ) -> Result<Mesh, BevelError> {
-    let topo = mesh.topology();
-    if !topo.closed_manifold {
+    if !mesh.topology().closed_manifold {
         return Err(BevelError::NotClosed);
     }
+    if !is_convex(mesh) {
+        return bevel_solid(mesh, edges, width, segments);
+    }
+    match clip_edges(mesh, edges, width, segments) {
+        // A boolean leaves triangles, which run out of room before the flat face they are
+        // part of does; and only the other method can tell how much would fit.
+        Err(e @ (BevelError::TooWide { .. } | BevelError::Degenerate)) => {
+            match bevel_solid(mesh, edges, width, segments) {
+                Err(BevelError::NoneSharp) => Err(e),
+                Ok(_) if has_shallow(mesh, edges) => Err(e),
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+fn is_convex(mesh: &Mesh) -> bool {
+    let b = mesh.local_bounds();
+    let eps = 1e-9 * (b.max - b.min).length().max(f64::MIN_POSITIVE);
+    let pos = |i: u32| DVec3::from_array(mesh.positions[i as usize]);
+    mesh.faces.iter().enumerate().all(|(fi, f)| {
+        let (n, p0) = (mesh.face_normal(fi), pos(f.indices[0]));
+        let mut all = mesh.positions.iter();
+        all.all(|q| n.dot(DVec3::from_array(*q) - p0) <= eps)
+    })
+}
+
+/// Whether some of `edges` are edges for [`clip_edges`] but too shallow for [`bevel_solid`].
+fn has_shallow(mesh: &Mesh, edges: &BTreeSet<Edge>) -> bool {
+    let map = edge_faces(mesh);
+    edges.iter().any(|e| {
+        let Some([a, b]) = map.get(e).map(|f| &f[..]) else {
+            return false;
+        };
+        let angle = mesh
+            .face_normal(*a as usize)
+            .angle_between(mesh.face_normal(*b as usize));
+        (FLAT..AUTO_SMOOTH_DEG.to_radians()).contains(&angle)
+    })
+}
+
+/// The convex case.
+fn clip_edges(
+    mesh: &Mesh,
+    edges: &BTreeSet<Edge>,
+    width: f64,
+    segments: u32,
+) -> Result<Mesh, BevelError> {
     let b = mesh.local_bounds();
     let diag = (b.max - b.min).length().max(f64::MIN_POSITIVE);
     let eps = 1e-9 * diag;
     let pos = |i: u32| DVec3::from_array(mesh.positions[i as usize]);
     let normals: Vec<DVec3> = (0..mesh.faces.len()).map(|i| mesh.face_normal(i)).collect();
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let p0 = pos(f.indices[0]);
-        if mesh
-            .positions
-            .iter()
-            .any(|q| normals[fi].dot(DVec3::from_array(*q) - p0) > eps)
-        {
-            return Err(BevelError::NotConvex);
-        }
-    }
 
     let k = segments.clamp(1, 64) as usize;
     let map = edge_faces(mesh);
@@ -103,7 +154,7 @@ pub fn bevel(
         }
         let (n1, n2) = (normals[fs[0] as usize], normals[fs[1] as usize]);
         let alpha = n1.angle_between(n2);
-        if !(1e-9..std::f64::consts::PI - 1e-9).contains(&alpha) {
+        if !(FLAT..std::f64::consts::PI - 1e-9).contains(&alpha) {
             continue; // coplanar faces: nothing to bevel
         }
         let (a, bpt) = (pos(e.0), pos(e.1));
@@ -188,6 +239,7 @@ pub fn bevel(
             return Err(BevelError::TooWide {
                 face: fi,
                 tag: f.tag.clone(),
+                fits: None,
             });
         }
     }
@@ -215,7 +267,7 @@ fn polygon_area(pts: &[DVec3], n: DVec3) -> f64 {
 }
 
 /// A face's UVs as a linear function of position, usable outside the face too.
-struct UvMap {
+pub(crate) struct UvMap {
     origin: DVec3,
     uv: [f64; 2],
     grad: [DVec3; 2],
@@ -223,7 +275,7 @@ struct UvMap {
 
 impl UvMap {
     /// From the face's largest corner triangle; `None` without UVs.
-    fn of(f: &Face, pos: impl Fn(u32) -> DVec3) -> Option<UvMap> {
+    pub(crate) fn of(f: &Face, pos: impl Fn(u32) -> DVec3) -> Option<UvMap> {
         if f.uvs.len() != f.indices.len() {
             return None;
         }
@@ -248,7 +300,7 @@ impl UvMap {
         })
     }
 
-    fn at(&self, q: DVec3) -> [f32; 2] {
+    pub(crate) fn at(&self, q: DVec3) -> [f32; 2] {
         [0, 1].map(|c| (self.uv[c] + self.grad[c].dot(q - self.origin)) as f32)
     }
 }
@@ -640,6 +692,22 @@ mod tests {
     }
 
     #[test]
+    fn a_box_trimmed_by_a_boolean_bevels_like_a_plain_one() {
+        use crate::csg::{boolean, default_kernel, BoolOp, Operand};
+        let of = |mesh| Operand { mesh, tag: None };
+        let (a, b) = (Mesh::cuboid([1.0; 3]), Mesh::cuboid([0.7, 3.0, 3.0]));
+        let k = default_kernel().unwrap();
+        // Triangles: their diagonals are not edges, and one triangle may vanish.
+        let m = boolean(k, BoolOp::Intersection, of(&a), &[of(&b)]).unwrap();
+        for w in [0.05, 0.3] {
+            let out = bevel(&m, &all_edges(&m), w, 1).unwrap();
+            let plain = Mesh::cuboid([0.7, 1.0, 1.0]);
+            let plain = bevel(&plain, &all_edges(&plain), w, 1).unwrap();
+            assert!((out.volume() - plain.volume()).abs() < 1e-9, "{w}");
+        }
+    }
+
+    #[test]
     fn cylinder_rim_bevel_and_errors() {
         let c = Mesh::cylinder(0.5, 1.0, 32);
         let out = bevel(&c, &around_tag(&c, "top"), 0.05, 3).unwrap();
@@ -647,12 +715,5 @@ mod tests {
         assert!(out.volume() < c.volume());
         let too = bevel(&c, &around_tag(&c, "top"), 0.6, 1);
         assert!(matches!(too, Err(BevelError::TooWide { .. })), "{too:?}");
-        // An L-shaped (non-convex) prism is refused.
-        let mut l = Mesh::cuboid([1.0; 3]);
-        l.positions[7] = [0.0, 0.0, 0.0];
-        assert!(matches!(
-            bevel(&l, &all_edges(&l), 0.05, 1),
-            Err(BevelError::NotConvex) | Err(BevelError::NotClosed)
-        ));
     }
 }

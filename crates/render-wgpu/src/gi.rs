@@ -39,7 +39,7 @@ use crate::prep::{LightKind, RenderLight};
 use crate::textures::{FullTexture, SmallTexture};
 
 /// Output pixels per texel of a view's image, along each side.
-pub const TEXEL: u32 = 2;
+pub const TEXEL: u32 = 1;
 /// Rays per gather point (a square number: they are stratified).
 const RAYS: usize = 196;
 /// Rays per coarse cell, for the second and later bounces.
@@ -141,8 +141,8 @@ const SUN_ANGLE: f32 = 0.02;
 /// Rays to each lamp for the shadows of glass, per texel.
 const GLASS_RAYS: usize = 6;
 /// Rays to each area light per texel along each side, and more where some are blocked.
-const PANEL_RAYS: usize = 3;
-const PANEL_RAYS_EDGE: usize = 8;
+const PANEL_RAYS: usize = 2;
+const PANEL_RAYS_EDGE: usize = 5;
 /// The same from a patch that only passes light on.
 const PATCH_RAYS: usize = 2;
 
@@ -338,7 +338,7 @@ impl Around {
 }
 
 /// Tile side in texels, which is also the spacing of the first gather points.
-const TILE: usize = 8;
+const TILE: usize = 16;
 
 /// Relative environment radiance in direction `d`, blurred for `rough` (1: diffuse):
 /// `environment` in shader.wgsl.
@@ -384,6 +384,16 @@ pub fn lattice(x: usize, y: usize) -> (f32, f32) {
     (
         (x * 0.754_877_67 + y * 0.569_840_29).fract() as f32,
         (x * 0.324_717_96 + y * 0.819_172_51 + 0.5).fract() as f32,
+    )
+}
+
+/// Point `k` of `n` spread evenly over the unit square, moved by `turn`. No two share a
+/// row or a column, so an edge along either axis passes them one by one: a grid would
+/// jump by a whole row.
+pub fn spread(k: usize, n: usize, turn: (f32, f32)) -> (f32, f32) {
+    (
+        (k as f32 + turn.0) / n as f32,
+        (k as f32 * 0.618_034 + turn.1).fract(),
     )
 }
 
@@ -924,9 +934,7 @@ impl Scene {
         for side in [few, many] {
             let (mut open, mut left) = (0.0, Vec3::ZERO);
             for k in 0..side * side {
-                // One ray for each tile of the light, at the same place in all of them.
-                let at = |i: usize, turn: f32| (i as f32 + turn) / side as f32;
-                let to = p.at((at(k % side, turn.0), at(k / side, turn.1))) - org;
+                let to = p.at(spread(k, side * side, turn)) - org;
                 let d2 = to.length_squared().max(1e-12);
                 let d = d2.sqrt();
                 let dir = to / d;
@@ -981,11 +989,7 @@ impl Scene {
                 }
                 tinted = true;
                 for k in 0..GLASS_RAYS {
-                    let u = (
-                        turn.0 + k as f32 * 0.754_877_7,
-                        turn.1 + k as f32 * 0.569_840_3,
-                    );
-                    let to = p.at((u.0.fract(), u.1.fract())) - org;
+                    let to = p.at(spread(k, GLASS_RAYS, turn)) - org;
                     let d = to.length();
                     if let Some(c) = self.passes(org, to / d, d * 0.999) {
                         open += e / GLASS_RAYS as f32;
@@ -1011,11 +1015,7 @@ impl Scene {
             }
             tinted = true;
             for k in 0..GLASS_RAYS {
-                let u = (
-                    turn.0 + k as f32 * 0.754_877_7,
-                    turn.1 + k as f32 * 0.569_840_3,
-                );
-                let a = l.arriving(i, pos, (u.0.fract(), u.1.fract()));
+                let a = l.arriving(i, pos, spread(k, GLASS_RAYS, turn));
                 if let Some(c) = self.passes(org, a.dir, a.max) {
                     open += e / GLASS_RAYS as f32;
                     left += c * (e / GLASS_RAYS as f32);
@@ -1392,6 +1392,28 @@ impl View {
         })
     }
 
+    /// Average of the values around texel `i` on the same surface. Values further off than
+    /// the `noise` their rays leave lie across an edge and count less.
+    fn even_out(&self, i: usize, value: impl Fn(usize) -> Option<Vec3>, noise: f32) -> Vec3 {
+        let t = &self.texels[i];
+        let Some(c) = value(i) else { return Vec3::ONE };
+        let (mut sum, mut total) = (Vec3::ZERO, 0.0);
+        for k in self.nearby(i, 2) {
+            let (Some(d), u) = (value(k), &self.texels[k]) else {
+                continue;
+            };
+            let off = (u.pos - t.pos).dot(t.normal).abs();
+            if u.normal.dot(t.normal) < 0.95 || off > t.size {
+                continue;
+            }
+            let step = (d - c).abs().max_element() / noise;
+            let k = (-step * step).exp();
+            sum += d * k;
+            total += k;
+        }
+        sum / total
+    }
+
     /// Share of an area light's light that arrives at each texel: a few rays each, more where
     /// those of nearby texels disagree, then an average over the surface that keeps edges.
     fn panel_shadow(&self, scene: &Scene, p: &Panel) -> Vec<[f32; 4]> {
@@ -1426,23 +1448,7 @@ impl View {
             if !edge[i] {
                 return c.extend(1.0).to_array();
             }
-            let t = &self.texels[i];
-            let (mut sum, mut total) = (Vec3::ZERO, 0.0);
-            for k in self.nearby(i, 2) {
-                let (Some(d), u) = (share[k], &self.texels[k]) else {
-                    continue;
-                };
-                let off = (u.pos - t.pos).dot(t.normal).abs();
-                if u.normal.dot(t.normal) < 0.95 || off > t.size {
-                    continue;
-                }
-                // Rays leave an error of about a tenth; more than that is an edge.
-                let step = (d - c).abs().max_element() / 0.12;
-                let k = (-step * step).exp();
-                sum += d * k;
-                total += k;
-            }
-            (sum / total).extend(1.0).to_array()
+            self.even_out(i, |k| share[k], 0.12).extend(1.0).to_array()
         })
     }
 
@@ -1454,16 +1460,19 @@ impl View {
         }
         let w = self.width as usize;
         let through = if scene.objects.iter().any(|o| o.clear) {
-            par::map(self.texels.len(), |i| {
+            let one = par::map(self.texels.len(), |i| {
                 let t = &self.texels[i];
-                if t.normal == Vec3::ZERO {
-                    return [1.0; 4];
-                }
                 let turn = lattice(i % w, i / w);
-                scene
-                    .through(t.pos, t.normal, turn, l, !gathered)
-                    .extend(1.0)
-                    .to_array()
+                (t.normal != Vec3::ZERO).then(|| scene.through(t.pos, t.normal, turn, l, !gathered))
+            });
+            par::map(self.texels.len(), |i| {
+                let c = match one[i] {
+                    Some(c) if self.nearby(i, 2).any(|k| one[k].is_some_and(|d| d != c)) => {
+                        self.even_out(i, |k| one[k], 0.4)
+                    }
+                    c => c.unwrap_or(Vec3::ONE),
+                };
+                c.extend(1.0).to_array()
             })
         } else {
             Vec::new()

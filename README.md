@@ -375,8 +375,17 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   the bevel from the face beside it.
 
   An unknown tag fails with `UNKNOWN_TAG` and lists the tags that do exist; a selector that
-  matches nothing fails with `EMPTY_SELECTION`. Bevel works on closed convex meshes only.
-  Anything else fails with `UNSUPPORTED_GEOMETRY` and says why.
+  matches nothing fails with `EMPTY_SELECTION`. Any closed mesh
+  can be bevelled, also after a boolean: rims of holes, inside corners (filled), and
+  corners where both kinds meet. A width there is no room for fails with
+  `INVALID_DIMENSION`, naming about the largest that fits. On a mesh with holes or
+  hollows, edges where the surface turns less than 40 degrees are left alone: they are
+  shaded smooth.
+
+  ![A drilled bracket with sharp edges, and the same one with every edge rounded](docs/images/bevel_after_boolean.jpg)
+  *[`examples/bevel_after_boolean.jsonl`](examples/bevel_after_boolean.jsonl): two booleans,
+  then one `mesh.bevel` with `"edges": "all"` on the right.*
+
 - `mesh.boolean`: `union`, `difference` or `intersection` of a `base` with `tools`. Each
   operand is a mesh with an optional transform, an optional `tag` for the faces it creates,
   and an optional `pattern`. The 20-hole plate is one op:

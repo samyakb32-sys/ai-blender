@@ -219,15 +219,20 @@ fn unsupported_degeneracies_are_reported() {
     let e = err(rt.apply_value(json!({"version":1,"scene":"d","ops":[
         {"op":"mesh.boolean","id":"x","operation":"intersection","base":{"mesh":"cube"},"tools":[{"mesh":"cube","translation":[5,0,0]}]}]})));
     assert_eq!(e.code, ErrorCode::EmptyResult, "{}", e.message);
-    // Bevel after a boolean (non-convex): refused with the reason.
+    // Bevel after a boolean: too wide for the wall that is left, with a width that fits.
     let e = err(rt.apply_value(json!({"version":1,"scene":"d","ops":[
         {"op":"mesh.boolean","id":"tube","operation":"difference","base":{"mesh":"cube"},"tools":[{"mesh":"rod"}]},
-        {"op":"mesh.bevel","id":"x","source":"tube","edges":"all","width":0.01}]})));
+        {"op":"mesh.bevel","id":"x","source":"tube","edges":"all","width":0.4}]})));
+    assert_eq!((e.code, e.op_index), (ErrorCode::InvalidDimension, Some(1)));
+    assert!(e.message.contains("most that fits"), "{}", e.message);
+    // Edges that are shaded smooth are not edges to bevel.
+    let e = err(rt.apply_value(json!({"version":1,"scene":"d","ops":[
+        {"op":"mesh.boolean","id":"tube","operation":"difference","base":{"mesh":"cube"},"tools":[{"mesh":"rod","tag":"bore"}]},
+        {"op":"mesh.bevel","id":"x","source":"tube","edges":{"between":["bore","bore"]},"width":0.01}]})));
     assert_eq!(
-        (e.code, e.op_index),
-        (ErrorCode::UnsupportedGeometry, Some(1))
+        (e.code, e.path.as_deref()),
+        (ErrorCode::EmptySelection, Some("/ops/1/edges"))
     );
-    assert!(e.message.contains("convex"));
     // STL without units is refused; with scale it imports.
     let mut stl = vec![0u8; 80];
     stl.extend_from_slice(&0u32.to_le_bytes());

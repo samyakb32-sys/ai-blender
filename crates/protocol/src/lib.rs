@@ -333,7 +333,7 @@ pub struct MeshLathe {
     /// `[radius, height]` points in metres, 2 to 1000 of them.
     pub profile: Vec<[f64; 2]>,
     /// Hollow it out: the profile is the outside of a wall this thick, open where the
-    /// profile ends off the axis. Faces are then tagged `outside`, `inside` and `rim`
+    /// profile ends off the axis (at least one end must). Faces are then tagged `outside`, `inside` and `rim`
     /// (without it `side`, `top` and `bottom`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall: Option<f64>,
@@ -499,15 +499,17 @@ pub enum EdgeSelector {
     Any(Vec<EdgeSelector>),
 }
 
-/// Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces
-/// are tagged `bevel`; the source mesh is unchanged. `edges: "all"` with several segments
+/// Bevel (round or chamfer) selected edges of a closed mesh into a new mesh: a box, or what
+/// a boolean leaves, hole rims and inside corners included (these are filled). New faces are
+/// tagged `bevel`; the source mesh is unchanged. `edges: "all"` with several segments
 /// makes a rounded box with spherical corners.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshBevel {
     /// ID of the new mesh.
     pub id: String,
-    /// Mesh to bevel. It must be convex (bevel before booleans).
+    /// Mesh to bevel. It must be closed. On one with holes or hollows, edges where the surface
+    /// turns less than 40 degrees stay as they are: they are shaded smooth.
     pub source: String,
     pub edges: EdgeSelector,
     /// Distance from the original edge to where the bevel meets each face, in metres.
@@ -1043,7 +1045,8 @@ pub struct LightSpot {
 
 /// Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines
 /// from its front only, softly, and shows in reflections as a bright rectangle, but is not
-/// itself seen by the camera. Aim it with `direction` or `target` (not both; default
+/// itself seen by the camera: for a window that looks bright, put an emissive panel behind
+/// it. Aim it with `direction` or `target` (not both; default
 /// straight down). Creates or replaces the light.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1065,7 +1068,8 @@ pub struct LightArea {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll_deg: Option<f64>,
     /// Luminous power in lumens, all of it sent forwards; default 800. The size does not
-    /// change it: a bigger light is softer, not brighter.
+    /// change it: a bigger light is softer, not brighter. Exposure follows the strongest
+    /// light, so this sets the balance between lights; `exposure_ev100` sets the brightness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lumens: Option<f64>,
     /// Linear RGB tint, default white.
@@ -2028,10 +2032,12 @@ pub struct VisibleObject {
     pub node: String,
     /// Value of this node in the `object_id` pass.
     pub object_id: u32,
+    /// Pixels where it is in front. What shows only through glass is behind it: 0.
     pub visible_pixels: u64,
-    /// Projected world bounds in pixels `[xmin, ymin, xmax, ymax]`, may extend past the image.
+    /// Its bounding box projected to pixels, `[xmin, ymin, xmax, ymax]`; may extend past the
+    /// image, and past a round object itself.
     pub projected_bounds: [f64; 4],
-    /// True if the projected bounds cross an image edge or the near plane.
+    /// True if `projected_bounds` cross an image edge or the near plane.
     pub clipped: bool,
 }
 

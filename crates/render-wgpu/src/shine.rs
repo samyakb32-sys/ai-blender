@@ -13,7 +13,7 @@ use engine3d_geometry::Aabb;
 use engine3d_runtime::Tonemap;
 use glam::{DMat4, DVec3, Vec3};
 
-use crate::gi::{environment, lattice, Around, Lighting, Scene};
+use crate::gi::{environment, lattice, spread, Around, Lighting, Scene};
 use crate::par;
 use crate::{glow, prep, BACKGROUND};
 
@@ -30,7 +30,7 @@ const SPLIT_RAYS: f32 = 12.0;
 /// Surfaces smoother than this take one ray.
 const ROUGH: f32 = 0.08;
 /// Rays to an area light from a surface seen in a mirror or through glass, along each side.
-const PANEL_RAYS: usize = 4;
+const PANEL_RAYS: f32 = 4.0;
 
 /// Part of a view, at rendered (supersampled) resolution.
 pub struct Image {
@@ -193,6 +193,9 @@ impl Surface {
             return self.n;
         }
         let a = self.rough * self.rough;
+        // Without the few facets that lean furthest: too rare to average out, they would
+        // leave dots.
+        let x = x * 0.98;
         let cos2 = (1.0 - x) / (1.0 + (a * a - 1.0) * x);
         let (t, b) = self.n.any_orthonormal_pair();
         let (s, c) = (y * std::f32::consts::TAU).sin_cos();
@@ -321,7 +324,6 @@ impl<'a> Tracer<'a> {
                     (ROUGH_RAYS / samples / if samples == 1 { 4 } else { 1 }).max(1)
                 };
                 for r in 0..rays {
-                    let j = (r * samples + k) as f32;
                     let path = Path {
                         weight: 1.0,
                         depth: 0,
@@ -331,10 +333,7 @@ impl<'a> Tracer<'a> {
                         split: s.rough >= ROUGH,
                         crossed: Crossed::default(),
                         panels: false,
-                        turn: (
-                            (turn.0 + j * 0.754_877_7).fract(),
-                            (turn.1 + j * 0.569_840_3).fract(),
-                        ),
+                        turn: spread(r * samples + k, rays * samples, turn),
                     };
                     let c = if s.glass > 0.0 {
                         self.glass(&s, dir, path)
@@ -362,7 +361,11 @@ impl<'a> Tracer<'a> {
                     return c;
                 }
                 // Neighbours on the same surface: the rougher, the wider they may be apart.
-                let reach = if rough < 0.2 { 1 } else { 2 };
+                let reach = match rough {
+                    r if r < 0.2 => 1,
+                    r if r < 0.3 => 2,
+                    _ => 3,
+                };
                 let (x, y) = (i % w, i / w);
                 let mut sum = Vec3::ZERO;
                 let mut total = 0.0;
@@ -370,7 +373,7 @@ impl<'a> Tracer<'a> {
                     for u in x.saturating_sub(reach)..(x + reach + 1).min(w) {
                         let (d, m, _) = &out[v * w + u];
                         if d[3] == c[3] && m.dot(n) > 0.95 {
-                            let k = 1.0 - 0.25 * u.abs_diff(x).max(v.abs_diff(y)) as f32;
+                            let k = 1.0 - 0.2 * u.abs_diff(x).max(v.abs_diff(y)) as f32;
                             sum += Vec3::from_slice(d) * k;
                             total += k;
                         }
@@ -518,10 +521,7 @@ impl<'a> Tracer<'a> {
             f(Path {
                 weight: p.weight / n,
                 split: true,
-                turn: (
-                    (p.turn.0 + k as f32 * 0.754_877_7).fract(),
-                    (p.turn.1 + k as f32 * 0.569_840_3).fract(),
-                ),
+                turn: spread(k, n as usize, p.turn),
                 ..p
             })
         };
@@ -643,8 +643,11 @@ impl<'a> Tracer<'a> {
                     k += shine.min(Vec3::splat(most));
                 }
                 if self.light.lights[i].shadows {
-                    let rays = if p.split { 1 } else { PANEL_RAYS };
-                    let many = if p.split { 1 } else { PANEL_RAYS * 2 };
+                    // As many rays as this light's part in the pixel is worth.
+                    let part = (k.max_element() * p.weight).min(1.0).sqrt();
+                    let most = if p.split { 1.0 } else { PANEL_RAYS };
+                    let rays = (most * part).ceil().max(1.0) as usize;
+                    let many = if rays > 1 { rays * 2 } else { 1 };
                     k *= self.scene.panel_share(l, s.pos, s.geo, p.turn, rays, many);
                 }
                 c += k;

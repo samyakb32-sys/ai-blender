@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 pub mod bevel;
+mod bevel_solid;
 pub mod csg;
 pub mod sculpt;
 pub mod select;

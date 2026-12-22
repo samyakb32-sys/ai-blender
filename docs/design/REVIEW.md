@@ -181,12 +181,10 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     plane holds its vertices and whose polygon contains its centroid. That face's tag and affine UV map are copied.
     Tool faces are flipped for `difference`. Any kernel gets tags and UVs this way. A triangle that matches no face
     (it does not happen in the tests) would get no tag.
-26. **Bevel works on convex closed meshes only.** It clips the mesh by planes that are chords of the fillet arc, so
-    neighbouring corners meet exactly. Concave meshes, open meshes and widths too large for a face fail with
-    `UNSUPPORTED_GEOMETRY` and name the face. That means bevel after a boolean is refused for now. A general
-    vertex-and-edge bevel is later work. Where three round bevels of equal radius meet, the creased
-    corner the planes leave is replaced by a spherical patch of `segments`² triangles; with unequal radii or
-    `segments: 1` the planes' own corner stays.
+26. **Bevel has two methods.** A convex mesh is clipped by planes that are chords of the fillet arc, so neighbouring
+    corners meet exactly. Where three round bevels of equal radius meet, the creased corner the planes leave is
+    replaced by a spherical patch of `segments`² triangles; with unequal radii or `segments: 1` the planes' own
+    corner stays. All other meshes, and a convex one the planes fail on, go to item 45.
 27. **Pattern composition.** A pattern copy is `P_i · M`: the operand's own transform first, then the pattern
     offset in the parent space. The grid order is X fastest, then Z, then Y. At most 10,000 copies. A patterned
     `base` is only allowed for `union`.
@@ -268,11 +266,22 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     wrong way along u; now they agree with Blender (tested directly and in a mirror).
 44. **Area lights** (`light.area`) are shaded in closed form: the polygon formula for matte surfaces, linearly
     transformed cosines for highlights, with our own fitted table (`scripts/ltc_table.py`). GPU and CPU use the same
-    formulas. Shadows at `high` are rays per 2x2 pixels, more where neighbours disagree, then averaged over the
+    formulas. Shadows at `high` are rays per pixel, more where neighbours disagree, then averaged over the
     surface; across a test soft edge they are within about 5 points of 100 of the exact share. Checked against
     Cycles through the bridge: brightness over a floor differs from a bulb's by less than 1% either way.
     Not done: discs, textures on the light, a visible panel. On the way: water that touched its glass closer than a
     ray's first step rendered as a black band; rays now remember what they just crossed.
+45. **Bevel after a boolean.** Coplanar triangles with one tag and texture are joined into regions, each region's
+    outline moves inwards, a strip joins the two sides of every bevelled edge and a patch closes each corner.
+    Convex edges lose material and concave ones gain it by the same formulas. Closed by construction; an outline
+    that would turn round or cross itself is refused, and a bisection finds about the width that fits. Limits: one
+    width for all edges; edges under 40 degrees stay (they shade smooth); the refusal is for the whole mesh, so one
+    sliver from an oblique cut limits every edge; strips that only pass each other in space, without sharing a
+    face, are not checked against each other. Corner patches of more than three edges are smooth, not exact.
+46. **Sampling of area-light shadows.** The rays formed a grid, so a shadow edge along the light's own axis moved a
+    whole row at once and left a hatch; two test agents' pictures showed it. They now form a rank-1 lattice (no two
+    share a row or column), as do rays for rough mirrors and glass shadows, which are also averaged over the
+    surface. Traced images are one texel per output pixel (was 2x2), which removes dashed outlines.
 
 ## C. Risks to watch
 

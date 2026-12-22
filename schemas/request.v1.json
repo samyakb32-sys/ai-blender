@@ -502,7 +502,7 @@
               ]
             },
             "wall": {
-              "description": "Hollow it out: the profile is the outside of a wall this thick, open where the\nprofile ends off the axis. Faces are then tagged `outside`, `inside` and `rim`\n(without it `side`, `top` and `bottom`).",
+              "description": "Hollow it out: the profile is the outside of a wall this thick, open where the\nprofile ends off the axis (at least one end must). Faces are then tagged `outside`, `inside` and `rim`\n(without it `side`, `top` and `bottom`).",
               "format": "double",
               "type": [
                 "number",
@@ -689,7 +689,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged. `edges: \"all\"` with several segments\nmakes a rounded box with spherical corners.",
+          "description": "Bevel (round or chamfer) selected edges of a closed mesh into a new mesh: a box, or what\na boolean leaves, hole rims and inside corners included (these are filled). New faces are\ntagged `bevel`; the source mesh is unchanged. `edges: \"all\"` with several segments\nmakes a rounded box with spherical corners.",
           "properties": {
             "edges": {
               "$ref": "#/$defs/EdgeSelector"
@@ -712,7 +712,7 @@
               ]
             },
             "source": {
-              "description": "Mesh to bevel. It must be convex (bevel before booleans).",
+              "description": "Mesh to bevel. It must be closed. On one with holes or hollows, edges where the surface\nturns less than 40 degrees stay as they are: they are shaded smooth.",
               "type": "string"
             },
             "width": {
@@ -1757,7 +1757,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines\nfrom its front only, softly, and shows in reflections as a bright rectangle, but is not\nitself seen by the camera. Aim it with `direction` or `target` (not both; default\nstraight down). Creates or replaces the light.",
+          "description": "Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines\nfrom its front only, softly, and shows in reflections as a bright rectangle, but is not\nitself seen by the camera: for a window that looks bright, put an emissive panel behind\nit. Aim it with `direction` or `target` (not both; default\nstraight down). Creates or replaces the light.",
           "properties": {
             "color": {
               "description": "Linear RGB tint, default white.",
@@ -1789,7 +1789,7 @@
               "type": "string"
             },
             "lumens": {
-              "description": "Luminous power in lumens, all of it sent forwards; default 800. The size does not\nchange it: a bigger light is softer, not brighter.",
+              "description": "Luminous power in lumens, all of it sent forwards; default 800. The size does not\nchange it: a bigger light is softer, not brighter. Exposure follows the strongest\nlight, so this sets the balance between lights; `exposure_ev100` sets the brightness.",
               "format": "double",
               "type": [
                 "number",

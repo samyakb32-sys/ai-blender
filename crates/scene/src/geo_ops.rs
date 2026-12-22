@@ -296,11 +296,13 @@ pub(super) fn mesh_bevel(
     let out = bevel(&src.mesh, &edges, width, segments).map_err(|e| {
         let code = match e {
             BevelError::TooWide { .. } => ErrorCode::InvalidDimension,
+            BevelError::NoneSharp => ErrorCode::EmptySelection,
             BevelError::TooMany { .. } => ErrorCode::InvalidValue,
             _ => ErrorCode::UnsupportedGeometry,
         };
         let field = match e {
             BevelError::TooWide { .. } => "width",
+            BevelError::NoneSharp => "edges",
             BevelError::TooMany { .. } => "segments",
             _ => "source",
         };

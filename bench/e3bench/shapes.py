@@ -298,6 +298,50 @@ def _dog(ms, mcp, scene) -> list[str]:
     return why
 
 
+def _bracket(ms, mcp, scene) -> list[str]:
+    if why := _missing(ms, "bracket"):
+        return why
+    b, r = ms["bracket"], 0.003
+    for i, want in enumerate((0.16, 0.1, 0.1)):
+        _want(why, f"size {'XYZ'[i]}", b.size[i], want, 0.0005)
+        _want(why, f"centre {'XYZ'[i]}", b.mid[i], (0, 0.05, 0)[i], 0.0005)
+    if not b.closed():
+        why.append("the bracket is not a closed solid")
+    if b.pieces() != 1:
+        why.append("the bracket is not one piece")
+    holes = [(0.05, 0.03), (0.05, -0.03), (0.0, 0.0)]
+    for x, z in holes:
+        if b.inside((x, 0.006, z)):
+            why.append(f"no hole at x={x}, z={z}")
+        elif not b.inside((x + 0.0115, 0.006, z)):
+            why.append(f"the hole at x={x}, z={z} is too wide")
+    if why:
+        return why
+
+    # A corner rounded with radius r leaves (sqrt 2 - 1) r of the way in; a chamfer more.
+    def rounded(name, corner, inwards):
+        k = 1 / math.sqrt(2)
+        d = tuple(k * v for v in inwards)
+        hits = [t for t in b.hits(tuple(c - 0.004 * v for c, v in zip(corner, d)), d) if t > 0]
+        depth = hits[0] - 0.004 if hits else math.inf
+        if abs(depth - (math.sqrt(2) - 1) * r) > 0.0004:
+            why.append(f"{name} is not rounded with 3 mm")
+
+    e = 0.0001
+    rounded("the plate's top front edge", (0.03, 0.012, 0.05), (0, -1, -1))
+    rounded("the upright's top edge", (-0.068, 0.1, 0.01), (-1, -1, 0))
+    for x, z in holes:
+        rounded(f"the upper rim of the hole at x={x}", (x + 0.01, 0.012, z + e), (1, -1, 0))
+        rounded(f"the lower rim of the hole at x={x}", (x + 0.01, 0, z + e), (1, 1, 0))
+    # The inside corner is filled: seen from the air, the surface comes early.
+    k = 1 / math.sqrt(2)
+    hits = [t for t in b.hits((-0.058, 0.022, 0.02), (-k, -k, 0)) if t > 0]
+    gap = 0.01 * math.sqrt(2) - hits[0] if hits else -1
+    if abs(gap - (math.sqrt(2) - 1) * r) > 0.0004:
+        why.append("the inside corner between plate and upright is not filled with a 3 mm round")
+    return why
+
+
 def check(look, scene: str, mcp) -> list[str]:
     return look(meshes(mcp, scene), mcp, scene)
 
@@ -352,6 +396,17 @@ DOG = [
     {"op": "camera.look_at", "id": "cam", "eye": [0.9, 0.6, 1.3], "target": [0, 0.24, 0]},
 ]
 
+BRACKET = [
+    {"op": "mesh.box", "id": "base_m", "size": [0.16, 0.012, 0.1]}, {"op": "mesh.box", "id": "up_m", "size": [0.012, 0.1, 0.1]},
+    {"op": "mesh.cylinder", "id": "drill", "radius": 0.01, "height": 0.1, "segments": 64},
+    {"op": "mesh.boolean", "id": "body", "operation": "union", "base": {"mesh": "base_m", "translation": [0, 0.006, 0]},
+     "tools": [{"mesh": "up_m", "translation": [-0.074, 0.05, 0]}]},
+    {"op": "mesh.boolean", "id": "drilled", "operation": "difference", "base": {"mesh": "body"},
+     "tools": [{"mesh": "drill", "translation": p} for p in ([0.05, 0, 0.03], [0.05, 0, -0.03], [0, 0, 0])]},
+    {"op": "mesh.bevel", "id": "soft", "source": "drilled", "edges": "all", "width": 0.003, "segments": 6},
+    _node("bracket", "soft"),
+]
+
 # id, prompt, checker, setup, reference
 SPECS = [
     ("mug", "In scene `{s}`, build a round mug standing on the floor (y = 0), centred on the Y axis. Node `mug` is the "
@@ -375,4 +430,9 @@ SPECS = [
      "Two eyes and a nose are nodes of their own. Give it fitting colours, and add a camera `cam` that shows all of it "
      "from the front and a little from the side. Make it look as good as you reasonably can; someone will look at "
      "a picture of it.", _dog, [], DOG),
+    ("bracket", "In scene `{s}`, model a machined angle bracket as node `bracket`, one closed solid: a base plate 16 cm (X) x 10 cm (Z), "
+     "12 mm thick, lying on the ground centred on the origin, and an upright plate at its left end (-X), 12 mm thick, as wide as the "
+     "base and 10 cm high from the ground. Three vertical holes of 20 mm diameter go through the base at x, z = [0.05, 0.03], [0.05, -0.03] and [0, 0]. "
+     "All edges are rounded with a 3 mm radius: the outside ones, both rims of every hole, and the inside corner between the plates, which is filled.",
+     _bracket, [], BRACKET),
 ]
