@@ -1,7 +1,7 @@
 //! Semantic edge selection from face tags. Edges are undirected vertex pairs `(a, b)`
 //! with `a < b`, so selectors need welded meshes (all generated primitives are).
 
-use crate::Mesh;
+use crate::{Mesh, AUTO_SMOOTH_DEG};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,6 +64,26 @@ pub fn between(mesh: &Mesh, a: &str, b: &str) -> BTreeSet<Edge> {
         .collect()
 }
 
+/// Sharp edges (the surface turns more than [`AUTO_SMOOTH_DEG`]) that stick out, or with
+/// `concave` those that lie in an inside corner.
+pub fn sharp(mesh: &Mesh, concave: bool) -> BTreeSet<Edge> {
+    let least = AUTO_SMOOTH_DEG.to_radians();
+    let at = |i: u32| DVec3::from_array(mesh.positions[i as usize]);
+    edge_faces(mesh)
+        .into_iter()
+        .filter(|(e, fs)| {
+            let &[a, b] = &fs[..] else { return false };
+            let (na, nb) = (mesh.face_normal(a as usize), mesh.face_normal(b as usize));
+            // Along the edge as face `a` runs.
+            let f = &mesh.faces[a as usize].indices;
+            let along = (0..f.len()).any(|i| (f[i], f[(i + 1) % f.len()]) == *e);
+            let d = (at(e.1) - at(e.0)) * if along { 1.0 } else { -1.0 };
+            na.angle_between(nb) > least && (na.dot(d.cross(nb)) > 0.0) == concave
+        })
+        .map(|(e, _)| e)
+        .collect()
+}
+
 /// Edges parallel to `axis` within 0.01°.
 pub fn parallel(mesh: &Mesh, axis: DVec3) -> BTreeSet<Edge> {
     let axis = axis.normalize();
@@ -95,5 +115,8 @@ mod tests {
         assert_eq!(between(&b, "top", "front").len(), 1);
         assert_eq!(between(&b, "top", "bottom").len(), 0);
         assert_eq!(parallel(&b, DVec3::Y).len(), 4);
+        assert_eq!(sharp(&b, false).len(), 12);
+        assert_eq!(sharp(&b, true).len(), 0);
+        assert_eq!(sharp(&c, false), around_tag(&c, "side"));
     }
 }

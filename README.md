@@ -367,6 +367,7 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   - `"top"`: every edge around the faces tagged `top`;
   - `{"between":["top","side"]}`: edges shared by the two tags;
   - `{"parallel":"y"}`: edges along an axis;
+  - `"convex"` or `"concave"`: sharp edges that stick out, or those of inside corners;
   - `"all"`, or a list of selectors (their union). In a list, a pair of tags means between:
     `[["top","front"],["top","back"]]`.
 

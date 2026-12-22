@@ -225,6 +225,9 @@ fn select_edges(
     };
     Ok(match sel {
         p::EdgeSelector::Tag(t) if t == "all" => select::all_edges(mesh),
+        p::EdgeSelector::Tag(t) if t == "convex" || t == "concave" => {
+            select::sharp(mesh, t == "concave")
+        }
         p::EdgeSelector::Tag(t) => {
             check(t, field)?;
             select::around_tag(mesh, t)

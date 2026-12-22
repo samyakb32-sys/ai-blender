@@ -273,15 +273,19 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     ray's first step rendered as a black band; rays now remember what they just crossed.
 45. **Bevel after a boolean.** Coplanar triangles with one tag and texture are joined into regions, each region's
     outline moves inwards, a strip joins the two sides of every bevelled edge and a patch closes each corner.
-    Convex edges lose material and concave ones gain it by the same formulas. Closed by construction; an outline
-    that would turn round or cross itself is refused, and a bisection finds about the width that fits. Limits: one
+    Convex edges lose material and concave ones gain it by the same formulas. Where one inside edge meets two
+    outside ones (or the reverse) the patch is the piece of torus a rolling ball leaves; a test agent had seen
+    the fold that a general patch made there. Closed by construction; an outline that would turn round or cross itself is refused, and a bisection finds about the width that fits. Limits: one
     width for all edges; edges under 40 degrees stay (they shade smooth); the refusal is for the whole mesh, so one
     sliver from an oblique cut limits every edge; strips that only pass each other in space, without sharing a
-    face, are not checked against each other. Corner patches of more than three edges are smooth, not exact.
+    face, are not checked against each other. Corners of more than three edges, or of unequal
+    angles, get a general patch: smooth where all edges are of one kind, and possibly creased where kinds mix.
 46. **Sampling of area-light shadows.** The rays formed a grid, so a shadow edge along the light's own axis moved a
     whole row at once and left a hatch; two test agents' pictures showed it. They now form a rank-1 lattice (no two
     share a row or column), as do rays for rough mirrors and glass shadows, which are also averaged over the
-    surface. Traced images are one texel per output pixel (was 2x2), which removes dashed outlines.
+    surface. What a mirror shows gets at least 9 rays per light, however dark (a third agent's picture had a
+    hatch in a dark reflection). Traced images are one texel per output pixel (was 2x2), which removes dashed
+    outlines.
 
 ## C. Risks to watch
 

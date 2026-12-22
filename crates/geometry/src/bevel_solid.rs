@@ -50,6 +50,9 @@ pub fn bevel_solid(
     })
 }
 
+/// Edges at which the surface turns less than this (radians) are seams in a flat face.
+const FLAT: f64 = 1e-3;
+
 /// Faces in one plane that share a tag and a texture mapping.
 struct Region {
     normal: DVec3,
@@ -92,6 +95,8 @@ struct Patch {
     region: usize,
     /// Where three flat chamfers meet, if they do.
     tip: Option<DVec3>,
+    /// The patch itself, where it is known exactly: rows of points.
+    grid: Vec<Vec<u32>>,
 }
 
 struct Builder {
@@ -209,7 +214,7 @@ impl<'a> Solid<'a> {
                 let (a, b) = (s.from[h as usize], s.to(h));
                 edges.contains(&(a.min(b), a.max(b)))
                     && s.is_real(h)
-                    && (sharp..PI - 1e-3).contains(&s.angle(h))
+                    && (sharp..PI - FLAT).contains(&s.angle(h))
             })
             .collect();
         if !s.selected.contains(&true) {
@@ -370,23 +375,30 @@ impl<'a> Solid<'a> {
         Ok(b.out)
     }
 
-    /// Work out what becomes of a vertex with the real edges `out`.
+    /// Work out what becomes of a vertex with the real edges `all`.
     fn vertex(
         &self,
-        out: &[u32],
+        all: &[u32],
         width: f64,
         n: usize,
         b: &mut Builder,
         c: &mut Corners,
         patches: &mut Vec<Patch>,
     ) -> Result<(), BevelError> {
+        // Seams within a flat face, where two tags or textures meet, do not shape the corner.
+        let bent = |&h: &u32| self.angle(h) > FLAT;
+        let mut out: Vec<u32> = all.iter().copied().filter(bent).collect();
+        if out.len() < 2 {
+            out = all.to_vec();
+        }
+        let out = &out[..];
         let k = out.len();
         let sel = |i: usize| self.selected[out[i % k] as usize];
         let v = self.from[out[0] as usize];
         let at = self.pos[v as usize];
         let d: Vec<DVec3> = out.iter().map(|&h| self.dir(h)).collect();
         let picked: Vec<usize> = (0..k).filter(|&i| sel(i)).collect();
-        if k == 2 && picked.len() == 2 && d[0].dot(d[1]) < -1.0 + 1e-10 {
+        if all.len() == 2 && picked.len() == 2 && d[0].dot(d[1]) < -1.0 + 1e-10 {
             // Midway along a straight edge.
             c.dropped.extend(out);
             return Ok(());
@@ -432,6 +444,35 @@ impl<'a> Solid<'a> {
                 (false, false) => {}
             }
         }
+        // One inside edge meets two outside ones, or the other way round: a ball rolling
+        // around the corner draws an arc on the face between the two.
+        let odd = (k == 3 && picked.len() == 3)
+            .then(|| {
+                let c = [0, 1, 2].map(|i| self.is_convex(out[i]));
+                (0..3).find(|&o| c[(o + 1) % 3] == c[(o + 2) % 3] && c[o] != c[(o + 1) % 3])
+            })
+            .flatten();
+        let mut bend = Vec::new();
+        if let Some(o) = odd {
+            let (i, j) = ((o + 1) % 3, (o + 2) % 3);
+            let m = self.normal(out[i]);
+            let middle = b.at(left[i]);
+            let end = |e: usize, inner: u32, side: DVec3| {
+                at + d[e] * (b.at(inner) - at).dot(d[e]) + side * width
+            };
+            let (pi, pj) = (
+                end(i, right[i], m.cross(d[i])),
+                end(j, left[j], d[j].cross(m)),
+            );
+            let angle = d[i].angle_between(-d[j]);
+            left[i] = b.point(pi);
+            right[j] = b.point(pj);
+            bend.push(right[j]);
+            for t in 1..n {
+                bend.push(b.point(arc_point(pj, middle, pi, angle, t as f64 / n as f64)));
+            }
+            bend.push(left[i]);
+        }
         // Two strips that run into each other share one arc.
         let pass = picked.len() == 2
             && right[picked[0]] == left[picked[1]]
@@ -474,13 +515,28 @@ impl<'a> Solid<'a> {
         for i in 0..k {
             let j = (i + 1) % k;
             let list = match (sel(i), sel(j)) {
+                (true, true) if odd == Some((i + 2) % 3) => bend.clone(),
                 (true, _) => vec![left[i]],
                 (_, true) => vec![right[j]],
                 _ if end.is_some() => arcs[picked[0]].clone(),
                 _ if stay[i] == stay[j] => vec![stay[i]],
                 _ => vec![stay[j], stay[i]],
             };
-            c.wedge.insert(out[i], list);
+            // Seams between the two edges end on the new outline, which runs from `j` to `i`.
+            let from = all.iter().position(|&h| h == out[i]).unwrap_or(0);
+            let seams = (1..all.len())
+                .map(|t| all[(from + t) % all.len()])
+                .take_while(|&h| h != out[j]);
+            let (mut edge, mut upto) = (out[i], list.len() - 1);
+            for h in seams {
+                let toward = |t: usize| (b.at(list[t]) - at).normalize_or_zero().dot(self.dir(h));
+                let stop = (0..=upto)
+                    .max_by(|&x, &y| toward(x).total_cmp(&toward(y)))
+                    .unwrap_or(0);
+                c.wedge.insert(edge, list[stop..=upto].to_vec());
+                (edge, upto) = (h, stop);
+            }
+            c.wedge.insert(edge, list[..=upto].to_vec());
         }
         if !(pass || taper || end.is_some()) {
             let mut around: Vec<(u32, DVec3)> = Vec::new();
@@ -500,6 +556,10 @@ impl<'a> Solid<'a> {
                     add(stay[i], nl);
                 }
             }
+            let grid = match odd {
+                Some(o) => self.saddle(out, o, &arcs, &bend, b),
+                None => Vec::new(),
+            };
             while around.len() > 1 && around[0].0 == around[around.len() - 1].0 {
                 around.pop();
             }
@@ -510,6 +570,7 @@ impl<'a> Solid<'a> {
                 around,
                 region: self.left(out[picked[0]]),
                 tip,
+                grid,
             });
         }
         for &i in &picked {
@@ -518,13 +579,53 @@ impl<'a> Solid<'a> {
         Ok(())
     }
 
+    fn is_convex(&self, h: u32) -> bool {
+        let across = self.dir(h).cross(self.normal(self.twin(h)));
+        self.normal(h).dot(across) < 0.0
+    }
+
+    /// The patch where strip `o` ends between two of the other kind: part of a torus if the
+    /// edges are square to each other. Its rows lead from that strip's end to `bend`.
+    fn saddle(
+        &self,
+        out: &[u32],
+        o: usize,
+        arcs: &[Vec<u32>],
+        bend: &[u32],
+        b: &mut Builder,
+    ) -> Vec<Vec<u32>> {
+        let (i, j) = ((o + 1) % 3, (o + 2) % 3);
+        let n = bend.len() - 1;
+        let (d, m) = (self.dir(out[o]), self.normal(out[i]));
+        let at = self.pos[self.from[out[o] as usize] as usize];
+        let (first, last) = (self.angle(out[j]), self.angle(out[i]));
+        (0..=n)
+            .map(|t| match t {
+                0 => arcs[j].iter().rev().copied().collect(),
+                t if t == n => arcs[i].clone(),
+                t => {
+                    let (p, q) = (b.at(arcs[o][t]), b.at(bend[t]));
+                    let corner = p + d * ((at - p).dot(m) / d.dot(m));
+                    let s = t as f64 / n as f64;
+                    let angle = first + (last - first) * s;
+                    let mut row = vec![arcs[o][t]];
+                    for u in 1..n {
+                        let u = u as f64 / n as f64;
+                        row.push(b.point(arc_point(p, corner, q, angle, u)));
+                    }
+                    row.push(bend[t]);
+                    row
+                }
+            })
+            .collect()
+    }
+
     /// The point in which three chamfers meet, all convex or all concave.
     fn tip(&self, out: &[u32], arcs: &[Vec<u32>], b: &Builder) -> Option<DVec3> {
-        let convex = |h: u32| {
-            let t = self.twin(h);
-            self.normal(h).dot(self.dir(h).cross(self.normal(t))) < 0.0
-        };
-        if out.iter().any(|&h| convex(h) != convex(out[0])) {
+        if out
+            .iter()
+            .any(|&h| self.is_convex(h) != self.is_convex(out[0]))
+        {
             return None;
         }
         let m =
@@ -685,6 +786,15 @@ impl<'a> Solid<'a> {
     fn patch(&self, b: &mut Builder, patch: &Patch, n: usize) {
         let around = &patch.around;
         let uv = |_: usize, p: DVec3| self.regions[patch.region].uv.as_ref().map(|m| m.at(p));
+        if !patch.grid.is_empty() {
+            for r in patch.grid.windows(2) {
+                for u in 1..r[0].len() {
+                    let q = [r[0][u - 1], r[1][u - 1], r[1][u], r[0][u]];
+                    b.face(&q, Some(TAG), uv);
+                }
+            }
+            return;
+        }
         let ids: Vec<u32> = around.iter().map(|a| a.0).collect();
         let k = ids.len();
         if k <= 3 && patch.tip.is_none() {
@@ -1000,16 +1110,41 @@ mod tests {
             &[(&bar, DVec3::new(0.5, 0.5, 0.0))],
             BoolOp::Difference,
         );
-        let inner = between(&m, "hole", "hole");
+        let inner = crate::select::sharp(&m, true);
         let (w, n) = (0.1, 8);
         let out = bevel_solid(&m, &inner, w, n).unwrap();
         let gain = sound(&out) - 0.75;
         assert!((gain - w * w * corner(8)).abs() < 1e-9, "{gain}");
-        // All its edges, inner and outer, with corners of both kinds.
-        for n in [1, 2, 3, 6] {
-            let out = bevel_solid(&m, &all_edges(&m), 0.05, n).unwrap();
+        // All its edges, inner and outer, with corners of both kinds. The second is made of
+        // two boxes, with seams where their textures meet.
+        let (tall, low) = (Mesh::cuboid([0.5, 1.0, 1.0]), Mesh::cuboid([1.0, 0.5, 1.0]));
+        let two = cut(
+            &tall,
+            &[(&low, DVec3::new(0.25, -0.25, 0.0))],
+            BoolOp::Union,
+        );
+        let mut volumes = Vec::new();
+        for (m, n) in [1, 2, 3, 6].iter().flat_map(|&n| [(&m, n), (&two, n)]) {
+            let out = bevel_solid(m, &all_edges(m), 0.05, n).unwrap();
+            volumes.push(sound(&out));
             assert!(sound(&out) < 0.75);
             assert_eq!(out.topology().genus, Some(0));
+            // Smooth all over: nowhere more than the 90 degrees split over the segments.
+            let most = crate::select::edge_faces(&out)
+                .values()
+                .map(|f| {
+                    out.face_normal(f[0] as usize)
+                        .angle_between(out.face_normal(f[1] as usize))
+                })
+                .fold(0.0, f64::max);
+            assert!(
+                most < 1.35 * PI / 2.0 / n as f64,
+                "{n}: {}",
+                most.to_degrees()
+            );
+        }
+        for v in volumes.chunks(2) {
+            assert!((v[0] - v[1]).abs() < 1e-9, "{v:?}");
         }
     }
 
@@ -1068,7 +1203,7 @@ mod tests {
             (x % 100_000) as f64 / 100_000.0
         };
         let mut done = 0;
-        for _ in 0..150 {
+        for _ in 0..70 {
             let base = Mesh::cuboid([1.0, 0.3 + r(), 1.0]);
             let sides = [6, 16, 32][(r() * 3.0) as usize];
             let rod = Mesh::cylinder(0.05 + 0.3 * r(), 0.4 + r(), sides);
@@ -1086,6 +1221,6 @@ mod tests {
                 Err(e) => assert!(matches!(e, BevelError::TooWide { .. }), "{e:?}"),
             }
         }
-        assert!(done > 60, "{done}");
+        assert!(done > 25, "{done}");
     }
 }

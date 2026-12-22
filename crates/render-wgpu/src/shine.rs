@@ -31,6 +31,8 @@ const SPLIT_RAYS: f32 = 12.0;
 const ROUGH: f32 = 0.08;
 /// Rays to an area light from a surface seen in a mirror or through glass, along each side.
 const PANEL_RAYS: f32 = 4.0;
+/// The same for a surface that sends little light.
+const PANEL_RAYS_DARK: f32 = 3.0;
 
 /// Part of a view, at rendered (supersampled) resolution.
 pub struct Image {
@@ -643,10 +645,15 @@ impl<'a> Tracer<'a> {
                     k += shine.min(Vec3::splat(most));
                 }
                 if self.light.lights[i].shadows {
-                    // As many rays as this light's part in the pixel is worth.
+                    // As many rays as this light's part in the pixel is worth. Not too few for
+                    // dark places seen in a mirror: noise shows there as well.
                     let part = (k.max_element() * p.weight).min(1.0).sqrt();
-                    let most = if p.split { 1.0 } else { PANEL_RAYS };
-                    let rays = (most * part).ceil().max(1.0) as usize;
+                    let (least, most) = match p.split {
+                        true => (1.0, 1.0),
+                        false if p.weight < 0.2 => (1.0, PANEL_RAYS),
+                        false => (PANEL_RAYS_DARK, PANEL_RAYS),
+                    };
+                    let rays = (most * part).ceil().max(least) as usize;
                     let many = if rays > 1 { rays * 2 } else { 1 };
                     k *= self.scene.panel_share(l, s.pos, s.geo, p.turn, rays, many);
                 }

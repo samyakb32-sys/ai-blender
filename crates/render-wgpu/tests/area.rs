@@ -253,3 +253,41 @@ fn its_light_bounces_and_is_tinted_by_glass() {
         assert!(c[1] > c[0] * 1.8 && c[1] > 25.0, "{quality}: {c:?}");
     }
 }
+
+#[test]
+fn a_soft_shadow_seen_in_a_mirror_has_no_grain() {
+    let Some(rt) = runtime() else { return };
+    // A floor with the wide soft shadow of a bar, dark in the picture too, in a mirror
+    // that stands at the back.
+    let ops = json!([
+        {"op": "material.create", "id": "mirror", "metallic": 1, "roughness": 0},
+        {"op": "material.create", "id": "dark", "base_color": [0.02, 0.02, 0.02, 1], "roughness": 1},
+        {"op": "mesh.plane", "id": "p", "size": [8, 8]},
+        {"op": "node.create", "id": "f", "mesh": "p", "material": "dark"},
+        {"op": "mesh.box", "id": "m", "size": [6, 3, 0.1]},
+        {"op": "node.create", "id": "back", "mesh": "m", "material": "mirror", "translation": [0, 1.5, -2]},
+        {"op": "mesh.box", "id": "b", "size": [0.5, 0.05, 6]},
+        {"op": "node.create", "id": "bar", "mesh": "b", "material": "dark", "translation": [0, 1.6, 1]},
+        {"op": "light.area", "id": "l", "position": [0, 3, 0], "size": [1.5, 1.5], "lumens": 280},
+        {"op": "camera.look_at", "id": "cam", "eye": [0, 1.2, 1.5], "target": [0, 0.5, -2],
+         "vertical_fov_deg": 20}
+    ]);
+    let look = json!({"quality": "high", "exposure_ev100": 0});
+    let p = shot(&rt, with(vec![], ops), look);
+    let (mut grain, mut light, mut lit) = (0.0, 0.0, Vec::new());
+    for y in 60..100 {
+        for x in 2..158 {
+            let g = |x: usize, y: usize| p.at(x, y)[1];
+            let around = (g(x - 1, y) + g(x + 1, y) + g(x, y - 1) + g(x, y + 1)) / 4.0;
+            grain += (g(x, y) - around).abs();
+            light += g(x, y);
+            lit.push(g(x, y));
+        }
+    }
+    let (grain, light) = (grain / lit.len() as f64, light / lit.len() as f64);
+    let most = lit.iter().copied().fold(0.0, f64::max);
+    let least = lit.iter().copied().fold(255.0, f64::min);
+    println!("grain {grain}, mean {light}, {least} to {most}");
+    assert!(most > least + 40.0, "no shadow in view: {least} to {most}");
+    assert!(grain < 0.02 * light, "grain {grain} of {light}");
+}

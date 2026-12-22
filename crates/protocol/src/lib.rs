@@ -485,6 +485,7 @@ pub struct MeshPlane {
 /// - `"top"` (any tag): the edges around the faces with that tag, e.g. the top rim.
 /// - `{"between": ["top", "side"]}`: edges shared by a face of each tag.
 /// - `{"parallel": "y"}`: edges parallel to an axis (within 0.01°).
+/// - `"convex"` or `"concave"`: sharp edges that stick out, or those of inside corners.
 /// - an array: the union of its selectors. Inside one, a pair of tags is the edge between
 ///   them: `[["top", "front"], ["top", "back"]]`.
 ///

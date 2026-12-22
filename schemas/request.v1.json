@@ -64,7 +64,7 @@
           "type": "array"
         }
       ],
-      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- an array: the union of its selectors. Inside one, a pair of tags is the edge between\n  them: `[[\"top\", \"front\"], [\"top\", \"back\"]]`.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
+      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- `\"convex\"` or `\"concave\"`: sharp edges that stick out, or those of inside corners.\n- an array: the union of its selectors. Inside one, a pair of tags is the edge between\n  them: `[[\"top\", \"front\"], [\"top\", \"back\"]]`.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
     },
     "ExportFormat": {
       "enum": [
