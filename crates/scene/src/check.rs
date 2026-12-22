@@ -365,7 +365,17 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                         let d = b.max - b.min;
                         d.x * d.y * d.z
                     };
-                    let share = bv / size(&a.bounds).min(size(&b.bounds)).max(1e-12);
+                    let (sa, sb) = (size(&a.bounds), size(&b.bounds));
+                    // Things on a hill are always inside the hill's box: it says nothing.
+                    let open = |id: &str| {
+                        let n = &scene.nodes[id];
+                        let mesh = n.mesh.as_ref().and_then(|m| scene.meshes.get(m));
+                        n.skin.is_none() && mesh.is_some_and(|m| !m.topology.closed_manifold)
+                    };
+                    if (sa > 8.0 * sb && open(a.id)) || (sb > 8.0 * sa && open(b.id)) {
+                        continue;
+                    }
+                    let share = bv / sa.min(sb).max(1e-12);
                     issues.push(Issue {
                         code: "INTERSECTING".into(),
                         severity: if share > 0.25 && !joined {

@@ -12,10 +12,13 @@ use std::collections::{BTreeSet, HashMap};
 pub mod bevel;
 mod bevel_solid;
 pub mod csg;
+pub mod extrude;
+pub mod noise;
 pub mod sculpt;
 pub mod select;
 pub mod subdivide;
 pub mod sweep;
+pub mod text;
 mod triangulate;
 
 pub use triangulate::triangulate_polygon;
@@ -582,7 +585,7 @@ impl Mesh {
 
     /// Triangulate into the drawing form. Corner normals are smoothed across faces that
     /// meet at less than [`AUTO_SMOOTH_DEG`] (angle-weighted), so cylinders look round
-    /// while box edges stay sharp. Concave faces are ear-clipped.
+    /// while box edges stay sharp. Beside a bevel, flat faces keep their own normal. Concave faces are ear-clipped.
     pub fn to_draw_mesh(&self) -> DrawMesh {
         let normals: Vec<DVec3> = (0..self.faces.len()).map(|i| self.face_normal(i)).collect();
         // Angle-weighted face normals around each vertex.
@@ -616,11 +619,20 @@ impl Mesh {
                 .collect();
             let base = out.positions.len() as u32;
             for (k, p) in pts.iter().enumerate() {
-                let mut n = DVec3::ZERO;
+                // Where a bevel meets other faces it follows them, so flat faces stay flat.
+                let (mut n, mut bevels) = (DVec3::ZERO, DVec3::ZERO);
                 for (gi, wn) in &around[f.indices[k] as usize] {
-                    if *gi as usize == fi || normals[*gi as usize].dot(nf) >= cos_limit {
-                        n += *wn;
+                    let gi = *gi as usize;
+                    if gi == fi || normals[gi].dot(nf) >= cos_limit {
+                        if self.faces[gi].tag.as_deref() == Some("bevel") {
+                            bevels += *wn;
+                        } else {
+                            n += *wn;
+                        }
                     }
+                }
+                if n.length_squared() == 0.0 {
+                    n = bevels;
                 }
                 let n = if n.length_squared() > 0.0 {
                     n.normalize()

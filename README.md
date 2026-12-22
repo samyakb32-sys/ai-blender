@@ -70,6 +70,13 @@ camera × frame × pass, in that order:
 | `object_id` | 16-bit grey | 0 = background, `1..N` = drawn nodes in scene order |
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
+`"gif": {"from": 0, "to": 57, "step": 3}` in place of `frames` makes one looping moving
+picture per camera, at the scene's speed (GIF, so at most 256 colours a frame; no other video
+format yet).
+
+![Two turning gears](docs/images/gears.gif)
+*`examples/gears.jsonl`*
+
 The first image of each view also lists every drawn node with its `object_id`,
 `visible_pixels` (counted from the ID pass, so occlusion counts), `pixels_through_glass`
 (where it shows through glass in front of it; left out when 0), `projected_bounds` in
@@ -295,10 +302,16 @@ Images become textures with `texture.create`, then go in material slots:
 ```json
 {"op":"texture.create","id":"wood","path":"textures/wood.png"}
 {"op":"texture.create","id":"dots","data_base64":"iVBORw0KGgo..."}
+{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}
+{"op":"texture.create","id":"brick_bumps","pattern":{"kind":"bricks","repeat":4,"map":"normal"}}
 {"op":"material.create","id":"table","base_color_texture":"wood","roughness":0.6}
 {"op":"material.update","id":"table","base_color_texture":null}
 ```
 
+- `pattern` draws one without a file: `checker`, `stripes`, `dots`, `tiles`, `bricks`, `wood`,
+  `planks`, `marble`, `noise` or `cells`, with `repeat`, `colors`, `seed` and `size` (1024). They
+  tile without a seam. The same pattern with `map: "normal"` or `"roughness"` gives matching
+  bumps and gloss.
 - PNG only (8 or 16 bit, any colour type), up to 8192 px a side. The bytes are kept in the
   scene, content-hashed, so a scene file stays self-contained and replays are exact.
 - `path` is read relative to the asset root, and may not leave it. `apply` and `replay`
@@ -346,6 +359,25 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 
   ![Sphere, cone, torus and frustum, rendered with quality high and the ground on](docs/images/primitives.png)
 
+- **Outlines, letters, raw meshes.**
+
+  ![A brick café with a glowing sign, windows, pots, hills and trees](docs/images/cafe.jpg)
+  *`examples/cafe.jsonl`: one request. The front wall is one outline with two window holes; all
+  textures are patterns; the trees are one mesh scattered 140 times. Quality high.*
+
+  - `mesh.extrude`: pulls an `outline` (with `holes`) into a solid of `depth`. `axis` says which
+    way: `z` stands facing you, `y` lies flat like a floor plan. `smooth` runs a curve through
+    the points. `bevel` rounds the edges of both ends. Tags: `front`/`back`, `top`/`bottom` or
+    `right`/`left`, and `side`, `hole`, `bevel`.
+  - `mesh.text`: solid letters; `size` is the height of a capital. Also `depth`, `bevel`, `align`,
+    `line_spacing`, and `font` for a TTF/OTF file under the asset root. The built-in font (DejaVu
+    Sans Bold) has Latin, Greek and Cyrillic. Scripts whose letters change shape when joined, such as
+    Hindi and Arabic, are not supported.
+  - `mesh.polygons`: `vertices` and `faces` as numbers, for anything else.
+- **Noise and texture layout.** `mesh.displace` moves a mesh's points by noise: terrain from
+  a finely divided plane (`along: "up"`), rocks and bushes from a sphere (`kind: "ridged"`).
+  `mesh.unwrap` lays textures flat at a real size, one picture per `tile` metres; without it a
+  primitive stretches one picture over each face.
 - **Smooth shapes.** Five ops for what boxes and cylinders cannot make. All give closed
   meshes, so they work in booleans, exports and skins:
 
@@ -420,6 +452,8 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - Patterns: `linear` (`count`, `step`), `grid` (`count:[x,y,z]`, `spacing`, `centered`) and
   `radial` (`count`, `axis`, `center`, `total_deg`). They apply to boolean tools and to
   nodes: `node.pattern` replaces a node with copies named `{prefix}_{i}`.
+- `node.scatter`: spreads up to 5000 copies at random `on` another node: `count`, `seed`,
+  `scale` range, `min_distance`, `max_slope_deg` (60), `align` to the surface, `sink`.
 - `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
   required. `scene.import` brings in a whole glTF scene: nodes, meshes, materials and PNG
@@ -763,8 +797,8 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+  `scene.import`, `node.pattern`, `node.scatter`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,

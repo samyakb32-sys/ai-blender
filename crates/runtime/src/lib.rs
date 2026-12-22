@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 pub mod artifacts;
+mod moving;
 pub use artifacts::{Artifact, ArtifactStore};
 
 /// Engine build identifier written into replay logs.
@@ -628,7 +629,31 @@ impl Runtime {
             )
             .with_path("/size"));
         }
-        let frames = req.frames.clone().unwrap_or_else(|| vec![0]);
+        let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
+        if let Some(g) = &req.gif {
+            let step = i64::from(g.step.unwrap_or(3));
+            let bad = |field: &str, m: String| {
+                ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/gif{field}"))
+            };
+            if req.frames.is_some() || req.passes.is_some() {
+                let m = "gif replaces frames, and shows colours only: leave frames and passes out";
+                return Err(bad("", m.into()));
+            }
+            if step == 0 {
+                return Err(bad("/step", "step must be at least 1".into()));
+            }
+            let last = g.to.checked_sub(g.from).filter(|n| *n >= 0);
+            let n = last.map(|n| n / step + 1);
+            let most = self.config.max_images_per_request as i64;
+            let Some(n) = n.filter(|n| *n <= most) else {
+                let m = format!(
+                    "from {} to {} in steps of {step} is not 1..{most} frames",
+                    g.from, g.to
+                );
+                return Err(bad("", m));
+            };
+            frames = (0..n).map(|i| g.from + i * step).collect();
+        }
         let passes = req
             .passes
             .clone()
@@ -761,6 +786,25 @@ impl Runtime {
         };
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
+        if let Some(g) = &req.gif {
+            let (num, den) = scene.fps;
+            let mut names: Vec<String> = out.images.iter().map(|i| i.camera.clone()).collect();
+            names.dedup();
+            let seconds = f64::from(g.step.unwrap_or(3)) * f64::from(den) / f64::from(num.max(1));
+            for camera in &names {
+                let shots = out.images.iter().filter(|i| i.camera == *camera);
+                let bytes = moving::gif(shots.map(|i| &i.png[..]), size, seconds)
+                    .map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+                let path = req
+                    .path
+                    .as_ref()
+                    .map(|prefix| format!("{prefix}_{camera}.gif"));
+                let mut art = self.store(bytes, "image/gif", path.as_deref(), req.inline)?;
+                art.camera = Some(camera.clone());
+                result.artifacts.push(art);
+            }
+            return Ok(());
+        }
         for img in out.images {
             let path = req.path.as_ref().map(|prefix| {
                 format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)

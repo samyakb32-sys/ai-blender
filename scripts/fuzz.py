@@ -49,6 +49,11 @@ START = [
     {"op": "mesh.tube", "id": "m_t", "path": [[0, 0, 0], [1, 0, 0], [1, 1, 0]], "radius": 0.1, "sides": 6},
     {"op": "mesh.sculpt", "id": "m_u", "parts": [{"at": [0, 0, 0], "radius": 0.3}], "detail": 8},
     {"op": "mesh.subdivide", "id": "m_d", "source": "m_b", "levels": 1},
+    {"op": "mesh.extrude", "id": "m_e", "outline": [[0, 0], [1, 0], [1, 1], [0, 1]], "holes": [[[0.3, 0.3], [0.6, 0.3], [0.5, 0.6]]], "depth": 0.2},
+    {"op": "mesh.text", "id": "m_w", "text": "Ab", "steps": 2},
+    {"op": "mesh.polygons", "id": "m_p", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "faces": [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]},
+    {"op": "mesh.displace", "id": "m_n", "source": "m_s", "height": 0.1},
+    {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
@@ -153,16 +158,16 @@ class Gen:
     def text(self, field, name):
         kind, verb = name.split(".")
         pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
-        if name == "mesh.bevel" and field == "source":
+        if field == "source":
             return pick("mesh")
         if field in ("mesh", "material", "skin", "camera", "light"):
             return pick(field)
-        if field in ("node", "nodes", "target", "parent", "joints"):
+        if field in ("node", "nodes", "target", "parent", "joints", "on"):
             return pick("node")
         if field in ("tag", "between", "edges"):
             return self.r.choice(TAGS)
         if field == "id":
-            if verb in ("update", "delete", "make_unique", "pattern"):
+            if verb in ("update", "delete", "make_unique", "pattern", "scatter"):
                 return pick(kind)
             if kind in ("light", "camera", "constraint") and self.r.random() < 0.5:
                 return pick(kind)

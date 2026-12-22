@@ -275,6 +275,21 @@
       ],
       "type": "object"
     },
+    "DisplaceAlong": {
+      "description": "Which way `mesh.displace` moves points.",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "In and out along the surface, half of `height` each way.",
+          "type": "string"
+        },
+        {
+          "const": "up",
+          "description": "Upwards by 0 to `height`.",
+          "type": "string"
+        }
+      ]
+    },
     "EdgeSelector": {
       "anyOf": [
         {
@@ -891,6 +906,21 @@
       ],
       "type": "object"
     },
+    "NoiseKind": {
+      "description": "Shape of the noise in `mesh.displace`.",
+      "oneOf": [
+        {
+          "const": "soft",
+          "description": "Rolling hills, dents.",
+          "type": "string"
+        },
+        {
+          "const": "ridged",
+          "description": "Sharp crests: mountains, crumpled rock.",
+          "type": "string"
+        }
+      ]
+    },
     "Nullable": {
       "anyOf": [
         {
@@ -1453,6 +1483,375 @@
         },
         {
           "additionalProperties": false,
+          "description": "A flat outline pulled into a solid: signs, logos, brackets, floor plans, walls with\nwindows. The outline and its holes keep their coordinates; the depth is centred on 0.",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Direction of the depth, default `z`. The end faces are tagged `front` and `back` (z),\n`top` and `bottom` (y) or `right` and `left` (x), the walls `side`, those of holes `hole`."
+            },
+            "bevel": {
+              "description": "Round the edges of both end faces by this many metres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bevel_segments": {
+              "description": "Steps of the rounding, 1 (a flat chamfer) to 16, default 3.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "depth": {
+              "description": "Thickness along `axis`.",
+              "format": "double",
+              "type": "number"
+            },
+            "holes": {
+              "description": "Outlines cut out of it. They must not touch it or each other.",
+              "items": {
+                "items": {
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.extrude",
+              "type": "string"
+            },
+            "outline": {
+              "description": "Corner points in metres, either way round, at least 3: `[x, y]` with the default\n`axis` z, `[x, z]` with y, `[z, y]` with x. It closes by itself.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "smooth": {
+              "description": "Default false. True runs a smooth curve through the points; a point given twice in a\nrow is a sharp corner.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "steps": {
+              "description": "Curve steps between two points, 1..=64, default 8.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "outline",
+            "depth"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Solid 3D letters, readable from +Z, centred on the origin. One mesh; tagged like\n`mesh.extrude`. The built-in font (DejaVu Sans Bold) has Latin, Greek and Cyrillic letters.",
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TextAlign"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `center`."
+            },
+            "bevel": {
+              "description": "Round the edges of both end faces by this many metres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bevel_segments": {
+              "description": "Steps of the rounding, 1 (a flat chamfer) to 16, default 3.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "depth": {
+              "description": "Thickness of the letters, default a fifth of `size`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "font": {
+              "description": "A TrueType or OpenType font file under the asset root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "line_spacing": {
+              "description": "Distance between lines, times the normal one. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "mesh.text",
+              "type": "string"
+            },
+            "size": {
+              "description": "Height of a capital letter in metres, default 0.1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "steps": {
+              "description": "Straight pieces per curve, 1..=32, default 6.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The text; `\\n` starts a new line.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A mesh from its corner points and faces, for shapes no other op makes.",
+          "properties": {
+            "colors": {
+              "description": "Linear RGB per vertex, times the material's `base_color`.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "faces": {
+              "description": "Vertex numbers from 0, counter-clockwise seen from outside, 3 or more per face.",
+              "items": {
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.polygons",
+              "type": "string"
+            },
+            "tags": {
+              "description": "A tag per face, for edge selectors.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "vertices": {
+              "description": "`[x, y, z]` in metres.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "vertices",
+            "faces"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A copy of a mesh with its points moved by noise: terrain from a `mesh.plane` with many\n`divisions`, rocks from a sphere, rough bark. It moves existing points only, so the source needs enough of them.",
+          "properties": {
+            "along": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DisplaceAlong"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `normal`."
+            },
+            "detail": {
+              "description": "Layers of finer and finer detail, 1..=8, default 4.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Total height of the bumps in metres.",
+              "format": "double",
+              "type": "number"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoiseKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `soft`."
+            },
+            "op": {
+              "const": "mesh.displace",
+              "type": "string"
+            },
+            "scale": {
+              "description": "Width of the largest bumps in metres. Default a third of the mesh's longest side.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number, another shape. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "height"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A copy of a mesh whose textures lie flat on it from six sides at one real size, like\nBlender's cube projection. Primitives stretch one picture over each face instead.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.unwrap",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "tile": {
+              "description": "Metres one texture picture covers, default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Bevel (round or chamfer) selected edges of a closed mesh into a new mesh: a box, or what\na boolean leaves, hole rims and inside corners included (these are filled). New faces are\ntagged `bevel`; the source mesh is unchanged. `edges: \"all\"` with several segments\nmakes a rounded box with spherical corners.",
           "properties": {
             "edges": {
@@ -1775,7 +2174,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "An image resource for material texture slots. Give exactly one of `path` (a PNG under\nthe runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
+          "description": "An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG under\nthe runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
           "properties": {
             "data_base64": {
               "type": [
@@ -1794,6 +2193,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "pattern": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TexturePattern"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -2392,6 +2801,103 @@
             "op",
             "id",
             "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Spread copies of a node at random over another node's surface: trees on terrain,\nsprinkles, pebbles, grass. The node itself becomes the first; copies share its mesh and\nmaterial and are named `{prefix}_{i}`. The lowest point of the node's mesh sits on the surface.",
+          "properties": {
+            "align": {
+              "description": "Default false: upright. True stands them square to the surface.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "count": {
+              "description": "How many in all, 1..=5000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "max_slope_deg": {
+              "description": "Only where the surface is at most this steep (0 = level, facing up). Default 60; 180 is all round.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "min_distance": {
+              "description": "Least distance between two of them in metres. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "The node to spread over.",
+              "type": "string"
+            },
+            "op": {
+              "const": "node.scatter",
+              "type": "string"
+            },
+            "prefix": {
+              "description": "Default: the node's ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scale": {
+              "description": "Smallest and largest size, times the node's scale. Default `[1, 1]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "sink": {
+              "description": "How deep they stand in the surface, metres. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "spin": {
+              "description": "Default true: turned at random about the up direction.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "on",
+            "count"
           ],
           "type": "object"
         },
@@ -4024,6 +4530,59 @@
         }
       ]
     },
+    "PatternKind": {
+      "description": "What a texture pattern draws.",
+      "oneOf": [
+        {
+          "enum": [
+            "checker",
+            "stripes",
+            "dots",
+            "marble"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "tiles",
+          "description": "Square tiles with joints.",
+          "type": "string"
+        },
+        {
+          "const": "bricks",
+          "description": "Bricks, twice as wide as high, with mortar.",
+          "type": "string"
+        },
+        {
+          "const": "wood",
+          "description": "Wood grain running along V.",
+          "type": "string"
+        },
+        {
+          "const": "planks",
+          "description": "Floor boards along V.",
+          "type": "string"
+        },
+        {
+          "const": "noise",
+          "description": "Clouds.",
+          "type": "string"
+        },
+        {
+          "const": "cells",
+          "description": "Irregular cells with joints: cobbles, cracked earth, giraffe.",
+          "type": "string"
+        }
+      ]
+    },
+    "PatternMap": {
+      "description": "Which map of the material a pattern is drawn for.",
+      "enum": [
+        "color",
+        "normal",
+        "roughness"
+      ],
+      "type": "string"
+    },
     "RenderSettings": {
       "additionalProperties": false,
       "description": "The look every render of this scene has unless the request says otherwise: fields left out\nof a `render` output come from here. Kept with the scene, so undo and replay know it.\nSending it again replaces all of it; without any field it is cleared. Fields mean what\nthey do in a render.",
@@ -4537,6 +5096,103 @@
         }
       ],
       "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
+    },
+    "TextAlign": {
+      "description": "How lines of text line up.",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ],
+      "type": "string"
+    },
+    "TexturePattern": {
+      "additionalProperties": false,
+      "description": "A picture drawn by formula. It tiles without a seam. The same `kind`, `repeat` and\n`seed` with another `map` fits on top: colours, bumps and gloss of one brick wall.",
+      "properties": {
+        "colors": {
+          "description": "Linear RGB, 2 to 8 of them. `tiles`, `bricks`, `planks` and `cells` need 3 or more: the last is\nthe joints'. Default: natural colours for the kind.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/PatternKind"
+        },
+        "map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatternMap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`color` (default; for `base_color_texture`), `normal` (bumps, for `normal_texture`) or\n`roughness` (for `roughness_texture`)."
+        },
+        "repeat": {
+          "description": "How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "roughness": {
+          "description": "Roughness on top and in the joints, for a `roughness` map. Default `[0.4, 0.9]`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Default 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Pixels per side, 16..=4096, default 1024.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "strength": {
+          "description": "How deep the bumps of a `normal` map are, 0..=20, default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
     },
     "Topology": {
       "properties": {

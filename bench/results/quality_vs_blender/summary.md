@@ -32,7 +32,8 @@ Mean sRGB of 10 x 10 pixel patches at 320 x 320; Cycles with 1500 samples and no
 
 Over the whole picture, blocks differ by 7.0 levels on average. engine3d is a little darker and its
 floor less blue; the shadow behind the juice, where Cycles focuses light, is too dark, and the
-sides of the glass are paler and have some specks.
+sides of the glass are paler and have some specks. Part of that is the reference: Cycles was limited
+to 16 bounces here, and with 128 some of its glass edges come out lighter too.
 
 A first version of this comparison had the juice up to 43 levels too bright, for two reasons:
 

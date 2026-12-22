@@ -176,6 +176,19 @@ fn curve(points: &[DVec3], smooth: bool, steps: u32, mirror_ends: bool) -> Optio
     Some(Curve { samples, closed })
 }
 
+/// Smooth closed curve through the points of a flat outline; a repeated point is a corner.
+pub fn outline(points: &[DVec2], steps: u32) -> Option<Vec<DVec2>> {
+    let mut pts: Vec<DVec3> = points.iter().map(|p| p.extend(0.0)).collect();
+    if let Some(&first) = pts.first() {
+        if pts.last() != Some(&first) {
+            pts.push(first);
+        }
+    }
+    let c = curve(&pts, true, steps, false)?;
+    c.closed
+        .then(|| c.samples.iter().map(|s| s.p.truncate()).collect())
+}
+
 fn left(d: DVec2) -> DVec2 {
     DVec2::new(-d.y, d.x)
 }

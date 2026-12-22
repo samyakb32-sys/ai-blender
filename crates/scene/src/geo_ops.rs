@@ -19,6 +19,8 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "make_ops.rs"]
+pub(super) mod make_ops;
 #[path = "shape_ops.rs"]
 pub(super) mod shape_ops;
 
@@ -658,39 +660,36 @@ pub(super) fn mesh_boolean(
     Ok(())
 }
 
+/// A node that can be copied by itself: without children or a skin.
+fn single_node(scene: &Scene, cx: &Ctx, id: &str, what: &str) -> Result<Arc<Node>, ErrorInfo> {
+    let src = scene
+        .nodes
+        .get(id)
+        .cloned()
+        .ok_or_else(|| unknown(scene, cx, "id", id, Kind::Node))?;
+    if !src.children.is_empty() {
+        let m = format!("node '{id}' has children; {what} copy single nodes");
+        return Err(cx.err(ErrorCode::HasChildren, "id", m).with_id(id));
+    }
+    if src.skin.is_some() {
+        let m = format!(
+            "node '{id}' is skinned; a skinned mesh follows its joints, so copies would overlap"
+        );
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "id", m)
+            .with_id(id)
+            .with_hint("Pattern the joints' root node instead, or build one skin per copy."));
+    }
+    Ok(src)
+}
+
 pub(super) fn node_pattern(
     scene: &mut Scene,
     cx: &Ctx,
     o: &p::NodePattern,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    let src = scene
-        .nodes
-        .get(&o.id)
-        .cloned()
-        .ok_or_else(|| unknown(scene, cx, "id", &o.id, Kind::Node))?;
-    if !src.children.is_empty() {
-        return Err(cx
-            .err(
-                ErrorCode::HasChildren,
-                "id",
-                format!("node '{}' has children; patterns copy single nodes", o.id),
-            )
-            .with_id(&o.id));
-    }
-    if src.skin.is_some() {
-        return Err(cx
-            .err(
-                ErrorCode::InvalidValue,
-                "id",
-                format!(
-                    "node '{}' is skinned; a skinned mesh follows its joints, so copies would overlap",
-                    o.id
-                ),
-            )
-            .with_id(&o.id)
-            .with_hint("Pattern the joints' root node instead, or build one skin per copy."));
-    }
+    let src = single_node(scene, cx, &o.id, "patterns")?;
     let mats = pattern_matrices(cx, "pattern", &o.pattern)?;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
     let t = DVec3::from_array(src.local.translation);

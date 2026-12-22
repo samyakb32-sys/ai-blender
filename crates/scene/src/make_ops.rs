@@ -1,0 +1,559 @@
+//! Shapes from outlines, letters and raw polygons, noise, texture patterns, and scattering.
+
+use super::super::{
+    attach, finite, finite3, new_id, new_id_at, require, unit01, AssetLoader, Changes, Ctx,
+};
+use super::{in_range, insert_along, positive, single_node, MAX_PATTERN, OUT_OF_RANGE};
+use crate::eval::Pose;
+use crate::model::{Kind, Scene};
+use engine3d_geometry::extrude::{contains, crossing, extrude, onto, tidy, Region, Rounding};
+use engine3d_geometry::noise::{self, random, Map};
+use engine3d_geometry::{sweep, text, Face, Mesh};
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
+use glam::{DQuat, DVec2, DVec3};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Most points in one outline, before and after smoothing (and in all holes together).
+const MAX_OUTLINE: usize = 4000;
+const MAX_VERTICES: usize = 200_000;
+const MAX_TEXT: usize = 500;
+/// Most copies one scatter makes.
+const MAX_SCATTER: u32 = 5000;
+
+fn invalid(cx: &Ctx, field: &str, id: &str, message: impl Into<String>) -> ErrorInfo {
+    cx.err(ErrorCode::InvalidValue, field, message).with_id(id)
+}
+
+fn within(cx: &Ctx, field: &str, v: u32, max: u32, id: &str) -> Result<u32, ErrorInfo> {
+    if (1..=max).contains(&v) {
+        return Ok(v);
+    }
+    let m = format!("{field} must be 1..={max}, got {v}");
+    Err(invalid(cx, field, id, m))
+}
+
+fn store(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    m: Mesh,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    if !in_range(&m) {
+        return Err(invalid(cx, "", id, OUT_OF_RANGE));
+    }
+    insert_along(scene, id, m, None, ch);
+    Ok(())
+}
+
+/// Pull regions into a solid, with rounded edges if asked for.
+fn solid(
+    cx: &Ctx,
+    id: &str,
+    regions: &[Region],
+    depth: f64,
+    bevel: Option<f64>,
+    segments: Option<u32>,
+) -> Result<Mesh, ErrorInfo> {
+    let segments = within(cx, "bevel_segments", segments.unwrap_or(3), 16, id)?;
+    let round = match bevel {
+        Some(w) => Some(Rounding {
+            width: positive(cx, "bevel", w, id)?,
+            segments,
+        }),
+        None => None,
+    };
+    extrude(regions, depth, round).map_err(|most| {
+        let m = format!("the bevel is too wide for the shape: at most about {most:.3e} m fits");
+        invalid(cx, "bevel", id, m)
+            .with_hint("It must be under half the depth and half the thinnest part.")
+    })
+}
+
+pub fn mesh_extrude(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshExtrude,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let depth = positive(cx, "depth", o.depth, &o.id)?;
+    let steps = within(cx, "steps", o.steps.unwrap_or(8), 64, &o.id)?;
+    let smooth = o.smooth.unwrap_or(false);
+    let mut total = 0;
+    let mut line = |field: &str, pts: &[[f64; 2]]| -> Result<Vec<DVec2>, ErrorInfo> {
+        for (i, v) in pts.iter().flatten().enumerate() {
+            finite(cx, &format!("{field}/{}", i / 2), *v)?;
+        }
+        total += pts.len() * if smooth { steps as usize } else { 1 };
+        if total > MAX_OUTLINE {
+            let m = format!(
+                "outline and holes may have {MAX_OUTLINE} points together, this has {total}"
+            );
+            return Err(invalid(cx, field, &o.id, m));
+        }
+        let mut l: Vec<DVec2> = pts.iter().map(|p| DVec2::from_array(*p)).collect();
+        if smooth && l.len() >= 3 {
+            l = sweep::outline(&l, steps).unwrap_or_default();
+        }
+        let l = if l.is_empty() { l } else { tidy(l) };
+        if l.len() < 3 {
+            return Err(invalid(
+                cx,
+                field,
+                &o.id,
+                "needs at least 3 different points",
+            ));
+        }
+        Ok(l)
+    };
+    let outer = line("outline", &o.outline)?;
+    let mut holes = Vec::new();
+    for (i, h) in o.holes.iter().flatten().enumerate() {
+        holes.push(line(&format!("holes/{i}"), h)?);
+    }
+    let name = |l: usize| match l {
+        0 => "outline".to_owned(),
+        l => format!("holes/{}", l - 1),
+    };
+    let lines: Vec<&[DVec2]> = std::iter::once(&outer)
+        .chain(&holes)
+        .map(|l| &l[..])
+        .collect();
+    if let Some((l, i)) = crossing(&lines) {
+        let at = lines[l][i];
+        let m = format!("the lines touch or cross near [{:.4}, {:.4}]", at.x, at.y);
+        return Err(invalid(cx, &name(l), &o.id, m)
+            .with_hint("Give the corners in order round the shape; holes must keep clear of it and of each other."));
+    }
+    for (i, h) in holes.iter().enumerate() {
+        let other = |(j, g): (usize, &Vec<DVec2>)| j != i && contains(g, h[0]);
+        let m = if !contains(&outer, h[0]) {
+            "the hole lies outside the outline"
+        } else if holes.iter().enumerate().any(other) {
+            "the hole lies inside another hole"
+        } else {
+            continue;
+        };
+        return Err(invalid(cx, &name(i + 1), &o.id, m));
+    }
+    let axis = match o.axis {
+        Some(p::Axis::X) => 0,
+        Some(p::Axis::Y) => 1,
+        _ => 2,
+    };
+    let m = solid(
+        cx,
+        &o.id,
+        &[Region { outer, holes }],
+        depth,
+        o.bevel,
+        o.bevel_segments,
+    )?;
+    let m = onto(m, axis);
+    store(scene, cx, &o.id, m, ch)
+}
+
+pub fn mesh_text(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshText,
+    ch: &mut Changes,
+    assets: &dyn AssetLoader,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    if o.text.chars().count() > MAX_TEXT {
+        let m = format!("text may have at most {MAX_TEXT} characters");
+        return Err(invalid(cx, "text", &o.id, m));
+    }
+    let size = positive(cx, "size", o.size.unwrap_or(0.1), &o.id)?;
+    let depth = positive(cx, "depth", o.depth.unwrap_or(size / 5.0), &o.id)?;
+    let spacing = positive(cx, "line_spacing", o.line_spacing.unwrap_or(1.0), &o.id)?;
+    let steps = within(cx, "steps", o.steps.unwrap_or(6), 32, &o.id)?;
+    let own = match &o.font {
+        Some(path) => Some(assets.load(path).map_err(|mut e| {
+            e.path = Some(format!("/ops/{}/font", cx.index));
+            e.op_index = Some(cx.index);
+            e
+        })?),
+        None => None,
+    };
+    let align = match o.align {
+        Some(p::TextAlign::Left) => text::Align::Left,
+        Some(p::TextAlign::Right) => text::Align::Right,
+        _ => text::Align::Center,
+    };
+    let font = own.as_deref().unwrap_or(text::FONT);
+    let regions = text::text(&o.text, font, size, align, spacing, steps).map_err(|e| match e {
+        text::TextError::BadFont(m) => {
+            invalid(cx, "font", &o.id, format!("not a usable font file: {m}"))
+        }
+        text::TextError::Missing(c) => invalid(
+            cx,
+            "text",
+            &o.id,
+            format!("the font has no letters for: {c}"),
+        )
+        .with_hint("Leave them out, or give a `font` file that has them."),
+        text::TextError::Blank => invalid(cx, "text", &o.id, "there is nothing to show"),
+    })?;
+    let m = solid(cx, &o.id, &regions, depth, o.bevel, o.bevel_segments)?;
+    store(scene, cx, &o.id, m, ch)
+}
+
+pub fn mesh_polygons(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshPolygons,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let n = o.vertices.len();
+    if n > MAX_VERTICES || o.faces.len() > 2 * MAX_VERTICES {
+        let m = format!("at most {MAX_VERTICES} vertices and twice as many faces");
+        return Err(invalid(cx, "vertices", &o.id, m));
+    }
+    for (i, v) in o.vertices.iter().enumerate() {
+        finite3(cx, &format!("vertices/{i}"), *v)?;
+    }
+    if o.faces.is_empty() {
+        return Err(invalid(cx, "faces", &o.id, "give at least one face"));
+    }
+    if o.tags.as_ref().is_some_and(|t| t.len() != o.faces.len()) {
+        return Err(invalid(cx, "tags", &o.id, "give one tag per face"));
+    }
+    let mut faces = Vec::with_capacity(o.faces.len());
+    for (i, f) in o.faces.iter().enumerate() {
+        let field = format!("faces/{i}");
+        if let Some(v) = f.iter().find(|&&v| v as usize >= n) {
+            let m = format!(
+                "there is no vertex {v}: they are numbered 0 to {}",
+                n.max(1) - 1
+            );
+            return Err(invalid(cx, &field, &o.id, m));
+        }
+        let mut seen = f.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if f.len() < 3 || f.len() > 1000 || seen.len() != f.len() {
+            let m = "a face needs 3 to 1000 different vertices";
+            return Err(invalid(cx, &field, &o.id, m));
+        }
+        faces.push(Face {
+            indices: f.clone(),
+            uvs: Vec::new(),
+            tag: o.tags.as_ref().map(|t| t[i].clone()),
+        });
+    }
+    let mut colors = Vec::new();
+    if let Some(c) = &o.colors {
+        if c.len() != n {
+            return Err(invalid(cx, "colors", &o.id, "give one colour per vertex"));
+        }
+        for (i, c) in c.iter().enumerate() {
+            for v in c {
+                unit01(cx, &format!("colors/{i}"), *v)?;
+            }
+            colors.push(c.map(|v| v as f32));
+        }
+    }
+    let m = Mesh {
+        positions: o.vertices.clone(),
+        faces,
+        colors,
+    };
+    store(scene, cx, &o.id, noise::unwrap(&m, 1.0), ch)?;
+    let made = &scene.meshes[&o.id];
+    if made.volume.is_some_and(|v| v < 0.0) {
+        ch.warnings.push(format!(
+            "mesh '{}' is inside out: list each face's vertices counter-clockwise seen from outside",
+            o.id
+        ));
+    }
+    Ok(())
+}
+
+pub fn mesh_displace(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshDisplace,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    require(scene, cx, "source", &o.source, Kind::Mesh)?;
+    let height = positive(cx, "height", o.height, &o.id)?;
+    let src = &scene.meshes[&o.source];
+    let b = src.local_bounds;
+    let long = if b.is_empty() {
+        1.0
+    } else {
+        (b.max - b.min).max_element()
+    };
+    let scale = positive(
+        cx,
+        "scale",
+        o.scale.unwrap_or((long / 3.0).max(1e-9)),
+        &o.id,
+    )?;
+    if long / scale > 1e6 {
+        let m = "scale is more than a million times smaller than the mesh";
+        return Err(invalid(cx, "scale", &o.id, m));
+    }
+    let detail = within(cx, "detail", o.detail.unwrap_or(4), 8, &o.id)?;
+    let m = noise::displace(
+        &src.mesh,
+        height,
+        scale,
+        detail,
+        o.kind == Some(p::NoiseKind::Ridged),
+        o.along == Some(p::DisplaceAlong::Up),
+        o.seed.unwrap_or(0).into(),
+    );
+    if src.mesh.positions.len() < 50 {
+        ch.warnings.push(format!(
+            "mesh '{}' has only {} points to move, so little of the noise shows: give the source more (mesh.plane divisions, mesh.subdivide)",
+            o.id,
+            src.mesh.positions.len()
+        ));
+    }
+    store(scene, cx, &o.id, m, ch)
+}
+
+pub fn mesh_unwrap(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshUnwrap,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    require(scene, cx, "source", &o.source, Kind::Mesh)?;
+    let tile = positive(cx, "tile", o.tile.unwrap_or(1.0), &o.id)?;
+    let src = &scene.meshes[&o.source];
+    let b = src.local_bounds;
+    if !b.is_empty() && b.min.abs().max(b.max.abs()).max_element() / tile > 1e6 {
+        let m = "tile is more than a million times smaller than the mesh";
+        return Err(invalid(cx, "tile", &o.id, m));
+    }
+    let m = noise::unwrap(&src.mesh, tile);
+    store(scene, cx, &o.id, m, ch)
+}
+
+/// Bytes of the PNG a pattern describes.
+pub fn pattern_png(cx: &Ctx, id: &str, o: &p::TexturePattern) -> Result<Vec<u8>, ErrorInfo> {
+    use noise::Pattern as P;
+    let kind = match o.kind {
+        p::PatternKind::Checker => P::Checker,
+        p::PatternKind::Stripes => P::Stripes,
+        p::PatternKind::Dots => P::Dots,
+        p::PatternKind::Tiles => P::Tiles,
+        p::PatternKind::Bricks => P::Bricks,
+        p::PatternKind::Wood => P::Wood,
+        p::PatternKind::Planks => P::Planks,
+        p::PatternKind::Marble => P::Marble,
+        p::PatternKind::Noise => P::Noise,
+        p::PatternKind::Cells => P::Cells,
+    };
+    let few = matches!(kind, P::Wood | P::Marble | P::Noise | P::Cells);
+    let repeat = o.repeat.unwrap_or(if few { 1 } else { 4 });
+    let repeat = within(cx, "pattern/repeat", repeat, 64, id)?;
+    if matches!(kind, P::Checker) && repeat % 2 == 1 {
+        let m = format!("a checker needs an even repeat to tile, got {repeat}");
+        return Err(invalid(cx, "pattern/repeat", id, m));
+    }
+    let size = o.size.unwrap_or(1024);
+    if !(16..=4096).contains(&size) {
+        let m = format!("size must be 16..=4096, got {size}");
+        return Err(invalid(cx, "pattern/size", id, m));
+    }
+    let colors = o
+        .colors
+        .clone()
+        .unwrap_or_else(|| noise::default_colors(kind));
+    let least = 2 + noise::has_joints(kind) as usize;
+    if !(least..=8).contains(&colors.len()) {
+        let m = format!(
+            "this pattern needs {least} to 8 colours, got {}",
+            colors.len()
+        );
+        return Err(invalid(cx, "pattern/colors", id, m));
+    }
+    for (i, v) in colors.iter().flatten().enumerate() {
+        unit01(cx, &format!("pattern/colors/{}", i / 3), *v)?;
+    }
+    let map = match o.map {
+        Some(p::PatternMap::Normal) => {
+            let s = finite(cx, "pattern/strength", o.strength.unwrap_or(1.0))?;
+            if !(0.0..=20.0).contains(&s) {
+                let m = format!("strength must be 0 to 20, got {s}");
+                return Err(invalid(cx, "pattern/strength", id, m));
+            }
+            Map::Normal(s)
+        }
+        Some(p::PatternMap::Roughness) => {
+            let [a, b] = o.roughness.unwrap_or([0.4, 0.9]);
+            let v = |v| unit01(cx, "pattern/roughness", v);
+            Map::Roughness(v(a)?, v(b)?)
+        }
+        _ => Map::Color,
+    };
+    let rgb = noise::picture(kind, map, &colors, repeat, o.seed.unwrap_or(0).into(), size);
+    Ok(noise::picture_png(&rgb, size))
+}
+
+pub fn node_scatter(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::NodeScatter,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let src = single_node(scene, cx, &o.id, "scatters")?;
+    require(scene, cx, "on", &o.on, Kind::Node)?;
+    let count = within(
+        cx,
+        "count",
+        o.count,
+        MAX_SCATTER.min(MAX_PATTERN as u32),
+        &o.id,
+    )?;
+    let Some(mesh) = scene.nodes[&o.on].mesh.clone() else {
+        let m = format!("node '{}' has no mesh to spread over", o.on);
+        return Err(invalid(cx, "on", &o.id, m));
+    };
+    // Its place must not depend on what is moved here.
+    let mut up = Some(o.on.as_str());
+    while let Some(n) = up {
+        if n == o.id {
+            let m = format!("node '{}' is, or belongs to, the node being spread", o.on);
+            return Err(invalid(cx, "on", &o.id, m));
+        }
+        up = scene.nodes[n].parent.as_deref();
+    }
+    let [small, large] = o.scale.unwrap_or([1.0, 1.0]);
+    let small = positive(cx, "scale", small, &o.id)?;
+    let large = positive(cx, "scale", large, &o.id)?;
+    if small > large {
+        return Err(invalid(cx, "scale", &o.id, "give the smaller size first"));
+    }
+    let slope = finite(cx, "max_slope_deg", o.max_slope_deg.unwrap_or(60.0))?;
+    if !(0.0..=180.0).contains(&slope) {
+        let m = format!("max_slope_deg must be 0 to 180, got {slope}");
+        return Err(invalid(cx, "max_slope_deg", &o.id, m));
+    }
+    let gap = finite(cx, "min_distance", o.min_distance.unwrap_or(0.0))?;
+    if gap < 0.0 {
+        return Err(invalid(cx, "min_distance", &o.id, "must be 0 or more"));
+    }
+    let sink = finite(cx, "sink", o.sink.unwrap_or(0.0))?;
+    let ids: Vec<&str> = [Some(o.on.as_str()), src.parent.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let pose = Pose::try_evaluate_nodes(scene, None, &ids).map_err(|mut e| {
+        e.path = Some(format!("/ops/{}/on", cx.index));
+        e.op_index = Some(cx.index);
+        e
+    })?;
+    // The surface in the world, by area.
+    let world = pose.world[&o.on];
+    let draw = scene.meshes[&mesh].mesh.transformed(&world).to_draw_mesh();
+    let level = slope.to_radians().cos() - 1e-9;
+    let mut tris: Vec<([DVec3; 3], DVec3, f64)> = Vec::new();
+    let mut area = 0.0;
+    for t in draw.indices.chunks_exact(3) {
+        let q = [0, 1, 2].map(|k| glam::Vec3::from_array(draw.positions[t[k] as usize]).as_dvec3());
+        let n = (q[1] - q[0]).cross(q[2] - q[0]);
+        let a = n.length() / 2.0;
+        if a > 0.0 && a.is_finite() && n.normalize().y >= level {
+            area += a;
+            tris.push((q, n.normalize(), area));
+        }
+    }
+    if tris.is_empty() || !area.is_finite() {
+        let m = format!(
+            "node '{}' has no surface less steep than {slope} degrees",
+            o.on
+        );
+        return Err(invalid(cx, "on", &o.id, m).with_hint("Raise max_slope_deg."));
+    }
+    let to_parent = src
+        .parent
+        .as_ref()
+        .map_or(glam::DMat4::IDENTITY, |p| pose.world[p].inverse());
+    let (_, parent_turn, _) = to_parent.to_scale_rotation_translation();
+    let base = DVec3::from_array(src.local.scale);
+    let turn = DQuat::from_array(src.local.rotation);
+    // How far the turned node reaches below its origin.
+    let low = src
+        .mesh
+        .as_ref()
+        .map(|m| {
+            let points = &scene.meshes[m].mesh.positions;
+            let y = |p: &[f64; 3]| (turn * (DVec3::from_array(*p) * base)).y;
+            points.iter().map(y).fold(f64::INFINITY, f64::min)
+        })
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let seed = o.seed.unwrap_or(0) as u64;
+    let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
+    let cell = |p: DVec3| (p / gap).floor().to_array().map(|v| v as i64);
+    let mut taken: HashMap<[i64; 3], Vec<DVec3>> = HashMap::new();
+    let mut placed = 0;
+    let mut tries = 0i64;
+    while placed < count && tries < count as i64 * 30 {
+        tries += 1;
+        let r = |k: i64| random([tries, k, 0], seed);
+        let at = tris
+            .partition_point(|t| t.2 < r(0) * area)
+            .min(tris.len() - 1);
+        let (q, n, _) = &tris[at];
+        let (s, v) = (r(1).sqrt(), r(2));
+        let p = q[0] * (1.0 - s) + q[1] * (s * (1.0 - v)) + q[2] * (s * v);
+        if gap > 0.0 {
+            let c = cell(p);
+            let near = (0..27).any(|k| {
+                let c = [c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1];
+                taken
+                    .get(&c)
+                    .is_some_and(|l| l.iter().any(|t| (*t - p).length() < gap))
+            });
+            if near {
+                continue;
+            }
+            taken.entry(c).or_default().push(p);
+        }
+        let size = small + (large - small) * r(3);
+        let spin = if o.spin.unwrap_or(true) { r(4) } else { 0.0 };
+        let up = if o.align.unwrap_or(false) {
+            *n
+        } else {
+            DVec3::Y
+        };
+        let stand = DQuat::from_rotation_arc(DVec3::Y, up)
+            * DQuat::from_rotation_y(spin * std::f64::consts::TAU);
+        let origin = p - up * (low * size + sink);
+        let mut node = (*src).clone();
+        node.local.translation = finite3(cx, "on", to_parent.transform_point3(origin).to_array())?;
+        node.local.rotation = (parent_turn * stand * turn).normalize().to_array();
+        node.local.scale = finite3(cx, "scale", (base * size).to_array())?;
+        if placed == 0 {
+            scene.nodes.insert(o.id.clone(), Arc::new(node));
+            ch.update(&o.id);
+        } else {
+            let id = format!("{prefix}_{placed}");
+            new_id_at(scene, cx, "prefix", &id)?;
+            node.children = Vec::new();
+            scene.nodes.insert(id.clone(), Arc::new(node));
+            attach(scene, &id, src.parent.as_deref());
+            ch.create(&id);
+        }
+        placed += 1;
+    }
+    if placed < count {
+        ch.warnings.push(format!(
+            "node.scatter '{}': only {placed} of {count} fit at min_distance {gap}",
+            o.id
+        ));
+    }
+    Ok(())
+}

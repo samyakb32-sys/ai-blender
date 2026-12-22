@@ -23,6 +23,8 @@ serde.workspace = true
 glam.workspace = true
 boolmesh = { workspace = true, optional = true }
 manifold3d = { workspace = true, optional = true }
+ttf-parser = "0.25"
+png = "0.18"
 
 [lints]
 workspace = true

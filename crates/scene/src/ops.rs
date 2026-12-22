@@ -141,13 +141,14 @@ pub fn apply_op_with(
     match op {
         Op::TextureCreate(o) => {
             new_id(scene, &cx, &o.id)?;
-            let bytes = match (&o.path, &o.data_base64) {
-                (Some(path), None) => assets.load(path).map_err(|mut e| {
+            let bytes = match (&o.path, &o.data_base64, &o.pattern) {
+                (Some(path), None, None) => assets.load(path).map_err(|mut e| {
                     e.path = Some(format!("/ops/{index}/path"));
                     e.op_index = Some(index);
                     e
                 })?,
-                (None, Some(data)) => base64::engine::general_purpose::STANDARD
+                (None, None, Some(p)) => geo::make_ops::pattern_png(&cx, &o.id, p)?,
+                (None, Some(data), None) => base64::engine::general_purpose::STANDARD
                     .decode(data.trim())
                     .map_err(|e| {
                         cx.err(
@@ -156,15 +157,13 @@ pub fn apply_op_with(
                             format!("bad base64: {e}"),
                         )
                     })?,
-                _ => {
-                    return Err(cx
-                        .err(
-                            ErrorCode::InvalidValue,
-                            "",
-                            "texture.create needs exactly one of `path` or `data_base64`",
-                        )
-                        .with_id(&o.id))
-                }
+                _ => return Err(cx
+                    .err(
+                        ErrorCode::InvalidValue,
+                        "",
+                        "texture.create needs exactly one of `pattern`, `path` or `data_base64`",
+                    )
+                    .with_id(&o.id)),
             };
             let field = if o.path.is_some() {
                 "path"
@@ -202,6 +201,12 @@ pub fn apply_op_with(
         Op::MeshTube(o) => geo::shape_ops::mesh_tube(scene, &cx, o, ch)?,
         Op::MeshSubdivide(o) => geo::shape_ops::mesh_subdivide(scene, &cx, o, ch)?,
         Op::MeshSculpt(o) => geo::shape_ops::mesh_sculpt(scene, &cx, o, ch)?,
+        Op::MeshExtrude(o) => geo::make_ops::mesh_extrude(scene, &cx, o, ch)?,
+        Op::MeshText(o) => geo::make_ops::mesh_text(scene, &cx, o, ch, assets)?,
+        Op::MeshPolygons(o) => geo::make_ops::mesh_polygons(scene, &cx, o, ch)?,
+        Op::MeshDisplace(o) => geo::make_ops::mesh_displace(scene, &cx, o, ch)?,
+        Op::MeshUnwrap(o) => geo::make_ops::mesh_unwrap(scene, &cx, o, ch)?,
+        Op::NodeScatter(o) => geo::make_ops::node_scatter(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
         Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,

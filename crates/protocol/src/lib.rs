@@ -74,6 +74,16 @@ pub enum Op {
     MeshSubdivide(MeshSubdivide),
     #[serde(rename = "mesh.sculpt")]
     MeshSculpt(MeshSculpt),
+    #[serde(rename = "mesh.extrude")]
+    MeshExtrude(MeshExtrude),
+    #[serde(rename = "mesh.text")]
+    MeshText(MeshText),
+    #[serde(rename = "mesh.polygons")]
+    MeshPolygons(MeshPolygons),
+    #[serde(rename = "mesh.displace")]
+    MeshDisplace(MeshDisplace),
+    #[serde(rename = "mesh.unwrap")]
+    MeshUnwrap(MeshUnwrap),
     #[serde(rename = "mesh.bevel")]
     MeshBevel(MeshBevel),
     #[serde(rename = "mesh.boolean")]
@@ -102,6 +112,8 @@ pub enum Op {
     NodeMakeUnique(NodeMakeUnique),
     #[serde(rename = "node.pattern")]
     NodePattern(NodePattern),
+    #[serde(rename = "node.scatter")]
+    NodeScatter(NodeScatter),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
     #[serde(rename = "light.point")]
@@ -170,6 +182,11 @@ impl Op {
             Op::MeshTube(_) => "mesh.tube",
             Op::MeshSubdivide(_) => "mesh.subdivide",
             Op::MeshSculpt(_) => "mesh.sculpt",
+            Op::MeshExtrude(_) => "mesh.extrude",
+            Op::MeshText(_) => "mesh.text",
+            Op::MeshPolygons(_) => "mesh.polygons",
+            Op::MeshDisplace(_) => "mesh.displace",
+            Op::MeshUnwrap(_) => "mesh.unwrap",
             Op::MeshBevel(_) => "mesh.bevel",
             Op::MeshBoolean(_) => "mesh.boolean",
             Op::MeshImport(_) => "mesh.import",
@@ -177,6 +194,7 @@ impl Op {
             Op::RenderSettings(_) => "render.settings",
             Op::SceneImport(_) => "scene.import",
             Op::NodePattern(_) => "node.pattern",
+            Op::NodeScatter(_) => "node.scatter",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialUpdate(_) => "material.update",
             Op::TextureCreate(_) => "texture.create",
@@ -717,6 +735,256 @@ pub struct SidecarSkin {
     pub id: String,
 }
 
+/// A flat outline pulled into a solid: signs, logos, brackets, floor plans, walls with
+/// windows. The outline and its holes keep their coordinates; the depth is centred on 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshExtrude {
+    pub id: String,
+    /// Corner points in metres, either way round, at least 3: `[x, y]` with the default
+    /// `axis` z, `[x, z]` with y, `[z, y]` with x. It closes by itself.
+    pub outline: Vec<[f64; 2]>,
+    /// Outlines cut out of it. They must not touch it or each other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holes: Option<Vec<Vec<[f64; 2]>>>,
+    /// Thickness along `axis`.
+    pub depth: f64,
+    /// Default false. True runs a smooth curve through the points; a point given twice in a
+    /// row is a sharp corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Curve steps between two points, 1..=64, default 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Direction of the depth, default `z`. The end faces are tagged `front` and `back` (z),
+    /// `top` and `bottom` (y) or `right` and `left` (x), the walls `side`, those of holes `hole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    /// Round the edges of both end faces by this many metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<f64>,
+    /// Steps of the rounding, 1 (a flat chamfer) to 16, default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel_segments: Option<u32>,
+}
+
+/// How lines of text line up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Solid 3D letters, readable from +Z, centred on the origin. One mesh; tagged like
+/// `mesh.extrude`. The built-in font (DejaVu Sans Bold) has Latin, Greek and Cyrillic letters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshText {
+    pub id: String,
+    /// The text; `\n` starts a new line.
+    pub text: String,
+    /// Height of a capital letter in metres, default 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Thickness of the letters, default a fifth of `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// Default `center`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<TextAlign>,
+    /// Distance between lines, times the normal one. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_spacing: Option<f64>,
+    /// A TrueType or OpenType font file under the asset root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Straight pieces per curve, 1..=32, default 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Round the edges of both end faces by this many metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<f64>,
+    /// Steps of the rounding, 1 (a flat chamfer) to 16, default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel_segments: Option<u32>,
+}
+
+/// A mesh from its corner points and faces, for shapes no other op makes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshPolygons {
+    pub id: String,
+    /// `[x, y, z]` in metres.
+    pub vertices: Vec<[f64; 3]>,
+    /// Vertex numbers from 0, counter-clockwise seen from outside, 3 or more per face.
+    pub faces: Vec<Vec<u32>>,
+    /// A tag per face, for edge selectors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// Linear RGB per vertex, times the material's `base_color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<[f64; 3]>>,
+}
+
+/// Shape of the noise in `mesh.displace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NoiseKind {
+    /// Rolling hills, dents.
+    Soft,
+    /// Sharp crests: mountains, crumpled rock.
+    Ridged,
+}
+
+/// Which way `mesh.displace` moves points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplaceAlong {
+    /// In and out along the surface, half of `height` each way.
+    Normal,
+    /// Upwards by 0 to `height`.
+    Up,
+}
+
+/// A copy of a mesh with its points moved by noise: terrain from a `mesh.plane` with many
+/// `divisions`, rocks from a sphere, rough bark. It moves existing points only, so the source needs enough of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshDisplace {
+    pub id: String,
+    pub source: String,
+    /// Total height of the bumps in metres.
+    pub height: f64,
+    /// Width of the largest bumps in metres. Default a third of the mesh's longest side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Layers of finer and finer detail, 1..=8, default 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// Default `soft`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<NoiseKind>,
+    /// Default `normal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<DisplaceAlong>,
+    /// Another number, another shape. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// A copy of a mesh whose textures lie flat on it from six sides at one real size, like
+/// Blender's cube projection. Primitives stretch one picture over each face instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshUnwrap {
+    pub id: String,
+    pub source: String,
+    /// Metres one texture picture covers, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<f64>,
+}
+
+/// Spread copies of a node at random over another node's surface: trees on terrain,
+/// sprinkles, pebbles, grass. The node itself becomes the first; copies share its mesh and
+/// material and are named `{prefix}_{i}`. The lowest point of the node's mesh sits on the surface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeScatter {
+    pub id: String,
+    /// The node to spread over.
+    pub on: String,
+    /// How many in all, 1..=5000.
+    pub count: u32,
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Smallest and largest size, times the node's scale. Default `[1, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f64; 2]>,
+    /// Default true: turned at random about the up direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin: Option<bool>,
+    /// Default false: upright. True stands them square to the surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<bool>,
+    /// Only where the surface is at most this steep (0 = level, facing up). Default 60; 180 is all round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_slope_deg: Option<f64>,
+    /// Least distance between two of them in metres. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_distance: Option<f64>,
+    /// How deep they stand in the surface, metres. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<f64>,
+    /// Default: the node's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+/// What a texture pattern draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternKind {
+    Checker,
+    Stripes,
+    Dots,
+    /// Square tiles with joints.
+    Tiles,
+    /// Bricks, twice as wide as high, with mortar.
+    Bricks,
+    /// Wood grain running along V.
+    Wood,
+    /// Floor boards along V.
+    Planks,
+    Marble,
+    /// Clouds.
+    Noise,
+    /// Irregular cells with joints: cobbles, cracked earth, giraffe.
+    Cells,
+}
+
+/// Which map of the material a pattern is drawn for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternMap {
+    Color,
+    Normal,
+    Roughness,
+}
+
+/// A picture drawn by formula. It tiles without a seam. The same `kind`, `repeat` and
+/// `seed` with another `map` fits on top: colours, bumps and gloss of one brick wall.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TexturePattern {
+    pub kind: PatternKind,
+    /// `color` (default; for `base_color_texture`), `normal` (bumps, for `normal_texture`) or
+    /// `roughness` (for `roughness_texture`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<PatternMap>,
+    /// Linear RGB, 2 to 8 of them. `tiles`, `bricks`, `planks` and `cells` need 3 or more: the last is
+    /// the joints'. Default: natural colours for the kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<[f64; 3]>>,
+    /// How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<u32>,
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Pixels per side, 16..=4096, default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// How deep the bumps of a `normal` map are, 0..=20, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Roughness on top and in the joints, for a `roughness` map. Default `[0.4, 0.9]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<[f64; 2]>,
+}
+
 /// Copy a node into a pattern. Copies share its mesh and material, have the same
 /// parent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -777,7 +1045,7 @@ pub struct MaterialCreate {
     pub double_sided: Option<bool>,
 }
 
-/// An image resource for material texture slots. Give exactly one of `path` (a PNG under
+/// An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG under
 /// the runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and
 /// stored content-hashed, so later edits to the file do not change the scene; a replay
 /// whose file changed is caught by the scene hash. Colour space follows the slot:
@@ -790,6 +1058,8 @@ pub struct TextureCreate {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<TexturePattern>,
 }
 
 /// Change some fields of an existing material. Omitted fields keep their value.
@@ -1802,6 +2072,20 @@ impl RenderRequest {
     }
 }
 
+/// Frames of a moving picture. It plays at the scene's speed, over and over.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GifRange {
+    /// First frame, default 0.
+    #[serde(default)]
+    pub from: i64,
+    /// Last frame. For a loop, stop one step before the frame that looks like the first.
+    pub to: i64,
+    /// Take every n-th frame, default 3 (10 pictures a second).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderRequest {
@@ -1814,6 +2098,9 @@ pub struct RenderRequest {
     /// Frames to render, default `[0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<Vec<i64>>,
+    /// Make one moving picture (GIF) per camera instead of PNGs; replaces `frames`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<GifRange>,
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
@@ -2442,6 +2729,23 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.sculpt" => {
             r#"{"op":"mesh.sculpt","id":"body","parts":[{"at":[0,0.2,0],"radius":[0.1,0.2,0.08]},{"at":[0,0.45,0],"radius":0.09},{"at":[0.08,0.3,0],"to":[0.2,0.1,0],"radius":0.03}],"mirror":"x"}"#
         }
+        "mesh.extrude" => {
+            r#"{"op":"mesh.extrude","id":"wall","outline":[[-2,0],[2,0],[2,2.5],[-2,2.5]],"holes":[[[-0.5,1],[0.5,1],[0.5,2],[-0.5,2]]],"depth":0.2}"#
+        }
+        "mesh.text" => r#"{"op":"mesh.text","id":"sign","text":"OPEN","size":0.2,"bevel":0.004}"#,
+        "mesh.polygons" => {
+            r#"{"op":"mesh.polygons","id":"tent","vertices":[[-1,0,1],[1,0,1],[1,0,-1],[-1,0,-1],[0,1,0]],"faces":[[3,2,1,0],[0,1,4],[1,2,4],[2,3,4],[3,0,4]]}"#
+        }
+        "mesh.displace" => {
+            r#"{"op":"mesh.displace","id":"hills","source":"plane","height":0.5,"scale":2,"along":"up"}"#
+        }
+        "mesh.unwrap" => r#"{"op":"mesh.unwrap","id":"wall_uv","source":"wall","tile":1}"#,
+        "node.scatter" => {
+            r#"{"op":"node.scatter","id":"tree","on":"hill","count":50,"scale":[0.7,1.3],"min_distance":0.5}"#
+        }
+        "texture.create" => {
+            r#"{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}"#
+        }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {
             r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#
@@ -2466,6 +2770,12 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
         "mesh.sweep" | "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
+        "mesh.prism" | "mesh.polygon" | "mesh.shape" => "mesh.extrude",
+        "mesh.font" | "mesh.letters" | "text.create" => "mesh.text",
+        "mesh.create" | "mesh.raw" | "mesh.from_vertices" => "mesh.polygons",
+        "mesh.noise" | "mesh.terrain" | "mesh.landscape" => "mesh.displace",
+        "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
+        "node.distribute" | "node.spread" | "scatter" => "node.scatter",
         "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
             "mesh.sculpt"
         }
