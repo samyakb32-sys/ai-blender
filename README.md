@@ -180,7 +180,8 @@ passing through each other (exact intersection volume for closed meshes; boxes n
 boolean kernel), duplicates in the same place, invisible (< 1 mm) nodes, open meshes and
 default materials. Issues come most severe first (`error`, `warning`, `info`), and where the
 remedy is unambiguous they carry `fix`: ops ready to send back to `apply`, e.g. lowering a
-floating group together or lifting a crate sunk into a table top to rest on it. Animated
+floating group together or lifting a crate sunk into a table top to rest on it. An
+object whose height a constraint sets is listed as `info`: it hangs there on purpose. Animated
 nodes are not judged for leaving the floor. Agent suite task `tidy` measures it.
 
 ### Textures

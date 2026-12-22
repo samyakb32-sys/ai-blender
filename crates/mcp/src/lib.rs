@@ -366,9 +366,10 @@ Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \
 inside (smallest move that keeps the box margin m inside target), mirror (position only, across the plane axis x = 0 unless axis, plane (a number) are given); these five move the node and keep its rotation; \
-line (nodes:[...] face to face along axis with gap, centred on target), circle (nodes:[...] evenly round target at radius, start_deg 0 = +X); \
-look_at (aim forward -Z at target; with camera or light instead of node it aims a camera or spot light), upright (top along normal in target space), yaw (face target, turning about +Y); \
-constraint.frame keeps target in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
+line (nodes:[...] face to face along axis with gap, centred on target; drives that axis only), circle (nodes:[...] evenly round target at radius, start_deg 0 = +X, counter-clockwise from above; drives X and Z only, add yaw to face them in). \
+Axes are world axes, also when target is turned. Rules that drive different things combine on one node: line + align z + rest slide, attach + upright, offset + yaw; \
+look_at (aim forward -Z at target; with camera or light instead of node it aims a camera or spot light), upright (top along normal in target space, default its own up), yaw (face target, turning about +Y); \
+constraint.frame keeps target (one node; for several, parent them to an empty group node and target that) in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, contact AO, scene reflections and bounced light), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \

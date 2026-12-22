@@ -67,12 +67,53 @@ fn sliding_rest_sees_where_other_rules_moved_the_node() {
     );
     assert_eq!(r["ok"], false, "{r:#}");
     assert_eq!(r["error"]["code"], "CONSTRAINT_UNREACHABLE");
+    // Box rules whose IDs sort after the rest place it too (`line`, `align`).
+    let r = with(
+        json!({"op":"constraint.align","id":"zz","node":"a","target":"table","axis":"x",
+                        "bounds":"subtree"}),
+    );
+    assert_eq!(r["error"]["code"], "CONSTRAINT_BOUNDS", "{r:#}"); // the table has no mesh
+    let r = with(json!({"op":"constraint.align","id":"zz","node":"a","target":"floor","axis":"x"}));
+    assert_eq!(r["ok"], true, "{r:#}");
+    assert!(x_of(&r, "a").abs() < 1e-9);
+    all_satisfied(&r);
+    let r = with(json!({"op":"constraint.line","id":"zz","nodes":["a","b"],"target":"table"}));
+    assert_eq!(r["ok"], true, "{r:#}");
+    assert!((x_of(&r, "a") + 0.2).abs() < 1e-9);
+    all_satisfied(&r);
     // A box rule on x (align) that moves it off the floor is refused too.
     let r = with(
         json!({"op":"constraint.align","id":"ax","node":"a","target":"b","axis":"x","offset":5}),
     );
     assert_eq!(r["ok"], false, "{r:#}");
     assert_eq!(r["error"]["code"], "CONSTRAINT_UNREACHABLE");
+}
+
+/// A height set by a constraint is on purpose: reported, but not as something to fix.
+#[test]
+fn a_hovering_node_is_not_a_warning() {
+    let severity = |hover: bool| {
+        let mut ops = json!([
+            {"op":"mesh.box","id":"m"},
+            {"op":"node.create","id":"car","mesh":"m","translation":[0,0.5,0]},
+            {"op":"node.create","id":"drone","translation":[0,3,0]},
+            {"op":"node.create","id":"hull","mesh":"m","parent":"drone"}
+        ]);
+        if hover {
+            ops.as_array_mut().unwrap().push(json!(
+                {"op":"constraint.offset","id":"h","node":"drone","target":"car","offset":[0,3,0]}));
+        }
+        let r = apply(
+            &Runtime::new(Config::default()),
+            ops,
+            json!([{"kind":"check"}]),
+        );
+        let issues = r["outputs"][0]["check"]["issues"].as_array().unwrap();
+        let i = issues.iter().find(|i| i["code"] == "FLOATING").unwrap();
+        i["severity"].clone()
+    };
+    assert_eq!(severity(false), "warning");
+    assert_eq!(severity(true), "info");
 }
 
 #[test]

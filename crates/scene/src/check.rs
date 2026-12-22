@@ -419,10 +419,17 @@ fn rest_on(scene: &Scene, upper: &Item, lower: &Item) -> Option<Vec<Op>> {
 /// floor is floating; an object reaching below the floor is sunk into it.
 fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
     let animated: BTreeSet<&str> = scene.tracks.keys().map(|(n, _)| n.as_str()).collect();
-    let moves = |id: &str| {
+    let lifted: BTreeSet<&str> = scene
+        .constraints
+        .values()
+        .filter(|c| c.writes()[1])
+        .flat_map(|c| c.followers())
+        .collect();
+    // The node or one of its ancestors is in `set`.
+    let under = |set: &BTreeSet<&str>, id: &str| {
         let mut cur = Some(id);
         while let Some(c) = cur {
-            if animated.contains(c) {
+            if set.contains(c) {
                 return true;
             }
             cur = scene.nodes.get(c).and_then(|n| n.parent.as_deref());
@@ -458,7 +465,7 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
             .map(|&i| items[i].bounds.min.y)
             .fold(f64::INFINITY, f64::min);
         let names: Vec<String> = members.iter().map(|&i| items[i].id.to_owned()).collect();
-        if members.iter().any(|&i| moves(items[i].id)) {
+        if members.iter().any(|&i| under(&animated, items[i].id)) {
             continue; // animated: leaving the floor may be the point
         }
         // Fixable when every member's own transform moves it in world space one to one.
@@ -491,9 +498,15 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
             ops
         };
         if low > TOL {
+            // Constraints set every member's height: it hangs there on purpose.
+            let held = members.iter().all(|&i| under(&lifted, items[i].id));
             issues.push(Issue {
                 code: "FLOATING".into(),
-                severity: Severity::Warning,
+                severity: if held {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                },
                 message: format!(
                     "{} {:.3} m above the floor (y = 0) and not resting on anything{}",
                     plural(&names, "hangs", "touching each other hang"),

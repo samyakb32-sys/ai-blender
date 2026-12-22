@@ -86,7 +86,7 @@ fix below has a regression test in `crates/runtime/tests/constraint_review.rs` u
 
 | Finding | Fix |
 |---|---|
-| A sliding `rest` checked "centre over the target" at the node's base X/Z, ignoring where a `circle`, `line` or `align` on the same node had moved it. Chairs in a ring over a floor were refused; a node aligned off the floor was accepted while left floating | Box rules measure the node at the origin the earlier rules chose, and run a second pass so the slide check sees the final X/Z |
+| A sliding `rest` checked "centre over the target" at the node's base X/Z, ignoring where a `circle`, `line` or `align` on the same node had moved it. Chairs in a ring over a floor were refused; a node aligned off the floor was accepted while left floating | Box rules measure the node at the origin the earlier rules chose, and a sliding `rest` runs last, so its check sees the final X/Z whatever the rule IDs are (first done with a second pass, which still failed when the `rest` sorted before the rule that moved the node; found by a real agent) |
 | An edit that broke an existing constraint (a target's `scale` or `mesh`, `skin.create`, a new child in a measured subtree) failed with no `path` | `blame` falls back to the latest op that edits a node the constraint moves or reads, or one of its parents, pointing at the single edited field |
 | `upright` refused a target with a tiny even scale (5e-5) as "zero scale" | Same relative test as the parent check |
 | `start_deg` −1e-14 was stored as 360 | Stored in [0, 360) exactly |

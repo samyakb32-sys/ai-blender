@@ -798,9 +798,11 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
                 format!("ID '{id}' is already used by a {}", k.name()),
             )
             .with_id(id)
-            .with_hint(
-                "IDs are unique across meshes, textures, materials, nodes, lights and cameras.",
-            ));
+            .with_hint(if k == Kind::Mesh {
+                "Meshes are not edited in place: make one under a new ID and set it with node.update, or scale the node."
+            } else {
+                "IDs are unique across meshes, textures, materials, nodes, lights and cameras."
+            }));
     }
     Ok(())
 }

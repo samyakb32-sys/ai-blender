@@ -159,3 +159,8 @@ The agent suite above runs them as `rule_carry`, `rule_stack` and so on. Real ag
 [8 of 8](results/agent3/summary.md), one trial each. The task data itself is also verified by `crates/runtime/tests/constraint_files.rs`, which solves each task
 with a reference answer, applies the probe and requires satisfied constraints and no
 `check` warning.
+
+Five harder tasks (`scene_dining`, `scene_shelf`, `scene_chase`, `scene_ramp`, `scene_shrine`,
+in `e3bench/scenes.py`) combine rules, stack rules on rules and use cameras and animation.
+Their checkers judge the outcome, not the ops used, and reject the reference answer when any
+one rule is left out. Real agents solved [5 of 5](results/agent4/summary.md), one trial each.

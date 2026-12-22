@@ -2021,6 +2021,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "constraint.attach" => {
             r#"{"op":"constraint.attach","id":"badge_on_door","node":"badge","target":"door","point":[0.4,0,0]}"#
         }
+        "constraint.frame" => {
+            r#"{"op":"constraint.frame","id":"shot","camera":"cam","target":"group"}"#
+        }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {
             r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#
@@ -2039,6 +2042,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
     }
     if matches!(name, "mesh.cube" | "mesh.cuboid") {
         return "Use mesh.box, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}.".into();
+    }
+    if name == "constraint.frame" && op.get("target").is_some_and(|t| t.is_array()) {
+        return "One target only: for several nodes, parent them to a node without a mesh and target that. Example: "
+            .to_owned()
+            + op_example(name).unwrap_or_default();
     }
     match op_signatures().into_iter().find(|(n, _)| n == name) {
         Some((_, sig)) => match op_example(name) {
