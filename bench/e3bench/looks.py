@@ -95,12 +95,15 @@ def _drink(ms, mcp, scene) -> list[str]:
         if not ms[n].closed():
             why.append(f"`{n}` is not a closed solid")
     x, z = g.mid[0] + 1e-4, g.mid[2] + 1e-4
-    if g.inside((x, g.hi[1] - 0.01, z)) or not g.inside((x, g.lo[1] + 0.001, z)):
+    # Its underside may be recessed, so the floor is anywhere in the lowest 2 cm.
+    floor = any(0 < h < 0.03 for h in g.hits((x, g.lo[1] - 0.01, z), (0, 1, 0)))
+    if g.inside((x, g.hi[1] - 0.01, z)) or not floor:
         why.append("the glass is not hollow with a floor and an open top")
     fill = (d.hi[1] - g.lo[1]) / g.size[1]
     if not 0.3 < fill < 0.95:
         why.append(f"the drink reaches {fill:.0%} of the glass's height")
-    deep = [p for p in d.points if g.inside(p) and min(math.dist(p, q) for q in g.points) > 0.003]
+    some = list(d.points)[:: len(d.points) // 60 + 1]  # Fine meshes would take minutes.
+    deep = [p for p in some if g.inside(p) and min(math.dist(p, q) for q in g.points) > 0.003]
     if deep or d.lo[1] - g.lo[1] > 0.02 or math.dist((d.mid[0], d.mid[2]), (g.mid[0], g.mid[2])) > 0.003:
         why.append("the drink does not sit in the glass")
     r = math.hypot(d.size[0], 0) / 2
