@@ -116,6 +116,26 @@ pub fn mesh_lathe(
     store(scene, cx, &o.id, mesh, o.axis, ch)
 }
 
+pub fn mesh_cushion(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshCushion,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let size = o.size.unwrap_or([0.45, 0.15, 0.45]);
+    for v in size {
+        positive(cx, "size", v, &o.id)?;
+    }
+    let square = finite(cx, "square", o.square.unwrap_or(0.6))?;
+    if !(0.0..=1.0).contains(&square) {
+        let m = format!("square must be 0 (round) to 1 (sharp corners), got {square}");
+        return Err(invalid(cx, "square", &o.id, m));
+    }
+    let mesh = sweep::cushion(DVec3::from_array(size), square);
+    store(scene, cx, &o.id, mesh, None, ch)
+}
+
 pub fn mesh_tube(
     scene: &mut Scene,
     cx: &Ctx,
@@ -174,7 +194,14 @@ pub fn mesh_subdivide(
     let src = scene.meshes[&o.source].clone();
     face_limit(cx, "levels", faces_after(&src.mesh, levels), &o.id)?;
     let sharp = match &o.sharp {
-        Some(s) => select_edges(cx, "sharp", &src.mesh, &src.tags, s)?,
+        Some(s) => {
+            let e = select_edges(cx, "sharp", &src.mesh, &src.tags, s)?;
+            if e.is_empty() {
+                let m = "the selector matches no edges";
+                return Err(cx.err(ErrorCode::EmptySelection, "sharp", m).with_id(&o.id));
+            }
+            e
+        }
         None => BTreeSet::new(),
     };
     let mesh = subdivide(&src.mesh, levels, &sharp).map_err(|_| {
@@ -208,8 +235,6 @@ pub fn mesh_sculpt(
         return Err(invalid(cx, "parts/0/carve", &o.id, m));
     }
     let mut parts: Vec<Part> = Vec::new();
-    // The given part each of them comes from.
-    let mut from = Vec::new();
     for (i, q) in o.parts.iter().enumerate() {
         let field = |f: &str| format!("parts/{i}/{f}");
         let at = DVec3::from_array(finite3(cx, &field("at"), q.at)?);
@@ -262,9 +287,11 @@ pub fn mesh_sculpt(
             form,
             blend,
             carve: q.carve,
+            twin: None,
+            chain: None,
         };
-        parts.push(part);
-        from.push(i);
+        let chain = parts.last().and_then(|last| part.follows(last));
+        parts.push(Part { chain, ..part });
         if let Some(axis) = o.mirror.map(p::Axis::index) {
             let other = form.mirrored(axis);
             let (a, b) = (form.bounds(), other.bounds());
@@ -278,16 +305,15 @@ pub fn mesh_sculpt(
                 .max((a.max - b.max).abs())
                 .max_element();
             if !(on_plane && same <= size * 1e-9) {
-                parts.push(Part {
-                    form: other,
-                    ..part
-                });
-                from.push(i);
+                parts[i].twin = Some(other);
             }
         }
     }
     let reach = parts.iter().fold(0.0f64, |m, q| {
-        let b = q.form.bounds();
+        let b = q
+            .twin
+            .iter()
+            .fold(q.form.bounds(), |b, t| b.union(&t.bounds()));
         m.max(b.min.abs().max(b.max.abs()).max_element())
             .max(q.blend)
     });
@@ -317,9 +343,9 @@ pub fn mesh_sculpt(
     })?;
     let thin: BTreeSet<usize> = parts
         .iter()
-        .zip(&from)
-        .filter(|(q, _)| q.form.thinnest() < s.cell)
-        .map(|(_, i)| *i)
+        .enumerate()
+        .filter(|(_, q)| q.form.thinnest() < s.cell)
+        .map(|(i, _)| i)
         .collect();
     if !thin.is_empty() {
         ch.warnings.push(format!(

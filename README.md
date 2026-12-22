@@ -157,7 +157,7 @@ quality for final pictures without slowing the defaults:
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
-| `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre, about 25 ms for two probes on llvmpipe |
+| `reflections` | on with `high`, off with `standard` | metal and glossy objects reflect the other objects and the floor: up to 4 per frame (largest and shiniest first) get a 128² cube-map probe rendered from their centre (so a long bent object may mirror what only its middle sees, such as the lit inside of a lamp shade under its arm), about 25 ms for two probes on llvmpipe |
 | `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
@@ -268,21 +268,25 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 
   ![Sphere, cone, torus and frustum, rendered with quality high and the ground on](docs/images/primitives.png)
 
-- **Smooth shapes.** Four ops for what boxes and cylinders cannot make. All give closed
+- **Smooth shapes.** Five ops for what boxes and cylinders cannot make. All give closed
   meshes, so they work in booleans, exports and skins:
 
   ![A sculpted cat on a cushion, a vase, a mug and a lamp](docs/images/smooth_shapes.jpg)
   *`examples/smooth_shapes.jsonl`: vase, mug and lamp shade are lathes, the lamp's neck, cable
   and the tail are tubes, the cushion is a subdivided box, and the cat is one sculpt of 10 parts.*
 
+  - `mesh.cushion`: a pillow or seat pad of full `size`, thin at its seam; `square` goes from
+    0 (round from above) to 1 (sharp corners).
   - `mesh.lathe`: spins a `profile` of `[radius, height]` points round an axis. `wall` makes it
-    a hollow vessel of that thickness, open where the profile ends off the axis.
+    a hollow vessel of that thickness, open where the profile ends off the axis. It
+    grows inwards from the profile, and rims are level with the profile's ends.
   - `mesh.tube`: a round tube along `path`, with one `radius` or one per point; `ends` are
-    `round` or `flat`. It warns when a bend is too tight for the radius.
+    `round` (default, one radius past the path) or `flat`. Three or more points in a row at
+    one height stay at it, so a cable on the floor does not dip. It warns when a bend is too tight for the radius.
   - `mesh.sculpt`: balls, ellipsoids (`radius: [x,y,z]`) and tapered limbs (`to`, `to_radius`)
     that melt into one skin. `blend` is how softly, in metres; `carve` removes a part;
     `mirror: "x"` adds the other side; `detail` (64) is the grid along the longest side. It
-    warns about parts too thin for the grid and pieces that do not touch.
+    joins limbs that follow each other without a bulge, and warns about parts too thin for the grid and pieces that do not touch.
   - `mesh.subdivide`: Catmull-Clark, `levels` (2) and `sharp` edges (selectors as for bevels).
     Vertices agree with Blender 4.0.2's modifier to 1e-7 m on a box, creased and not.
 
@@ -295,7 +299,8 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   - `"top"`: every edge around the faces tagged `top`;
   - `{"between":["top","side"]}`: edges shared by the two tags;
   - `{"parallel":"y"}`: edges along an axis;
-  - `"all"`, or a list of selectors (their union).
+  - `"all"`, or a list of selectors (their union). In a list, a pair of tags means between:
+    `[["top","front"],["top","back"]]`.
 
   With `segments > 1`, a corner where three bevels of equal radius meet is part of a
   sphere, so `"edges": "all"` on a box gives a properly rounded box. Textures run on over
@@ -663,7 +668,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

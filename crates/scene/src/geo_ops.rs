@@ -238,6 +238,19 @@ fn select_edges(
         p::EdgeSelector::Any(list) => {
             let mut out = BTreeSet::new();
             for (i, s) in list.iter().enumerate() {
+                // A pair of tags inside a list is the edge between them.
+                let pair = match s {
+                    p::EdgeSelector::Any(l) => match &l[..] {
+                        [p::EdgeSelector::Tag(a), p::EdgeSelector::Tag(b)] => {
+                            Some(p::EdgeSelector::Between {
+                                between: [a.clone(), b.clone()],
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let s = pair.as_ref().unwrap_or(s);
                 out.extend(select_edges(cx, &format!("{field}/{i}"), mesh, tags, s)?);
             }
             out

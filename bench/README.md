@@ -164,3 +164,11 @@ Five harder tasks (`scene_dining`, `scene_shelf`, `scene_chase`, `scene_ramp`, `
 in `e3bench/scenes.py`) combine rules, stack rules on rules and use cameras and animation.
 Their checkers judge the outcome, not the ops used, and reject the reference answer when any
 one rule is left out. Real agents solved [5 of 5](results/agent4/summary.md), one trial each.
+
+## Shape tasks
+
+Five tasks for curved and organic things (`shape_mug`, `shape_cable`, `shape_pillow`,
+`shape_lamp`, `shape_dog`, in `e3bench/shapes.py`). Prompts describe the thing, not the op;
+checkers read the exported GLB and test the surface (closed, hollow, reaches, gap, symmetry,
+light blocked above the shade). Real agents solved [5 of 5 twice](results/agent6/summary.md),
+in 35 calls and, after their feedback was built in, 19.

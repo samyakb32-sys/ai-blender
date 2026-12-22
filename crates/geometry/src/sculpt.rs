@@ -19,6 +19,35 @@ pub struct Part {
     pub blend: f64,
     /// Remove this part from those before it.
     pub carve: bool,
+    /// The same form on the other side of a mirror; the two are joined first.
+    pub twin: Option<Form>,
+    /// This limb goes on where the last one ended (see [`Part::follows`]): the two are one
+    /// limb, joined this softly before they meet the other parts.
+    pub chain: Option<f64>,
+}
+
+impl Part {
+    /// How softly this limb joins `last` if it starts where that one ends, equally thick:
+    /// not at all when straight, so the joint does not swell, and more the sharper the bend.
+    pub fn follows(&self, last: &Part) -> Option<f64> {
+        let (Form::Limb(a, _, b, rb), Form::Limb(c, rc, d, _)) = (last.form, self.form) else {
+            return None;
+        };
+        let meets = (b - c).length() <= rb * 1e-3 && (rb - rc).abs() <= rb * 0.02;
+        let bend = (b - a).normalize_or_zero().dot((d - c).normalize_or_zero());
+        (meets && self.carve == last.carve).then_some(self.blend * (1.0 - bend) * 0.5)
+    }
+
+    /// Distance to this part and its mirror twin.
+    fn distance(&self, p: DVec3) -> f64 {
+        let e = self.form.distance(p);
+        match &self.twin {
+            // The nearer the two lie, the harder their join: where they cover each other they
+            // are one part, not a swollen pair.
+            Some(t) => soft_min(e, t.distance(p), self.blend.min(self.form.apart(t))),
+            None => e,
+        }
+    }
 }
 
 impl Form {
@@ -85,6 +114,17 @@ impl Form {
         b
     }
 
+    /// How far the ends of two forms of a kind lie apart.
+    fn apart(&self, o: &Form) -> f64 {
+        match (self, o) {
+            (Form::Ellipsoid(a, ..), Form::Ellipsoid(b, ..)) => (*a - *b).length(),
+            (Form::Limb(a, _, b, _), Form::Limb(c, _, d, _)) => {
+                (*a - *c).length().min((*b - *d).length())
+            }
+            _ => f64::INFINITY,
+        }
+    }
+
     /// Smallest half width.
     pub fn thinnest(&self) -> f64 {
         match *self {
@@ -122,16 +162,24 @@ fn soft_min(a: f64, b: f64, k: f64) -> f64 {
 }
 
 fn field(parts: &[Part], p: DVec3) -> f64 {
-    parts.iter().fold(f64::INFINITY, |d, part| {
-        let e = part.form.distance(p);
-        if part.carve {
+    let mut d = f64::INFINITY;
+    let mut i = 0;
+    while let Some(part) = parts.get(i) {
+        let mut e = part.distance(p);
+        i += 1;
+        while let Some((next, k)) = parts.get(i).and_then(|n| Some((n, n.chain?))) {
+            e = soft_min(e, next.distance(p), k);
+            i += 1;
+        }
+        d = if part.carve {
             -soft_min(-d, e, part.blend)
         } else if d == f64::INFINITY {
             e
         } else {
             soft_min(d, e, part.blend)
-        }
-    })
+        };
+    }
+    d
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +207,9 @@ pub fn sculpt(parts: &[Part], detail: u32, budget: u64) -> Result<Sculpted, Scul
     let mut b = Aabb::EMPTY;
     for p in parts.iter().filter(|p| !p.carve) {
         b = b.union(&p.form.bounds());
+        if let Some(t) = &p.twin {
+            b = b.union(&t.bounds());
+        }
     }
     if b.is_empty() {
         return Err(SculptError::Empty);
@@ -171,7 +222,8 @@ pub fn sculpt(parts: &[Part], detail: u32, budget: u64) -> Result<Sculpted, Scul
     for _ in 0..6 {
         let lo = b.min - pad - cell * 1.5;
         let n = ((b.max + pad - lo) / cell).ceil() + 2.0;
-        let work = n.x * n.y * n.z * parts.len() as f64;
+        let forms = parts.len() + parts.iter().filter(|p| p.twin.is_some()).count();
+        let work = n.x * n.y * n.z * forms as f64;
         if work > budget as f64 {
             return Err(SculptError::TooBig(work as u64));
         }
@@ -472,6 +524,8 @@ mod tests {
             form: Form::Ellipsoid(DVec3::X * x, DVec3::splat(r), DQuat::IDENTITY),
             blend: 0.1,
             carve: false,
+            twin: None,
+            chain: None,
         }
     }
 
@@ -557,6 +611,42 @@ mod tests {
     }
 
     #[test]
+    fn limbs_in_a_row_do_not_swell_at_their_joints() {
+        let limb = |a: DVec3, b: DVec3| Part {
+            form: Form::Limb(a, 0.1, b, 0.1),
+            blend: 0.1,
+            ..ball(0.0, 0.1)
+        };
+        let first = limb(DVec3::ZERO, DVec3::X);
+        let mut next = limb(DVec3::X, DVec3::X * 2.0);
+        next.chain = next.follows(&first);
+        assert_eq!(next.chain, Some(0.0));
+        let parts = [first, next];
+        for x in [0.5, 0.95, 1.0, 1.1] {
+            near(field(&parts, DVec3::new(x, 0.3, 0.0)), 0.2, 1e-9);
+        }
+        let knee = limb(DVec3::X, DVec3::new(1.0, 1.0, 0.0)).follows(&first);
+        near(knee.unwrap(), 0.05, 1e-9);
+        assert_eq!(limb(DVec3::Y, DVec3::X).follows(&first), None);
+    }
+
+    #[test]
+    fn mirrored_pairs_are_even_and_do_not_swell() {
+        let pair = |x: f64| Part {
+            twin: Some(ball(-x, 0.5).form),
+            blend: 0.3,
+            ..ball(x, 0.5)
+        };
+        // Nearly on the mirror: one ball, not a swollen one.
+        let s = sculpt(&[pair(0.001)], 48, BUDGET).unwrap();
+        near(s.mesh.volume(), 4.0 / 3.0 * PI * 0.125, 0.02);
+        let p = [ball(0.0, 0.4), pair(0.3)];
+        for q in [DVec3::new(0.2, 0.7, 0.1), DVec3::new(0.05, 0.3, -0.4)] {
+            assert_eq!(field(&p, q), field(&p, q * DVec3::new(-1.0, 1.0, 1.0)));
+        }
+    }
+
+    #[test]
     fn mirrored_forms_match_a_mirrored_field() {
         let q = DQuat::from_euler(glam::EulerRot::XYZ, 0.4, -0.9, 1.3);
         let e = Form::Ellipsoid(DVec3::new(0.3, 0.1, -0.2), DVec3::new(0.5, 0.2, 0.1), q);
@@ -590,6 +680,8 @@ mod tests {
                     ),
                     blend: 0.1 * rnd(),
                     carve: i > 2 && rnd() < 0.3,
+                    twin: None,
+                    chain: None,
                 })
                 .collect();
             let s = sculpt(&parts, 24, BUDGET).unwrap();

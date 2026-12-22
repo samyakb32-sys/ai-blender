@@ -989,6 +989,24 @@ fn finish(
     }
 }
 
+/// The field of a refused op that `message` is about: without it, the op is accepted or
+/// fails in another way.
+fn field_at_fault(op: &Value, message: &str) -> Option<String> {
+    if message.starts_with("missing field") {
+        return None;
+    }
+    let keys = op.as_object()?.keys().filter(|k| *k != "op");
+    keys.take(32)
+        .find(|k| {
+            let mut rest = op.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove(*k);
+            }
+            serde_json::from_value::<Op>(rest).map_or_else(|e| e.to_string() != message, |_| true)
+        })
+        .cloned()
+}
+
 /// Parse a request, attributing errors to the exact op or output that failed.
 fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
     if !value.is_object() {
@@ -1018,8 +1036,15 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                     serde_json::from_value::<OutputRequest>(item.clone()).map(|_| ())
                 };
                 if let Err(e) = r {
-                    let mut err = ErrorInfo::new(ErrorCode::InvalidOp, e.to_string())
-                        .with_path(format!("/{field}/{i}"));
+                    let mut path = format!("/{field}/{i}");
+                    let mut message = e.to_string();
+                    if let Some(f) = is_op.then(|| field_at_fault(item, &message)).flatten() {
+                        if !message.contains(&format!("`{f}`")) {
+                            message = format!("`{f}`: {message}");
+                        }
+                        path = format!("{path}/{f}");
+                    }
+                    let mut err = ErrorInfo::new(ErrorCode::InvalidOp, message).with_path(path);
                     err.hint = Some(if is_op {
                         err.op_index = Some(i);
                         p::op_parse_hint(item)

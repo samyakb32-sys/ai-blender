@@ -314,7 +314,7 @@
           "type": "array"
         }
       ],
-      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- an array: the union of its selectors.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
+      "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- an array: the union of its selectors. Inside one, a pair of tags is the edge between\n  them: `[[\"top\", \"front\"], [\"top\", \"back\"]]`.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
     },
     "ErrorCode": {
       "oneOf": [
@@ -1132,6 +1132,45 @@
         },
         {
           "additionalProperties": false,
+          "description": "Stuffed cushion, pillow or seat pad lying flat, centred at the origin: thickest in the\nmiddle, thin at the seam round it. Faces are tagged `top` and `bottom`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.cushion",
+              "type": "string"
+            },
+            "size": {
+              "description": "Full size, default `[0.45, 0.15, 0.45]` m.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "square": {
+              "description": "Outline from above: 0 round or oval, 1 sharp corners, default 0.6.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Outline spun around `axis` (default Y): vases, cups, bowls, bottles, lamp shades, knobs.\n`profile` runs from bottom to top; a smooth curve passes through its points. A point\ngiven twice in a row is a sharp corner. An end on the axis (radius 0) is closed and\nround there; other ends get flat caps, or stay open with `wall`. A last point equal to\nthe first makes a ring. Not centred: heights are used as given.",
           "properties": {
             "axis": {
@@ -1323,7 +1362,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One smooth closed body from balls, ellipsoids and limbs that melt into each other:\nanimals, people, hands, clay-like and organic shapes. Parts apply in order. Faces are\ntagged `surface`.",
+          "description": "One smooth closed body from balls, ellipsoids and limbs that melt into each other:\nanimals, people, hands, clay-like and organic shapes. Parts apply in order. A limb that\nstarts where the one before it ends, equally thick, continues it as one bent limb. Faces\nare tagged `surface`.",
           "properties": {
             "blend": {
               "description": "Width of the soft joins in metres; 0 = hard. Default: half of each part's own\nsmallest radius.",

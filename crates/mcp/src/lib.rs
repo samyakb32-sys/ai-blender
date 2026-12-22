@@ -353,19 +353,19 @@ pointer to the bad field, a hint and close-match candidates. Results are brief b
 whole protocol response. Full schema: resource engine3d://schema/request.";
 
 /// Shapes agents otherwise have to guess, stated once in the `apply` description
-/// (about 120 tokens). Each line answers a failure or question seen in the agent suite.
+/// Each line answers a failure or question seen in the agent suite.
 pub const CONVENTIONS: &str = "Conventions: primitives are centred on their origin; sizes are full extents. \
-Colours are linear RGBA 0..1. Node translation, rotation and scale are relative to parent; changing parent keeps those numbers, so the node moves unless you set them too. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
+Colours are linear 0..1: base_color RGBA; emissive and light colours RGB. A mesh is not changed in place: make a new one under a new ID and set it with node.update (unused meshes are not exported). Node translation, rotation and scale are relative to parent; changing parent keeps those numbers, so the node moves unless you set them too. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
 rotation_euler_deg [x,y,z] or rotation_axis_angle_deg [ax,ay,az,deg]. \
 track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis_angle_deg, \
 keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
 {mesh, translation?, rotation*?, scale?, pattern?}. camera.frame aims at nodes and fits them \
-in view (no eye needed; margin 0.15 = 15% padding). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
-Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y). \
-Smooth shapes: mesh.lathe (profile [[radius,height],...] bottom to top, spun round Y: vases, cups with wall:0.004, shades), \
-mesh.tube (path points, radius one number or one per point: cables, handles, tails), \
-mesh.sculpt (parts {at, radius} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, mirror:\"x\" does both sides: animals, people, organic bodies in one mesh), \
-mesh.subdivide (rounds a mesh off; sharp keeps edges). Curves pass through every point; repeat a point for a sharp corner, end on the first to close. \
+in view (no eye needed; margin 0.15 = 15% padding; direction points from the subject to the camera: [0,0.5,1] is in front (+Z) and above). mesh.cylinder stands along Y unless axis is set; top_radius:0 makes a cone. \
+Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y), mesh.cushion (pillow, seat pad: full size, square 0 round..1 sharp corners, default 0.6). \
+Smooth shapes: mesh.lathe (profile [[radius,height],...] bottom to top, spun round Y: vases, cups with wall:0.004, shades; the wall grows inwards from the profile, floor or closed top included), \
+mesh.tube (path points, radius one number or one per point: cables, handles, tails; ends \"round\" (default, reach one radius past the path) or \"flat\"), \
+mesh.sculpt (parts {at, radius: number or [x,y,z] half extents, rotation_euler_deg} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, mirror:\"x\" does both sides: animals, people, organic bodies in one mesh; blend = width of the soft joins in m, default half a part's radius, joins swell by up to a quarter of it, but limbs listed in a row that share a point and radius run on evenly (legs, tails); detail = grid cells along the longest side, default 64, max 256), \
+mesh.subdivide (rounds a mesh off; sharp keeps edges). Edge selectors (bevel edges, sharp): \"all\", a face tag (all edges round it), {between:[tag,tag]}, {parallel:\"y\"}, or a list of these; box tags are top, bottom, left, right, front, back. Curves pass through every point; repeat a point for a sharp corner, end on the first to close. \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows; up to 16 lights, every lamp casts shadows), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness). \
 constraint.rest keeps node on top of target through later moves, scaling and animation (offset [x,z] from its centre; slide:true drives only the height so node.update can move it across the top); constraint.align (one axis: node's face min|center|max to target's face `to`, plus offset, signed along +axis), offset (along world axes, not turned by target), attach (point in target space, follows its turn and scale), \
@@ -377,7 +377,7 @@ constraint.frame keeps target (one node; for several, parent them to an empty gr
 With render preset:\"none\" only scene lights shine (night or interior scenes). \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, scene reflections, traced bounced light (one lamp fills a room; emissive materials light it too, so add no fill lamps) and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
-objects with ready-to-apply fix ops; fix error and warning issues, info is advisory. \
+objects with ready-to-apply fix ops; fix error and warning issues, info is advisory (for parts sunk into each other on purpose, make one the parent of the other). \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?}, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 

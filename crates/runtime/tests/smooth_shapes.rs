@@ -131,6 +131,18 @@ fn errors_point_at_the_field() {
             "/ops/0/path",
         ),
         (
+            json!({"op":"mesh.cushion","id":"a","square":1.5}),
+            "/ops/0/square",
+        ),
+        (
+            json!({"op":"light.point","id":"a","position":[0,1,0],"color":[1,1,1,1]}),
+            "/ops/0/color",
+        ),
+        (
+            json!({"op":"mesh.tube","id":"a","path":[[0,0,0],[1,0]],"radius":1}),
+            "/ops/0/path",
+        ),
+        (
             json!({"op":"mesh.subdivide","id":"a","source":"nope"}),
             "/ops/0/source",
         ),
@@ -162,4 +174,49 @@ fn errors_point_at_the_field() {
         .hint
         .unwrap_or_default()
         .contains("mesh.lathe"));
+}
+
+/// Agents write `["top","front"]` for the edge between two faces.
+#[test]
+fn a_pair_of_tags_is_the_edge_between_them() {
+    let faces = |edges: Value| {
+        let r = run(
+            &Runtime::new(Config::default()),
+            json!([{"op":"mesh.box","id":"b"},
+                   {"op":"mesh.bevel","id":"c","source":"b","edges":edges,"width":0.1},
+                   {"op":"node.create","id":"n","mesh":"c"}]),
+            json!([{"kind":"inspect"}]),
+        );
+        assert!(r.ok, "{:?}", r.error);
+        topology(&serde_json::to_value(r).unwrap(), "n")["faces"].clone()
+    };
+    let pair = faces(json!([["top", "front"]]));
+    assert_eq!(pair, faces(json!({"between":["top","front"]})));
+    assert_eq!(pair, 7);
+    // At the top level a list stays a union.
+    assert_eq!(faces(json!(["top", "bottom"])), 14);
+}
+
+#[test]
+fn parts_of_one_object_may_overlap() {
+    let severity = |parent: Value| {
+        let r = run(
+            &Runtime::new(Config::default()),
+            json!([{"op":"mesh.sphere","id":"m","radius":0.5},
+                   {"op":"node.create","id":"head","mesh":"m","translation":[0,0.5,0]},
+                   {"op":"node.create","id":"eye","mesh":"m","parent":parent,"translation":[0,0.5,0.4],"scale":[0.3,0.3,0.3]}]),
+            json!([{"kind":"check"}]),
+        );
+        let v = serde_json::to_value(r).unwrap();
+        let all = v["outputs"][0]["check"]["issues"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let i = all.iter().find(|i| i["code"] == "INTERSECTING").unwrap();
+        i["severity"].clone()
+    };
+    assert_eq!(severity(Value::Null), "warning");
+    // Moved a little by the parent's place, and still sunk in.
+    let r = severity(json!("head"));
+    assert_eq!(r, "info");
 }

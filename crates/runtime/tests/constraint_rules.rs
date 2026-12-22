@@ -349,7 +349,7 @@ fn bad_values_are_errors_with_paths() {
         ),
         (
             json!({"op":"constraint.align","id":"c","node":"a","target":"b","axis":"w"}),
-            "/ops/0",
+            "/ops/0/axis",
             "INVALID_OP",
         ),
         (

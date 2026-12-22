@@ -44,6 +44,7 @@ START = [
     {"op": "mesh.box", "id": "m_b"},
     {"op": "mesh.cylinder", "id": "m_c", "rings": 3},
     {"op": "mesh.sphere", "id": "m_s", "segments": 8, "rings": 4},
+    {"op": "mesh.cushion", "id": "m_c", "size": [0.5, 0.15, 0.4], "square": 0.6},
     {"op": "mesh.lathe", "id": "m_l", "profile": [[0, 0], [0.3, 0.1], [0.2, 0.5]], "wall": 0.02, "segments": 6},
     {"op": "mesh.tube", "id": "m_t", "path": [[0, 0, 0], [1, 0, 0], [1, 1, 0]], "radius": 0.1, "sides": 6},
     {"op": "mesh.sculpt", "id": "m_u", "parts": [{"at": [0, 0, 0], "radius": 0.3}], "detail": 8},

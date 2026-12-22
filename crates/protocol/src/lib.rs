@@ -64,6 +64,8 @@ pub enum Op {
     MeshTorus(MeshTorus),
     #[serde(rename = "mesh.plane")]
     MeshPlane(MeshPlane),
+    #[serde(rename = "mesh.cushion")]
+    MeshCushion(MeshCushion),
     #[serde(rename = "mesh.lathe")]
     MeshLathe(MeshLathe),
     #[serde(rename = "mesh.tube")]
@@ -157,6 +159,7 @@ impl Op {
             Op::MeshSphere(_) => "mesh.sphere",
             Op::MeshTorus(_) => "mesh.torus",
             Op::MeshPlane(_) => "mesh.plane",
+            Op::MeshCushion(_) => "mesh.cushion",
             Op::MeshLathe(_) => "mesh.lathe",
             Op::MeshTube(_) => "mesh.tube",
             Op::MeshSubdivide(_) => "mesh.subdivide",
@@ -301,6 +304,20 @@ pub struct MeshTorus {
     pub axis: Option<Axis>,
 }
 
+/// Stuffed cushion, pillow or seat pad lying flat, centred at the origin: thickest in the
+/// middle, thin at the seam round it. Faces are tagged `top` and `bottom`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshCushion {
+    pub id: String,
+    /// Full size, default `[0.45, 0.15, 0.45]` m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    /// Outline from above: 0 round or oval, 1 sharp corners, default 0.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub square: Option<f64>,
+}
+
 /// Outline spun around `axis` (default Y): vases, cups, bowls, bottles, lamp shades, knobs.
 /// `profile` runs from bottom to top; a smooth curve passes through its points. A point
 /// given twice in a row is a sharp corner. An end on the axis (radius 0) is closed and
@@ -423,8 +440,9 @@ pub struct SculptPart {
 }
 
 /// One smooth closed body from balls, ellipsoids and limbs that melt into each other:
-/// animals, people, hands, clay-like and organic shapes. Parts apply in order. Faces are
-/// tagged `surface`.
+/// animals, people, hands, clay-like and organic shapes. Parts apply in order. A limb that
+/// starts where the one before it ends, equally thick, continues it as one bent limb. Faces
+/// are tagged `surface`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshSculpt {
@@ -464,7 +482,8 @@ pub struct MeshPlane {
 /// - `"top"` (any tag): the edges around the faces with that tag, e.g. the top rim.
 /// - `{"between": ["top", "side"]}`: edges shared by a face of each tag.
 /// - `{"parallel": "y"}`: edges parallel to an axis (within 0.01°).
-/// - an array: the union of its selectors.
+/// - an array: the union of its selectors. Inside one, a pair of tags is the edge between
+///   them: `[["top", "front"], ["top", "back"]]`.
 ///
 /// A tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a
 /// selector that matches nothing is `EMPTY_SELECTION`.
@@ -2196,6 +2215,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "constraint.frame" => {
             r#"{"op":"constraint.frame","id":"shot","camera":"cam","target":"group"}"#
         }
+        "mesh.cushion" => r#"{"op":"mesh.cushion","id":"pillow","size":[0.5,0.15,0.5]}"#,
         "mesh.lathe" => {
             r#"{"op":"mesh.lathe","id":"vase","profile":[[0,0],[0.05,0],[0.05,0],[0.09,0.1],[0.03,0.22],[0.05,0.27]],"wall":0.004}"#
         }
@@ -2228,6 +2248,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         return "Use mesh.box, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}.".into();
     }
     let meant = match name {
+        "mesh.pillow" | "mesh.superellipsoid" => "mesh.cushion",
         "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
         "mesh.sweep" | "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
@@ -2246,6 +2267,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         return "One target only: for several nodes, parent them to a node without a mesh and target that. Example: "
             .to_owned()
             + op_example(name).unwrap_or_default();
+    }
+    if op.get("bounds").is_some_and(|b| !b.is_string()) {
+        return "`bounds` is a word, not a box: \"auto\", \"self\" (the node's own mesh) or \"subtree\". For a view of a given place use camera.look_at."
+            .into();
     }
     match op_signatures().into_iter().find(|(n, _)| n == name) {
         Some((_, sig)) => match op_example(name) {

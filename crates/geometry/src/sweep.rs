@@ -62,7 +62,7 @@ fn curve(points: &[DVec3], smooth: bool, steps: u32, mirror_ends: bool) -> Optio
     }
     // Direction at each point: that of the circle through it and its two neighbours where they
     // are about equally far. None at a corner or a free end.
-    let tangents: Vec<Option<DVec3>> = (0..n)
+    let mut tangents: Vec<Option<DVec3>> = (0..n)
         .map(|i| {
             let (p, corner, _) = pts[i];
             let flip = |q: DVec3| DVec3::new(-q.x, q.y, q.z);
@@ -81,10 +81,57 @@ fn curve(points: &[DVec3], smooth: bool, steps: u32, mirror_ends: bool) -> Optio
             // beside a flat floor rounds the corner instead of bending the floor.
             let s = ((la.max(lb) / la.min(lb) - 1.5) / 1.5).clamp(0.0, 1.0);
             let keep = |l: f64, other: f64| if l < other { 1.0 - s } else { 1.0 };
-            let t = a * (keep(la, lb) / (la * la)) + b * (keep(lb, la) / (lb * lb));
+            let mut t = a * (keep(la, lb) / (la * la)) + b * (keep(lb, la) / (lb * lb));
+            // Three points in a row at one height (or x, or z) stay there, up to the last of
+            // them: a cable that lies on the floor does not dip into it where it lifts off.
+            let far = |k: isize| {
+                let j = i as isize + k;
+                let ok = closed || (0..n as isize).contains(&j);
+                ok.then(|| pts[j.rem_euclid(n as isize) as usize].0)
+            };
+            let flat = |q: Option<DVec3>, r: Option<DVec3>, d: usize| {
+                let level =
+                    |q: Option<DVec3>| q.is_some_and(|q| (q[d] - p[d]).abs() <= size * 1e-9);
+                level(q) && level(r)
+            };
+            if n > 3 {
+                let (mut either, mut both) = (t, t);
+                for d in 0..3 {
+                    match (flat(far(1), far(2), d), flat(far(-1), far(-2), d)) {
+                        (true, true) => (either[d], both[d]) = (0.0, 0.0),
+                        (true, _) | (_, true) => either[d] = 0.0,
+                        _ => {}
+                    }
+                }
+                // Two straight runs that meet at an angle leave no direction: round it.
+                let gone = either.length() < 1e-9 / la.max(lb);
+                t = if gone { both } else { either };
+            }
             (t.length() > 1e-9 / la.max(lb)).then(|| t.normalize())
         })
         .collect();
+    // Next to such a level run, come down (or leave) gently enough not to pass its height.
+    for i in 0..n {
+        let Some(mut t) = tangents[i] else { continue };
+        for step in [1, n - 1] {
+            let j = (i + step) % n;
+            if !closed && i.abs_diff(j) != 1 {
+                continue;
+            }
+            let Some(run) = tangents[j] else { continue };
+            let gap = pts[j].0 - pts[i].0;
+            let len = gap.length();
+            let toward = if step == 1 { 1.0 } else { -1.0 };
+            for d in 0..3 {
+                // A cubic arriving level stays on its side up to a slope of 3 gaps a span.
+                let most = 2.4 * gap[d].abs() / len;
+                if run[d] == 0.0 && gap[d] != 0.0 && t[d] * toward * gap[d].signum() > most {
+                    t[d] = most * t[d].signum();
+                }
+            }
+        }
+        tangents[i] = Some(t.normalize());
+    }
     let mut samples = Vec::new();
     let spans = if closed { n } else { n - 1 };
     for i in 0..spans {
@@ -326,7 +373,46 @@ fn offset(line: &[DVec2], by: f64) -> Option<Vec<DVec2>> {
     if line[n - 1].x == 0.0 && out.last()?.x > 0.0 {
         out.push(DVec2::new(0.0, out[out.len() - 1].y));
     }
+    if out.len() < 2 {
+        return None;
+    }
+    // Open ends finish level with the outline's, so a rim is flat and the height is as drawn.
+    if line[n - 1].x > 0.0 {
+        level_end(&mut out, line[n - 1].y, dir(line[n - 2], line[n - 1]));
+    }
+    if line[0].x > 0.0 {
+        out.reverse();
+        level_end(&mut out, line[0].y, dir(line[1], line[0]));
+        out.reverse();
+    }
     (out.len() >= 2).then_some(out)
+}
+
+/// Cut or lengthen the end of `line` to height `y`. `d` is the direction it ends in; one that
+/// is nearly level keeps its square end.
+fn level_end(line: &mut Vec<DVec2>, y: f64, d: DVec2) {
+    if d.y.abs() < 0.35 {
+        return;
+    }
+    let past = |q: DVec2| (q.y - y) * d.y.signum() > 0.0;
+    let mut keep = line.len();
+    while keep > 0 && past(line[keep - 1]) {
+        keep -= 1;
+    }
+    if keep == 0 {
+        return;
+    }
+    let (a, d) = match line.get(keep) {
+        Some(&b) => (line[keep - 1], b - line[keep - 1]),
+        None => (line[keep - 1], d),
+    };
+    let q = a + d * ((y - a.y) / d.y);
+    if q.x > 0.0 {
+        line.truncate(keep);
+        if (q - a).length() > 1e-12 {
+            line.push(q);
+        }
+    }
 }
 
 /// Rows of vertices joined into strips: a row is a ring of `n` vertices or a single one.
@@ -441,6 +527,42 @@ fn spin(line: &[DVec2], tags: &[&str], closed: bool, n: usize) -> Mesh {
         r.cap(k - 1, false, None);
     }
     r.mesh
+}
+
+/// A stuffed cushion of full `size`, centred at the origin: thickest in the middle, thin at
+/// its seam, which runs round it at half height. `square` goes from 0 (round or oval from
+/// above) to 1 (sharp corners). Tagged `top` and `bottom`, textured from above.
+pub fn cushion(size: DVec3, square: f64) -> Mesh {
+    const AROUND: usize = 96;
+    const HALF: usize = 14;
+    let h = size * 0.5;
+    let n = 2.0 / (1.0 - 0.9 * square.clamp(0.0, 1.0));
+    let mut r = Rows::new(AROUND);
+    for j in 0..=2 * HALF {
+        let a = FRAC_PI_2 * (j as f64 / HALF as f64 - 1.0);
+        if j == 0 || j == 2 * HALF {
+            r.point(DVec3::Y * h.y * a.sin());
+            continue;
+        }
+        r.ring(|t| {
+            let (x, z) = (t.cos(), -t.sin());
+            let k = a.cos() / (x.abs().powf(n) + z.abs().powf(n)).powf(1.0 / n);
+            DVec3::new(x * k, a.sin(), z * k) * h
+        });
+    }
+    for j in 0..2 * HALF {
+        let tag = if j < HALF { "bottom" } else { "top" };
+        r.strip(j, j + 1, 0.0, 0.0, tag);
+    }
+    let mut m = r.mesh;
+    for f in &mut m.faces {
+        let uv = |i: &u32| {
+            let p = m.positions[*i as usize];
+            [(p[0] / size.x + 0.5) as f32, (p[2] / size.z + 0.5) as f32]
+        };
+        f.uvs = f.indices.iter().map(uv).collect();
+    }
+    m
 }
 
 /// A tube, and the given point nearest to where it folds into itself, if it does.
@@ -686,6 +808,80 @@ mod tests {
         ];
         let m = lathe(&mug, Some(0.006), true, 8, 48).unwrap();
         assert!(m.local_bounds().min.y > -1e-12, "{:?}", m.local_bounds());
+    }
+
+    #[test]
+    fn a_floor_run_never_dips() {
+        let p = [
+            [0.0, 0.3, 0.0],
+            [0.05, 0.1, 0.0],
+            [0.15, 0.0, 0.0],
+            [0.6, 0.0, 0.2],
+            [1.2, 0.0, 0.0],
+            [1.3, 0.05, 0.0],
+        ];
+        // A steep fall that ends close above the floor.
+        let steep = [
+            [0.0, 0.08, 0.0],
+            [0.0, 0.03, 0.05],
+            [0.0, 0.007, 0.1],
+            [0.0, 0.0008, 0.17],
+            [0.0, 0.0, 0.25],
+            [0.0, 0.0, 0.4],
+            [0.0, 0.0, 0.6],
+        ];
+        for q in curve(&steep.map(DVec3::from_array), true, 32, false)
+            .unwrap()
+            .samples
+        {
+            assert!(q.p.y > -1e-12, "{q:?}");
+        }
+        let points: Vec<DVec3> = p.iter().map(|q| DVec3::from_array(*q)).collect();
+        let c = curve(&points, true, 16, false).unwrap();
+        for s in &c.samples {
+            assert!(s.p.y > -1e-12, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn rims_are_level_and_heights_as_drawn() {
+        for p in [
+            vec![[0.09, 0.0], [0.07, 0.05], [0.05, 0.1]],
+            vec![[0.0, 0.0], [0.05, 0.01], [0.07, 0.05], [0.12, 0.09]],
+            vec![[0.05, 0.0], [0.08, 0.05], [0.06, 0.1]],
+        ] {
+            let m = lathe(&p, Some(0.004), true, 8, 48).unwrap();
+            solid(&m);
+            let b = m.local_bounds();
+            assert!(
+                b.min.y > -1e-4 && (b.max.y - p[p.len() - 1][1]).abs() < 1e-9,
+                "{b:?}"
+            );
+            for (i, f) in m.faces.iter().enumerate() {
+                if f.tag.as_deref() == Some("rim") {
+                    let y = m.face_normal(i).y;
+                    assert!(y.abs() > 0.999, "{p:?}: {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cushions_have_their_size() {
+        let ball = cushion(DVec3::splat(2.0), 0.0);
+        near(solid(&ball), 4.0 / 3.0 * PI, 0.01);
+        let size = DVec3::new(0.5, 0.15, 0.4);
+        let mut last = 0.0;
+        for q in [0.0, 0.6, 1.0] {
+            let m = cushion(size, q);
+            let v = solid(&m);
+            assert!(v > last && v < size.x * size.y * size.z);
+            last = v;
+            let b = m.local_bounds();
+            assert!((b.max - b.min - size).abs().max_element() < 1e-9);
+            assert!((b.max + b.min).abs().max_element() < 1e-9);
+        }
+        assert_eq!(cushion(size, 0.6).tags(), ["bottom", "top"]);
     }
 
     #[test]

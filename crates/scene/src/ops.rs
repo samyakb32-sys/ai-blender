@@ -197,6 +197,7 @@ pub fn apply_op_with(
         Op::MeshSphere(o) => geo::mesh_sphere(scene, &cx, o, ch)?,
         Op::MeshTorus(o) => geo::mesh_torus(scene, &cx, o, ch)?,
         Op::MeshPlane(o) => geo::mesh_plane(scene, &cx, o, ch)?,
+        Op::MeshCushion(o) => geo::shape_ops::mesh_cushion(scene, &cx, o, ch)?,
         Op::MeshLathe(o) => geo::shape_ops::mesh_lathe(scene, &cx, o, ch)?,
         Op::MeshTube(o) => geo::shape_ops::mesh_tube(scene, &cx, o, ch)?,
         Op::MeshSubdivide(o) => geo::shape_ops::mesh_subdivide(scene, &cx, o, ch)?,

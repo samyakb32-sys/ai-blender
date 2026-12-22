@@ -206,7 +206,7 @@ fn withhold_fix(scene: &Scene, selected: &BTreeSet<&str>, issue: &mut Issue) {
         blocking.sort();
         let many = blocking.len() > 1;
         issue.message.push_str(&format!(
-            "; no fix is offered because constraint{} {} place{} or read{} these nodes: inspect {} and change the constraint instead",
+            "; no fix is offered because constraint{} {} place{} or read{} these nodes: inspect {} and change the constraint instead, or leave it if it is meant to be there",
             if many { "s" } else { "" },
             blocking.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "),
             if many { "" } else { "s" },
@@ -303,6 +303,7 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                 _ => None,
             };
             let nodes = vec![a.id.to_owned(), b.id.to_owned()];
+            let joined = above(scene, a.id, b.id) || above(scene, b.id, a.id);
             match (exact, va, vb) {
                 (Some(v), Some(va), Some(vb)) => {
                     let small = va.min(vb);
@@ -326,30 +327,34 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                         let fix = rest_on(scene, a, b).or_else(|| rest_on(scene, b, a));
                         issues.push(Issue {
                             code: "INTERSECTING".into(),
-                            severity: if share > 0.02 {
+                            severity: if share > 0.02 && !joined {
                                 Severity::Warning
                             } else {
                                 Severity::Info
                             },
                             message: format!(
                                 "'{}' and '{}' pass through each other: {:.0}% of the smaller \
-                                 one ({:.3} m3) is inside the other{}",
+                                 one is inside the other{}",
                                 a.id,
                                 b.id,
                                 share * 100.0,
-                                v,
-                                if share > 0.02 {
+                                if joined {
+                                    " (one is the other's parent: taken as an intended joint)"
+                                } else if share > 0.02 {
                                     if fix.is_some() {
-                                        "; the fix lifts the upper one to rest on the lower"
+                                        "; the fix lifts the upper one to rest on the lower. If \
+                                         they are parts of one object, make one the parent of \
+                                         the other instead"
                                     } else {
-                                        ""
+                                        ". If they are parts of one object, make one the parent \
+                                         of the other"
                                     }
                                 } else {
                                     " (a small overlap, often an intended joint)"
                                 }
                             ),
                             nodes,
-                            fix: fix.unwrap_or_default(),
+                            fix: fix.filter(|_| share > 0.02 && !joined).unwrap_or_default(),
                         });
                     }
                 }
@@ -363,7 +368,7 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                     let share = bv / size(&a.bounds).min(size(&b.bounds)).max(1e-12);
                     issues.push(Issue {
                         code: "INTERSECTING".into(),
-                        severity: if share > 0.25 {
+                        severity: if share > 0.25 && !joined {
                             Severity::Warning
                         } else {
                             Severity::Info
@@ -392,6 +397,12 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
             fix: vec![],
         });
     }
+}
+
+/// Whether node `a` is a parent of `b`, or a parent's parent.
+fn above(scene: &Scene, a: &str, b: &str) -> bool {
+    let up = |id: &str| scene.nodes.get(id).and_then(|n| n.parent.as_deref());
+    std::iter::successors(up(b), |p| up(p)).any(|p| p == a)
 }
 
 /// When `upper` sits down into the top of `lower` (its centre is above `lower`'s top),

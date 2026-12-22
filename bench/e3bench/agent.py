@@ -47,7 +47,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
-from . import scenes
+from . import scenes, shapes
 from .tokens import image_tokens, text_tokens
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -599,6 +599,10 @@ TASKS += [
     Task(f"scene_{i}", prompt.format(s=SCENE), partial(scenes.check, look, probe, ids, frames, SCENE),
          [apply(answer)], setup=setup)
     for i, prompt, look, probe, ids, frames, setup, answer in scenes.SPECS
+]
+TASKS += [
+    Task(f"shape_{i}", prompt.format(s=SCENE), partial(shapes.check, look, SCENE), [apply(answer)], setup=setup)
+    for i, prompt, look, setup, answer in shapes.SPECS
 ]
 
 
