@@ -133,3 +133,6 @@ Suggested order of fixes, each as an opt-in option so the defaults keep their sp
 a `tonemap: "agx"` option (small); scene reflections through a reflection probe (a cube map
 rendered from the scene, for metal and glossy materials); contact-hardening (PCSS) shadows;
 then an approximate bounce light.
+
+Note (22 December 2026): ambient occlusion sampling and round bevel corners have changed since
+these pictures and numbers were made. They have not been re-run.

@@ -81,6 +81,19 @@ pub fn diffuse_albedo(draw: &FrameDraw) -> Vec<[f32; 3]> {
     out
 }
 
+/// How strongly each object ID glows at this exposure, 0 (not at all) to 1 (at least as
+/// bright as display white), by its brightest emissive channel.
+pub fn glow(draw: &FrameDraw, exposure: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; draw.object_bounds.len() + 1];
+    for i in &draw.instances {
+        if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
+            let e = i.emissive;
+            *g = (e[0].max(e[1]).max(e[2]) * exposure).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
 /// A reflection probe: rendered from `center`, used by the object `object_id`.
 #[derive(Debug, Clone, Copy)]
 pub struct Probe {

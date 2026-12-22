@@ -62,6 +62,9 @@ run example_stage6_mcp bash -c "./target/release/engine3d mcp --out '$D/out/mcp'
 # Python module, Blender bridge.
 if "$PY" -c "import engine3d, pytest" 2>/dev/null; then run python_module "$PY" -m pytest -q crates/python/tests
 else skip python_module "engine3d wheel or pytest not installed in $PY"; fi
+if "$PY" -c "import engine3d, numpy, PIL" 2>/dev/null; then
+  run example_reading_corner "$PY" examples/reading_corner.py "$D/out/corner" --draft
+else skip example_reading_corner "engine3d wheel, numpy or pillow not installed in $PY"; fi
 if command -v blender >/dev/null && "$PY" -c "import engine3d, pytest" 2>/dev/null; then
   run blender_bridge "$PY" -m pytest -q bridge/blender/tests
 else skip blender_bridge "blender or the engine3d wheel missing"; fi

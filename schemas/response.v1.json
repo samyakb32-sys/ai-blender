@@ -1132,7 +1132,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged.",
+          "description": "Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces\nare tagged `bevel`; the source mesh is unchanged. `edges: \"all\"` with several segments\nmakes a rounded box with spherical corners.",
           "properties": {
             "edges": {
               "$ref": "#/$defs/EdgeSelector"

@@ -135,6 +135,13 @@ Both: `"preset": "none"`, `quality: "high"`, `tonemap: "agx"`. GLB export writes
 `KHR_lights_punctual` point and spot lights (candela = lumens / 4π), which Blender imports
 with the same cone, blend and aim.
 
+### A whole room
+
+[`examples/reading_corner.py`](examples/reading_corner.py) builds this in one request
+(about 1,200 ops, no downloaded assets) and renders it at `high` with `agx`:
+
+![A reading corner at dusk: armchair, lamp, bookcase, and a cat asleep on the ottoman](docs/images/reading_corner.jpg)
+
 ### Quality options
 
 Defaults favour speed for the check-and-fix loop. Six per-render options buy image
@@ -161,10 +168,12 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
 
 Ambient occlusion is screen-space, computed on the CPU from the read-back depth before
-downsampling: 12 taps per pixel on a rotated spiral within a world radius of a quarter of
-the scene's bounding radius, then a depth-aware 5x5 blur. It only darkens the colour pass:
-object IDs, depth and stats are exact either way. It adds about 110 ms to one 800x400
-`high` frame on a 4-core machine (160 → 275 ms with llvmpipe, median of 2). Left without, right with:
+downsampling: 12 taps per pixel on a spiral within a world radius of a quarter of the
+scene's bounding radius, turned and spaced differently for each pixel of an 8x8 block (768
+distinct taps), then a depth-aware blur as wide as the block. It only darkens the colour
+pass, and leaves surfaces that glow (`emissive`) bright: object IDs, depth and stats are
+exact either way. It adds about 115 ms to one 800x400 `high` frame on a 4-core machine
+(109 → 223 ms with llvmpipe, six objects, median of 9). Left without, right with:
 
 ![Contact shadows off (left) and on (right)](docs/images/ao_compare.png)
 
@@ -182,7 +191,8 @@ default materials. Issues come most severe first (`error`, `warning`, `info`), a
 remedy is unambiguous they carry `fix`: ops ready to send back to `apply`, e.g. lowering a
 floating group together or lifting a crate sunk into a table top to rest on it. An
 object whose height a constraint sets is listed as `info`: it hangs there on purpose. Animated
-nodes are not judged for leaving the floor. Agent suite task `tidy` measures it.
+nodes are not judged for leaving the floor, and a flat slab or board whose top is at y = 0
+counts as the floor itself. Agent suite task `tidy` measures it.
 
 ### Textures
 
@@ -248,6 +258,10 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   - `{"between":["top","side"]}`: edges shared by the two tags;
   - `{"parallel":"y"}`: edges along an axis;
   - `"all"`, or a list of selectors (their union).
+
+  With `segments > 1`, a corner where three bevels of equal radius meet is part of a
+  sphere, so `"edges": "all"` on a box gives a properly rounded box. Textures run on over
+  the bevel from the face beside it.
 
   An unknown tag fails with `UNKNOWN_TAG` and lists the tags that do exist; a selector that
   matches nothing fails with `EMPTY_SELECTION`. Bevel works on closed convex meshes only.

@@ -382,6 +382,7 @@ fn render(
                 stats.reflection_probes = stats.reflection_probes.max(probes.len());
                 // Diffuse colour per object ID (0: the floor), for bounced light.
                 let albedo = job.bounce.then(|| Arc::new(prep::diffuse_albedo(&draw)));
+                let glow = Arc::new(prep::glow(&draw, exposure as f32));
                 let shadow_fit = match (ground, shadow_dir) {
                     (Some(_), Some(dir)) => prep::with_ground_shadow(
                         &draw.bounds,
@@ -535,6 +536,7 @@ fn render(
                             ),
                             occlusion: job.ao,
                             albedo: albedo.clone(),
+                            glow: glow.clone(),
                         });
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,

@@ -176,7 +176,9 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
 26. **Bevel works on convex closed meshes only.** It clips the mesh by planes that are chords of the fillet arc, so
     neighbouring corners meet exactly. Concave meshes, open meshes and widths too large for a face fail with
     `UNSUPPORTED_GEOMETRY` and name the face. That means bevel after a boolean is refused for now. A general
-    vertex-and-edge bevel is later work.
+    vertex-and-edge bevel is later work. Where three round bevels of equal radius meet, the creased
+    corner the planes leave is replaced by a spherical patch of `segments`² triangles; with unequal radii or
+    `segments: 1` the planes' own corner stays.
 27. **Pattern composition.** A pattern copy is `P_i · M`: the operand's own transform first, then the pattern
     offset in the parent space. The grid order is X fastest, then Z, then Y. At most 10,000 copies. A patterned
     `base` is only allowed for `union`.

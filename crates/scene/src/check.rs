@@ -415,9 +415,16 @@ fn rest_on(scene: &Scene, upper: &Item, lower: &Item) -> Option<Vec<Op>> {
     })])
 }
 
+/// A floorboard, tile or slab: flat, with its top at y = 0. It is the floor, not sunk into it.
+fn is_floor(b: &Aabb) -> bool {
+    let s = b.max - b.min;
+    b.max.y.abs() <= TOL && s.y < 0.5 * s.x.min(s.z)
+}
+
 /// Groups of objects that touch each other: a group touching nothing at or below the
 /// floor is floating; an object reaching below the floor is sunk into it.
 fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
+    let items: Vec<&Item> = items.iter().filter(|it| !is_floor(&it.bounds)).collect();
     let animated: BTreeSet<&str> = scene.tracks.keys().map(|(n, _)| n.as_str()).collect();
     let lifted: BTreeSet<&str> = scene
         .constraints

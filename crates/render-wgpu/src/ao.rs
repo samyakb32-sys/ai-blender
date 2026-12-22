@@ -6,9 +6,11 @@
 //! from the linear depth, estimate the normal from neighbouring depths, then sample a
 //! disc of nearby pixels (12 taps on a per-pixel rotated spiral). A sample occludes in
 //! proportion to how far it lies above the surface (cosine to the normal), fading out with
-//! distance over `radius`. A depth-aware 5x5 blur removes the 4x4 rotation pattern, and
-//! the result scales the colour in linear space. Only `color` changes: `object_id` and
-//! `depth` stay exact.
+//! distance over `radius`. The 64 pixels of each 8x8 block use different rotations and
+//! radii, 768 taps in all, and a depth-aware blur that weighs those 64 equally averages
+//! them. (With the same radii at every pixel, a thin pole prints one ghost per radius on
+//! the wall behind it.) The result scales the colour in linear space; surfaces that glow
+//! are left bright. Only `color` changes: `object_id` and `depth` stay exact.
 //!
 //! The same taps give an approximate one-bounce indirect light ("bounce"): each tap that
 //! lies above the surface and faces it sends its own (already lit) colour back, weighted by
@@ -33,9 +35,14 @@ pub struct AoParams {
     pub occlusion: bool,
     /// Diffuse colour per object ID (0: the floor): enables bounced light.
     pub albedo: Option<Arc<Vec<[f32; 3]>>>,
+    /// How far each object ID outshines its lighting, 0 to 1: occlusion skips that share,
+    /// since it blocks arriving light, not emitted light.
+    pub glow: Arc<Vec<f32>>,
 }
 
 const TAPS: usize = 12;
+/// Side of the block of pixels that share out rotations and radii, and width of the blur.
+const SIDE: usize = 8;
 /// Scale of bounced light.
 const BOUNCE: f32 = 6.0;
 /// How dark a fully enclosed point gets (0 none, 1 black).
@@ -143,12 +150,14 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
 
     let r2 = p.radius * p.radius;
     let max_px = 0.12 * h as f32;
-    // Tap offsets for the 16 rotations of the 4x4 interleave: unit spiral, sqrt-spaced.
-    let taps: Vec<[(f32, f32); TAPS]> = (0..16)
+    // Tap offsets for the 64 pixels of the 8x8 interleave: unit spiral, sqrt-spaced, each
+    // pixel turned and shifted outward by its own fraction of a step.
+    let taps: Vec<[(f32, f32); TAPS]> = (0..SIDE * SIDE)
         .map(|r| {
-            let rot = r as f32 * (std::f32::consts::TAU / 16.0);
+            let rot = r as f32 * (std::f32::consts::TAU / (SIDE * SIDE) as f32);
             std::array::from_fn(|k| {
-                let t = ((k as f32 + 0.5) / TAPS as f32).sqrt();
+                let step = ((r * 27 % (SIDE * SIDE)) as f32 + 0.5) / (SIDE * SIDE) as f32;
+                let t = ((k as f32 + step) / TAPS as f32).sqrt();
                 let a = rot + k as f32 * 2.399_963;
                 (a.cos() * t, a.sin() * t)
             })
@@ -182,7 +191,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         let (c, n) = (pos[i], normals[i]);
         let mut sum = 0.0;
         let mut light = [0.0f32; 3];
-        for &(ox, oy) in &taps[(x & 3) * 4 + (y & 3)] {
+        for &(ox, oy) in &taps[(x % SIDE) * SIDE + y % SIDE] {
             let qx = x as f32 + ox * px;
             let qy = y as f32 + oy * px;
             if qx < 0.0 || qy < 0.0 || qx >= w as f32 || qy >= h as f32 {
@@ -218,12 +227,15 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         } else {
             1.0
         };
+        let glow = p.glow.get((rb.ids[i] & 0xffff) as usize).copied();
+        let ao = ao + (1.0 - ao) * glow.unwrap_or(0.0);
         let k = BOUNCE / TAPS as f32;
         [ao, light[0] * k, light[1] * k, light[2] * k]
     };
     let raw = par_map(w * h, occlusion);
 
-    // Depth-aware 5x5 blur, then scale linear colour and add bounced light.
+    // Depth-aware blur along rows, then columns, then scale linear colour and add bounced
+    // light. Half weight on both ends makes each of the interleaved pixels count the same.
     let to_srgb = |l: f32| -> u8 {
         let c = if l <= 0.0031308 {
             l * 12.92
@@ -232,33 +244,38 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         };
         (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
     };
-    let blurred = par_map(w * h, |i| {
-        if !valid(i) {
-            return NONE;
-        }
-        let (x, y) = (i % w, i / w);
-        let d = depth(i);
-        let (mut acc, mut wsum) = ([0.0f32; 4], 0.0);
-        for yy in y.saturating_sub(2)..(y + 3).min(h) {
-            for xx in x.saturating_sub(2)..(x + 3).min(w) {
-                let j = yy * w + xx;
+    let blur = |src: &[[f32; 4]], vertical: bool| {
+        par_map(w * h, |i| {
+            if !valid(i) {
+                return NONE;
+            }
+            let (at, len, step) = if vertical {
+                (i / w, h, w)
+            } else {
+                (i % w, w, 1)
+            };
+            let half = SIDE / 2;
+            let (first, last) = (at.saturating_sub(half), (at + half).min(len - 1));
+            let start = i - at * step;
+            let d = depth(i);
+            let (mut acc, mut wsum) = ([0.0f32; 4], 0.0);
+            for k in first..=last {
+                let j = start + k * step;
                 if !valid(j) {
                     continue;
                 }
                 let rel = (depth(j) - d).abs() / (0.02 * d + 1e-6);
-                let wt = 1.0 / (1.0 + rel * rel);
-                for (a, r) in acc.iter_mut().zip(raw[j]) {
+                let end = if k.abs_diff(at) == half { 0.5 } else { 1.0 };
+                let wt = end / (1.0 + rel * rel);
+                for (a, r) in acc.iter_mut().zip(src[j]) {
                     *a += r * wt;
                 }
                 wsum += wt;
             }
-        }
-        if wsum > 0.0 {
-            acc.map(|a| a / wsum)
-        } else {
-            NONE
-        }
-    });
+            acc.map(|a| a / wsum) // the pixel itself always counts
+        })
+    };
+    let blurred = blur(&blur(&raw, false), true);
     for (i, px) in blurred.iter().enumerate() {
         let ao = px[0];
         let lit = px[1] + px[2] + px[3] > 1e-4;
@@ -323,6 +340,7 @@ mod tests {
                 radius: 1.0,
                 occlusion: true,
                 albedo: None,
+                glow: Arc::new(Vec::new()),
             },
         );
         let at = |px: usize, py: usize| rb.color[(py * w + px) * 4];
@@ -335,5 +353,59 @@ mod tests {
         assert!(wall_mid >= 198, "flat wall {wall_mid}");
         // Background untouched.
         assert_eq!(at(4, 4), 200);
+    }
+
+    /// A thin pole in front of a wall. `glow` is given to every pixel.
+    fn pole_on_wall(glow: f32) -> Vec<u8> {
+        let (w, h) = (240usize, 160usize);
+        let depth = (0..w * h)
+            .map(|i| {
+                if (119..122).contains(&(i % w)) {
+                    4.6
+                } else {
+                    5.0
+                }
+            })
+            .collect();
+        let mut rb = Readback {
+            w: w as u32,
+            h: h as u32,
+            color: vec![200; w * h * 4],
+            ids: vec![0; w * h],
+            depth,
+        };
+        apply(
+            &mut rb,
+            &AoParams {
+                tan_v: 0.35,
+                aspect: 1.5,
+                radius: 0.9,
+                occlusion: true,
+                albedo: None,
+                glow: Arc::new(vec![glow]),
+            },
+        );
+        (0..w).map(|x| rb.color[(80 * w + x) * 4]).collect()
+    }
+
+    #[test]
+    fn a_thin_pole_leaves_no_ghost_lines_on_the_wall() {
+        let row = pole_on_wall(0.0);
+        // Away from the pole the shade should fade out without rising and falling again.
+        let ripple: i32 = row[126..160]
+            .windows(2)
+            .map(|p| (p[0] as i32 - p[1] as i32).max(0))
+            .sum();
+        assert!(
+            ripple <= 6,
+            "shade ripples by {ripple}: {:?}",
+            &row[126..160]
+        );
+    }
+
+    #[test]
+    fn glowing_surfaces_are_not_darkened() {
+        assert!(pole_on_wall(0.0).iter().any(|&v| v < 197));
+        assert!(pole_on_wall(1.0).iter().all(|&v| v == 200));
     }
 }

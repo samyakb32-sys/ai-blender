@@ -323,7 +323,8 @@ pub enum EdgeSelector {
 }
 
 /// Bevel (round or chamfer) selected edges of a convex mesh into a new mesh. New faces
-/// are tagged `bevel`; the source mesh is unchanged.
+/// are tagged `bevel`; the source mesh is unchanged. `edges: "all"` with several segments
+/// makes a rounded box with spherical corners.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshBevel {

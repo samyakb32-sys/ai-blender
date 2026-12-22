@@ -193,6 +193,39 @@ mod tests {
     /// `check` finds each kind of problem, its fixes remove them, and a well-built scene
     /// (legs touching a table top, crates on the floor) is clean.
     #[test]
+    fn check_takes_a_slab_level_with_the_ground_for_the_floor() {
+        let mut s = Scene::default();
+        apply_all(
+            &mut s,
+            &[
+                r#"{"op":"material.create","id":"m"}"#,
+                r#"{"op":"mesh.box","id":"slab","size":[4,0.1,4]}"#,
+                r#"{"op":"mesh.box","id":"cube","size":[1,1,1]}"#,
+                r#"{"op":"node.create","id":"floor","mesh":"slab","material":"m","translation":[0,-0.05,0]}"#,
+                r#"{"op":"node.create","id":"crate","mesh":"cube","material":"m","translation":[0,0.5,0]}"#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(codes(&s), vec![]);
+        // A cube with its top at y = 0 is buried, not a floor, and so is a deeper slab.
+        apply_all(
+            &mut s,
+            &[
+                r#"{"op":"node.create","id":"buried","mesh":"cube","material":"m","translation":[9,-0.5,0]}"#,
+                r#"{"op":"node.create","id":"deep","mesh":"slab","material":"m","translation":[20,-0.3,0]}"#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            codes(&s),
+            vec![
+                ("BELOW_FLOOR".to_owned(), vec!["buried".to_owned()]),
+                ("BELOW_FLOOR".to_owned(), vec!["deep".to_owned()]),
+            ]
+        );
+    }
+
+    #[test]
     fn check_finds_problems_and_its_fixes_work() {
         let mut s = Scene::default();
         apply_all(&mut s, &[

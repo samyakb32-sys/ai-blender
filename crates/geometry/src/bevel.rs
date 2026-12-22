@@ -11,7 +11,7 @@
 use crate::select::{edge_faces, Edge};
 use crate::{Face, Mesh};
 use glam::DVec3;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BevelError {
@@ -51,9 +51,12 @@ struct Poly {
     uvs: Vec<[f32; 2]>,
     tag: Option<String>,
     origin: Option<usize>,
+    /// The edge this strip replaces.
+    strip: Option<Edge>,
 }
 
-/// Bevel `edges` of a convex closed `mesh`. New faces are tagged `bevel`.
+/// Bevel `edges` of a convex closed `mesh`. New faces are tagged `bevel`. Where three round
+/// bevels of equal radius meet, the corner becomes part of a sphere.
 pub fn bevel(
     mesh: &Mesh,
     edges: &BTreeSet<Edge>,
@@ -82,7 +85,8 @@ pub fn bevel(
 
     let k = segments.clamp(1, 64) as usize;
     let map = edge_faces(mesh);
-    let mut planes: Vec<(DVec3, f64)> = Vec::new();
+    let mut planes: Vec<(DVec3, f64, Edge)> = Vec::new();
+    let mut round: BTreeMap<u32, Vec<Rounded>> = BTreeMap::new();
     for e in edges {
         let Some(fs) = map.get(e) else { continue };
         if fs.len() != 2 {
@@ -105,7 +109,15 @@ pub fn bevel(
         let arc = |t: f64| center + slerp(n1, n2, alpha, t) * rho;
         for j in 0..k {
             let m = slerp(n1, n2, alpha, (j as f64 + 0.5) / k as f64).normalize();
-            planes.push((m, m.dot(arc(j as f64 / k as f64))));
+            planes.push((m, m.dot(arc(j as f64 / k as f64)), *e));
+        }
+        for (v, to_v) in [(e.0, -dir), (e.1, dir)] {
+            round.entry(v).or_default().push(Rounded {
+                edge: *e,
+                to_v,
+                rho,
+                alpha,
+            });
         }
     }
 
@@ -120,10 +132,38 @@ pub fn bevel(
                 .collect(),
             tag: f.tag.clone(),
             origin: Some(fi),
+            strip: None,
         })
         .collect();
-    for (m, d) in planes {
-        polys = clip(polys, m, d, eps);
+    for (m, d, e) in planes {
+        polys = clip(polys, m, d, e, eps);
+    }
+    if k > 1 {
+        for (v, edges) in &round {
+            let around: Vec<DVec3> = (0..mesh.faces.len())
+                .filter(|&fi| mesh.faces[fi].indices.contains(v))
+                .map(|fi| normals[fi])
+                .collect();
+            if let (&[a, b, c], [_, _, _]) = (&around[..], &edges[..]) {
+                round_corner(&mut polys, pos(*v), [a, b, c], edges, k, eps);
+            }
+        }
+    }
+    // Caps continue the texture of the original face they lean towards, so a pattern keeps
+    // its size and direction over the bevel instead of starting afresh on every strip.
+    let uv_maps: Vec<Option<UvMap>> = mesh.faces.iter().map(|f| UvMap::of(f, pos)).collect();
+    for p in polys.iter_mut().filter(|p| p.origin.is_none()) {
+        let m = area_vector(&p.pts).normalize_or_zero();
+        let mut best = (f64::NEG_INFINITY, None);
+        for (n, map) in normals.iter().zip(&uv_maps) {
+            // The margin makes ties go to the first face, whatever the rounding.
+            if n.dot(m) > best.0 + 1e-9 {
+                best = (n.dot(m), map.as_ref());
+            }
+        }
+        if let Some(map) = best.1 {
+            p.uvs = p.pts.iter().map(|q| map.at(*q)).collect();
+        }
     }
 
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -149,16 +189,121 @@ fn slerp(a: DVec3, b: DVec3, angle: f64, t: f64) -> DVec3 {
     a * (((1.0 - t) * angle).sin() / s) + b * ((t * angle).sin() / s)
 }
 
+/// Twice the area, along the normal.
+fn area_vector(pts: &[DVec3]) -> DVec3 {
+    (1..pts.len().saturating_sub(1))
+        .map(|i| (pts[i] - pts[0]).cross(pts[i + 1] - pts[0]))
+        .sum()
+}
+
 fn polygon_area(pts: &[DVec3], n: DVec3) -> f64 {
-    let mut a = DVec3::ZERO;
-    for i in 0..pts.len() {
-        a += pts[i].cross(pts[(i + 1) % pts.len()]);
+    0.5 * area_vector(pts).dot(n)
+}
+
+/// A face's UVs as a linear function of position, usable outside the face too.
+struct UvMap {
+    origin: DVec3,
+    uv: [f64; 2],
+    grad: [DVec3; 2],
+}
+
+impl UvMap {
+    /// From the face's largest corner triangle; `None` without UVs.
+    fn of(f: &Face, pos: impl Fn(u32) -> DVec3) -> Option<UvMap> {
+        if f.uvs.len() != f.indices.len() {
+            return None;
+        }
+        let p = |i: usize| pos(f.indices[i]);
+        let i = (1..f.indices.len().saturating_sub(1)).max_by(|&a, &b| {
+            let area = |i: usize| (p(i) - p(0)).cross(p(i + 1) - p(0)).length_squared();
+            area(a).total_cmp(&area(b))
+        })?;
+        let (e1, e2) = (p(i) - p(0), p(i + 1) - p(0));
+        let n = e1.cross(e2);
+        let nn = n.length_squared();
+        if nn <= 0.0 {
+            return None;
+        }
+        // Dual basis: g1·e1 = 1, g1·e2 = 0 and the other way round.
+        let (g1, g2) = (e2.cross(n) / nn, n.cross(e1) / nn);
+        let uv = |i: usize, c: usize| f.uvs[i][c] as f64;
+        Some(UvMap {
+            origin: p(0),
+            uv: [uv(0, 0), uv(0, 1)],
+            grad: [0, 1].map(|c| g1 * (uv(i, c) - uv(0, c)) + g2 * (uv(i + 1, c) - uv(0, c))),
+        })
     }
-    0.5 * a.dot(n)
+
+    fn at(&self, q: DVec3) -> [f32; 2] {
+        [0, 1].map(|c| (self.uv[c] + self.grad[c].dot(q - self.origin)) as f32)
+    }
+}
+
+/// One end of a bevelled edge: its direction towards the vertex, radius and turn.
+struct Rounded {
+    edge: Edge,
+    to_v: DVec3,
+    rho: f64,
+    alpha: f64,
+}
+
+/// Replace the creased corner where three strips run into each other by a patch of the
+/// sphere that touches all three faces: each strip ends level with the sphere's centre.
+/// Needs one radius for all three edges; otherwise the creases stay.
+fn round_corner(
+    polys: &mut Vec<Poly>,
+    v: DVec3,
+    mut n: [DVec3; 3],
+    edges: &[Rounded],
+    k: usize,
+    eps: f64,
+) {
+    let (rho, alpha) = (edges[0].rho, edges[0].alpha);
+    let det = n[0].cross(n[1]).dot(n[2]);
+    if det.abs() < 1e-6 || edges.iter().any(|e| (e.rho - rho).abs() > 1e-6 * rho) {
+        return;
+    }
+    if det < 0.0 {
+        n.swap(1, 2);
+    }
+    // The point `rho` inside all three planes: v - rho * x with n·x = 1 for each n.
+    let x = (n[1].cross(n[2]) + n[2].cross(n[0]) + n[0].cross(n[1])) / det.abs();
+    let c = v - x * rho;
+    for e in edges {
+        for p in polys.iter_mut().filter(|p| p.strip == Some(e.edge)) {
+            let s: Vec<f64> = p.pts.iter().map(|q| e.to_v.dot(*q - c)).collect();
+            if s.iter().any(|&t| t > eps) {
+                *p = keep_below(p, &s, eps, &mut Vec::new());
+            }
+        }
+    }
+    polys.retain(|p| p.pts.len() >= 3);
+    // Triangular grid; along each side it falls on the same points as the strip's arc.
+    let at = |i: usize, j: usize| {
+        let w = |t: usize| (t as f64 / k as f64 * alpha).sin();
+        c + (n[0] * w(k - i - j) + n[1] * w(i) + n[2] * w(j)).normalize() * rho
+    };
+    let mut tri = |a: DVec3, b: DVec3, c: DVec3| {
+        polys.push(Poly {
+            pts: vec![a, b, c],
+            uvs: vec![[0.0; 2]; 3],
+            tag: Some("bevel".into()),
+            origin: None,
+            strip: None,
+        });
+    };
+    for i in 0..k {
+        for j in 0..k - i {
+            tri(at(i, j), at(i + 1, j), at(i, j + 1));
+            if i + j + 1 < k {
+                tri(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            }
+        }
+    }
 }
 
 /// Keep the part of every polygon with `m·x <= d` and close the cut with a cap.
-fn clip(polys: Vec<Poly>, m: DVec3, d: f64, eps: f64) -> Vec<Poly> {
+fn clip(polys: Vec<Poly>, m: DVec3, d: f64, edge: Edge, eps: f64) -> Vec<Poly> {
     let mut out = Vec::with_capacity(polys.len() + 1);
     let mut section: Vec<DVec3> = Vec::new();
     let mut cut = false;
@@ -176,39 +321,46 @@ fn clip(polys: Vec<Poly>, m: DVec3, d: f64, eps: f64) -> Vec<Poly> {
             continue;
         }
         cut = true;
-        let n = p.pts.len();
-        let mut q = Poly {
-            pts: Vec::new(),
-            uvs: Vec::new(),
-            tag: p.tag.clone(),
-            origin: p.origin,
-        };
-        for i in 0..n {
-            let j = (i + 1) % n;
-            if s[i] <= eps {
-                q.pts.push(p.pts[i]);
-                q.uvs.push(p.uvs[i]);
-                if s[i].abs() <= eps {
-                    section.push(p.pts[i]);
-                }
-            }
-            if (s[i] > eps && s[j] < -eps) || (s[i] < -eps && s[j] > eps) {
-                let (x, uv) = crossing((p.pts[i], p.uvs[i], s[i]), (p.pts[j], p.uvs[j], s[j]));
-                q.pts.push(x);
-                q.uvs.push(uv);
-                section.push(x);
-            }
-        }
+        let q = keep_below(&p, &s, eps, &mut section);
         if q.pts.len() >= 3 {
             out.push(q);
         }
     }
     if cut {
-        if let Some(cap) = cap(&section, m, eps) {
+        if let Some(mut cap) = cap(&section, m, eps) {
+            cap.strip = Some(edge);
             out.push(cap);
         }
     }
     out
+}
+
+/// The part of `p` where the corner distances `s` are at most 0; points on the cut are
+/// added to `section`.
+fn keep_below(p: &Poly, s: &[f64], eps: f64, section: &mut Vec<DVec3>) -> Poly {
+    let n = p.pts.len();
+    let mut q = Poly {
+        pts: Vec::new(),
+        uvs: Vec::new(),
+        ..p.clone()
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if s[i] <= eps {
+            q.pts.push(p.pts[i]);
+            q.uvs.push(p.uvs[i]);
+            if s[i].abs() <= eps {
+                section.push(p.pts[i]);
+            }
+        }
+        if (s[i] > eps && s[j] < -eps) || (s[i] < -eps && s[j] > eps) {
+            let (x, uv) = crossing((p.pts[i], p.uvs[i], s[i]), (p.pts[j], p.uvs[j], s[j]));
+            q.pts.push(x);
+            q.uvs.push(uv);
+            section.push(x);
+        }
+    }
+    q
 }
 
 /// Edge/plane intersection computed in a canonical endpoint order, so both faces that
@@ -283,6 +435,7 @@ fn cap(points: &[DVec3], m: DVec3, eps: f64) -> Option<Poly> {
         uvs,
         tag: Some("bevel".into()),
         origin: None,
+        strip: None,
     })
 }
 
@@ -361,6 +514,85 @@ mod tests {
                 .filter(|f| f.tag.as_deref() == Some("bevel"))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn rounded_corners_are_parts_of_a_sphere() {
+        let m = Mesh::cuboid([1.0, 0.6, 0.8]);
+        for k in [2, 3, 7] {
+            let r = 0.15;
+            let out = bevel(&m, &all_edges(&m), r, k).unwrap();
+            let t = out.topology();
+            assert!(t.closed_manifold && t.genus == Some(0), "{k} segments");
+            let centre = DVec3::new(0.5 - r, 0.3 - r, 0.4 - r);
+            let mut n = 0;
+            for p in &out.positions {
+                let d = DVec3::from_array(*p).abs() - centre;
+                if d.min_element() >= -1e-9 {
+                    assert!((d.length() - r).abs() < 1e-9, "{p:?} is off the sphere");
+                    n += 1;
+                }
+            }
+            let grid = (k + 1) * (k + 2) / 2;
+            assert_eq!(n, 8 * grid, "{k} segments");
+        }
+    }
+
+    #[test]
+    fn unequal_or_partial_corners_still_close() {
+        // Only two of the three edges at each top corner are round: a mitre, no patch.
+        let m = Mesh::cuboid([1.0, 0.6, 0.8]);
+        let out = bevel(&m, &around_tag(&m, "top"), 0.1, 6).unwrap();
+        assert!(out.topology().closed_manifold);
+        // A wedge meets at different angles, so the radii differ.
+        let mut wedge = m.clone();
+        for p in &mut wedge.positions {
+            if p[1] > 0.0 && p[0] > 0.0 {
+                p[0] = 0.1;
+            }
+        }
+        let out = bevel(&wedge, &all_edges(&wedge), 0.05, 5).unwrap();
+        assert!(out.topology().closed_manifold);
+        assert!(out.volume() > 0.0 && out.volume() < wedge.volume());
+    }
+
+    #[test]
+    fn bevel_strips_continue_the_texture_of_the_face_beside_them() {
+        let m = Mesh::cuboid([2.0, 1.0, 1.0]);
+        let e = crate::select::between(&m, "top", "front");
+        let out = bevel(&m, &e, 0.1, 4).unwrap();
+        // UV of each corner of the faces with this tag, by position.
+        let corner_uvs = |f: &Face| -> Vec<([f64; 3], [f32; 2])> {
+            f.indices
+                .iter()
+                .zip(&f.uvs)
+                .map(|(&i, &uv)| (out.positions[i as usize], uv))
+                .collect()
+        };
+        let find = |tag: &str| {
+            let f = out.faces.iter().find(|f| f.tag.as_deref() == Some(tag));
+            corner_uvs(f.unwrap())
+        };
+        let (top, front) = (find("top"), find("front"));
+        let mut shared = 0;
+        for f in &out.faces {
+            if f.tag.as_deref() != Some("bevel") {
+                continue;
+            }
+            for (p, uv) in corner_uvs(f) {
+                for (q, flat) in top.iter().chain(&front) {
+                    if p == *q {
+                        assert!((uv[0] - flat[0]).abs() < 1e-6, "{uv:?} {flat:?}");
+                        assert!((uv[1] - flat[1]).abs() < 1e-6, "{uv:?} {flat:?}");
+                        shared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            shared, 4,
+            "two edges, each shared by a strip and a flat face"
         );
     }
 
