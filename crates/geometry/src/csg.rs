@@ -297,6 +297,7 @@ impl Sources {
         Mesh {
             positions: out.positions.clone(),
             faces,
+            colors: Vec::new(),
         }
     }
 

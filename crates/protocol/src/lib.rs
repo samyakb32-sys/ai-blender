@@ -80,6 +80,10 @@ pub enum Op {
     MeshBoolean(MeshBoolean),
     #[serde(rename = "mesh.import")]
     MeshImport(MeshImport),
+    #[serde(rename = "mesh.delete")]
+    MeshDelete(MeshDelete),
+    #[serde(rename = "render.settings")]
+    RenderSettings(RenderSettings),
     #[serde(rename = "scene.import")]
     SceneImport(SceneImport),
     #[serde(rename = "texture.create")]
@@ -169,6 +173,8 @@ impl Op {
             Op::MeshBevel(_) => "mesh.bevel",
             Op::MeshBoolean(_) => "mesh.boolean",
             Op::MeshImport(_) => "mesh.import",
+            Op::MeshDelete(_) => "mesh.delete",
+            Op::RenderSettings(_) => "render.settings",
             Op::SceneImport(_) => "scene.import",
             Op::NodePattern(_) => "node.pattern",
             Op::MaterialCreate(_) => "material.create",
@@ -440,6 +446,15 @@ pub struct SculptPart {
     /// Remove this part from the parts before it (eye sockets, mouths, dents).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carve: bool,
+    /// Linear RGB 0..1 of this part, default the op's `color`. It is multiplied with the
+    /// material's `base_color`, so give that material white. With `carve`: colour of the
+    /// hollow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Only colour the surface inside this part and leave the shape alone: spots, a white
+    /// belly, socks, a nose. Needs `color`; its edge is crisp unless `blend` softens it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paint: bool,
 }
 
 /// One smooth closed body from balls, ellipsoids and limbs that melt into each other:
@@ -460,9 +475,13 @@ pub struct MeshSculpt {
     /// right alike).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Axis>,
-    /// Grid cells along the longest side, 8..=256, default 64. More shows finer parts.
+    /// Grid cells along the longest side, 8..=256, default 64. More shows finer parts, and
+    /// sharper edges between colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<u32>,
+    /// Linear RGB 0..1 of parts without a `color`, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
 }
 
 /// Flat rectangle in the XZ plane facing +Y (a floor, wall or card once rotated). Faces
@@ -933,6 +952,14 @@ pub struct NodeUpdate {
         deserialize_with = "nullable"
     )]
     pub skin: Option<Nullable<String>>,
+}
+
+/// Delete a mesh that no node uses, such as the operands of a boolean or a version since
+/// replaced. A mesh in use fails with `IN_USE`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshDelete {
+    pub id: String,
 }
 
 /// Delete a node. A node with children needs `recursive: true`.
@@ -1617,6 +1644,7 @@ mod lenient {
 
 /// Work to run against the committed revision. Outputs fail independently and never
 /// roll back the edit.
+#[allow(clippy::large_enum_variant)] // a handful per request
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputRequest {
@@ -1663,7 +1691,118 @@ pub struct CheckRequest {
     pub frame: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// The look every render of this scene has unless the request says otherwise: fields left out
+/// of a `render` output come from here. Kept with the scene, so undo and replay know it.
+/// Sending it again replaces all of it; without any field it is cleared. Fields mean what
+/// they do in a render.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderSettings {
+    /// Used by renders that name no camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// `studio`, `flat` or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure_ev100: Option<f64>,
+    /// `standard` or `high`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    /// `aces`, `neutral` or `agx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tonemap: Option<String>,
+    /// Linear RGB 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflections: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<bool>,
+}
+
+impl RenderSettings {
+    /// `r` with the fields it leaves out filled in from here.
+    pub fn fill(&self, r: &RenderRequest) -> RenderRequest {
+        let mut r = r.clone();
+        if r.camera.is_none() && r.cameras.is_none() {
+            r.camera.clone_from(&self.camera);
+        }
+        r.size = r.size.or(self.size);
+        r.preset = r.preset.or_else(|| self.preset.clone());
+        r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
+        r.quality = r.quality.or_else(|| self.quality.clone());
+        r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
+        r.background = r.background.or(self.background);
+        r.ground = r.ground.or(self.ground);
+        r.ao = r.ao.or(self.ao);
+        r.reflections = r.reflections.or(self.reflections);
+        r.bounce = r.bounce.or(self.bounce);
+        r.glow = r.glow.or(self.glow);
+        r
+    }
+}
+
+impl RenderRequest {
+    /// Check the values that need no scene. The error's path starts at the request.
+    pub fn check_look(&self) -> Result<(), ErrorInfo> {
+        let bad =
+            |path: &str, m: String| ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(path);
+        if self.size.is_some_and(|s| s.contains(&0)) {
+            return Err(bad("/size", "size must be at least 1 per side".into()));
+        }
+        type Choice<'a> = (&'a str, &'a Option<String>, &'a [&'a str], &'a str);
+        let choices: [Choice; 3] = [
+            (
+                "preset",
+                &self.preset,
+                &["studio", "flat", "none"],
+                "Presets are studio, flat and none.",
+            ),
+            (
+                "quality",
+                &self.quality,
+                &["standard", "high"],
+                "Qualities are standard and high.",
+            ),
+            (
+                "tonemap",
+                &self.tonemap,
+                &["aces", "neutral", "agx"],
+                "Tone mappers are aces, neutral and agx.",
+            ),
+        ];
+        for (field, value, known, hint) in choices {
+            if let Some(v) = value.as_ref().filter(|v| !known.contains(&v.as_str())) {
+                let m = format!("unknown {field} '{v}'");
+                return Err(bad(&format!("/{field}"), m).with_hint(hint));
+            }
+        }
+        if self
+            .exposure_ev100
+            .is_some_and(|v| !(-10.0..=30.0).contains(&v))
+        {
+            let m = "exposure_ev100 must be between -10 and 30".to_owned();
+            return Err(bad("/exposure_ev100", m));
+        }
+        let outside = |b: [f64; 3]| b.iter().position(|c| !(0.0..=1.0).contains(c));
+        if let Some(i) = self.background.and_then(outside) {
+            let m = "background must be linear RGB with values from 0 to 1".to_owned();
+            return Err(bad(&format!("/background/{i}"), m));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderRequest {
     /// One camera ID.
@@ -1698,6 +1837,11 @@ pub struct RenderRequest {
     /// `agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tonemap: Option<String>,
+    /// Colour behind everything, linear RGB 0..1, shown as set whatever the exposure and tone
+    /// mapper; `ground` fades into it. Default dark grey `[0.045, 0.05, 0.06]`. It gives no
+    /// light and is not seen in reflections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[f64; 3]>,
     /// Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and
     /// fades into the background, so objects read as standing on something. Not counted
     /// as an object. Default false.
@@ -2033,8 +2177,12 @@ pub struct VisibleObject {
     pub node: String,
     /// Value of this node in the `object_id` pass.
     pub object_id: u32,
-    /// Pixels where it is in front. What shows only through glass is behind it: 0.
+    /// Pixels where it is in front.
     pub visible_pixels: u64,
+    /// Pixels where it shows through the glass of another object in front of it. Glass in
+    /// glass, as a drink in its tumbler, counts too. Left out when 0.
+    #[serde(default, skip_serializing_if = "is_none_seen")]
+    pub pixels_through_glass: u64,
     /// Its bounding box projected to pixels, `[xmin, ymin, xmax, ymax]`; may extend past the
     /// image, and past a round object itself.
     pub projected_bounds: [f64; 4],
@@ -2062,6 +2210,9 @@ pub struct InspectReport {
     /// Constraints sorted by ID; with a `nodes` filter, those naming a reported node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintReport>,
+    /// What `render.settings` set, when no `nodes` filter was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSettings>,
 }
 
 /// One constraint and how well the reported pose meets it.
@@ -2347,6 +2498,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
 /// JSON Schema of [`Response`], as committed in `schemas/response.v1.json`.
 pub fn response_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Response)).unwrap_or_default()
+}
+
+fn is_none_seen(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &usize) -> bool {

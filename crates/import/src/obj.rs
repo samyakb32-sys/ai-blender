@@ -108,6 +108,7 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
     let mesh = Mesh {
         positions: weld.positions,
         faces,
+        colors: Vec::new(),
     };
     check_solid(&mesh, &mut warnings);
     Ok(Imported { mesh, warnings })

@@ -49,6 +49,7 @@ START = [
     {"op": "mesh.tube", "id": "m_t", "path": [[0, 0, 0], [1, 0, 0], [1, 1, 0]], "radius": 0.1, "sides": 6},
     {"op": "mesh.sculpt", "id": "m_u", "parts": [{"at": [0, 0, 0], "radius": 0.3}], "detail": 8},
     {"op": "mesh.subdivide", "id": "m_d", "source": "m_b", "levels": 1},
+    {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),

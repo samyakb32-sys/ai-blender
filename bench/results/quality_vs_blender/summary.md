@@ -1,8 +1,51 @@
 # Image quality: engine3d against Blender 4.0.2 (Eevee and Cycles)
 
-Two scenes, built in engine3d, exported to GLB and rendered by Blender from that GLB, so the
+Four scenes, built in engine3d, exported to GLB and rendered by Blender from that GLB, so the
 geometry, materials, cameras and lamps are the same. Run on 22 December 2026 on a 4-core
 Xeon with no hardware GPU. Earlier versions of this comparison are in the git history.
+
+**Only the glass scene uses the current renderer.** The other three were rendered before traced
+reflections, area lights and adaptive sampling; their pictures and numbers were not redone.
+
+## A glass of juice in window light
+
+[`glass.json`](glass.json), 640 x 640: a tumbler, a half-clear juice and one area light. Cycles
+gets the GLB and its sidecar through the bridge ([`blender_glass.py`](blender_glass.py)), with
+the same camera, light and exposure (EV 8, AgX).
+
+![engine3d and Cycles at 14 and 512 samples](glass.jpg)
+
+Mean sRGB of 10 x 10 pixel patches at 320 x 320; Cycles with 1500 samples and no clamp:
+
+| Patch | engine3d `high` | Cycles |
+|---|---|---|
+| Wall | 142, 140, 135 | 136, 133, 128 |
+| Wall through the empty part of the glass | 110, 87, 60 | 106, 84, 63 |
+| Floor, left of the glass | 138, 114, 86 | 133, 107, 82 |
+| Floor in front | 144, 120, 92 | 140, 112, 85 |
+| Floor, far right | 115, 92, 67 | 106, 85, 64 |
+| Shadow through the juice | 72, 38, 13 | 49, 38, 30 |
+| Juice, left | 185, 141, 78 | 162, 112, 62 |
+| Juice, middle | 160, 106, 39 | 119, 67, 2 |
+| Juice, right | 138, 72, 24 | 95, 46, 3 |
+
+Over the whole picture, blocks differ by 12.7 levels on average (median 8.5); outside the glass
+by about 7, engine3d being the brighter. **The juice is wrong by the most: up to 43 levels too
+bright and too pale.** A likely part of it: engine3d tints once per object, Blender at every
+surface the light crosses. The shadow behind the juice is more orange than in Cycles, and the
+rims of the glass are paler. Shapes, bending and the window's reflections agree.
+
+| | Render time | Grain | Blocks off the reference |
+|---|---:|---:|---:|
+| engine3d `standard` | 9.9 s | 0.0 | 12.7 |
+| engine3d `high` | 12.1 s | 0.0 | 12.7 |
+| Cycles, 14 samples | 6.4 s | 3.8 | 1.9 |
+| Cycles, 512 samples | about 175 s | 1.3 | 0.9 |
+
+Grain: median difference of a pixel from its four neighbours, in sRGB levels. engine3d: median of
+3 runs; Cycles: one run, the 512-sample one while a compiler was running. **For glass, Cycles is the
+better renderer here**: at 14 samples it is faster and closer to the truth, only grainy.
+engine3d's picture is clean without a denoiser.
 
 ## A lamp-lit room
 
@@ -112,9 +155,10 @@ real hardware would, and engine3d also ran on a software GPU (lavapipe).
 
 ## What is still missing
 
-1. Glass and refraction, area lights, and exact mirrors (probes are approximate, and an
-   object does not reflect itself).
-2. The thin dark line right where two objects touch is fainter than in Cycles: bounced light is
+1. Tinted, half-clear materials such as juice are too bright, and glass does not colour with depth.
+2. Caustics: light focused by glass or mirrors.
+3. Speed on glass: close-ups take about 10 s on 4 CPU cores.
+4. The thin dark line right where two objects touch is fainter than in Cycles: bounced light is
    found every few pixels, not at each one.
 
 In daylight, matte, plastic and metal objects are close to Eevee. In a lamp-lit room the

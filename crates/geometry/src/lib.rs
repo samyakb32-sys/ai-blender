@@ -38,6 +38,9 @@ pub struct Face {
 pub struct Mesh {
     pub positions: Vec<[f64; 3]>,
     pub faces: Vec<Face>,
+    /// Linear RGB per position, multiplied with the material's base colour. Empty: white.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<[f32; 3]>,
 }
 
 /// Axis-aligned bounds.
@@ -134,7 +137,11 @@ impl Mesh {
                 tag: Some((*tag).to_owned()),
             })
             .collect();
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// Cylinder along +Y centred at the origin with `segments` sides. Faces are tagged
@@ -188,7 +195,11 @@ impl Mesh {
             uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
             tag: Some("bottom".into()),
         });
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     pub fn cylinder(radius: f64, height: f64, segments: u32) -> Mesh {
@@ -234,7 +245,11 @@ impl Mesh {
             uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
             tag: Some("bottom".into()),
         });
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// Frustum along +Y centred at the origin: `bottom` radius at -height/2, `top` radius at
@@ -301,7 +316,11 @@ impl Mesh {
             uvs: (0..n).rev().map(|i| cap_uv(i, 1.0)).collect(),
             tag: Some("bottom".into()),
         });
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// UV sphere centred at the origin: `segments` around +Y, `rings` from pole to pole,
@@ -349,7 +368,11 @@ impl Mesh {
                 tag: tag(),
             });
         }
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// Torus around +Y centred at the origin: `radius` from the centre to the middle of
@@ -380,7 +403,11 @@ impl Mesh {
                 });
             }
         }
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// Flat rectangle in the XZ plane facing +Y, centred at the origin, `size` = [x, z]
@@ -409,7 +436,11 @@ impl Mesh {
                 });
             }
         }
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: Vec::new(),
+        }
     }
 
     /// Copy with every vertex transformed by `m`. A mirroring transform (negative
@@ -427,7 +458,11 @@ impl Mesh {
                 f.uvs.reverse();
             }
         }
-        Mesh { positions, faces }
+        Mesh {
+            positions,
+            faces,
+            colors: self.colors.clone(),
+        }
     }
 
     /// Distinct face tags, sorted.
@@ -595,6 +630,9 @@ impl Mesh {
                 out.positions.push(p.as_vec3().to_array());
                 out.source_vertex.push(f.indices[k]);
                 out.normals.push(n.as_vec3().to_array());
+                if let Some(c) = self.colors.get(f.indices[k] as usize) {
+                    out.colors.push(*c);
+                }
                 out.uvs.push(f.uvs.get(k).copied().unwrap_or([0.0, 0.0]));
             }
             for t in triangulate_polygon(&pts, nf) {
@@ -613,6 +651,8 @@ pub struct DrawMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Linear RGB per draw vertex, or empty.
+    pub colors: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     /// Source face of each triangle (for picking and selectors).
     pub triangle_face: Vec<u32>,

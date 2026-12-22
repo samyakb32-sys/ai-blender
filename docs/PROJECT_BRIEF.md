@@ -58,7 +58,7 @@ A request: `{"version":1, "scene":"s", "ops":[...], "outputs":[...]}`. Ops run a
 transaction: all apply or none do. Outputs run on the committed revision.
 
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
-`mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+`mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings` (defaults kept with the scene),
 `scene.import`, `node.pattern`, `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
@@ -71,7 +71,7 @@ constraints design, with the owner-approved changes in
 `docs/design/CONSTRAINTS.md`.
 
 Outputs: `inspect` (nodes, world bounds, topology, cameras, lights), `check` (scene problems with
-ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`,
+ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`, `pixels_through_glass`,
 `projected_bounds`, `clipped`), `export` (GLB/OBJ/STL, optional Blender sidecar).
 
 Conventions: metres, Y up, 30 fps, linear RGBA colours, primitives centred on their origin.
@@ -108,11 +108,12 @@ The object-ID and depth passes and all stats are identical whatever the quality 
 Side by side with Blender 4.0.2 on the same two scenes
 (`bench/results/quality_vs_blender/summary.md`): close to Eevee for matte, plastic and metal
 objects in the sun, and close to Cycles in a lamp-lit room, bounced light included (patches
-of the room are within about 8 sRGB levels of a converged Cycles render on average).
+of the room are within about 8 sRGB levels of a converged Cycles render on average). Glass
+has the right shapes and reflections, but tinted drinks come out up to 43 levels too bright.
 
 Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
 colours with depth, area lights
-are rectangles only (at most 16 lights, all lamps but only one sun casting shadows), no alpha blending.
+are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

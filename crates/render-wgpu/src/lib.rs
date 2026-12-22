@@ -4,8 +4,8 @@
 //! returns PNG images of three passes:
 //!
 //! - `color`: 8-bit sRGB RGB, 4x MSAA where supported. Metallic-roughness PBR (GGX) with
-//!   up to 16 directional, point, spot or area lights (the strongest sun with shadows uses a
-//!   shadow map, every other light with shadows its own cube shadow map), a built-in studio environment for
+//!   up to 16 directional, point, spot or area lights (up to 4 suns with shadows have a
+//!   shadow map each, every other light with shadows its own cube shadow map), a built-in studio environment for
 //!   diffuse and specular image-based light, textures, physical exposure (EV100) and
 //!   ACES tone mapping.
 //! - `object_id`: 16-bit greyscale, single-sampled so values are exact. 0 is background,
@@ -49,7 +49,7 @@ use prep::{FrameDraw, ViewSetup};
 
 /// Default number of views in flight.
 pub const DEFAULT_SLOTS: usize = 2;
-/// Linear background colour.
+/// Linear background colour unless the request names one.
 const BACKGROUND: [f64; 3] = [0.045, 0.05, 0.06];
 
 /// Which adapter the renderer ended up on.
@@ -253,6 +253,13 @@ fn render(
         .filter_map(|(i, l)| Some((i, l.point_pos()?)))
         .collect();
     gpu.reserve_lamp_shadows(lamps.len());
+    let suns: Vec<(usize, DVec3)> = lights
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.shadows)
+        .filter_map(|(i, l)| Some((i, l.sun_dir()?)))
+        .collect();
+    gpu.reserve_sun_shadows(suns.len());
     let ev100 = job
         .exposure_ev100
         .unwrap_or_else(|| prep::auto_ev100(&lights));
@@ -262,7 +269,6 @@ fn render(
         "flat" => 1,
         _ => 2,
     };
-    let shadow_dir = lights[0].sun_dir().filter(|_| lights[0].shadows);
 
     let (nc, nf) = (cameras.len(), job.frames.len());
     let total = nc * nf;
@@ -402,14 +408,19 @@ fn render(
                 stats.traced_objects = stats.traced_objects.max(shiny.len());
                 let glow = Arc::new(prep::glow(&draw));
                 let halo = job.glow.then(|| prep::halo(&draw)).flatten().map(Arc::new);
-                let shadow_fit = match (ground, shadow_dir) {
-                    (Some(_), Some(dir)) => prep::with_ground_shadow(
-                        &draw.bounds,
-                        dir,
-                        prep::ground_height(&draw.bounds),
-                    ),
-                    _ => draw.bounds,
-                };
+                // What each sun's shadow map covers, and all of them together.
+                let sun_fits: Vec<_> = suns
+                    .iter()
+                    .map(|(_, dir)| match ground {
+                        Some(_) => prep::with_ground_shadow(
+                            &draw.bounds,
+                            *dir,
+                            prep::ground_height(&draw.bounds),
+                        ),
+                        None => draw.bounds,
+                    })
+                    .collect();
+                let shadow_fit = sun_fits.iter().fold(draw.bounds, |a, b| a.union(b));
                 let instances = (!draw.instances.is_empty()).then(|| {
                     gpu.device
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -419,17 +430,17 @@ fn render(
                         })
                 });
                 let palettes = Palettes::new(gpu, &draw);
-                let shadow = match (shadow_dir, &instances) {
-                    (Some(dir), Some(inst)) => Some(shadow_pass(
+                let sun_shadows = match &instances {
+                    Some(inst) => sun_shadow_pass(
                         gpu,
-                        dir,
-                        &shadow_fit,
+                        &suns,
+                        &sun_fits,
                         &draw,
                         inst,
                         palettes.as_ref(),
                         &mut stats,
-                    )?),
-                    _ => None,
+                    ),
+                    None => Vec::new(),
                 };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
                 // Everything traced: bounced light, reflections and glass.
@@ -460,11 +471,6 @@ fn render(
                         &mut stats,
                     ),
                     None => Vec::new(),
-                };
-                let shadow_view = if shadow.is_some() {
-                    &gpu.shadow_view
-                } else {
-                    &gpu.shadow_dummy_view
                 };
                 let mut near = vec![1e-3; lights.len()];
                 for s in &lamp_shadows {
@@ -507,10 +513,10 @@ fn render(
                     }
                     _ => (Vec::new(), gi::Around::default()),
                 };
-                let tracer = world
-                    .as_ref()
-                    .filter(|_| !shiny.is_empty())
-                    .map(|world| shine::Tracer::new(world, &lighting, &around, job.tonemap));
+                let background = job.background.unwrap_or(BACKGROUND);
+                let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
+                    shine::Tracer::new(world, &lighting, &around, job.tonemap, background)
+                });
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
                     next_slot = (next_slot + 1) % slots;
@@ -532,19 +538,20 @@ fn render(
                         lights: &lights,
                         exposure,
                         preset,
-                        shadow,
+                        sun_shadows: &sun_shadows,
                         soft_shadows: job.high_quality,
                         tonemap: job.tonemap,
                         shine_at: shine.as_ref().map(|s| s.at),
                         lamp_shadows: &lamp_shadows,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                         traced_panels,
+                        background,
                     });
                     let shine =
                         shine.map(|s| gpu::float_image(&gpu.device, &gpu.queue, s.size, &s.data));
                     let frame_bg = gpu.frame_bind_group(
                         &uniform,
-                        shadow_view,
+                        !sun_shadows.is_empty(),
                         !lamp_shadows.is_empty(),
                         gi,
                         shine.as_ref(),
@@ -561,12 +568,19 @@ fn render(
                         instances.as_ref(),
                         palettes.as_ref(),
                         ground,
+                        background,
                     );
                     t.copy_out(&mut enc);
                     let submission = gpu.queue.submit([enc.finish()]);
                     let mapped = t.start_map();
-                    let objects =
+                    let mut objects =
                         output::projected_objects(scene, &pose, &draw_ids, view_proj, w, h);
+                    if let Some(t) = tracer.as_ref().filter(|_| glass) {
+                        let seen = t.behind_glass(view_proj, [w, h], &shiny, objects.len());
+                        for (o, n) in objects.iter_mut().zip(seen) {
+                            o.pixels_through_glass = n;
+                        }
+                    }
                     let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
                         tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
                         aspect: aspect as f32,
@@ -610,7 +624,7 @@ fn render(
     }
     stats.images = images.len();
     stats.ms = (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
-    if shadow_dir.is_some() && scene.materials.values().any(|m| m.alpha_cutoff.is_some()) {
+    if !suns.is_empty() && scene.materials.values().any(|m| m.alpha_cutoff.is_some()) {
         warnings.push(
             "alpha-masked materials cast shadows as if opaque (the shadow pass ignores alpha)"
                 .to_owned(),
@@ -757,61 +771,91 @@ fn draw_skinned(
     }
 }
 
-/// Draw the shadow map for this frame unless the cached one is still valid.
-/// Returns the light matrix and texel size for shading.
-fn shadow_pass(
+/// Draw the shadow map of each sun, given as (light, direction), unless a layer already
+/// holds it. `fits` is what each map covers.
+fn sun_shadow_pass(
     gpu: &Gpu,
-    dir: DVec3,
-    fit: &engine3d_geometry::Aabb,
+    suns: &[(usize, DVec3)],
+    fits: &[engine3d_geometry::Aabb],
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
     stats: &mut RenderStats,
-) -> Result<(glam::DMat4, f64), ErrorInfo> {
-    let (matrix, texel) = prep::shadow_matrix(dir, fit);
-    let key = prep::shadow_key(dir, &matrix, draw);
-    if gpu.shadow_key_matches(&key) {
-        stats.shadow_maps_reused += 1;
-        return Ok((matrix, texel));
-    }
-    let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
-    uniform.light_view_proj = matrix.as_mat4().to_cols_array_2d();
-    let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, None, None);
-    let mut enc = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("shadow"),
-        });
+) -> Vec<prep::SunShadow> {
+    let places: Vec<(glam::DMat4, f64)> = suns
+        .iter()
+        .zip(fits)
+        .map(|((_, dir), fit)| prep::shadow_matrix(*dir, fit))
+        .collect();
+    let keys: Vec<blake3::Hash> = suns
+        .iter()
+        .zip(&places)
+        .map(|((_, dir), (matrix, _))| prep::shadow_key(*dir, matrix, draw))
+        .collect();
+    let mut out = Vec::with_capacity(suns.len());
+    for ((&(light, _), &(matrix, texel)), (layer, stale)) in
+        suns.iter().zip(&places).zip(gpu.sun_shadows.assign(&keys))
     {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &gpu.shadow_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+        out.push(prep::SunShadow {
+            light,
+            layer,
+            matrix,
+            texel,
         });
-        pass.set_pipeline(&gpu.shadow_pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.set_vertex_buffer(1, instances.slice(..));
-        draw_batches(gpu, &mut pass, draw, false);
-        if let Some(p) = palettes {
-            pass.set_pipeline(&gpu.shadow_skin_pipeline);
-            pass.set_bind_group(0, &bg, &[]);
-            draw_skinned(gpu, &mut pass, draw, p, false);
+        if !stale {
+            stats.shadow_maps_reused += 1;
+            continue;
         }
+        let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
+        uniform.light_view_proj = matrix.as_mat4().to_cols_array_2d();
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("sun shadow"),
+            });
+        let view = &gpu.sun_shadows.layers[layer];
+        draw_shadow(gpu, &mut enc, view, &uniform, draw, instances, palettes);
+        gpu.queue.submit([enc.finish()]);
+        stats.shadow_maps_rendered += 1;
     }
-    gpu.queue.submit([enc.finish()]);
-    gpu.set_shadow_key(key);
-    stats.shadow_maps_rendered += 1;
-    Ok((matrix, texel))
+    out
+}
+
+/// Depth of everything that casts a shadow, seen through `uniform.light_view_proj`.
+fn draw_shadow(
+    gpu: &Gpu,
+    enc: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    uniform: &gpu::FrameUniform,
+    draw: &FrameDraw,
+    instances: &wgpu::Buffer,
+    palettes: Option<&Palettes>,
+) {
+    let bg = gpu.frame_bind_group(uniform, false, false, None, None);
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("shadow"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&gpu.shadow_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.set_vertex_buffer(1, instances.slice(..));
+    draw_batches(gpu, &mut pass, draw, false);
+    if let Some(p) = palettes {
+        pass.set_pipeline(&gpu.shadow_skin_pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        draw_skinned(gpu, &mut pass, draw, p, false);
+    }
 }
 
 /// Draw the cube shadow map (six faces of depth seen from the light) of each lamp, given as
@@ -864,31 +908,7 @@ fn lamp_shadow_pass(
                 .0
                 .as_mat4()
                 .to_cols_array_2d();
-            let bg = gpu.frame_bind_group(&uniform, &gpu.shadow_dummy_view, false, None, None);
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("lamp shadow face"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: face,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&gpu.shadow_pipeline);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.set_vertex_buffer(1, instances.slice(..));
-            draw_batches(gpu, &mut pass, draw, false);
-            if let Some(p) = palettes {
-                pass.set_pipeline(&gpu.shadow_skin_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                draw_skinned(gpu, &mut pass, draw, p, false);
-            }
+            draw_shadow(gpu, &mut enc, face, &uniform, draw, instances, palettes);
         }
         gpu.queue.submit([enc.finish()]);
         stats.shadow_maps_rendered += 1;
@@ -927,6 +947,7 @@ fn draw_view(
     instances: Option<&wgpu::Buffer>,
     palettes: Option<&Palettes>,
     ground: Option<u32>,
+    background: [f64; 3],
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -954,13 +975,8 @@ fn draw_view(
             stencil_ops: None,
         })
     };
-    let bg = BACKGROUND;
-    let bg = wgpu::Color {
-        r: bg[0],
-        g: bg[1],
-        b: bg[2],
-        a: 1.0,
-    };
+    let [r, g, b] = background;
+    let bg = wgpu::Color { r, g, b, a: 1.0 };
     let color_attachment = match &t.color_msaa {
         Some(msaa) => clear(msaa, Some(&t.color_view), bg),
         None => clear(&t.color_view, None, bg),

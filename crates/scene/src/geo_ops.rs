@@ -311,9 +311,16 @@ pub(super) fn mesh_bevel(
         };
         cx.err(code, field, e.to_string()).with_id(&o.source)
     })?;
+    if !src.mesh.colors.is_empty() {
+        ch.warnings.push(lost_colors(&o.id, "bevel"));
+    }
     scene.meshes.insert(o.id.clone(), MeshAsset::new(out));
     ch.create(&o.id);
     Ok(())
+}
+
+fn lost_colors(id: &str, op: &str) -> String {
+    format!("mesh '{id}': a {op} does not keep the colours of a sculpt's parts; it is white")
 }
 
 /// Instance transforms of a pattern, in the parent (or result) frame.
@@ -595,6 +602,9 @@ pub(super) fn mesh_boolean(
     for (i, t) in o.tools.iter().enumerate() {
         let field = format!("tools/{i}");
         tools.extend(place(scene, cx, &field, t, &mut key, &mut budget)?);
+    }
+    if base.iter().chain(&tools).any(|t| !t.mesh.colors.is_empty()) {
+        ch.warnings.push(lost_colors(&o.id, "boolean"));
     }
     let key = key.finalize().to_hex().to_string();
     if let Some(hit) = cache_enabled()

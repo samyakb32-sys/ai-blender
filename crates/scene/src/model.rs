@@ -653,6 +653,9 @@ pub struct Scene {
     /// Left out of the canonical form when empty, so scenes without constraints hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Arc<Constraint>>,
+    /// Defaults for renders. Left out of the canonical form when none, as above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<Arc<engine3d_protocol::RenderSettings>>,
 }
 
 fn ser_tracks<S: Serializer>(
@@ -681,6 +684,7 @@ impl Default for Scene {
             skins: BTreeMap::new(),
             tracks: BTreeMap::new(),
             constraints: BTreeMap::new(),
+            render: None,
         }
     }
 }

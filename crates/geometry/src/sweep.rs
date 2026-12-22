@@ -429,6 +429,7 @@ impl Rows {
             mesh: Mesh {
                 positions: Vec::new(),
                 faces: Vec::new(),
+                colors: Vec::new(),
             },
             rows: Vec::new(),
             n,

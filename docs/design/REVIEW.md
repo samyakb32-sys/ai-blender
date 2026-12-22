@@ -294,6 +294,16 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     18.2 to 11.7 s at `high`; other scenes gain 0 to 15%. Pixels more than 20 levels off a picture with 64
     samples: 606 to 182 at `standard`. Tried and dropped: following one random branch at faint surfaces
     (streaks, not faster), fewer shadow rays inside glass (streaks).
+48. **Asked for by test agents.** `background` and `render.settings` for renders, `mesh.delete`, and
+    `pixels_through_glass` beside `visible_pixels`, which keeps its meaning. The settings are part of the scene, so
+    undo, replay and the hash cover them; a scene without any hashes as before. On the way: `neutral` tone mapping
+    was wrong for near-black colours.
+49. **Up to four suns cast shadows**, each with its own 2048² map in one array, cached per layer like the lamps'.
+50. **Colours on a sculpt.** Parts are coloured, not faces: colours blend with the same distances as the shape, or a
+    part only paints. They live on the mesh per position, multiply the base colour (as glTF's `COLOR_0`), and
+    survive subdivision, GLB export and import. Edges are as sharp as the sculpt's grid. The GPU gets them as 8-bit
+    sRGB in the unused fourth number of the normal, since all 16 vertex attributes are taken; a mesh without colours
+    hashes as before. Not kept: bevels and booleans (warned about).
 
 ## C. Risks to watch
 

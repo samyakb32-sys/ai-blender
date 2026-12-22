@@ -554,7 +554,11 @@ fn weld(polys: &[Poly], eps: f64) -> Mesh {
             });
         }
     }
-    Mesh { positions, faces }
+    Mesh {
+        positions,
+        faces,
+        colors: Vec::new(),
+    }
 }
 
 #[cfg(test)]

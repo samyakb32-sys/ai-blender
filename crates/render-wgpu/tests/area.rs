@@ -324,3 +324,143 @@ fn the_outline_of_glass_has_no_specks() {
     println!("{specks} specks");
     assert!(specks <= 10, "{specks} specks");
 }
+
+#[test]
+fn the_background_is_shown_as_set_also_through_glass() {
+    let Some(rt) = runtime() else { return };
+    let ops = vec![
+        json!({"op": "material.create", "id": "clear", "base_color": [1, 1, 1, 1], "transmission": 1, "roughness": 0}),
+        json!({"op": "mesh.box", "id": "b", "size": [1, 1, 0.1]}),
+        json!({"op": "node.create", "id": "pane", "mesh": "b", "material": "clear"}),
+        json!({"op": "light.point", "id": "l", "position": [3, 3, 3], "lumens": 800}),
+        json!({"op": "camera.look_at", "id": "cam", "eye": [0, 0, 3], "target": [0, 0, 0]}),
+    ];
+    let srgb = |c: f64| 255.0 * (1.055 * c.powf(1.0 / 2.4) - 0.055);
+    // Tone mapper, exposure and quality change nothing.
+    for (tonemap, ev, quality) in [
+        ("aces", 6, "standard"),
+        ("agx", 12, "standard"),
+        ("neutral", 2, "high"),
+    ] {
+        for bg in [[0.0; 3], [0.2, 0.4, 0.1], [1.0; 3]] {
+            let look = json!({"background": bg, "tonemap": tonemap, "exposure_ev100": ev, "quality": quality});
+            let p = shot(&rt, ops.clone(), look);
+            for (k, c) in bg.iter().enumerate() {
+                let want = if *c > 0.0 { srgb(*c) } else { 0.0 };
+                assert!(
+                    (p.at(5, 5)[k] - want).abs() < 1.5,
+                    "{bg:?} {tonemap}: {:?}",
+                    p.at(5, 5)
+                );
+            }
+            // A pane reflects 8% and passes the rest.
+            let (seen, want) = (p.at(80, 80)[1], p.at(5, 5)[1]);
+            assert!(
+                (seen - want).abs() < 22.0,
+                "{bg:?} {tonemap}: {seen} for {want}"
+            );
+        }
+    }
+    let r = rt.apply_value(
+        json!({"version": 1, "scene": "bad", "ops": ops, "outputs": [
+        {"kind": "render", "camera": "cam", "background": [0, 2, 0]}]}),
+    );
+    let v = serde_json::to_value(r).unwrap();
+    assert_eq!(
+        v["outputs"][0]["error"]["path"], "/outputs/0/background/1",
+        "{v:#}"
+    );
+}
+
+#[test]
+fn a_sculpt_keeps_its_colours_in_every_renderer_and_through_glb() {
+    let Some(rt) = runtime() else { return };
+    let ops = vec![
+        json!({"op": "material.create", "id": "white", "base_color": [1, 1, 1, 1], "roughness": 1}),
+        json!({"op": "mesh.sculpt", "id": "m", "color": [0.8, 0.02, 0.02], "detail": 32, "parts": [
+            {"at": [-0.4, 0, 0], "radius": 0.3},
+            {"at": [0.4, 0, 0], "radius": 0.3, "color": [0.02, 0.8, 0.02]},
+            {"at": [-0.4, 0, 0.3], "radius": 0.12, "color": [0.02, 0.02, 0.8], "paint": true}]}),
+        json!({"op": "node.create", "id": "n", "mesh": "m", "material": "white"}),
+        json!({"op": "light.point", "id": "l", "position": [0, 0, 4], "lumens": 8000}),
+        json!({"op": "camera.look_at", "id": "cam", "eye": [0, 0, 3], "target": [0, 0, 0]}),
+    ];
+    let check = |p: &Picture, what: &str| {
+        // Which channel wins at the painted spot, above it, and on the other ball.
+        for (x, y, want) in [(53, 80, 2), (53, 62, 0), (107, 80, 1)] {
+            let c = p.at(x, y);
+            let top = (0..3).max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap();
+            assert!(top == want && c[top] > 40.0, "{what} ({x}, {y}): {c:?}");
+        }
+    };
+    let direct = shot(&rt, ops.clone(), json!({}));
+    check(&direct, "drawn");
+    // Traced: seen through a pane that neither bends nor mirrors.
+    let pane = with(
+        ops.clone(),
+        json!([{"op": "material.create", "id": "g", "base_color": [1, 1, 1, 1], "transmission": 1, "roughness": 0, "ior": 1},
+               {"op": "mesh.box", "id": "p", "size": [4, 4, 0.01]},
+               {"op": "node.create", "id": "pane", "mesh": "p", "material": "g", "translation": [0, 0, 1]}]),
+    );
+    let traced = shot(&rt, pane, json!({}));
+    check(&traced, "traced");
+    let (a, b) = (direct.at(107, 80), traced.at(107, 80));
+    assert!((a[1] - b[1]).abs() < 4.0, "{a:?} {b:?}");
+    let glb = |scene: &str, ops: Value| {
+        let r = rt.apply_value(json!({"version": 1, "scene": scene, "ops": ops,
+            "outputs": [{"kind": "export", "format": "glb", "inline": true}]}));
+        serde_json::to_value(r).unwrap()["outputs"][0]["artifacts"][0]["data_base64"].clone()
+    };
+    let data = glb("out", json!(ops));
+    let back = vec![
+        json!({"op": "scene.import", "format": "glb", "data_base64": data}),
+        json!({"op": "light.point", "id": "lamp", "position": [0, 0, 4], "lumens": 8000}),
+        json!({"op": "camera.look_at", "id": "eye", "eye": [0, 0, 3], "target": [0, 0, 0]}),
+    ];
+    check(&shot(&rt, back, json!({"camera": "eye"})), "imported");
+}
+
+#[test]
+fn a_scene_keeps_its_look() {
+    let Some(rt) = runtime() else { return };
+    let run = |ops: Value, out: Value| {
+        let r =
+            rt.apply_value(json!({"version": 1, "scene": "look", "ops": ops, "outputs": [out]}));
+        serde_json::to_value(r).unwrap()
+    };
+    let base = json!([{"op": "mesh.box", "id": "b"}, {"op": "node.create", "id": "n", "mesh": "b"},
+        {"op": "camera.look_at", "id": "cam", "eye": [0, 1, 4], "target": [0, 0, 0]}]);
+    let plain = json!({"kind": "render", "camera": "cam", "size": [64, 48]});
+    let first = run(base, plain.clone());
+    // Everything left out of the request comes from the scene; what is given wins.
+    let look = json!({"op": "render.settings", "camera": "cam", "size": [64, 48], "preset": "none",
+                      "background": [1, 1, 1], "tonemap": "agx", "exposure_ev100": 9});
+    let saved = run(json!([look]), json!({"kind": "render"}));
+    let art = |v: &Value| v["outputs"][0]["artifacts"][0]["id"].clone();
+    assert_eq!(saved["outputs"][0]["ok"], true, "{saved:#}");
+    assert_eq!(saved["outputs"][0]["render"]["exposure_ev100"], 9.0);
+    let full = json!({"kind": "render", "camera": "cam", "size": [64, 48], "preset": "none",
+                      "background": [1, 1, 1], "tonemap": "agx", "exposure_ev100": 9});
+    let cleared = run(json!([{"op": "render.settings"}]), full);
+    let bytes = |v: &Value| {
+        rt.artifact(art(v).as_str().unwrap())
+            .unwrap()
+            .bytes
+            .to_vec()
+    };
+    assert!(bytes(&saved) == bytes(&cleared));
+    assert_eq!(cleared["scene_hash"], first["scene_hash"]);
+    assert!(bytes(&run(json!([]), plain)) == bytes(&first));
+    // Mistakes are found where they are made.
+    for (field, value, code) in [
+        ("camera", json!("nope"), "UNKNOWN_CAMERA"),
+        ("tonemap", json!("film"), "INVALID_VALUE"),
+        ("size", json!([0, 5]), "INVALID_VALUE"),
+    ] {
+        let mut op = json!({"op": "render.settings"});
+        op[field] = value;
+        let e = run(json!([op]), json!({"kind": "inspect"}));
+        assert_eq!(e["error"]["code"], code, "{e:#}");
+        assert_eq!(e["error"]["path"], format!("/ops/0/{field}"));
+    }
+}

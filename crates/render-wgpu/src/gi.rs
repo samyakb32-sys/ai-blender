@@ -591,7 +591,7 @@ impl Scene {
                 return self.solid(o, h);
             }
             let inst = &o.source.instance;
-            let mut c = Vec3::from_slice(&inst.base_color);
+            let mut c = Vec3::from_slice(&inst.base_color) * self.tint(h.tri, h.u, h.v);
             if let Some(t) = &o.source.base_texture {
                 c *= Vec3::from_slice(&t.at(self.uv(h.tri, h.u, h.v)));
             }
@@ -625,6 +625,18 @@ impl Scene {
         let i = (tri - o.first_tri) as usize * 3;
         let c = [0, 1, 2].map(|k| mesh.uvs[mesh.indices[i + k] as usize]);
         [0, 1].map(|a| c[0][a] * (1.0 - u - v) + c[1][a] * u + c[2][a] * v)
+    }
+
+    /// Colour of the mesh itself, which the material's is multiplied with.
+    pub fn tint(&self, tri: u32, u: f32, v: f32) -> Vec3 {
+        let o = &self.objects[self.info[tri as usize].0 as usize];
+        let mesh = &o.source.mesh;
+        if mesh.colors.is_empty() {
+            return Vec3::ONE;
+        }
+        let i = (tri - o.first_tri) as usize * 3;
+        let c = [0, 1, 2].map(|k| Vec3::from_array(mesh.colors[mesh.indices[i + k] as usize]));
+        c[0] * (1.0 - u - v) + c[1] * u + c[2] * v
     }
 
     /// Outward geometric normal.
@@ -1261,7 +1273,8 @@ impl Scene {
                 .map_or(Vec3::ONE, |t| Vec3::from_slice(&t.at(uv)))
         };
         let cover = self.cover(tri, u, v);
-        let base = Vec3::from_slice(&s.instance.base_color).min(Vec3::splat(0.95));
+        let base = Vec3::from_slice(&s.instance.base_color) * self.tint(tri, u, v);
+        let base = base.min(Vec3::splat(0.95));
         let emission = Vec3::from_slice(&s.instance.emissive) * texel(&s.emissive_texture);
         (base * texel(&s.base_texture) * cover, emission * cover)
     }
@@ -1543,6 +1556,7 @@ mod tests {
                 positions: positions.iter().map(|p| p.to_array()).collect(),
                 normals,
                 uvs: vec![[0.0; 2]; n],
+                colors: Vec::new(),
                 indices: (0..n as u32).collect(),
                 triangle_face: vec![0; n / 3],
                 source_vertex: (0..n as u32).collect(),

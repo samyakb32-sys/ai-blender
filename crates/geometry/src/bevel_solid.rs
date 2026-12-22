@@ -338,6 +338,7 @@ impl<'a> Solid<'a> {
             out: Mesh {
                 positions: Vec::new(),
                 faces: Vec::new(),
+                colors: Vec::new(),
             },
             kept: HashMap::new(),
             original: HashSet::new(),

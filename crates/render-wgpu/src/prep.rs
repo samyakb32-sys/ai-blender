@@ -7,7 +7,7 @@ use engine3d_geometry::Aabb;
 use engine3d_scene::{Light, Material, Pose, Scene};
 use glam::{DMat3, DMat4, DVec3};
 
-use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, SHADOW_SIZE};
+use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, MAX_SUNS, SHADOW_SIZE};
 
 /// Illuminance of the light added to scenes that have none.
 pub const DEFAULT_LUX: f64 = 10_000.0;
@@ -331,7 +331,7 @@ impl RenderLight {
 const BULB_RADIUS: f64 = 0.03;
 
 /// Lights in shader order, at most `MAX_LIGHTS` by `key_lux`, except that the strongest
-/// directional light with shadows goes first (it owns the shadow map). `bounds` is the
+/// directional light with shadows goes first (it is never left out). `bounds` is the
 /// scene's extent, to rank point lights. Scenes without lights get a default key light
 /// from above, front and left, casting shadows.
 pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
@@ -468,19 +468,32 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
             key_lux: DEFAULT_LUX,
         });
     }
-    if all
-        .iter()
-        .filter(|l| l.shadows && l.sun_dir().is_some())
-        .count()
-        > 1
-    {
-        warnings.push(
-            "only the strongest directional light with shadows casts them; turn shadows off on \
-             the others to silence this, or use spot lights, which all cast shadows"
-                .into(),
-        );
+    let suns = all
+        .iter_mut()
+        .filter(|l| l.shadows && l.sun_dir().is_some());
+    let mut left = 0;
+    for l in suns.skip(MAX_SUNS) {
+        l.shadows = false;
+        left += 1;
+    }
+    if left > 0 {
+        warnings.push(format!(
+            "the {MAX_SUNS} strongest directional lights with shadows cast them; {left} more do \
+             not. Turn their shadows off to silence this"
+        ));
     }
     (all, warnings)
+}
+
+/// A directional light's shadow map.
+#[derive(Clone, Copy)]
+pub struct SunShadow {
+    /// Index of the light, and layer of its map.
+    pub light: usize,
+    pub layer: usize,
+    pub matrix: DMat4,
+    /// Metres.
+    pub texel: f64,
 }
 
 /// Near and far planes of a point light's cube shadow map: far reaches the farthest
@@ -604,7 +617,8 @@ pub struct ViewSetup<'a> {
     pub exposure: f64,
     /// 0 none, 1 flat, 2 studio.
     pub preset: u32,
-    pub shadow: Option<(DMat4, f64)>,
+    /// Shadow maps of directional lights in use.
+    pub sun_shadows: &'a [SunShadow],
     /// Corner of the image of traced reflections and glass, if there is one.
     pub shine_at: Option<[u32; 2]>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
@@ -617,6 +631,8 @@ pub struct ViewSetup<'a> {
     pub gi_texel: u32,
     /// The traced light includes the shadows of area lights.
     pub traced_panels: bool,
+    /// Colour behind everything (linear).
+    pub background: [f64; 3],
 }
 
 /// Environment luminance follows the key light: 0.3 of a white surface's luminance under it,
@@ -666,6 +682,8 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         }
     }
     u.gi[0] = v.gi_texel as f32;
+    let [r, g, b] = v.background.map(|c| c as f32);
+    u.background = [r, g, b, 1.0];
     if let Some([x, y]) = v.shine_at {
         u.gi[1..].copy_from_slice(&[1.0, x as f32, y as f32]);
     }
@@ -679,14 +697,17 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         },
         0.0,
     ];
-    if let Some((m, texel)) = v.shadow {
-        u.light_view_proj = m.as_mat4().to_cols_array_2d();
-        let soft = if v.soft_shadows { 1.0 } else { 0.0 };
-        u.shadow = [1.0 / SHADOW_SIZE as f32, texel as f32, 1.0, soft];
+    let soft = if v.soft_shadows { 1.0 } else { 0.0 };
+    u.shadow = [1.0 / SHADOW_SIZE as f32, 0.0, 0.0, soft];
+    for s in v.sun_shadows {
+        u.light_shadow[s.light][3] = s.layer as f32 + 1.0;
+        u.sun_view_proj[s.layer] = s.matrix.as_mat4().to_cols_array_2d();
         // Depth range of the orthographic shadow map in metres (its z row scales by
         // 1 / (far - near)), for contact-hardening penumbrae.
+        let m = &s.matrix;
         let zrow = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
-        u.env[3] = (1.0 / zrow.length().max(1e-12)) as f32;
+        let range = 1.0 / zrow.length().max(1e-12);
+        u.sun_size[s.layer] = [s.texel as f32, range as f32, 0.0, 0.0];
     }
     u.counts[0] = v.lights.len() as u32;
     for s in v.lamp_shadows {

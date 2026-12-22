@@ -418,6 +418,11 @@ pub fn inspect(
         } else {
             Vec::new()
         },
+        render: scene
+            .render
+            .as_deref()
+            .filter(|_| req.nodes.is_none())
+            .cloned(),
         constraints: scene
             .constraints
             .iter()

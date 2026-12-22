@@ -175,7 +175,7 @@ pub fn srgb_level(l: f32) -> f32 {
     c.clamp(0.0, 1.0) * 255.0
 }
 
-fn to_srgb(l: f32) -> u8 {
+pub fn to_srgb(l: f32) -> u8 {
     (srgb_level(l) + 0.5) as u8
 }
 
@@ -314,6 +314,7 @@ pub fn projected_objects(
                 node: id.clone(),
                 object_id: i as u32 + 1,
                 visible_pixels: 0,
+                pixels_through_glass: 0,
                 projected_bounds,
                 clipped,
             }

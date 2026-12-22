@@ -29,6 +29,9 @@ pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
     match tonemap {
         Tonemap::Aces => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
         Tonemap::Neutral => {
+            if x < 0.08 {
+                return 6.25 * x * x;
+            }
             let (x, start, d) = (x - 0.04, 0.76, 0.24);
             if x < start {
                 x

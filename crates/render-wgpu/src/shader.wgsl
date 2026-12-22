@@ -24,14 +24,14 @@ struct Frame {
     // unlimited), or an area light's layer in gi_panels + 1 (0: none)
     light_color: array<vec4<f32>, 16>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
-    // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX),
-    // w: depth range of the shadow map in metres
+    // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX)
     env: vec4<f32>,
-    // x: shadow texel size in UV, y: shadow texel size in world metres, z: shadows on (1/0),
+    // x: size of a sun shadow map's texel in UV
     // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
     // x: number of lights
     counts: vec4<u32>,
+    // Suns: w layer of the shadow map + 1 (0: no shadow).
     // Point and spot light shadows: x near, y far, z bulb radius in metres (0: hard edges),
     // w cube in the shadow array + 1 (0: no shadow).
     light_shadow: array<vec4<f32>, 16>,
@@ -44,10 +44,15 @@ struct Frame {
     // x: rendered pixels per texel of the traced bounced light (0: none); y: 1 with an image
     // of traced reflections and glass (`shine`), whose corner is at pixel zw
     gi: vec4<f32>,
+    // rgb: colour behind everything, shown as it is
+    background: vec4<f32>,
+    // Per sun with shadows: world to shadow map; x: size of a texel, y: depth range (metres)
+    sun_view_proj: array<mat4x4<f32>, 4>,
+    sun_size: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 // Traced reflections and glass (shine.rs), one texel per rendered pixel: the light arriving
 // from the mirrored direction, or everything seen in and through glass; a: object ID.
@@ -78,7 +83,8 @@ struct Frame {
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    // w: sRGB colour, 8 bits a channel (red lowest), as a whole number
+    @location(1) normal: vec4<f32>,
     @location(2) uv: vec2<f32>,
 };
 
@@ -144,20 +150,25 @@ fn vs_main(v: VertexIn, inst: InstanceIn) -> VertexOut {
 fn vs_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> VertexOut {
     let sk = skin_matrix(s);
     let p = (sk * vec4<f32>(v.position, 1.0)).xyz;
-    let n = (sk * vec4<f32>(v.normal, 0.0)).xyz;
-    return shade_vertex(p, n, v.uv, inst);
+    let n = (sk * vec4<f32>(v.normal.xyz, 0.0)).xyz;
+    return shade_vertex(p, vec4<f32>(n, v.normal.w), v.uv, inst);
 }
 
-fn shade_vertex(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, inst: InstanceIn) -> VertexOut {
+fn vertex_color(packed: f32) -> vec3<f32> {
+    let c = unpack4x8unorm(u32(packed)).rgb;
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: InstanceIn) -> VertexOut {
     let model = instance_model(inst);
     let normal_m = mat3x3<f32>(inst.n0.xyz, inst.n1.xyz, inst.n2.xyz);
     let world = model * vec4<f32>(position, 1.0);
     var out: VertexOut;
     out.clip = frame.view_proj * world;
     out.world_pos = world.xyz;
-    out.normal = normalize(normal_m * normal);
+    out.normal = normalize(normal_m * normal.xyz);
     out.uv = uv;
-    out.base_color = inst.base_color;
+    out.base_color = inst.base_color * vec4<f32>(vertex_color(normal.w), 1.0);
     out.params = inst.params;
     out.emissive = inst.emissive.xyz;
     out.object_id = inst.object_id;
@@ -280,12 +291,9 @@ fn env_brdf(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
 // Angular radius of the key light for soft shadows (radians): a large studio sun.
 const SUN_ANGLE: f32 = 0.02;
 
-fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
-    if (frame.shadow.z < 0.5) {
-        return 1.0;
-    }
+fn shadow_factor(layer: i32, world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     // Normal offset against acne on surfaces at grazing angles to the light.
-    let p = frame.light_view_proj * vec4<f32>(world_pos + n * frame.shadow.y * 1.5, 1.0);
+    let p = frame.sun_view_proj[layer] * vec4<f32>(world_pos + n * frame.sun_size[layer].x * 1.5, 1.0);
     let ndc = p.xyz / p.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0) {
@@ -305,8 +313,8 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
             vec2<f32>(0.537, -0.474), vec2<f32>(-0.265, -0.419), vec2<f32>(0.792, 0.191),
             vec2<f32>(-0.242, 0.997), vec2<f32>(-0.814, 0.914), vec2<f32>(0.200, 0.786),
             vec2<f32>(0.144, -0.141));
-        let texel_m = frame.shadow.y;
-        let range_m = frame.env.w;
+        let texel_m = frame.sun_size[layer].x;
+        let range_m = frame.sun_size[layer].y;
         let tan_a = tan(SUN_ANGLE);
         let size = vec2<f32>(textureDimensions(shadow_map));
         // Per-pixel rotation of the disk turns banding into fine noise the AA smooths.
@@ -318,7 +326,7 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
         for (var i = 0; i < 16; i = i + 1) {
             let suv = uv + rot * disk[i] * t * search;
             let texel = clamp(vec2<i32>(suv * size), vec2<i32>(0), vec2<i32>(size) - 1);
-            let d = textureLoad(shadow_map, texel, 0);
+            let d = textureLoad(shadow_map, texel, layer, 0);
             if (d < ndc.z - 0.0005) {
                 blockers = blockers + 1.0;
                 depth_sum = depth_sum + d;
@@ -331,14 +339,14 @@ fn shadow_factor(world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
         let radius = clamp(gap_m * tan_a / texel_m, 1.0, 24.0);
         for (var i = 0; i < 16; i = i + 1) {
             sum = sum + textureSampleCompareLevel(
-                shadow_map, shadow_sampler, uv + rot * disk[i] * t * radius, ndc.z);
+                shadow_map, shadow_sampler, uv + rot * disk[i] * t * radius, layer, ndc.z);
         }
         return sum / 16.0;
     }
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             sum = sum + textureSampleCompareLevel(
-                shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, ndc.z);
+                shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, layer, ndc.z);
         }
     }
     return sum / 9.0;
@@ -756,10 +764,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let spec = d * vis * f;
         let diff = (1.0 - f) * diffuse_color / PI;
         var shade = atten;
-        if (i == 0u && ld.w < 0.5) {
-            shade = shadow_factor(in.world_pos, normalize(in.normal), in.clip);
-        }
-        if (frame.light_shadow[i].w > 0.5) {
+        if (ld.w < 0.5) {
+            let layer = i32(frame.light_shadow[i].w) - 1;
+            if (layer >= 0) {
+                shade = shadow_factor(layer, in.world_pos, normalize(in.normal), in.clip);
+            }
+        } else if (frame.light_shadow[i].w > 0.5) {
             shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);
         }
         direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
@@ -816,8 +826,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     } else if (frame.env.z > 0.5) {
         ldr = pbr_neutral(hdr);
     }
-    // Fade the floor into the background towards its edge (BACKGROUND in lib.rs).
-    ldr = mix(vec3<f32>(0.045, 0.05, 0.06), ldr, sh.alpha);
+    // Fade the floor into the background towards its edge.
+    ldr = mix(frame.background.rgb, ldr, sh.alpha);
     out.color = vec4<f32>(ldr, 1.0);
     return out;
 }

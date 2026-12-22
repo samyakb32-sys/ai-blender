@@ -242,7 +242,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     let mut default_material: Option<usize> = None;
 
     // Geometry: one set of vertex accessors per mesh resource, shared by all users.
-    let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize, Option<usize>)> =
+        BTreeMap::new();
     let mut mesh_tags: BTreeMap<&str, Value> = BTreeMap::new();
     let mut draw_maps: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     for (id, asset) in &scene.meshes {
@@ -257,7 +258,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         let ibytes: Vec<u8> = d.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let iv = b.push_view(&ibytes, Some(ELEMENT_ARRAY_BUFFER));
         let i = b.accessor(iv, UNSIGNED_INT, d.indices.len(), "SCALAR", None);
-        mesh_attrs.insert(id, (p, n, t, i));
+        let c = (!d.colors.is_empty()).then(|| {
+            let c: Vec<f32> = d.colors.iter().flatten().copied().collect();
+            b.floats(&c, "VEC3", 3, Some(ARRAY_BUFFER), false)
+        });
+        mesh_attrs.insert(id, (p, n, t, i, c));
         if let Some(tags) = face_tag_runs(&asset.mesh, &d.triangle_face) {
             mesh_tags.insert(id, tags);
         }
@@ -317,7 +322,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 let next = gltf_meshes.len();
                 let idx = *gltf_mesh_index.entry(key).or_insert(next);
                 if idx == next {
-                    let (p, nr, tc, ind) = mesh_attrs[mesh_id.as_str()];
+                    let (p, nr, tc, ind, color) = mesh_attrs[mesh_id.as_str()];
                     let mat = match &node.material {
                         Some(m) => material_index[m.as_str()],
                         None => *default_material.get_or_insert_with(|| {
@@ -326,6 +331,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                         }),
                     };
                     let mut prim = json!({"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat});
+                    if let Some(c) = color {
+                        prim["attributes"]["COLOR_0"] = json!(c);
+                    }
                     if let Some(tags) = mesh_tags.get(mesh_id.as_str()) {
                         prim["extras"] = json!({ engine3d_import::gltf::TAGS_EXTRA: tags });
                     }

@@ -297,6 +297,31 @@ mod tests {
     }
 
     #[test]
+    fn a_mesh_can_be_deleted_once_no_node_uses_it() {
+        let mut s = Scene::default();
+        let old = r#"{"op":"mesh.box","id":"old"}"#;
+        apply_all(&mut s, &[old, r#"{"op":"mesh.box","id":"new"}"#]).unwrap();
+        let before = s.clone();
+        let node = r#"{"op":"node.create","id":"n","mesh":"old"}"#;
+        apply_all(&mut s, &[node]).unwrap();
+        let delete = r#"{"op":"mesh.delete","id":"old"}"#;
+        let e = apply_all(&mut s, &[delete]).unwrap_err();
+        assert_eq!(
+            (e.code, e.path.as_deref()),
+            (ErrorCode::InUse, Some("/ops/0/id"))
+        );
+        assert!(e.message.contains("'n'"), "{}", e.message);
+        let swap = r#"{"op":"node.update","id":"n","mesh":"new"}"#;
+        apply_all(&mut s, &[swap, delete]).unwrap();
+        assert!(!s.meshes.contains_key("old"));
+        let e = apply_all(&mut s, &[delete]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::UnknownMesh);
+        // The ID is free again, and the scene is as if the mesh had never gone.
+        apply_all(&mut s, &[r#"{"op":"node.delete","id":"n"}"#, old]).unwrap();
+        assert_eq!(s.state_hash(), before.state_hash());
+    }
+
+    #[test]
     fn duplicate_ids_across_kinds() {
         let mut s = Scene::default();
         apply_all(&mut s, &[r#"{"op":"mesh.box","id":"x"}"#]).unwrap();

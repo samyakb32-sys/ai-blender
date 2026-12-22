@@ -460,3 +460,61 @@ fn soft_shadows_reach_the_surface_right_under_what_casts_them() {
         );
     }
 }
+
+#[test]
+fn every_sun_casts_its_own_shadow() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    // Five suns from the sides, four of which may cast shadows.
+    let sun = |k: usize, shadows: bool| {
+        let x = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+        json!({"op": "light.directional", "id": format!("s{k}"), "direction": [x, -1, 0],
+               "lux": 100 - k, "shadows": shadows})
+    };
+    let shot = |name: &str, suns: Vec<Value>, look: Value| {
+        floor_scene(&rt, name, suns[0].clone());
+        apply(&rt, json!({"version": 1, "scene": name, "ops": &suns[1..]}));
+        let mut o =
+            json!({"camera": "cam", "size": [128, 128], "preset": "none", "exposure_ev100": 7});
+        o.as_object_mut()
+            .unwrap()
+            .extend(look.as_object().unwrap().clone());
+        render(&rt, name, o)
+    };
+    let maps = |o: &Value| {
+        let n = |k: &str| o["render"][k].as_u64().unwrap();
+        n("shadow_maps_rendered") + n("shadow_maps_reused")
+    };
+    // The floor beside the cube (0.25 to 0.75 m off) is lit by one of the two suns only,
+    // the same in every way of drawing it.
+    for (i, look) in [
+        json!({}),
+        json!({"quality": "high", "bounce": false, "ao": false}),
+        json!({"bounce": true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (o, two) = shot(
+            &format!("two{i}"),
+            vec![sun(0, true), sun(1, true)],
+            look.clone(),
+        );
+        assert_eq!(o["warnings"].as_array().map_or(0, Vec::len), 0, "{o:#}");
+        assert_eq!(maps(&o), 2);
+        let (_, one) = shot(&format!("one{i}"), vec![sun(0, true), sun(1, false)], look);
+        let open = at(&two[0], px(-2.0), 64);
+        for x in [-0.5, 0.5] {
+            let v = at(&two[0], px(x), 64);
+            assert!(v < 0.85 * open, "look {i}, x {x}: {v} beside {open}");
+        }
+        let v = at(&one[0], px(-0.5), 64);
+        assert!(v > 0.95 * open, "look {i}: {v} beside {open}");
+    }
+    let all: Vec<Value> = (0..5).map(|k| sun(k, true)).collect();
+    let (o, _) = shot("five", all, json!({}));
+    assert_eq!(maps(&o), 4);
+    let w = o["warnings"][0].as_str().unwrap();
+    assert!(w.contains("4 strongest"), "{w}");
+}

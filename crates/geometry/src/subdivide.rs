@@ -144,7 +144,26 @@ fn round(m: &Mesh, sharp: &BTreeSet<Edge>) -> Result<(Mesh, BTreeSet<Edge>), Not
         }
     }
     let positions = positions.iter().map(DVec3::to_array).collect();
-    Ok((Mesh { positions, faces }, next_sharp))
+    let mut colors = m.colors.clone();
+    if !colors.is_empty() {
+        let mean = |of: &[u32]| {
+            let sum: glam::Vec3 = of
+                .iter()
+                .map(|&i| glam::Vec3::from_array(m.colors[i as usize]))
+                .sum();
+            (sum / of.len() as f32).to_array()
+        };
+        colors.extend(edges.iter().map(|e| mean(&[e.ends.0, e.ends.1])));
+        colors.extend(m.faces.iter().map(|f| mean(&f.indices)));
+    }
+    Ok((
+        Mesh {
+            positions,
+            faces,
+            colors,
+        },
+        next_sharp,
+    ))
 }
 
 #[cfg(test)]

@@ -53,6 +53,7 @@ run example_stage5 example examples/stage5_arm.jsonl IN_USE
 run example_smooth_shapes example examples/smooth_shapes.jsonl ""
 run example_glass example examples/glass.jsonl ""
 run example_area_lights example examples/area_lights.jsonl ""
+run example_painted_fox example examples/painted_fox.jsonl ""
 run example_bevel example examples/bevel_after_boolean.jsonl ""
 run example_constraints example examples/constraints_dining.jsonl IN_USE
 run example_constraint_rules example examples/constraints_rules.jsonl CONSTRAINT_UNREACHABLE

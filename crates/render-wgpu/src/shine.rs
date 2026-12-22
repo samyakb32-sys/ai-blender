@@ -15,7 +15,7 @@ use glam::{DMat4, DVec3, Vec3};
 
 use crate::gi::{environment, lattice, spread, Around, Lighting, Scene};
 use crate::par;
-use crate::{glow, prep, BACKGROUND};
+use crate::{glow, prep};
 
 /// Surfaces a ray is followed over at most. Light caught in the wall of a glass meets many.
 const DEPTH: u8 = 32;
@@ -316,14 +316,112 @@ impl<'a> Tracer<'a> {
         light: &'a Lighting<'a>,
         around: &'a Around,
         tonemap: Tonemap,
+        background: [f64; 3],
     ) -> Tracer<'a> {
         Tracer {
             scene,
             light,
             around,
             tonemap,
-            background: Vec3::from_array(BACKGROUND.map(|c| glow::exposed(tonemap, c as f32))),
+            background: Vec3::from_array(background.map(|c| {
+                // Just short of white, which stands for any amount of light: tinted glass
+                // in front would be white too.
+                glow::exposed(tonemap, (c as f32).min(0.95))
+            })),
         }
+    }
+
+    /// For each of `objects` objects in the picture, in how many pixels of `size` it shows
+    /// through glass that is in front of it. A ray per pixel goes straight on through every
+    /// glass surface, bent as the picture shows it, to the first one that is solid.
+    pub fn behind_glass(
+        &self,
+        view_proj: DMat4,
+        size: [u32; 2],
+        shiny: &[(u32, Aabb)],
+        objects: usize,
+    ) -> Vec<u64> {
+        let boxes: Vec<[u32; 4]> = shiny
+            .iter()
+            .filter_map(|(_, b)| on_screen(&view_proj, size, b))
+            .collect();
+        let inv = view_proj.inverse();
+        let rows = par::map(size[1] as usize, |y| {
+            let mut seen = vec![0u64; objects];
+            for x in 0..size[0] {
+                let inside =
+                    |b: &[u32; 4]| x >= b[0] && y as u32 >= b[1] && x < b[2] && (y as u32) < b[3];
+                if !boxes.iter().any(inside) {
+                    continue;
+                }
+                let c = DVec3::new(
+                    (x as f64 + 0.5) * 2.0 / size[0] as f64 - 1.0,
+                    1.0 - (y as f64 + 0.5) * 2.0 / size[1] as f64,
+                    0.0,
+                );
+                let near = inv.project_point3(c);
+                let dir = (inv.project_point3(c.with_z(0.999)) - near).normalize();
+                for id in self.met(near.as_vec3(), dir.as_vec3()) {
+                    if let Some(n) = seen.get_mut((id as usize).wrapping_sub(1)) {
+                        *n += 1;
+                    }
+                }
+            }
+            seen
+        });
+        let mut total = vec![0; objects];
+        for row in rows {
+            for (t, n) in total.iter_mut().zip(row) {
+                *t += n;
+            }
+        }
+        total
+    }
+
+    /// IDs of the objects a ray meets behind the glass it meets first, each once.
+    fn met(&self, mut org: Vec3, mut dir: Vec3) -> Vec<u32> {
+        let mut ids: Vec<u32> = Vec::new();
+        let mut within = Inside::default();
+        for _ in 0..DEPTH {
+            let Some(h) = self.scene.trace(org, dir, f32::INFINITY, false, true) else {
+                break;
+            };
+            let s = self.surface(&h, org, dir);
+            let object = &self.scene.objects[s.object as usize].source.instance;
+            let id = object.object_id & 0xffff;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            if s.glass <= 0.0 {
+                break;
+            }
+            if !s.thin {
+                let next = if s.front {
+                    within.enter(s.object, s.ior)
+                } else {
+                    within.leave(s.object)
+                };
+                let before = if !s.front && within.len == 0 {
+                    s.ior
+                } else {
+                    within.ior()
+                };
+                let eta = before / next.ior();
+                let cos = -s.n.dot(dir);
+                let t2 = 1.0 - eta * eta * (1.0 - cos * cos);
+                if t2 <= 0.0 {
+                    // Mirrored inside; what shows there is not behind the glass.
+                    break;
+                }
+                dir = (dir * eta + s.n * (eta * cos - t2.sqrt())).normalize();
+                within = next;
+            }
+            org = s.pos - s.geo * self.scene.skin(s.pos);
+        }
+        if ids.is_empty() {
+            return ids;
+        }
+        ids.split_off(1)
     }
 
     /// Trace a view of `size` pixels. `shiny` lists the objects to do, with their bounds;
@@ -656,7 +754,9 @@ impl<'a> Tracer<'a> {
             pos: org + dir * h.t,
             n,
             geo,
-            base: Vec3::from_slice(&i.base_color) * Vec3::from_slice(&read(&maps.base, true)),
+            base: Vec3::from_slice(&i.base_color)
+                * self.scene.tint(h.tri, h.u, h.v)
+                * Vec3::from_slice(&read(&maps.base, true)),
             metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
             rough: (i.params[1] * mr[1] * read(&maps.roughness, false)[0]).clamp(0.03, 1.0),
             emission: Vec3::from_slice(&i.emissive) * Vec3::from_slice(&read(&maps.emissive, true)),

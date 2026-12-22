@@ -16,6 +16,8 @@ pub const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
+/// Directional lights that cast shadows, each with a shadow map of its own.
+pub const MAX_SUNS: usize = 4;
 /// Lights in a frame; each point or spot light among them can cast shadows.
 pub const MAX_LIGHTS: usize = 16;
 /// Face size of a point or spot light's cube shadow map.
@@ -42,7 +44,18 @@ pub const SLOTS: [(&str, bool); 6] = [
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// sRGB colour, 8 bits a channel (red lowest), as a whole number: a float holds 24 bits
+    /// exactly, and no vertex attribute is left to give it one of its own.
+    pub color: f32,
     pub uv: [f32; 2],
+}
+
+/// [`Vertex::color`] of white.
+pub const WHITE: f32 = 16_777_215.0;
+
+fn pack_color(c: [f32; 3]) -> f32 {
+    let [r, g, b] = c.map(|v| crate::output::to_srgb(v) as u32);
+    (r | g << 8 | b << 16) as f32
 }
 
 /// Flag in [`Instance::object_id`].
@@ -76,6 +89,7 @@ pub struct FrameUniform {
     pub env: [f32; 4],
     pub shadow: [f32; 4],
     pub counts: [u32; 4],
+    /// Directional lights: w = layer of the shadow map + 1 (0: no shadow).
     /// Point and spot light shadows: near, far, bulb radius in metres (0: hard edges),
     /// cube in the shadow array + 1 (0: no shadow).
     pub light_shadow: [[f32; 4]; MAX_LIGHTS],
@@ -88,6 +102,12 @@ pub struct FrameUniform {
     /// Traced light: x = pixels per texel of the bounced light image (0: off); y = 1 with a
     /// traced reflection and glass image, whose corner is at pixel (z, w).
     pub gi: [f32; 4],
+    /// Colour behind everything (linear), shown as it is.
+    pub background: [f32; 4],
+    /// Per directional light with shadows (its layer is in `light_shadow`): world to shadow
+    /// map, and the size of a texel and the depth range in metres.
+    pub sun_view_proj: [[[f32; 4]; 4]; MAX_SUNS],
+    pub sun_size: [[f32; 4]; MAX_SUNS],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -243,9 +263,9 @@ pub struct Gpu {
     shadow_sampler: wgpu::Sampler,
     /// Reads raw depths from the cube shadow map.
     depth_sampler: wgpu::Sampler,
-    pub shadow_view: wgpu::TextureView,
-    /// Dummy shadow map bound when the shadow map is being written.
-    pub shadow_dummy_view: wgpu::TextureView,
+    /// Shadow maps of directional lights, and an empty one bound while they are drawn.
+    pub sun_shadows: SunShadows,
+    sun_shadows_dummy: SunShadows,
     /// Point and spot light shadow maps, and an empty one bound while they are drawn.
     pub lamp_shadows: LampShadows,
     lamp_shadows_dummy: LampShadows,
@@ -254,8 +274,6 @@ pub struct Gpu {
     pub meshes: HashMap<String, GpuMesh>,
     textures: HashMap<String, GpuTexture>,
     materials: HashMap<String, wgpu::BindGroup>,
-    /// Key of the scene state the shadow map currently holds.
-    shadow_key: std::sync::Mutex<Option<blake3::Hash>>,
     pub max_dim: u32,
     pub samples: u32,
     /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
@@ -264,6 +282,59 @@ pub struct Gpu {
     shine_dummy: wgpu::TextureView,
     /// How surfaces mirror area lights (`area::table`).
     area_table: wgpu::TextureView,
+}
+
+/// Shadow maps of directional lights, in one array.
+pub struct SunShadows {
+    all: wgpu::TextureView,
+    /// Each by itself, for drawing.
+    pub layers: Vec<wgpu::TextureView>,
+    /// Key of the light and casters each holds.
+    keys: std::sync::Mutex<Vec<Option<blake3::Hash>>>,
+}
+
+impl SunShadows {
+    fn new(device: &wgpu::Device, size: u32, count: usize) -> SunShadows {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadows"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: count as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let layer = |i| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        };
+        SunShadows {
+            all: texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            }),
+            layers: (0..count as u32).map(layer).collect(),
+            keys: std::sync::Mutex::new(vec![None; count]),
+        }
+    }
+
+    /// As [`LampShadows::assign`], with layers for cubes.
+    pub fn assign(&self, wanted: &[blake3::Hash]) -> Vec<(usize, bool)> {
+        assign_cubes(
+            &mut self.keys.lock().unwrap_or_else(|e| e.into_inner()),
+            wanted,
+        )
+    }
 }
 
 /// Cube shadow maps of point and spot lights, in one array.
@@ -426,7 +497,16 @@ impl Gpu {
             label: Some("frame"),
             entries: &[
                 uniform(0),
-                texture(1, wgpu::TextureSampleType::Depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 sampler(2, wgpu::SamplerBindingType::Comparison),
                 texture(3, wgpu::TextureSampleType::Float { filterable: false }),
                 texture(4, wgpu::TextureSampleType::Float { filterable: false }),
@@ -505,7 +585,7 @@ impl Gpu {
             bind_group_layouts: &[Some(&frame_layout), None, Some(&palette_layout)],
             immediate_size: 0,
         });
-        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x2];
         let instance_attrs = wgpu::vertex_attr_array![
             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
             7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
@@ -671,32 +751,15 @@ impl Gpu {
             label: Some("shadow depth"),
             ..Default::default()
         });
-        let shadow_tex = |size| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("shadow map"),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let shadow_view = shadow_tex(SHADOW_SIZE).create_view(&Default::default());
-        let shadow_dummy_view = shadow_tex(1).create_view(&Default::default());
+        let sun_shadows = SunShadows::new(&device, SHADOW_SIZE, 1);
+        let sun_shadows_dummy = SunShadows::new(&device, 1, 1);
         let lamp_shadows = LampShadows::new(&device, POINT_SHADOW_SIZE, 1);
         let lamp_shadows_dummy = LampShadows::new(&device, 1, 1);
 
         let ground = {
             let v = |x: f32, z: f32| Vertex {
                 position: [x, 0.0, z],
+                color: WHITE,
                 normal: [0.0, 1.0, 0.0],
                 uv: [(x + 1.0) * 0.5, (z + 1.0) * 0.5],
             };
@@ -718,6 +781,7 @@ impl Gpu {
                     positions: verts.iter().map(|v| v.position).collect(),
                     normals: verts.iter().map(|v| v.normal).collect(),
                     uvs: verts.iter().map(|v| v.uv).collect(),
+                    colors: Vec::new(),
                     indices: idx.to_vec(),
                     triangle_face: Vec::new(),
                     source_vertex: Vec::new(),
@@ -766,14 +830,13 @@ impl Gpu {
             material_sampler,
             shadow_sampler,
             depth_sampler,
-            shadow_view,
-            shadow_dummy_view,
+            sun_shadows,
+            sun_shadows_dummy,
             lamp_shadows,
             lamp_shadows_dummy,
             meshes: HashMap::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
-            shadow_key: std::sync::Mutex::new(None),
             max_dim: limits.max_texture_dimension_2d,
             samples,
             ground,
@@ -794,7 +857,7 @@ impl Gpu {
     pub fn frame_bind_group(
         &self,
         uniform: &FrameUniform,
-        shadow: &wgpu::TextureView,
+        sun_shadows: bool,
         lamp_shadows: bool,
         gi: Option<&GiTextures>,
         shine: Option<&wgpu::TextureView>,
@@ -817,7 +880,11 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(shadow),
+                    resource: wgpu::BindingResource::TextureView(if sun_shadows {
+                        &self.sun_shadows.all
+                    } else {
+                        &self.sun_shadows_dummy.all
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -897,6 +964,7 @@ impl Gpu {
                 .map(|i| Vertex {
                     position: dm.positions[i],
                     normal: dm.normals[i],
+                    color: dm.colors.get(i).map_or(WHITE, |c| pack_color(*c)),
                     uv: dm.uvs[i],
                 })
                 .collect();
@@ -1042,12 +1110,11 @@ impl Gpu {
         Ok(key)
     }
 
-    pub fn shadow_key_matches(&self, key: &blake3::Hash) -> bool {
-        *self.shadow_key.lock().unwrap_or_else(|e| e.into_inner()) == Some(*key)
-    }
-
-    pub fn set_shadow_key(&self, key: blake3::Hash) {
-        *self.shadow_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+    /// Make room for the shadow maps of `count` directional lights.
+    pub fn reserve_sun_shadows(&mut self, count: usize) {
+        if count > self.sun_shadows.layers.len() {
+            self.sun_shadows = SunShadows::new(&self.device, SHADOW_SIZE, count);
+        }
     }
 
     /// Make room for the shadow maps of `count` lamps.

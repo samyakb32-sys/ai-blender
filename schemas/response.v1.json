@@ -557,6 +557,17 @@
           },
           "type": "array"
         },
+        "render": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenderSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What `render.settings` set, when no `nodes` filter was given."
+        },
         "revision": {
           "format": "uint64",
           "minimum": 0,
@@ -1385,8 +1396,21 @@
                 "null"
               ]
             },
+            "color": {
+              "description": "Linear RGB 0..1 of parts without a `color`, default white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "detail": {
-              "description": "Grid cells along the longest side, 8..=256, default 64. More shows finer parts.",
+              "description": "Grid cells along the longest side, 8..=256, default 64. More shows finer parts, and\nsharper edges between colours.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -1558,6 +1582,129 @@
           "required": [
             "op",
             "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete a mesh that no node uses, such as the operands of a boolean or a version since\nreplaced. A mesh in use fails with `IN_USE`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The look every render of this scene has unless the request says otherwise: fields left out\nof a `render` output come from here. Kept with the scene, so undo and replay know it.\nSending it again replaces all of it; without any field it is cleared. Fields mean what\nthey do in a render.",
+          "properties": {
+            "ao": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "background": {
+              "description": "Linear RGB 0..1.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "bounce": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "camera": {
+              "description": "Used by renders that name no camera.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "exposure_ev100": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "glow": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "ground": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "render.settings",
+              "type": "string"
+            },
+            "preset": {
+              "description": "`studio`, `flat` or `none`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quality": {
+              "description": "`standard` or `high`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reflections": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "size": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "tonemap": {
+              "description": "`aces`, `neutral` or `agx`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op"
           ],
           "type": "object"
         },
@@ -3877,6 +4024,104 @@
         }
       ]
     },
+    "RenderSettings": {
+      "additionalProperties": false,
+      "description": "The look every render of this scene has unless the request says otherwise: fields left out\nof a `render` output come from here. Kept with the scene, so undo and replay know it.\nSending it again replaces all of it; without any field it is cleared. Fields mean what\nthey do in a render.",
+      "properties": {
+        "ao": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "background": {
+          "description": "Linear RGB 0..1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "bounce": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "camera": {
+          "description": "Used by renders that name no camera.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exposure_ev100": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "glow": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ground": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preset": {
+          "description": "`studio`, `flat` or `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "`standard` or `high`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reflections": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "size": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tonemap": {
+          "description": "`aces`, `neutral` or `agx`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RenderStats": {
       "description": "Renderer work for one render output. Cache counters show reuse across requests: a\nmaterial or camera edit uploads no geometry.",
       "properties": {
@@ -4051,6 +4296,23 @@
         },
         "carve": {
           "description": "Remove this part from the parts before it (eye sockets, mouths, dents).",
+          "type": "boolean"
+        },
+        "color": {
+          "description": "Linear RGB 0..1 of this part, default the op's `color`. It is multiplied with the\nmaterial's `base_color`, so give that material white. With `carve`: colour of the\nhollow.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "paint": {
+          "description": "Only colour the surface inside this part and leave the shape alone: spots, a white\nbelly, socks, a nose. Needs `color`; its edge is crisp unless `blend` softens it.",
           "type": "boolean"
         },
         "radius": {
@@ -4403,6 +4665,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "pixels_through_glass": {
+          "description": "Pixels where it shows through the glass of another object in front of it. Glass in\nglass, as a drink in its tumbler, counts too. Left out when 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "projected_bounds": {
           "description": "Its bounding box projected to pixels, `[xmin, ymin, xmax, ymax]`; may extend past the\nimage, and past a round object itself.",
           "items": {
@@ -4414,7 +4682,7 @@
           "type": "array"
         },
         "visible_pixels": {
-          "description": "Pixels where it is in front. What shows only through glass is behind it: 0.",
+          "description": "Pixels where it is in front.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

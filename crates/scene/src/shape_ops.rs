@@ -230,6 +230,18 @@ pub fn mesh_sculpt(
         let m = format!("give 1 to {MAX_PARTS} parts, got {}", o.parts.len());
         return Err(invalid(cx, "parts", &o.id, m));
     }
+    let shade = |field: &str, c: [f64; 3]| {
+        if c.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Ok(c.map(|v| v as f32));
+        }
+        let m = "color must be linear RGB with values from 0 to 1".to_owned();
+        Err(invalid(cx, field, &o.id, m))
+    };
+    let base = o.color.map_or(Ok([1.0; 3]), |c| shade("color", c))?;
+    if o.parts[0].paint {
+        let m = "the first part has nothing before it to paint".to_owned();
+        return Err(invalid(cx, "parts/0/paint", &o.id, m));
+    }
     if o.parts[0].carve {
         let m = "the first part has nothing before it to carve".to_owned();
         return Err(invalid(cx, "parts/0/carve", &o.id, m));
@@ -279,11 +291,19 @@ pub fn mesh_sculpt(
                 )
             }
         };
-        let blend = match q.blend.or(o.blend) {
+        let blend = match q.blend.or(o.blend.filter(|_| !q.paint)) {
             Some(b) => not_negative(cx, &field("blend"), b, &o.id)?,
+            None if q.paint => 0.0,
             None => form.thinnest() * 0.5,
         };
+        if q.paint && (q.carve || q.color.is_none()) {
+            let m = "paint colours the surface: give it a color, and not carve".to_owned();
+            return Err(invalid(cx, &field("paint"), &o.id, m));
+        }
+        let color = q.color.map(|c| shade(&field("color"), c)).transpose()?;
         let part = Part {
+            color,
+            paint: q.paint,
             form,
             blend,
             carve: q.carve,
@@ -320,7 +340,7 @@ pub fn mesh_sculpt(
     if reach > MAX_VALUE {
         return Err(invalid(cx, "parts", &o.id, OUT_OF_RANGE.into()));
     }
-    let s = sculpt(&parts, detail, SCULPT_BUDGET).map_err(|e| match e {
+    let s = sculpt(&parts, base, detail, SCULPT_BUDGET).map_err(|e| match e {
         SculptError::Empty => cx
             .err(ErrorCode::EmptyResult, "parts", "nothing is left of the shape")
             .with_id(&o.id)

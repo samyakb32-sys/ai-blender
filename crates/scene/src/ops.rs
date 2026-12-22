@@ -420,6 +420,50 @@ pub fn apply_op_with(
             }
             ch.update(&o.id);
         }
+        Op::MeshDelete(o) => {
+            if !scene.meshes.contains_key(&o.id) {
+                return Err(unknown(scene, &cx, "id", &o.id, Kind::Mesh));
+            }
+            let nodes = scene.nodes.iter();
+            let users: Vec<&str> = nodes
+                .filter(|(_, n)| n.mesh.as_deref() == Some(o.id.as_str()))
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if let Some(first) = users.first() {
+                let more = match users.len() - 1 {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                return Err(cx
+                    .err(
+                        ErrorCode::InUse,
+                        "id",
+                        format!("mesh '{}' is used by node '{first}'{more}", o.id),
+                    )
+                    .with_id(&o.id)
+                    .with_hint(
+                        "Give those nodes another mesh with node.update, or delete them, first.",
+                    ));
+            }
+            scene.meshes.remove(&o.id);
+            ch.delete(&o.id);
+        }
+        Op::RenderSettings(o) => {
+            o.fill(&p::RenderRequest::default())
+                .check_look()
+                .map_err(|e| {
+                    let field = e.path.clone().unwrap_or_default();
+                    let mut e = e.with_path(format!("/ops/{index}{field}"));
+                    e.op_index = Some(index);
+                    e
+                })?;
+            if let Some(c) = &o.camera {
+                if !scene.cameras.contains_key(c) {
+                    return Err(unknown(scene, &cx, "camera", c, Kind::Camera));
+                }
+            }
+            scene.render = (*o != p::RenderSettings::default()).then(|| Arc::new(o.clone()));
+        }
         Op::NodeDelete(o) => {
             let cur = scene
                 .nodes

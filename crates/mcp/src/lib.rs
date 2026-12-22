@@ -355,7 +355,7 @@ whole protocol response. Full schema: resource engine3d://schema/request.";
 /// Shapes agents otherwise have to guess, stated once in the `apply` description
 /// Each line answers a failure or question seen in the agent suite.
 pub const CONVENTIONS: &str = "Conventions: primitives are centred on their origin; sizes are full extents. \
-Colours are linear 0..1: base_color RGBA; emissive and light colours RGB. A mesh is not changed in place: make a new one under a new ID and set it with node.update (unused meshes are not exported). Node translation, rotation and scale are relative to parent; changing parent keeps those numbers, so the node moves unless you set them too. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
+Colours are linear 0..1: base_color RGBA; emissive and light colours RGB. A mesh is not changed in place: make a new one under a new ID and set it with node.update (unused meshes are not exported; mesh.delete removes one). Node translation, rotation and scale are relative to parent; changing parent keeps those numbers, so the node moves unless you set them too. Rotation fields (ops, keys, operands): one of rotation [x,y,z,w], \
 rotation_euler_deg [x,y,z] or rotation_axis_angle_deg [ax,ay,az,deg]. \
 track.set keys: [[frame,[value...]],...], e.g. a turntable is path rotation_axis_angle_deg, \
 keys [[0,[0,1,0,0]],[120,[0,1,0,360]]]. mesh.boolean base/tools: a mesh ID or \
@@ -364,7 +364,7 @@ in view (no eye needed; margin 0.15 = 15% padding; direction points from the sub
 Other primitives: mesh.sphere, mesh.torus, mesh.plane (one-sided, faces +Y), mesh.cushion (pillow, seat pad: full size, square 0 round..1 sharp corners, default 0.6). \
 Smooth shapes: mesh.lathe (profile [[radius,height],...] bottom to top, spun round Y: vases, cups with wall:0.004, shades; the wall grows inwards from the profile, floor included; with a wall one end must stay off the axis, open), \
 mesh.tube (path points, radius one number or one per point: cables, handles, tails; ends \"round\" (default, reach one radius past the path) or \"flat\"), \
-mesh.sculpt (parts {at, radius: number or [x,y,z] half extents, rotation_euler_deg} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, mirror:\"x\" does both sides: animals, people, organic bodies in one mesh; blend = width of the soft joins in m, default half a part's radius, joins swell by up to a quarter of it, but limbs listed in a row that share a point and radius run on evenly (legs, tails); detail = grid cells along the longest side, default 64, max 256), \
+mesh.sculpt (parts {at, radius: number or [x,y,z] half extents, rotation_euler_deg} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, color on a part or the op colours it (linear RGB times base_color: use a white material), paint:true with color only colours the skin inside the part (spots, belly, eyes), mirror:\"x\" does both sides: animals, people, organic bodies in one mesh; blend = width of the soft joins in m, default half a part's radius, joins swell by up to a quarter of it, but limbs listed in a row that share a point and radius run on evenly (legs, tails); detail = grid cells along the longest side, default 64, max 256), \
 mesh.subdivide (rounds a mesh off; sharp keeps edges). Edge selectors (mesh.bevel edges, sharp; bevel also works after a boolean, e.g. the rims of its holes: {between:[top,hole]} if the tool operand had tag:hole. Bevel all edges in one go: bevelling a bevelled edge again finds little room): \"all\", \"concave\" (inside corners), \"convex\", a face tag (all edges round it), {between:[tag,tag]}, {parallel:\"y\"}, or a list of these; box tags are top, bottom, left, right, front, back. Curves pass through every point; repeat a point for a sharp corner, end on the first to close. \
 Lights: light.directional (sun, lux) and light.point (bulb at position, lumens; 800 is a 60 W bulb; optional range; radius = bulb size, bigger is softer shadows; up to 16 lights, every lamp casts shadows), \
 light.spot (point light in a cone: position, target or direction, angle_deg full cone, blend edge softness), \
@@ -376,7 +376,7 @@ Axes are world axes, also when target is turned. Rules that drive different thin
 look_at (aim forward -Z at target; with camera or light instead of node it aims a camera, spot light or area light), upright (top along normal in target space, default its own up), yaw (face target, turning about +Y); \
 constraint.frame keeps target (one node; for several, parent them to an empty group node and target that) in view of camera at every frame (camera's own fov and near/far; aspect = render width/height); constraint.delete removes one. \
 Glass, water, bottles, windows: material transmission:1, roughness:0 (0.3 = frosted), base_color = tint, ior 1.5 glass, 1.33 water; it is drawn by tracing rays at any quality and casts a tinted shadow. Give vessels a wall (mesh.lathe wall) and make the drink its own closed mesh a hair smaller than the inside. \
-With render preset:\"none\" only scene lights shine (night, interior or dark-background scenes). \
+render.settings {camera, size, tonemap, background, ground, quality, ...} is kept with the scene and fills in what later renders leave out. With render preset:\"none\" only scene lights shine (night, interior scenes); background:[r,g,b] sets the colour behind everything, no backdrop needed. \
 skin.create weights are automatic unless given. Axis-angle keys are unwrapped, not slerped: 360 is one full turn. \
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, scene reflections, traced bounced light (one lamp fills a room; emissive materials light it too, so add no fill lamps) and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
 objects with ready-to-apply fix ops; fix error and warning issues, info is advisory (for parts sunk into each other on purpose, make one the parent of the other). \
@@ -536,7 +536,7 @@ pub fn op_catalogue() -> String {
 fn tools() -> Value {
     let render_props = json!({
         "scene": {"type": "string", "description": "Scene name (default `default`)."},
-        "camera": {"type": "string"},
+        "camera": {"type": "string", "description": "This and what else you leave out come from the scene's render.settings, if set."},
         "cameras": {"type": "array", "items": {"type": "string"}},
         "frames": {"type": "array", "items": {"type": "integer"}, "description": "Default [0]."},
         "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2,
@@ -547,6 +547,7 @@ fn tools() -> Value {
         "quality": {"enum": ["standard", "high"],
                     "description": "high: supersampled edges and soft shadows for final images (~3x slower). Glass and mirrors are traced on the CPU at either quality: close-ups of glass take seconds to tens of seconds, so try small sizes first. Stats are unchanged."},
         "tonemap": {"enum": ["aces", "neutral", "agx"], "description": "neutral keeps base colours as set; agx matches Blender's photographic look; aces (default) is filmic."},
+        "background": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Colour behind everything, linear RGB 0..1, shown as set, e.g. [0,0,0] or [1,1,1]; ground fades into it. Default dark grey. Gives no light."},
         "ground": {"type": "boolean", "description": "Add a shadow-catching floor at y=0 that fades into the background. Not an object."},
         "ao": {"type": "boolean", "description": "Contact shadows (ambient occlusion). Default on with quality high when bounce is false; bounce already darkens contacts."},
         "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene (traced rays). Default on with quality high; glass is always traced."},
@@ -590,7 +591,7 @@ fn tools() -> Value {
         },
         {
             "name": "render",
-            "description": "Render cameras x frames on the GPU. Returns, per image, projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped for every drawn node, artifact IDs for full-size images, and small inline PNG previews of the colour images.",
+            "description": "Render cameras x frames on the GPU. Returns, per image, projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels, pixels_through_glass (seen through glass in front of it) and clipped for every drawn node, artifact IDs for full-size images, and small inline PNG previews of the colour images.",
             "inputSchema": {"type": "object", "properties": render_props},
             "outputSchema": output_schema()
         },

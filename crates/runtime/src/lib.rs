@@ -72,6 +72,8 @@ pub struct RenderJob {
     pub high_quality: bool,
     /// Khronos PBR Neutral instead of ACES.
     pub tonemap: Tonemap,
+    /// Colour behind everything (linear), shown as set; `None` for the default.
+    pub background: Option<[f64; 3]>,
     /// Shadow-catching floor.
     pub ground: bool,
     /// Screen-space ambient occlusion (contact shadows).
@@ -582,6 +584,14 @@ impl Runtime {
         req: &p::RenderRequest,
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
+        let filled;
+        let req = match &scene.render {
+            Some(settings) => {
+                filled = settings.fill(req);
+                &filled
+            }
+            None => req,
+        };
         let mut cameras: Vec<String> = req.cameras.clone().unwrap_or_default();
         if let Some(c) = &req.camera {
             cameras.insert(0, c.clone());
@@ -591,7 +601,8 @@ impl Runtime {
                 ErrorCode::InvalidValue,
                 "render needs `camera` or `cameras`",
             )
-            .with_path("/camera"));
+            .with_path("/camera")
+            .with_hint("Name one here, or set a default with render.settings."));
         }
         for (i, c) in cameras.iter().enumerate() {
             if !scene.cameras.contains_key(c) {
@@ -633,48 +644,13 @@ impl Runtime {
             }
         }
         let preset = req.preset.clone().unwrap_or_else(|| "studio".to_owned());
-        if !matches!(preset.as_str(), "studio" | "flat" | "none") {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidValue,
-                format!("unknown preset '{preset}'"),
-            )
-            .with_path("/preset")
-            .with_hint("Presets are studio, flat and none."));
-        }
-        let high_quality = match req.quality.as_deref() {
-            None | Some("standard") => false,
-            Some("high") => true,
-            Some(q) => {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidValue,
-                    format!("unknown quality '{q}'"),
-                )
-                .with_path("/quality")
-                .with_hint("Qualities are standard and high."))
-            }
-        };
+        req.check_look()?;
+        let high_quality = req.quality.as_deref() == Some("high");
         let tonemap = match req.tonemap.as_deref() {
-            None | Some("aces") => Tonemap::Aces,
             Some("neutral") => Tonemap::Neutral,
             Some("agx") => Tonemap::Agx,
-            Some(t) => {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidValue,
-                    format!("unknown tonemap '{t}'"),
-                )
-                .with_path("/tonemap")
-                .with_hint("Tone mappers are aces, neutral and agx."))
-            }
+            _ => Tonemap::Aces,
         };
-        if let Some(ev) = req.exposure_ev100 {
-            if !ev.is_finite() || !(-10.0..=30.0).contains(&ev) {
-                return Err(ErrorInfo::new(
-                    ErrorCode::InvalidValue,
-                    "exposure_ev100 must be between -10 and 30",
-                )
-                .with_path("/exposure_ev100"));
-            }
-        }
         // Checked before solving, so an oversized request is refused without solving
         // every frame first.
         let count = cameras.len() * frames.len() * passes.len();
@@ -740,6 +716,7 @@ impl Runtime {
             exposure_ev100: req.exposure_ev100,
             high_quality,
             tonemap,
+            background: req.background,
             ground: req.ground.unwrap_or(false),
             ao: req.ao.unwrap_or(high_quality && !bounce),
             reflections: req.reflections.unwrap_or(high_quality),

@@ -1,6 +1,6 @@
 //! glTF 2.0 (JSON + buffers) and GLB reader into a neutral [`Document`].
 //!
-//! Read: triangle primitives (POSITION, TEXCOORD_0, indices, JOINTS_0/WEIGHTS_0),
+//! Read: triangle primitives (POSITION, TEXCOORD_0, COLOR_0 without its alpha, indices, JOINTS_0/WEIGHTS_0),
 //! metal/roughness materials with their five texture slots, PNG images, the node tree
 //! with TRS or matrix transforms, skins and node TRS animations. Dropped with a warning:
 //! morph targets and their animations, cameras, punctual lights, non-triangle
@@ -572,6 +572,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
 pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
     let mut weld = Welder::default();
     let mut faces: Vec<Face> = Vec::new();
+    let mut colors: Vec<[f32; 3]> = Vec::new();
     let mut stack: Vec<(usize, DMat4)> = doc.roots.iter().map(|&r| (r, *m)).collect();
     while let Some((i, parent)) = stack.pop() {
         let node = &doc.nodes[i];
@@ -599,14 +600,30 @@ pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
                         corners.reverse();
                     }
                     weld.face(&mut faces, &corners, f.tag.as_deref());
+                    if !p.mesh.colors.is_empty() {
+                        for &v in &f.indices {
+                            let at = DVec3::from_array(p.mesh.positions[v as usize]);
+                            let i = weld.index(world.transform_point3(at).to_array()) as usize;
+                            if i >= colors.len() {
+                                colors.resize(i + 1, [1.0; 3]);
+                            }
+                            colors[i] = p.mesh.colors[v as usize];
+                        }
+                    }
                 }
             }
         }
         stack.extend(node.children.iter().map(|&c| (c, world)));
     }
+    // White where a primitive has no colours, if another has.
+    colors.resize(weld.positions.len(), [1.0; 3]);
+    if colors.iter().all(|c| *c == [1.0; 3]) {
+        colors.clear();
+    }
     let mesh = Mesh {
         positions: weld.positions,
         faces,
+        colors,
     };
     let mut warnings = doc.warnings.clone();
     if doc.materials.len() > 1 {
@@ -790,6 +807,13 @@ impl Reader<'_> {
             }
             None => None,
         };
+        let color = match p["attributes"]["COLOR_0"].as_u64() {
+            Some(a) => {
+                let (c, n) = self.accessor(a as usize)?;
+                (n >= 3 && c.len() == n * nv).then_some((c, n))
+            }
+            None => None,
+        };
         let idx: Vec<usize> = match p["indices"].as_u64() {
             Some(a) => self
                 .accessor(a as usize)?
@@ -834,6 +858,18 @@ impl Reader<'_> {
             let tag = tags.as_ref().and_then(|t| t.get(ti).cloned().flatten());
             weld.face(&mut faces, &corners, tag.as_deref());
         }
+        // As the influences below: that of the first source vertex at each position.
+        let mut colors = Vec::new();
+        if let Some((c, n)) = &color {
+            let mut of = vec![None; weld.positions.len()];
+            for &v in idx.chunks_exact(3).flatten() {
+                let at = weld.index([pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]]) as usize;
+                of[at].get_or_insert([0, 1, 2].map(|k| c[n * v + k].clamp(0.0, 1.0) as f32));
+            }
+            if of.iter().flatten().any(|c| *c != [1.0; 3]) {
+                colors = of.into_iter().map(|c| c.unwrap_or([1.0; 3])).collect();
+            }
+        }
         // Influences follow the welded vertex: the first source vertex at each position.
         let skin_weights = influences.map(|(j, w)| {
             let mut out: Vec<Option<Vec<(u32, f64)>>> = vec![None; weld.positions.len()];
@@ -855,6 +891,7 @@ impl Reader<'_> {
             Mesh {
                 positions: weld.positions,
                 faces,
+                colors,
             },
             skin_weights,
         ))

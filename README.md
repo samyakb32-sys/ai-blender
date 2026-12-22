@@ -71,7 +71,8 @@ camera × frame × pass, in that order:
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
 The first image of each view also lists every drawn node with its `object_id`,
-`visible_pixels` (counted from the ID pass, so occlusion counts), `projected_bounds` in
+`visible_pixels` (counted from the ID pass, so occlusion counts), `pixels_through_glass`
+(where it shows through glass in front of it; left out when 0), `projected_bounds` in
 pixels and `clipped` (crosses an image edge or the near plane). Off-screen nodes are
 listed too, with 0 pixels, so an agent can see where a missing object went. With `path`
 the files are written as `{path}_{camera}_f{frame:04}_{pass}.png` under `--out`; with
@@ -88,8 +89,8 @@ PNGs on the same machine.
   grey gradient plus four soft boxes, used for diffuse and specular image lighting
   (split-sum). `flat` is an even grey sky; `none` is black (direct light only). Its
   brightness follows the key light, so a scene stays balanced when `lux` changes.
-- **Shadows**: the first light with `shadows` on (the default key light, when a scene has
-  no lights) gets a 2048² shadow map fitted to the drawn objects, with 3x3 PCF. It is
+- **Shadows**: each of the four strongest suns with `shadows` on (or the default key light,
+  when a scene has no lights) gets a 2048² shadow map fitted to the drawn objects, with 3x3 PCF. It is
   drawn once per frame and shared by all cameras, and reused across requests while the
   light and the shadow casters are unchanged. Turn it off per light with
   `"shadows": false`.
@@ -104,8 +105,8 @@ PNGs on the same machine.
 
 Four kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
 
-- `light.directional`: the sun. `direction`, `lux` (default 10000). The strongest sun with
-  `shadows` on uses the 2048² shadow map; a second sun lights without shadows (with a warning).
+- `light.directional`: the sun. `direction`, `lux` (default 10000). Up to four suns
+  cast shadows, the strongest ones with `shadows` on; more light without (with a warning).
 - `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
   in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
   Every point light with `shadows` on (the default) gets its own cube shadow map (six 512²
@@ -183,18 +184,27 @@ one, against about 0.02 s and 0.14 s for a bulb. Tests: `crates/render-wgpu/test
 
 ### Quality options
 
-Defaults favour speed for the check-and-fix loop. Seven per-render options buy image
+Defaults favour speed for the check-and-fix loop. Eight per-render options buy image
 quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
 |---|---|---|
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
+| `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
 | `reflections` | on with `high`, off with `standard` | metal (roughness up to 0.45) and glossy objects (up to 0.3) reflect the other objects and the floor, traced per pixel, mirrors in mirrors included. Glass is traced whatever this says |
 | `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
+
+`render.settings` keeps any of these, and `camera`, `size`, `preset` and `exposure_ev100`, with
+the scene: a render uses them for what it leaves out. Sending it again replaces them all, and
+undo restores them. `inspect` lists them under `render`.
+
+```json
+{"op": "render.settings", "camera": "cam", "size": [900, 700], "background": [0.55, 0.72, 0.62], "ground": true, "tonemap": "agx"}
+```
 
 `projected_bounds` are identical at either setting, and `visible_pixels` match to within
 edge pixels (an ID is chosen per pixel by majority of its samples), so an agent can frame
@@ -227,7 +237,7 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 - Lamps shine through glass and pick up its colour. Their light is not focused: a glass ball
   casts a pale shadow with a dark rim, without the bright spot in the middle (caustics).
 - IDs, depth and all stats treat glass like any other object; what lies behind it counts as
-  hidden.
+  hidden, and `pixels_through_glass` says how much of it can be seen.
 - GLB files carry glass as `KHR_materials_transmission` and `KHR_materials_ior`.
 - Above 3 million triangles nothing is traced: the render warns, and reflections and glass
   show only the environment.
@@ -355,6 +365,13 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
     that melt into one skin. `blend` is how softly, in metres; `carve` removes a part;
     `mirror: "x"` adds the other side; `detail` (64) is the grid along the longest side. It
     joins limbs that follow each other without a bulge, and warns about parts too thin for the grid and pieces that do not touch.
+    `color` on the op or a part colours it (linear RGB, times the material's `base_color`, so
+    make that white); colours meet over the width of the join. A part with `paint: true` only
+    colours the skin inside it: spots, socks, eyes. GLB files carry it as `COLOR_0`. Bevels and
+    booleans drop the colours, with a warning.
+
+    ![A fox with painted paws, belly and tail tip beside a glass jar of berries](docs/images/painted_fox.jpg)
+    *`examples/painted_fox.jsonl`: one white material; every colour of the fox is in its sculpt.*
   - `mesh.subdivide`: Catmull-Clark, `levels` (2) and `sharp` edges (selectors as for bevels).
     Vertices agree with Blender 4.0.2's modifier to 1e-7 m on a box, creased and not.
 
@@ -746,7 +763,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

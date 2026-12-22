@@ -2,7 +2,7 @@
 //! carved out: a smooth union of distance fields, meshed with quads on a grid.
 
 use crate::{Aabb, Face, Mesh};
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, Vec3};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
@@ -24,6 +24,10 @@ pub struct Part {
     /// This limb goes on where the last one ended (see [`Part::follows`]): the two are one
     /// limb, joined this softly before they meet the other parts.
     pub chain: Option<f64>,
+    /// Linear RGB of its surface. A carved part without one leaves the colour alone.
+    pub color: Option<[f32; 3]>,
+    /// Only colours the surface inside it; the shape stays as it is.
+    pub paint: bool,
 }
 
 impl Part {
@@ -35,7 +39,8 @@ impl Part {
         };
         let meets = (b - c).length() <= rb * 1e-3 && (rb - rc).abs() <= rb * 0.02;
         let bend = (b - a).normalize_or_zero().dot((d - c).normalize_or_zero());
-        (meets && self.carve == last.carve).then_some(self.blend * (1.0 - bend) * 0.5)
+        (meets && self.carve == last.carve && !self.paint && !last.paint)
+            .then_some(self.blend * (1.0 - bend) * 0.5)
     }
 
     /// Distance to this part and its mirror twin.
@@ -165,8 +170,11 @@ fn field(parts: &[Part], p: DVec3) -> f64 {
     let mut d = f64::INFINITY;
     let mut i = 0;
     while let Some(part) = parts.get(i) {
-        let mut e = part.distance(p);
         i += 1;
+        if part.paint {
+            continue;
+        }
+        let mut e = part.distance(p);
         while let Some((next, k)) = parts.get(i).and_then(|n| Some((n, n.chain?))) {
             e = soft_min(e, next.distance(p), k);
             i += 1;
@@ -180,6 +188,48 @@ fn field(parts: &[Part], p: DVec3) -> f64 {
         };
     }
     d
+}
+
+/// Share of the second of two distances where the smaller counts, mixed over a width `k`.
+fn share(a: f64, b: f64, k: f64) -> f32 {
+    let t = (0.5 + 0.5 * (a - b) / k).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// Colour of the surface at `p`, following [`field`]. Colours meet over the width of the
+/// parts' joins, but no less than a grid cell, or the edge would show the grid's steps.
+fn color(parts: &[Part], base: Vec3, cell: f64, p: DVec3) -> Vec3 {
+    let own = |q: &Part| q.color.map_or(base, Vec3::from_array);
+    let (mut d, mut c) = (f64::INFINITY, base);
+    let mut i = 0;
+    while let Some(part) = parts.get(i) {
+        i += 1;
+        let mut e = part.distance(p);
+        if part.paint {
+            c = c.lerp(own(part), share(0.0, e, part.blend.max(cell)));
+            continue;
+        }
+        let mut mine = own(part);
+        while let Some((next, k)) = parts.get(i).and_then(|n| Some((n, n.chain?))) {
+            let f = next.distance(p);
+            mine = mine.lerp(own(next), share(e, f, k.max(cell)));
+            e = soft_min(e, f, k);
+            i += 1;
+        }
+        let k = part.blend.max(cell);
+        if part.carve {
+            if part.color.is_some() {
+                c = c.lerp(mine, share(-d, e, k));
+            }
+            d = -soft_min(-d, e, part.blend);
+        } else if d == f64::INFINITY {
+            (d, c) = (e, mine);
+        } else {
+            c = c.lerp(mine, share(d, e, k));
+            d = soft_min(d, e, part.blend);
+        }
+    }
+    c
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,11 +251,17 @@ pub struct Sculpted {
     pub pieces: usize,
 }
 
-/// Skin of `parts`, applied in order, with `detail` grid cells along the longest side and at
+/// Skin of `parts`, coloured `base` where they set no colour of their own (no part with a
+/// colour: none at all), applied in order, with `detail` grid cells along the longest side and at
 /// most `budget` field evaluations (grid points times parts).
-pub fn sculpt(parts: &[Part], detail: u32, budget: u64) -> Result<Sculpted, SculptError> {
+pub fn sculpt(
+    parts: &[Part],
+    base: [f32; 3],
+    detail: u32,
+    budget: u64,
+) -> Result<Sculpted, SculptError> {
     let mut b = Aabb::EMPTY;
-    for p in parts.iter().filter(|p| !p.carve) {
+    for p in parts.iter().filter(|p| !p.carve && !p.paint) {
         b = b.union(&p.form.bounds());
         if let Some(t) = &p.twin {
             b = b.union(&t.bounds());
@@ -216,7 +272,8 @@ pub fn sculpt(parts: &[Part], detail: u32, budget: u64) -> Result<Sculpted, Scul
     }
     let longest = (b.max - b.min).max_element();
     let mut cell = longest / detail as f64;
-    let mut pad = parts.iter().fold(0.0f64, |m, p| m.max(p.blend)) * 0.5;
+    let shape = parts.iter().filter(|p| !p.paint);
+    let mut pad = shape.fold(0.0f64, |m, p| m.max(p.blend)) * 0.5;
     // Another try shifts the grid (a wall or gap hit just wrong) or widens it (joins that
     // bulge past the parts' own bounds).
     for _ in 0..6 {
@@ -232,12 +289,17 @@ pub fn sculpt(parts: &[Part], detail: u32, budget: u64) -> Result<Sculpted, Scul
             pad = (pad * 2.0).max(cell * 2.0);
             continue;
         }
-        let mesh = grid.skin(parts);
+        let mut mesh = grid.skin(parts);
         if mesh.faces.is_empty() {
             return Err(SculptError::Empty);
         }
         if mesh.topology().closed_manifold {
             let pieces = pieces(&mesh);
+            if base != [1.0; 3] || parts.iter().any(|p| p.color.is_some()) {
+                let base = Vec3::from_array(base);
+                let at = |p: &[f64; 3]| color(parts, base, cell, DVec3::from_array(*p));
+                mesh.colors = mesh.positions.iter().map(|p| at(p).to_array()).collect();
+            }
             return Ok(Sculpted { mesh, cell, pieces });
         }
         cell *= 0.93;
@@ -487,6 +549,7 @@ fn finish(points: Vec<DVec3>, quads: Vec<[u32; 4]>) -> Mesh {
     Mesh {
         positions: points.iter().map(DVec3::to_array).collect(),
         faces,
+        colors: Vec::new(),
     }
 }
 
@@ -526,6 +589,8 @@ mod tests {
             carve: false,
             twin: None,
             chain: None,
+            color: None,
+            paint: false,
         }
     }
 
@@ -535,7 +600,7 @@ mod tests {
 
     #[test]
     fn single_parts_measure_right() {
-        let s = sculpt(&[ball(0.3, 0.5)], 40, BUDGET).unwrap();
+        let s = sculpt(&[ball(0.3, 0.5)], [1.0; 3], 40, BUDGET).unwrap();
         near(s.mesh.volume(), 4.0 / 3.0 * PI * 0.125, 0.01);
         for p in &s.mesh.positions {
             near((DVec3::from_array(*p) - DVec3::X * 0.3).length(), 0.5, 1e-6);
@@ -549,7 +614,7 @@ mod tests {
             form: turned,
             ..ball(0.0, 1.0)
         };
-        let s = sculpt(&[e], 60, BUDGET).unwrap();
+        let s = sculpt(&[e], [1.0; 3], 60, BUDGET).unwrap();
         near(s.mesh.volume(), 4.0 / 3.0 * PI * 0.03, 0.01);
         let (got, want) = (s.mesh.local_bounds(), turned.bounds());
         assert!(
@@ -570,7 +635,7 @@ mod tests {
             + cap(r2, r2 * (1.0 - sn))
             + PI * h / 3.0 * (a * a + a * b + b * b);
         near(
-            sculpt(&[limb], 60, BUDGET).unwrap().mesh.volume(),
+            sculpt(&[limb], [1.0; 3], 60, BUDGET).unwrap().mesh.volume(),
             want,
             0.01,
         );
@@ -578,12 +643,12 @@ mod tests {
 
     #[test]
     fn parts_melt_or_stay_apart() {
-        let s = sculpt(&[ball(-0.4, 0.5), ball(0.4, 0.5)], 48, BUDGET).unwrap();
+        let s = sculpt(&[ball(-0.4, 0.5), ball(0.4, 0.5)], [1.0; 3], 48, BUDGET).unwrap();
         assert_eq!(s.pieces, 1);
         let lens = PI / 12.0 * (4.0 * 0.5 + 0.8) * (2.0 * 0.5 - 0.8f64).powi(2);
         let hard = 2.0 * (4.0 / 3.0 * PI * 0.125) - lens;
         assert!(s.mesh.volume() > hard, "a soft join adds material");
-        let s = sculpt(&[ball(-1.0, 0.5), ball(1.0, 0.5)], 48, BUDGET).unwrap();
+        let s = sculpt(&[ball(-1.0, 0.5), ball(1.0, 0.5)], [1.0; 3], 48, BUDGET).unwrap();
         assert_eq!(s.pieces, 2);
     }
 
@@ -594,18 +659,18 @@ mod tests {
             blend: 0.0,
             ..ball(0.5, 0.3)
         };
-        let s = sculpt(&[ball(0.0, 0.5), bite], 48, BUDGET).unwrap();
+        let s = sculpt(&[ball(0.0, 0.5), bite], [1.0; 3], 48, BUDGET).unwrap();
         assert!(s.mesh.volume() < 0.48 && s.pieces == 1);
         let all = Part {
             carve: true,
             ..ball(0.0, 2.0)
         };
         assert_eq!(
-            sculpt(&[ball(0.0, 0.5), all], 32, BUDGET).unwrap_err(),
+            sculpt(&[ball(0.0, 0.5), all], [1.0; 3], 32, BUDGET).unwrap_err(),
             SculptError::Empty
         );
         assert!(matches!(
-            sculpt(&[ball(0.0, 0.5)], 200, 1000),
+            sculpt(&[ball(0.0, 0.5)], [1.0; 3], 200, 1000),
             Err(SculptError::TooBig(_))
         ));
     }
@@ -638,7 +703,7 @@ mod tests {
             ..ball(x, 0.5)
         };
         // Nearly on the mirror: one ball, not a swollen one.
-        let s = sculpt(&[pair(0.001)], 48, BUDGET).unwrap();
+        let s = sculpt(&[pair(0.001)], [1.0; 3], 48, BUDGET).unwrap();
         near(s.mesh.volume(), 4.0 / 3.0 * PI * 0.125, 0.02);
         let p = [ball(0.0, 0.4), pair(0.3)];
         for q in [DVec3::new(0.2, 0.7, 0.1), DVec3::new(0.05, 0.3, -0.4)] {
@@ -673,6 +738,8 @@ mod tests {
         for _ in 0..60 {
             let parts: Vec<Part> = (0..12)
                 .map(|i| Part {
+                    color: None,
+                    paint: false,
                     form: Form::Ellipsoid(
                         DVec3::new(rnd(), rnd(), rnd()),
                         DVec3::new(0.05 + 0.2 * rnd(), 0.05 + 0.2 * rnd(), 0.05 + 0.2 * rnd()),
@@ -684,8 +751,59 @@ mod tests {
                     chain: None,
                 })
                 .collect();
-            let s = sculpt(&parts, 24, BUDGET).unwrap();
+            let s = sculpt(&parts, [1.0; 3], 24, BUDGET).unwrap();
             assert!(s.mesh.topology().closed_manifold && s.mesh.volume() > 0.0);
         }
+    }
+
+    #[test]
+    fn parts_keep_their_colours_and_paint_changes_no_shape() {
+        let red = Some([1.0, 0.0, 0.0]);
+        let head = Part {
+            color: red,
+            ..ball(0.6, 0.3)
+        };
+        let plain = sculpt(
+            &[
+                ball(0.0, 0.5),
+                Part {
+                    color: None,
+                    ..head
+                },
+            ],
+            [1.0; 3],
+            48,
+            BUDGET,
+        );
+        let plain = plain.unwrap().mesh;
+        assert!(plain.colors.is_empty());
+        // Green under the first ball, red where the second is.
+        let mut spot = Part {
+            color: Some([0.0, 1.0, 0.0]),
+            paint: true,
+            blend: 0.0,
+            ..ball(0.0, 0.2)
+        };
+        spot.form = Form::Ellipsoid(DVec3::NEG_Y * 0.5, DVec3::splat(0.2), DQuat::IDENTITY);
+        let m = sculpt(&[ball(0.0, 0.5), head, spot], [1.0, 1.0, 0.0], 48, BUDGET)
+            .unwrap()
+            .mesh;
+        assert_eq!(m.positions, plain.positions);
+        let at = |p: DVec3| {
+            let far = |q: &[f64; 3]| (DVec3::from_array(*q) - p).length();
+            let i = (0..m.positions.len())
+                .min_by(|a, b| far(&m.positions[*a]).total_cmp(&far(&m.positions[*b])));
+            m.colors[i.unwrap()]
+        };
+        assert_eq!(at(DVec3::X * 0.9), [1.0, 0.0, 0.0]);
+        assert_eq!(at(DVec3::NEG_Y * 0.5), [0.0, 1.0, 0.0]);
+        assert_eq!(at(DVec3::NEG_X * 0.5), [1.0, 1.0, 0.0]);
+        // The colours survive drawing and subdividing.
+        assert_eq!(
+            m.to_draw_mesh().colors.len(),
+            m.to_draw_mesh().positions.len()
+        );
+        let fine = crate::subdivide::subdivide(&m, 1, &Default::default()).unwrap();
+        assert_eq!(fine.colors.len(), fine.positions.len());
     }
 }

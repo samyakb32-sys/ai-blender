@@ -29,10 +29,10 @@ Fixed from the agents' notes:
   reflections; edge selectors `convex` and `concave`; specks along the outline of glass, and its
   render time about halved, with a hint in the tool text. Not measured with agents again.
 
-Open, from the agents' notes:
-- `visible_pixels` is 0 for what is seen through glass.
-- No background colour for a render, no way to keep render settings in the scene, no
-  `mesh.delete`.
+Built since, from the agents' notes: `pixels_through_glass`, `background`, `render.settings` and
+`mesh.delete`.
+
+Open:
 - Smooth lathe profiles can dip slightly below their lowest point.
 - An error for a bevel that is too wide does not say where on the mesh.
 

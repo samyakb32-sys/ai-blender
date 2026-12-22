@@ -445,3 +445,42 @@ fn base64(data: &[u8]) -> String {
         })
         .collect()
 }
+
+#[test]
+fn what_shows_through_glass_is_counted_apart_from_what_is_in_front() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let ops = json!([glass("g", json!({})), {"op": "mesh.box", "id": "p", "size": [1.5, 1.5, 0.01]},
+        {"op": "node.create", "id": "pane", "mesh": "p", "material": "g"},
+        {"op": "mesh.sphere", "id": "s", "radius": 0.3},
+        {"op": "node.create", "id": "ball", "mesh": "s", "translation": [0, 0, -0.5]},
+        // Hidden by the wall, glass or not.
+        {"op": "node.create", "id": "lost", "mesh": "s", "translation": [0, 0, -3]}]);
+    let (a, _) = striped(&rt, "seen", ops.clone(), json!({}));
+    let (b, _) = striped(&rt, "seen_high", ops, json!({"quality": "high"}));
+    let of = |o: &Value, n: &str| {
+        let all = o["artifacts"][0]["objects"].as_array().unwrap();
+        let o = all.iter().find(|x| x["node"] == n).unwrap();
+        let through = o
+            .get("pixels_through_glass")
+            .map_or(0, |v| v.as_u64().unwrap());
+        (o["visible_pixels"].as_u64().unwrap(), through)
+    };
+    let (front, through) = of(&a, "ball");
+    // A disc of radius 0.3 at 4.5 m, in 128 pixels over a field of view of the default lens.
+    assert_eq!(front, 0);
+    let pane = of(&a, "pane");
+    assert_eq!(pane.1, 0);
+    assert!(
+        through > 200 && through < pane.0 / 4,
+        "{through} of {pane:?}"
+    );
+    assert_eq!(of(&b, "ball").1, through);
+    assert_eq!(of(&a, "lost"), (0, 0));
+    // The walls show beside the pane and through it.
+    let left = of(&a, "left");
+    assert!(left.0 > 0 && left.1 > 0);
+    let sum = left.1 + of(&a, "right").1 + through;
+    assert!(sum.abs_diff(pane.0) * 20 < pane.0, "{sum} of {}", pane.0);
+}
