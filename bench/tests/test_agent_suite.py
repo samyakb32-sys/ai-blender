@@ -29,6 +29,21 @@ def test_reference_solutions_pass(detail):
         assert ep.failed_calls == 0
 
 
+@pytest.mark.parametrize("task", [t for t in agent.TASKS if t.id.startswith("scene_")], ids=lambda t: t.id)
+def test_scene_checkers_need_every_rule(task, tmp_path):
+    ops = task.reference[0][1]["ops"]
+    for i, op in enumerate(ops):
+        if not op["op"].startswith("constraint."):
+            continue
+        mcp = agent.Mcp(str(tmp_path))
+        try:
+            mcp.full("apply", {"scene": agent.SCENE, "ops": task.setup})
+            assert mcp.full("apply", {"scene": agent.SCENE, "ops": ops[:i] + ops[i + 1:]})["ok"]
+            assert task.check(mcp), f"passes without {op['id']}"
+        finally:
+            mcp.close()
+
+
 class FakeClient:
     """Stands in for anthropic.Anthropic: replays the framing task's reference calls as
     tool_use blocks, with one bad call first, and records what the loop sends back."""
