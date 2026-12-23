@@ -89,7 +89,7 @@ pub struct Object {
     normal_matrix: Mat3,
     first_tri: u32,
     /// Fades out towards its edge (the floor).
-    ground: bool,
+    pub ground: bool,
     /// Has holes: alpha below this lets light through.
     cutoff: Option<f32>,
     /// Glass: lets light through.

@@ -330,12 +330,21 @@ impl RenderLight {
 /// Bulb radius of a point or spot light that does not set one: a household bulb.
 const BULB_RADIUS: f64 = 0.03;
 
+/// What surrounds the scene, as far as its lights go.
+pub enum Surround {
+    /// Brings the sun of a clear day along if the scene has none.
+    Sky,
+    /// A photo, with the sun that was in it.
+    Photo(Option<RenderLight>),
+    Other,
+}
+
 /// Lights in shader order, at most `MAX_LIGHTS` by `key_lux`, except that the strongest
 /// directional light with shadows goes first (it is never left out). `bounds` is the
 /// scene's extent, to rank point lights. Scenes without lights get a default key light
 /// from above, front and left, casting shadows; under a `sky` one without a sun gets that of a
 /// clear day.
-pub fn lights(scene: &Scene, bounds: &Aabb, sky: bool) -> (Vec<RenderLight>, Vec<String>) {
+pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLight>, Vec<String>) {
     let mut warnings = Vec::new();
     let (center, radius) = if bounds.is_empty() {
         (DVec3::ZERO, 1.0)
@@ -446,7 +455,10 @@ pub fn lights(scene: &Scene, bounds: &Aabb, sky: bool) -> (Vec<RenderLight>, Vec
         })
         .filter(|l| l.intensity > 0.0)
         .collect();
-    if sky && !all.iter().any(|l| l.sun_dir().is_some()) {
+    if let Surround::Photo(sun) = &surround {
+        all.extend(*sun);
+    }
+    if matches!(surround, Surround::Sky) && !all.iter().any(|l| l.sun_dir().is_some()) {
         let dir = DVec3::new(0.45, -0.8, -0.4).normalize();
         let (lux, color) = engine3d_scene::sky::sun((-dir.y).asin().to_degrees());
         all.push(RenderLight {
@@ -471,7 +483,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, sky: bool) -> (Vec<RenderLight>, Vec
         ));
         all.truncate(MAX_LIGHTS);
     }
-    if all.is_empty() {
+    if all.is_empty() && !matches!(surround, Surround::Photo(_)) {
         all.push(RenderLight {
             kind: LightKind::Directional(DVec3::new(0.45, -0.8, -0.4).normalize()),
             color: [1.0, 0.98, 0.95],
@@ -578,8 +590,8 @@ pub fn ground_height(bounds: &Aabb) -> f64 {
 pub const GROUND_COLOR: [f32; 4] = [0.42, 0.42, 0.43, 1.0];
 
 /// The floor instance: a quad six times the subject's radius around it, object ID 0
-/// (background) and `emissive.w = 1` so the shader fades its edge into the background.
-pub fn ground_instance(bounds: &Aabb) -> Instance {
+/// (background), this colour and `emissive.w = 1` so the shader fades its edge into the background.
+pub fn ground_instance(bounds: &Aabb, color: [f32; 4]) -> Instance {
     let c = bounds.center();
     let r = ((bounds.max - bounds.min).length() * 0.5).max(0.5) * 6.0;
     let y = ground_height(bounds);
@@ -596,7 +608,7 @@ pub fn ground_instance(bounds: &Aabb) -> Instance {
             nm.y_axis.as_vec3().extend(0.0).to_array(),
             nm.z_axis.as_vec3().extend(0.0).to_array(),
         ],
-        base_color: GROUND_COLOR,
+        base_color: color,
         params: [0.0, 0.85, 1.0, -1.0],
         emissive: [0.0, 0.0, 0.0, 1.0],
         object_id: 0,
@@ -714,9 +726,15 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             .inverse()
             .as_mat4()
             .to_cols_array_2d();
+        let photo = v.around.photo();
+        u.disc_dir[3] = f32::from(photo.is_some());
         let suns = v.lights.iter().filter_map(|l| Some((l, l.sun_dir()?)));
+        // A photo shows only its own.
+        let suns = suns.filter(|(_, d)| {
+            photo.is_none_or(|p| p.to_sun.is_some_and(|s| s.dot(-d.as_vec3()) > 0.999_999))
+        });
         if let Some((l, d)) = suns.max_by(|a, b| a.0.intensity.total_cmp(&b.0.intensity)) {
-            u.disc_dir = (-d).as_vec3().extend(0.0).to_array();
+            u.disc_dir = (-d).as_vec3().extend(u.disc_dir[3]).to_array();
             // Half a degree wide.
             let bright = l.intensity / 6.8e-5 * v.exposure;
             u.disc_color = [0, 1, 2, 3]

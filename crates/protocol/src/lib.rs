@@ -2322,6 +2322,10 @@ pub struct RenderSettings {
     /// `studio`, `sky`, `flat` or `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// A photo of real surroundings (HDRI): lights the scene, shows behind it and in
+    /// reflections. Replaces `preset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdri: Option<Hdri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure_ev100: Option<f64>,
     /// `standard` or `high`.
@@ -2353,7 +2357,11 @@ impl RenderSettings {
             r.camera.clone_from(&self.camera);
         }
         r.size = r.size.or(self.size);
-        r.preset = r.preset.or_else(|| self.preset.clone());
+        // Whichever of the two the request names wins over the scene's.
+        if r.preset.is_none() && r.hdri.is_none() {
+            r.preset.clone_from(&self.preset);
+            r.hdri.clone_from(&self.hdri);
+        }
         r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
         r.quality = r.quality.or_else(|| self.quality.clone());
         r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
@@ -2402,6 +2410,20 @@ impl RenderRequest {
                 return Err(bad(&format!("/{field}"), m).with_hint(hint));
             }
         }
+        if let Some(h) = &self.hdri {
+            if self.preset.is_some() {
+                let m = "hdri and preset both say what surrounds the scene; send one".to_owned();
+                return Err(bad("/hdri", m));
+            }
+            if h.turn_deg.is_some_and(|v| !(-3600.0..=3600.0).contains(&v)) {
+                let m = "turn_deg must be between -3600 and 3600".to_owned();
+                return Err(bad("/hdri/turn_deg", m));
+            }
+            if h.lux.is_some_and(|v| !(0.01..=1e6).contains(&v)) {
+                let m = "lux must be between 0.01 and 1000000".to_owned();
+                return Err(bad("/hdri/lux", m));
+            }
+        }
         if self
             .exposure_ev100
             .is_some_and(|v| !(-10.0..=30.0).contains(&v))
@@ -2418,7 +2440,28 @@ impl RenderRequest {
     }
 }
 
-/// Frames of a moving picture. It plays at the scene's speed, over and over.
+/// A photo of real surroundings, all around (HDRI).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hdri {
+    /// Panorama (.hdr or .exr, twice as wide as high) under the asset root. Free ones (CC0):
+    /// polyhaven.com/hdris; 1k or 2k is enough.
+    pub path: String,
+    /// Turns the photo: 0 (default) has its middle straight ahead of a camera that looks along
+    /// -Z, 90 to the right of it (+X).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
+    /// Light on level ground from all of the photo, in lux. Default 50000 if there is a sun in
+    /// it, else 1000. Exposure follows, so it only matters next to lamps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lux: Option<f64>,
+    /// Default true: a sun (or one strong lamp) in the photo casts sharp shadows, as a
+    /// directional light. False leaves it in the photo, which gives only soft light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun: Option<bool>,
+}
+
+/// Frames of a moving picture, which plays at the scene's speed.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GifRange {
@@ -2427,7 +2470,7 @@ pub struct GifRange {
     pub from: i64,
     /// Last frame. For a loop, stop one step before the frame that looks like the first.
     pub to: i64,
-    /// Take every n-th frame, default 3 (10 pictures a second).
+    /// Take every n-th frame: default 3 for a GIF (10 pictures a second), 1 for a video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<u32>,
 }
@@ -2447,6 +2490,10 @@ pub struct RenderRequest {
     /// Make one moving picture (GIF) per camera instead of PNGs; replaces `frames`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif: Option<GifRange>,
+    /// Make one video (.mp4, AV1) per camera; replaces `frames`. Full colour and far smaller
+    /// than a GIF. Sides are at least 16 pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<GifRange>,
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
@@ -2456,6 +2503,10 @@ pub struct RenderRequest {
     /// `flat` (uniform grey surround) or `none` (scene lights only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// A photo of real surroundings (HDRI): lights the scene, shows behind it and in
+    /// reflections. Replaces `preset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdri: Option<Hdri>,
     /// Camera exposure as EV100. Default: chosen from the strongest light so a white
     /// surface facing it is near full brightness. The value used is reported in
     /// `render.exposure_ev100`; pass it back to match exposure across requests.

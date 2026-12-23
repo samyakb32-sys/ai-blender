@@ -29,6 +29,7 @@ mod glow;
 mod gpu;
 mod output;
 mod par;
+mod photo;
 mod prep;
 mod shine;
 mod sky;
@@ -247,7 +248,21 @@ fn render(
         let pose = Pose::evaluate_nodes(scene, Some(first as f64), &ids);
         prep::frame_draw(&scene.posed(Some(first as f64)), &pose, &draw_ids).bounds
     };
-    let (lights, mut warnings) = prep::lights(scene, &extent, job.preset == "sky");
+    let photo = match &job.hdri {
+        None => None,
+        Some((h, bytes)) => {
+            let photo = photo::Photo::read(bytes, h.sun.unwrap_or(true))
+                .map_err(|e| e.with_path("/hdri/path"))?;
+            Some(sky::SkyMap::of_photo(&photo, h, gpu.max_dim as usize))
+        }
+    };
+    let photo_sun = photo.as_ref().map(|(_, sun)| *sun);
+    let surround = match (&photo_sun, job.preset.as_str()) {
+        (Some(sun), _) => prep::Surround::Photo(*sun),
+        (_, "sky") => prep::Surround::Sky,
+        _ => prep::Surround::Other,
+    };
+    let (lights, mut warnings) = prep::lights(scene, &extent, surround);
     let lamps: Vec<(usize, DVec3)> = lights
         .iter()
         .enumerate()
@@ -263,13 +278,16 @@ fn render(
         .collect();
     gpu.reserve_sun_shadows(suns.len());
     // The sky belongs to the strongest sun.
-    let sky = lights
-        .iter()
-        .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
-        .max_by(|a, b| a.intensity.total_cmp(&b.intensity))
-        .map(|sun| sky::SkyMap::new(sun, Vec3::from_slice(&prep::GROUND_COLOR[..3])));
+    let sky = match photo {
+        Some((map, _)) => Some(map),
+        None => lights
+            .iter()
+            .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
+            .max_by(|a, b| a.intensity.total_cmp(&b.intensity))
+            .map(|sun| sky::SkyMap::new(sun, Vec3::from_slice(&prep::GROUND_COLOR[..3]))),
+    };
     let sky_view = sky.as_ref().map(|s| {
-        let size = sky::SIZE.map(|n| n as u32);
+        let size = s.size().map(|n| n as u32);
         gpu::float_image(&gpu.device, &gpu.queue, size, &s.data)
     });
     let ev100 = job
@@ -281,6 +299,10 @@ fn render(
         (_, "none") => sky::Around::None,
         (_, "flat") => sky::Around::Flat,
         _ => sky::Around::Studio,
+    };
+    let ground_color = match around.photo() {
+        Some(p) => p.ground.extend(1.0).to_array(),
+        None => prep::GROUND_COLOR,
     };
     // The sky comes in cd/m2.
     let env = match around {
@@ -445,7 +467,8 @@ fn render(
                 // The floor goes last in the instance buffer. The ID pass draws it as id 0
                 // with negative depth, for ambient occlusion only.
                 let ground = (job.ground && !draw.bounds.is_empty()).then(|| {
-                    draw.instances.push(prep::ground_instance(&draw.bounds));
+                    draw.instances
+                        .push(prep::ground_instance(&draw.bounds, ground_color));
                     draw.instances.len() as u32 - 1
                 });
                 // Glass, and with `reflections` metal and glossy objects, are traced.
@@ -559,9 +582,6 @@ fn render(
                     }
                     _ => (Vec::new(), gi::Around::default()),
                 };
-                let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
-                    shine::Tracer::new(world, &lighting, &near_light, job.tonemap, background)
-                });
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
                     next_slot = (next_slot + 1) % slots;
@@ -572,6 +592,17 @@ fn render(
                     let view = cam.view();
                     let gi = traced.get(ci);
                     let view_proj = cam.projection(aspect) * view;
+                    let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
+                        let eye = DVec3::from_array(cam.eye).as_vec3();
+                        shine::Tracer::new(
+                            world,
+                            &lighting,
+                            &near_light,
+                            job.tonemap,
+                            background,
+                            eye,
+                        )
+                    });
                     let shine = tracer.as_ref().and_then(|t| {
                         let samples = if ss == 1 { 4 } else { 1 };
                         t.image(view_proj, [w * ss, h * ss], &shiny, samples)

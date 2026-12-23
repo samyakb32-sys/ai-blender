@@ -16,6 +16,7 @@ glam.workspace = true
 wgpu = { version = "31", default-features = false, features = ["vulkan", "metal", "dx12", "wgsl", "std"] }
 pollster = "1"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["hdr", "exr"] }
 bytemuck = { version = "1", features = ["derive"] }
 blake3.workspace = true
 

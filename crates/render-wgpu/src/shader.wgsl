@@ -260,11 +260,12 @@ fn softbox(d: vec3<f32>, c: vec3<f32>, radius2: f32, power: f32, rough: f32) -> 
 // Relative environment radiance in direction d, prefiltered for `rough` (1 = diffuse).
 // The sky in direction `d`: `SkyMap::level` in sky.rs.
 fn sky_level(d: vec3<f32>, level: i32) -> vec3<f32> {
-    var size = vec2<i32>(256, 128);
+    let below = i32(textureDimensions(sky_map).y) - 32;
+    var size = vec2<i32>(i32(textureDimensions(sky_map).x), below);
     var corner = vec2<i32>(0);
     if (level > 0) {
         size = vec2<i32>(64, 32);
-        corner = vec2<i32>((level - 1) * 64, 128);
+        corner = vec2<i32>((level - 1) * 64, below);
     }
     let high = atan2(d.y, length(d.xz)) / (PI * 0.5);
     let row = 0.5 - 0.5 * sqrt(abs(high)) * sign(high);
@@ -720,6 +721,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let flat_n = normalize(in.normal);
     let side_n = flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0);
 
+    // On the land of a photo: the light it had when the photo was taken.
+    let on_photo = in.ground > 0.5 && frame.disc_dir.w > 0.5;
+    var open = vec3<f32>(0.0);
     var direct = vec3<f32>(0.0);
     // Area lights with traced shadows, which have the colour of glass in them.
     var panels = vec3<f32>(0.0);
@@ -800,7 +804,11 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         } else if (frame.light_shadow[i].w > 0.5) {
             shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);
         }
-        direct = direct + (diff + spec) * n_dot_l * frame.light_color[i].rgb * shade;
+        let got = (diff + spec) * n_dot_l * frame.light_color[i].rgb;
+        direct = direct + got * shade;
+        if (on_photo && ld.w < 0.5 && dot(l, frame.disc_dir.xyz) > 0.99999) {
+            open = open + got;
+        }
     }
 
     let r = reflect(-v, n);
@@ -837,6 +845,11 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     var o: Shaded;
     o.hdr = direct + panels + ambient + glass + s.emissive;
     o.alpha = 1.0;
+    if (on_photo) {
+        open = open + (diffuse_color * environment(n, 1.0)
+            + environment(r, s.rough) * env_brdf(f0, s.rough, n_dot_v)) * frame.env.x;
+        o.hdr = o.hdr / max(open, vec3<f32>(1e-6));
+    }
     if (in.ground > 0.5) {
         o.alpha = 1.0 - smoothstep(0.2, 0.95, length(in.uv - vec2<f32>(0.5)) * 2.0);
     }
@@ -894,8 +907,15 @@ fn fs_sky(in: SkyOut) -> ColorOut {
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     let sh = shade(in, front);
-    let hdr = sh.hdr;
     var out: ColorOut;
+    if (in.ground > 0.5 && frame.disc_dir.w > 0.5) {
+        // The land in the photo, darker where objects keep its light off.
+        let d = normalize(in.world_pos - frame.camera_pos.xyz);
+        let land = environment(d, 0.0) * frame.env.x * mix(vec3<f32>(1.0), sh.hdr, sh.alpha);
+        out.color = vec4<f32>(tone_mapped(land), 1.0);
+        return out;
+    }
+    let hdr = sh.hdr;
     var ldr = tone_mapped(hdr);
     // Fade the floor into the background towards its edge.
     if (sh.alpha < 1.0) {

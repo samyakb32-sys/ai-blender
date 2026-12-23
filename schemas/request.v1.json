@@ -222,7 +222,7 @@
     },
     "GifRange": {
       "additionalProperties": false,
-      "description": "Frames of a moving picture. It plays at the scene's speed, over and over.",
+      "description": "Frames of a moving picture, which plays at the scene's speed.",
       "properties": {
         "from": {
           "default": 0,
@@ -231,7 +231,7 @@
           "type": "integer"
         },
         "step": {
-          "description": "Take every n-th frame, default 3 (10 pictures a second).",
+          "description": "Take every n-th frame: default 3 for a GIF (10 pictures a second), 1 for a video.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -247,6 +247,43 @@
       },
       "required": [
         "to"
+      ],
+      "type": "object"
+    },
+    "Hdri": {
+      "additionalProperties": false,
+      "description": "A photo of real surroundings, all around (HDRI).",
+      "properties": {
+        "lux": {
+          "description": "Light on level ground from all of the photo, in lux. Default 50000 if there is a sun in\nit, else 1000. Exposure follows, so it only matters next to lamps.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Panorama (.hdr or .exr, twice as wide as high) under the asset root. Free ones (CC0):\npolyhaven.com/hdris; 1k or 2k is enough.",
+          "type": "string"
+        },
+        "sun": {
+          "description": "Default true: a sun (or one strong lamp) in the photo casts sharp shadows, as a\ndirectional light. False leaves it in the photo, which gives only soft light.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "turn_deg": {
+          "description": "Turns the photo: 0 (default) has its middle straight ahead of a camera that looks along\n-Z, 90 to the right of it (+X).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -1479,6 +1516,17 @@
                 "boolean",
                 "null"
               ]
+            },
+            "hdri": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Hdri"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
             },
             "op": {
               "const": "render.settings",
@@ -4356,6 +4404,17 @@
                 "null"
               ]
             },
+            "hdri": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Hdri"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+            },
             "inline": {
               "default": false,
               "description": "Include the PNG bytes as base64 in the response (small previews only).",
@@ -4423,6 +4482,17 @@
                 "string",
                 "null"
               ]
+            },
+            "video": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GifRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Make one video (.mp4, AV1) per camera; replaces `frames`. Full colour and far smaller\nthan a GIF. Sides are at least 16 pixels."
             }
           },
           "required": [

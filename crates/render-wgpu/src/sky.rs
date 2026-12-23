@@ -1,25 +1,39 @@
-//! What surrounds the scene: nothing, a grey, a studio, or the sky.
+//! What surrounds the scene: nothing, a grey, a studio, the sky, or a photo.
 
+use engine3d_protocol::Hdri;
 use engine3d_scene::sky::Sky;
 use glam::{DVec3, Vec3};
 
 use crate::par;
-use crate::prep::RenderLight;
+use crate::photo::{turned, Photo};
+use crate::prep::{LightKind, RenderLight};
 
 /// The table: the sky as it is, and below it four blurred copies side by side. In each the
 /// columns go around and the rows from the zenith down, finer near the horizon.
-pub const SIZE: [usize; 2] = [256, 160];
 const SHARP: [usize; 2] = [256, 128];
 const BLURRED: [usize; 2] = [64, 32];
 /// Sky seen from the scene, in cd/m2.
 pub struct SkyMap {
     pub data: Vec<[f32; 4]>,
+    /// Size of the sharp part of the table.
+    sharp: [usize; 2],
     /// Lux on level ground by the sky alone.
     #[cfg(test)]
     lux: f64,
     /// Lux to expose for: midway between what faces the sun and level ground, which a low sun
     /// hardly reaches.
     pub key: f64,
+    /// Set for a photo.
+    pub photo: Option<PhotoPart>,
+}
+
+/// What a photo adds.
+pub struct PhotoPart {
+    /// Direction to the sun that was in it.
+    pub to_sun: Option<Vec3>,
+    /// Colour of its land, and the radiance of that where nothing keeps light off it.
+    pub ground: Vec3,
+    pub open: Vec3,
 }
 
 /// What light comes from around the scene.
@@ -31,7 +45,14 @@ pub enum Around<'a> {
     Sky(&'a SkyMap),
 }
 
-impl Around<'_> {
+impl<'a> Around<'a> {
+    pub fn photo(&self) -> Option<&'a PhotoPart> {
+        match self {
+            Around::Sky(map) => map.photo.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Its number in the shader.
     pub fn code(&self) -> f32 {
         match self {
@@ -102,6 +123,60 @@ fn texel(size: [usize; 2], x: usize, y: usize) -> (Vec3, f32) {
     (Vec3::new(c * flat, up, s * flat), area)
 }
 
+/// Fill in the four blurred copies below the `sharp` table.
+fn blur(data: &mut [[f32; 4]], sharp: [usize; 2]) {
+    // Each copy averages a small version of the sky over the lobe of its roughness.
+    let (by, small) = (sharp[0] / BLURRED[0], BLURRED[0] * BLURRED[1]);
+    let from: Vec<(Vec3, f32, Vec3)> = (0..small)
+        .map(|i| {
+            let (x, y) = (i % BLURRED[0], i / BLURRED[0]);
+            let mut sum = Vec3::ZERO;
+            let mut areas = 0.0;
+            for k in 0..by * by {
+                let (x, y) = (x * by + k % by, y * by + k / by);
+                let area = texel(sharp, x, y).1;
+                sum += Vec3::from_slice(&data[y * sharp[0] + x][..3]) * area;
+                areas += area;
+            }
+            (texel(BLURRED, x, y).0, areas, sum)
+        })
+        .collect();
+    for level in 0..4 {
+        let rough = (level + 1) as f32 * 0.25;
+        let mut done = par::map(small, |i| {
+            let (d, _) = texel(BLURRED, i % BLURRED[0], i / BLURRED[0]);
+            let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+            for (dir, area, light) in &from {
+                let cos = d.dot(*dir);
+                if cos <= 0.0 {
+                    continue;
+                }
+                let w = if level == 3 {
+                    cos
+                } else {
+                    // GGX seen along the normal; the half vector is half as far off.
+                    let a2 = rough.powi(4);
+                    let h2 = 0.5 * (1.0 + cos);
+                    cos * (a2 / (h2 * (a2 - 1.0) + 1.0)).powi(2)
+                };
+                sum += *light * w;
+                all += w * area;
+            }
+            sum / all.max(1e-12)
+        });
+        // Around the poles every column means the same direction.
+        for row in [0, BLURRED[1] - 1] {
+            let row = &mut done[row * BLURRED[0]..][..BLURRED[0]];
+            let mean = row.iter().sum::<Vec3>() / BLURRED[0] as f32;
+            row.fill(mean);
+        }
+        for (i, c) in done.iter().enumerate() {
+            let (x, y) = (i % BLURRED[0] + level * BLURRED[0], i / BLURRED[0]);
+            data[(sharp[1] + y) * sharp[0] + x] = c.extend(1.0).to_array();
+        }
+    }
+}
+
 impl SkyMap {
     /// The sky around `sun`, made brighter or darker as that light is. The ground below is
     /// `ground` (its colour), lit by both.
@@ -116,7 +191,7 @@ impl SkyMap {
         };
         let direct = DVec3::from_array(sun.color) * (sun.intensity * to_sun.y.max(0.0));
         let below = ground * ((direct + sky.skylight * scale) / std::f64::consts::PI).as_vec3();
-        let mut data = vec![[0.0; 4]; SIZE[0] * SIZE[1]];
+        let mut data = vec![[0.0; 4]; SHARP[0] * (SHARP[1] + BLURRED[1])];
         let sharp = par::map(SHARP[1] / 2 + 1, |y| {
             (0..SHARP[0])
                 .map(|x| {
@@ -131,73 +206,103 @@ impl SkyMap {
                 // The ground gets lost in the haze towards the horizon.
                 let deep = (-height((y as f32 + 0.5) / SHARP[1] as f32) / 0.03).clamp(0.0, 1.0);
                 let c = seen.lerp(below, deep * deep * (3.0 - 2.0 * deep));
-                data[y * SIZE[0] + x] = c.extend(1.0).to_array();
+                data[y * SHARP[0] + x] = c.extend(1.0).to_array();
             }
         }
-        // Each copy averages a small version of the sky over the lobe of its roughness.
-        let (by, small) = (SHARP[0] / BLURRED[0], BLURRED[0] * BLURRED[1]);
-        let from: Vec<(Vec3, f32, Vec3)> = (0..small)
-            .map(|i| {
-                let (x, y) = (i % BLURRED[0], i / BLURRED[0]);
-                let mut sum = Vec3::ZERO;
-                let mut areas = 0.0;
-                for k in 0..by * by {
-                    let (x, y) = (x * by + k % by, y * by + k / by);
-                    let area = texel(SHARP, x, y).1;
-                    sum += Vec3::from_slice(&data[y * SIZE[0] + x][..3]) * area;
-                    areas += area;
-                }
-                (texel(BLURRED, x, y).0, areas, sum)
-            })
-            .collect();
-        for level in 0..4 {
-            let rough = (level + 1) as f32 * 0.25;
-            let mut done = par::map(small, |i| {
-                let (d, _) = texel(BLURRED, i % BLURRED[0], i / BLURRED[0]);
-                let (mut sum, mut all) = (Vec3::ZERO, 0.0);
-                for (dir, area, light) in &from {
-                    let cos = d.dot(*dir);
-                    if cos <= 0.0 {
-                        continue;
-                    }
-                    let w = if level == 3 {
-                        cos
-                    } else {
-                        // GGX seen along the normal; the half vector is half as far off.
-                        let a2 = rough.powi(4);
-                        let h2 = 0.5 * (1.0 + cos);
-                        cos * (a2 / (h2 * (a2 - 1.0) + 1.0)).powi(2)
-                    };
-                    sum += *light * w;
-                    all += w * area;
-                }
-                sum / all.max(1e-12)
-            });
-            // Around the poles every column means the same direction.
-            for row in [0, BLURRED[1] - 1] {
-                let row = &mut done[row * BLURRED[0]..][..BLURRED[0]];
-                let mean = row.iter().sum::<Vec3>() / BLURRED[0] as f32;
-                row.fill(mean);
-            }
-            for (i, c) in done.iter().enumerate() {
-                let (x, y) = (i % BLURRED[0] + level * BLURRED[0], i / BLURRED[0]);
-                data[(SHARP[1] + y) * SIZE[0] + x] = c.extend(1.0).to_array();
-            }
-        }
+        blur(&mut data, SHARP);
         let lux = (sky.skylight * scale).dot(DVec3::new(0.2126, 0.7152, 0.0722));
         let level = lux + sun.intensity * to_sun.y.max(0.0);
         SkyMap {
             data,
+            sharp: SHARP,
             #[cfg(test)]
             lux,
             key: (level * sun.intensity.max(level)).sqrt(),
+            photo: None,
         }
+    }
+
+    /// A photo all around, as `h` places it, and the sun that was taken out of it.
+    pub fn of_photo(photo: &Photo, h: &Hdri, max: usize) -> (SkyMap, Option<RenderLight>) {
+        let turn = h.turn_deg.unwrap_or(0.0);
+        let wide = photo
+            .width()
+            .next_multiple_of(BLURRED[0])
+            .clamp(SHARP[0], max);
+        // Blocks of it make up a texel of the blurred copies.
+        let wide = (wide / BLURRED[0]).next_power_of_two() * BLURRED[0];
+        let sharp = [wide, wide / 2];
+        let rows = par::map(sharp[1], |y| {
+            (0..sharp[0])
+                .map(|x| photo.at(turned(texel(sharp, x, y).0, -turn)))
+                .collect::<Vec<_>>()
+        });
+        let weigh = Vec3::new(0.2126, 0.7152, 0.0722);
+        let mut sky = 0.0f64;
+        for (y, row) in rows.iter().enumerate().take(sharp[1] / 2) {
+            for (x, c) in row.iter().enumerate() {
+                let (d, area) = texel(sharp, x, y);
+                sky += f64::from(c.dot(weigh) * d.y * area);
+            }
+        }
+        let sun = photo.sun.map(|(d, c)| (turned(d, turn), c));
+        let sunlight = |c: Vec3| f64::from(c.dot(weigh));
+        let on_ground = sun.map_or(0.0, |(d, c)| sunlight(c) * f64::from(d.y.max(0.0)));
+        let lux = h
+            .lux
+            .unwrap_or(if sun.is_some() { 50_000.0 } else { 1000.0 });
+        let scale = lux / (sky + on_ground).max(1e-9);
+        let mut data = vec![[0.0; 4]; sharp[0] * (sharp[1] + BLURRED[1])];
+        for (to, c) in data.iter_mut().zip(rows.iter().flatten()) {
+            *to = (*c * scale as f32).extend(1.0).to_array();
+        }
+        blur(&mut data, sharp);
+        let light = sun.map(|(d, c)| {
+            // The strength of a light is that of its strongest colour.
+            let top = f64::from(c.max_element());
+            RenderLight {
+                kind: LightKind::Directional(-d.as_dvec3().normalize()),
+                color: (c.as_dvec3() / top).to_array(),
+                intensity: top * scale,
+                range: None,
+                radius: 0.0,
+                shadows: true,
+                key_lux: top * scale,
+            }
+        });
+        let facing = sun.map_or(0.0, |(_, c)| sunlight(c) * scale);
+        let mut map = SkyMap {
+            data,
+            sharp,
+            #[cfg(test)]
+            lux: sky * scale,
+            key: (lux * facing.max(lux)).sqrt(),
+            photo: Some(PhotoPart {
+                to_sun: sun.map(|(d, _)| d),
+                ground: Vec3::ZERO,
+                open: Vec3::ZERO,
+            }),
+        };
+        // The land in the photo: what it sends up of the light that falls on it.
+        let sunlight = sun.map_or(Vec3::ZERO, |(d, c)| c * (d.y.max(0.0) * scale as f32));
+        let light_on_it = map.at(Vec3::Y, 1.0) + sunlight / std::f32::consts::PI;
+        let ground = (map.at(Vec3::NEG_Y, 1.0) / light_on_it.max(Vec3::splat(1e-9)))
+            .clamp(Vec3::splat(0.05), Vec3::splat(0.8));
+        if let Some(p) = &mut map.photo {
+            p.ground = ground;
+            p.open = ground * light_on_it;
+        }
+        (map, light)
+    }
+
+    pub fn size(&self) -> [usize; 2] {
+        [self.sharp[0], self.sharp[1] + BLURRED[1]]
     }
 
     fn level(&self, d: Vec3, level: usize) -> Vec3 {
         let (size, x0, y0) = match level {
-            0 => (SHARP, 0, 0),
-            n => (BLURRED, (n - 1) * BLURRED[0], SHARP[1]),
+            0 => (self.sharp, 0, 0),
+            n => (BLURRED, (n - 1) * BLURRED[0], self.sharp[1]),
         };
         let flat = (d.x * d.x + d.z * d.z).sqrt();
         let u = d.z.atan2(d.x) / std::f32::consts::TAU + 0.5;
@@ -207,7 +312,7 @@ impl SkyMap {
         let at = |i: usize, j: usize| {
             let i = (x.floor() as i64 + i as i64).rem_euclid(size[0] as i64) as usize;
             let j = (y as usize + j).min(size[1] - 1);
-            Vec3::from_slice(&self.data[(y0 + j) * SIZE[0] + x0 + i][..3])
+            Vec3::from_slice(&self.data[(y0 + j) * self.sharp[0] + x0 + i][..3])
         };
         let across = |j| at(0, j).lerp(at(1, j), fx);
         across(0).lerp(across(1), fy)
@@ -223,7 +328,6 @@ impl SkyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prep::LightKind;
 
     fn map(lux: f64) -> SkyMap {
         let sun = RenderLight {

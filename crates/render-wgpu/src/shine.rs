@@ -308,6 +308,8 @@ pub struct Tracer<'a> {
     tonemap: Tonemap,
     /// Light that shows as the background, unless that is the sky.
     background: Option<Vec3>,
+    /// Where the picture is taken from.
+    eye: Vec3,
 }
 
 impl<'a> Tracer<'a> {
@@ -317,12 +319,14 @@ impl<'a> Tracer<'a> {
         around: &'a Around,
         tonemap: Tonemap,
         background: Option<[f64; 3]>,
+        eye: Vec3,
     ) -> Tracer<'a> {
         Tracer {
             scene,
             light,
             around,
             tonemap,
+            eye,
             background: background.map(|b| {
                 Vec3::from_array(b.map(|c| {
                     // Just short of white, which stands for any amount of light: tinted glass
@@ -684,6 +688,14 @@ impl<'a> Tracer<'a> {
             ..p
         };
         let c = self.shade(&s, dir, p);
+        if let Some(photo) = self.light.around.photo() {
+            if self.scene.object(h.tri).ground && self.background.is_none() {
+                // The land in the photo with the shadows of the scene on it: `fs_main`.
+                let share = c / (photo.open * self.light.env).max(Vec3::splat(1e-6));
+                let land = self.light.around.light((s.pos - self.eye).normalize(), 0.0);
+                return land * self.light.env * Vec3::ONE.lerp(share, s.cover);
+            }
+        }
         if s.cover >= 1.0 {
             return c;
         }

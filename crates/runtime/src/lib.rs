@@ -21,6 +21,7 @@ use std::time::Instant;
 
 pub mod artifacts;
 mod moving;
+mod video;
 pub use artifacts::{Artifact, ArtifactStore};
 
 /// Engine build identifier written into replay logs.
@@ -66,6 +67,8 @@ pub struct RenderJob {
     pub frames: Vec<i64>,
     pub size: [u32; 2],
     pub preset: String,
+    /// A photo all around instead, with the bytes of its file.
+    pub hdri: Option<(p::Hdri, Arc<Vec<u8>>)>,
     pub passes: Vec<String>,
     /// Fixed exposure; `None` lets the renderer choose and report it.
     pub exposure_ev100: Option<f64>,
@@ -111,6 +114,9 @@ pub struct RenderOutput {
 
 /// Reads asset paths under the configured asset root (same rules as output paths).
 struct RootLoader<'a>(&'a Path);
+
+/// Longest video: half a minute at 30 pictures a second.
+const MAX_VIDEO_FRAMES: usize = 900;
 
 /// Largest asset file read.
 const MAX_ASSET_BYTES: u64 = 256 << 20;
@@ -630,21 +636,40 @@ impl Runtime {
             .with_path("/size"));
         }
         let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
-        if let Some(g) = &req.gif {
-            let step = i64::from(g.step.unwrap_or(3));
+        // (field, range, step, most pictures)
+        let most = self.config.max_images_per_request;
+        let clip = match (&req.gif, &req.video) {
+            (Some(_), Some(_)) => {
+                let m = "a render makes a gif or a video; add a second output for the other";
+                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/video"));
+            }
+            (Some(g), None) => Some(("gif", g, g.step.unwrap_or(3), most)),
+            (None, Some(v)) => Some(("video", v, v.step.unwrap_or(1), most.max(MAX_VIDEO_FRAMES))),
+            (None, None) => None,
+        };
+        if let Some((name, g, step, most)) = clip {
+            let step = i64::from(step);
             let bad = |field: &str, m: String| {
-                ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/gif{field}"))
+                ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}{field}"))
             };
             if req.frames.is_some() || req.passes.is_some() {
-                let m = "gif replaces frames, and shows colours only: leave frames and passes out";
-                return Err(bad("", m.into()));
+                return Err(bad(
+                    "",
+                    format!(
+                    "{name} replaces frames, and shows colours only: leave frames and passes out"
+                ),
+                ));
+            }
+            if name == "video" && size.iter().any(|n| *n < 16) {
+                let m = "a video is at least 16 pixels wide and high";
+                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/size"));
             }
             if step == 0 {
                 return Err(bad("/step", "step must be at least 1".into()));
             }
             let last = g.to.checked_sub(g.from).filter(|n| *n >= 0);
             let n = last.map(|n| n / step + 1);
-            let most = self.config.max_images_per_request as i64;
+            let most = most as i64;
             let Some(n) = n.filter(|n| *n <= most) else {
                 let m = format!(
                     "from {} to {} in steps of {step} is not 1..{most} frames",
@@ -748,6 +773,22 @@ impl Runtime {
             return Err(ErrorInfo::new(ErrorCode::GpuUnavailable, "this runtime has no renderer")
                 .with_hint("Start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
         };
+        let hdri = match &req.hdri {
+            None => None,
+            Some(h) => {
+                let at = |e: ErrorInfo| e.with_path("/hdri/path");
+                let Some(root) = &self.config.asset_root else {
+                    return Err(at(ErrorInfo::new(
+                        ErrorCode::InvalidValue,
+                        "no asset root is configured, so the photo cannot be read",
+                    )));
+                };
+                Some((
+                    h.clone(),
+                    Arc::new(RootLoader(root).load(&h.path).map_err(at)?),
+                ))
+            }
+        };
         // Traced light darkens corners and contacts by itself.
         let bounce = req.bounce.unwrap_or(high_quality);
         let job = RenderJob {
@@ -755,6 +796,7 @@ impl Runtime {
             frames,
             size,
             preset,
+            hdri,
             passes,
             exposure_ev100: req.exposure_ev100,
             high_quality,
@@ -804,20 +846,24 @@ impl Runtime {
         };
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
-        if let Some(g) = &req.gif {
+        if let Some((name, _, step, _)) = clip {
             let (num, den) = scene.fps;
             let mut names: Vec<String> = out.images.iter().map(|i| i.camera.clone()).collect();
             names.dedup();
-            let seconds = f64::from(g.step.unwrap_or(3)) * f64::from(den) / f64::from(num.max(1));
+            let seconds = f64::from(step) * f64::from(den) / f64::from(num.max(1));
             for camera in &names {
                 let shots = out.images.iter().filter(|i| i.camera == *camera);
-                let bytes = moving::gif(shots.map(|i| &i.png[..]), size, seconds)
-                    .map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+                let shots: Vec<&[u8]> = shots.map(|i| &i.png[..]).collect();
+                let (made, mime, ending) = match name {
+                    "gif" => (moving::gif(&shots, size, seconds), "image/gif", "gif"),
+                    _ => (video::mp4(&shots, size, seconds), "video/mp4", "mp4"),
+                };
+                let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
                 let path = req
                     .path
                     .as_ref()
-                    .map(|prefix| format!("{prefix}_{camera}.gif"));
-                let mut art = self.store(bytes, "image/gif", path.as_deref(), req.inline)?;
+                    .map(|prefix| format!("{prefix}_{camera}.{ending}"));
+                let mut art = self.store(bytes, mime, path.as_deref(), req.inline)?;
                 art.camera = Some(camera.clone());
                 result.artifacts.push(art);
             }
