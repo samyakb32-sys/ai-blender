@@ -518,3 +518,42 @@ fn every_sun_casts_its_own_shadow() {
     let w = o["warnings"][0].as_str().unwrap();
     assert!(w.contains("4 strongest"), "{w}");
 }
+
+/// A lamp inside a glowing ball lights the floor as if the ball were not there; inside a
+/// glowing shade that is open below it still does not shine through the shade.
+#[test]
+fn a_glowing_bulb_lets_its_lamp_shine() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let shot = |name: &str, round: Value, quality: &str| {
+        let mut ops = json!([
+            {"op": "mesh.box", "id": "slab", "size": [6, 0.1, 6]},
+            {"op": "node.create", "id": "floor", "mesh": "slab"},
+            {"op": "light.point", "id": "lamp", "position": [0, 1, 0], "lumens": 800},
+            {"op": "material.create", "id": "glow", "base_color": [0, 0, 0, 1], "emissive": [0.01, 0.01, 0.01]},
+            {"op": "camera.look_at", "id": "cam", "eye": [2.5, 0.8, 0], "target": [1.2, 0, 0]}
+        ]);
+        ops.as_array_mut()
+            .unwrap()
+            .extend(round.as_array().unwrap().iter().cloned());
+        apply(&rt, json!({"version": 1, "scene": name, "ops": ops}));
+        let look = json!({"camera": "cam", "size": [64, 64], "preset": "none", "exposure_ev100": 5, "quality": quality});
+        let (w, h, n, px) = decode(&render(&rt, name, look).1[0]);
+        px[(h / 2 * w + w / 2) as usize * n] as f64
+    };
+    let ball = json!([
+        {"op": "mesh.sphere", "id": "ball", "radius": 0.08},
+        {"op": "node.create", "id": "bulb", "mesh": "ball", "material": "glow", "translation": [0.02, 1, 0]}]);
+    let shade = json!([
+        {"op": "mesh.lathe", "id": "cone", "profile": [[0.2, 0], [0.12, 0.3]], "wall": 0.01},
+        {"op": "node.create", "id": "shade", "mesh": "cone", "material": "glow", "translation": [0, 0.8, 0]}]);
+    for q in ["standard", "high"] {
+        let bare = shot(&format!("bare_{q}"), json!([]), q);
+        let bulb = shot(&format!("bulb_{q}"), ball.clone(), q);
+        let shaded = shot(&format!("shade_{q}"), shade.clone(), q);
+        assert!(bare > 60.0, "{bare}");
+        assert!((bulb - bare).abs() <= 3.0, "{q}: {bulb} {bare}");
+        assert!(shaded < bare * 0.5, "{q}: {shaded} {bare}");
+    }
+}

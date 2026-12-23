@@ -127,6 +127,8 @@ Four kinds, up to 16 lights in all (more are dropped, strongest first, with a wa
   distance, more so for a bigger bulb, so a lamp shade fades out softly on the wall. 0 keeps
   hard edges, and `standard` ignores it. In a room lit by one lamp it takes a 900x600
   `high` frame from 1.08 to 1.43 s on llvmpipe (median of 7).
+  Lamps cannot be seen themselves: put a small ball with an `emissive` material at the same
+  place. A solid that glows lets the lamp inside it shine; a shade still casts its shadow.
 - `light.spot`: a point light masked to a cone, aimed with `direction` (default straight
   down) or `target`. `angle_deg` is the full cone (default 45), `blend` the edge softness
   0..1 (default 0.15), as in Blender; `lumens`, `range`, `radius` and `shadows` as for points.

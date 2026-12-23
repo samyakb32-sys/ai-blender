@@ -550,6 +550,49 @@ pub fn point_shadow_planes(pos: DVec3, bounds: &Aabb) -> (f64, f64) {
     ((0.005 * radius).clamp(1e-3, 0.5).min(far * 0.5), far)
 }
 
+/// How far a lamp at `pos` shines unhindered because it is inside a solid that glows: a bulb
+/// modelled round its light must not keep the light in. 0 if there is none. Lamp shades,
+/// which are open or hollow, are not round it in this sense and do cast shadows.
+pub fn bulb_around(
+    scene: &Scene,
+    pose: &Pose,
+    ids: &[String],
+    draw: &FrameDraw,
+    pos: DVec3,
+) -> f64 {
+    let mut reach = 0.0f64;
+    for (id, b) in ids.iter().zip(&draw.object_bounds) {
+        if b.is_empty() || pos.cmplt(b.min).any() || pos.cmpgt(b.max).any() {
+            continue;
+        }
+        let node = &scene.nodes[id];
+        let glows = material_of(scene, id, &Material::default()).emissive;
+        if node.skin.is_some() || glows.iter().all(|e| *e <= 0.0) {
+            continue;
+        }
+        let mesh = &scene.meshes[node.mesh.as_deref().unwrap_or_default()].mesh;
+        let world = pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
+        let at =
+            |i: u32| world.transform_point3(DVec3::from_array(mesh.positions[i as usize])) - pos;
+        // The solid angle of all faces: all round if the lamp is inside, else none.
+        let mut angle = 0.0;
+        for f in &mesh.faces {
+            let a = at(f.indices[0]);
+            for k in 2..f.indices.len() {
+                let (b, c) = (at(f.indices[k - 1]), at(f.indices[k]));
+                let (la, lb, lc) = (a.length(), b.length(), c.length());
+                let below = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+                angle += 2.0 * a.dot(b.cross(c)).atan2(below);
+            }
+        }
+        if angle.abs() > 2.0 * std::f64::consts::PI && mesh.topology().closed_manifold {
+            let far = (0..mesh.positions.len() as u32).map(|i| at(i).length());
+            reach = far.fold(reach, f64::max);
+        }
+    }
+    reach * 1.01
+}
+
 /// Auto exposure (EV100, rounded to 3 decimals so passing it back reproduces the image):
 /// a white Lambert surface facing the strongest light renders at `AUTO_WHITE`.
 /// Outdoors `sky` ([`crate::sky::SkyMap::key`]) stands for the sun.

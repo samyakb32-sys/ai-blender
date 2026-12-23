@@ -625,6 +625,14 @@ fn render(
                     .iter()
                     .copied()
                     .filter(|(i, _)| !(traced_panels && lights[*i].is_area()))
+                    .map(|(i, at)| {
+                        let own = if lights[i].is_area() {
+                            0.0
+                        } else {
+                            prep::bulb_around(scene, &pose, &draw_ids, &draw, at)
+                        };
+                        (i, at, own)
+                    })
                     .collect();
                 let lamp_shadows = match &instances {
                     Some(inst) => lamp_shadow_pass(
@@ -1136,10 +1144,10 @@ fn draw_shadow(
 }
 
 /// Draw the cube shadow map (six faces of depth seen from the light) of each lamp, given as
-/// (light, position), unless a cube already holds it.
+/// (light, position, distance up to which nothing is in its way), unless a cube already holds it.
 fn lamp_shadow_pass(
     gpu: &Gpu,
-    lamps: &[(usize, DVec3)],
+    lamps: &[(usize, DVec3, f64)],
     fit: &engine3d_geometry::Aabb,
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
@@ -1148,17 +1156,20 @@ fn lamp_shadow_pass(
 ) -> Vec<prep::LampShadow> {
     let planes: Vec<(f64, f64)> = lamps
         .iter()
-        .map(|(_, pos)| prep::point_shadow_planes(*pos, fit))
+        .map(|(_, pos, own)| {
+            let (near, far) = prep::point_shadow_planes(*pos, fit);
+            (near.max(*own).min(far * 0.5), far)
+        })
         .collect();
     let keys: Vec<blake3::Hash> = lamps
         .iter()
         .zip(&planes)
-        .map(|((_, pos), (near, far))| {
+        .map(|((_, pos, _), (near, far))| {
             prep::shadow_key(*pos, &prep::cube_face(*pos, 0, *near, *far).0, draw)
         })
         .collect();
     let mut out = Vec::with_capacity(lamps.len());
-    for ((&(light, pos), &(near, far)), (cube, stale)) in lamps
+    for ((&(light, pos, _), &(near, far)), (cube, stale)) in lamps
         .iter()
         .zip(&planes)
         .zip(gpu.lamp_shadows.assign(&keys))
