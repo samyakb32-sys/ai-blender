@@ -264,6 +264,10 @@ fn sheet(n: usize, side: f64, y: f64) -> Cloth {
         thickness: 0.01,
         drag: 2.0,
         wind: DVec3::ZERO,
+        led: Vec::new(),
+        release: None,
+        gusts: 0.0,
+        air: false,
     }
 }
 
@@ -402,5 +406,74 @@ fn a_rolling_ball_comes_to_rest() {
         o.at_rest && (0.5..1.5).contains(&x),
         "{x} {}",
         o.bodies[0].len()
+    );
+}
+
+#[test]
+fn a_sheet_falls_as_fast_as_the_air_lets_it() {
+    let mut c = sheet(8, 1.0, 10.0);
+    (c.drag, c.air) = (0.0, true);
+    let mut w = world(Vec::new(), 60);
+    (w.cloths, w.floor) = (vec![c], None);
+    let out = run(&w);
+    let mean = |f: usize| out.cloths[0][f].iter().map(|p| p.y).sum::<f64>() / 81.0;
+    let speed = (mean(50) - mean(60)) * w.frames_per_second / 10.0;
+    // Weight per area against 1.2 v^2.
+    let want = (0.2 * 9.81 / 1.2f64).sqrt();
+    assert!((speed - want).abs() < 0.03 * want, "{speed} {want}");
+}
+
+#[test]
+fn held_cloth_follows_its_pins_until_they_let_go() {
+    let mut c = sheet(10, 1.0, 2.0);
+    c.pins = (0..11).collect();
+    let start: Vec<DVec3> = c.pins.iter().map(|i| c.points[*i as usize]).collect();
+    let at = |f: usize| start.iter().map(move |p| *p + DVec3::X * f as f64 * 0.02);
+    c.led = (0..=60).map(|f| at(f).collect()).collect();
+    c.release = Some(40);
+    let mut w = world(Vec::new(), 60);
+    w.cloths = vec![c];
+    let out = run(&w);
+    for f in [10, 40] {
+        for (p, q) in out.cloths[0][f].iter().zip(at(f)) {
+            assert!((*p - q).length() < 1e-9, "frame {f}: {p} {q}");
+        }
+    }
+    let y = |f: usize| out.cloths[0][f][5].y;
+    assert!(y(40) == 2.0 && y(48) < 1.9, "{} {}", y(40), y(48));
+}
+
+#[test]
+fn a_fast_ball_does_not_slip_through_a_curtain() {
+    let mut c = sheet(20, 1.6, 0.0);
+    for p in &mut c.points {
+        *p = DVec3::new(p.x, 1.5 - p.z, 0.0);
+    }
+    let pins = 0..21;
+    c.pins = pins.collect();
+    c.drag = 0.3;
+    let ball = |f: usize| at(0.0, 1.2, -1.5 + f as f64 * 0.2);
+    let mut w = world(
+        vec![Body {
+            parts: vec![ball_part(0.3)],
+            motion: Motion::Led((0..=20).map(ball).collect()),
+            friction: 0.5,
+            bounce: 0.0,
+            density: 500.0,
+            mass: None,
+        }],
+        12,
+    );
+    w.cloths = vec![c];
+    let out = run(&w);
+    // At 6 m/s the middle of the curtain is carried along in front of the ball.
+    let (p, b) = (&out.cloths[0][9], ball(9).at);
+    let near = p
+        .iter()
+        .filter(|p| (p.truncate() - b.truncate()).length() < 0.15);
+    let behind = near.clone().filter(|p| p.z < b.z).count();
+    assert!(
+        near.count() > 0 && behind == 0,
+        "{behind} points went through"
     );
 }

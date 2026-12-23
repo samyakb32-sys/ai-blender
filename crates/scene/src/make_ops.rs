@@ -317,6 +317,7 @@ pub fn mesh_displace(
             src.mesh.positions.len()
         ));
     }
+    super::physics_ops::warn_still(scene, &o.id, &o.source, ch);
     store(scene, cx, &o.id, m, ch)
 }
 
@@ -336,7 +337,10 @@ pub fn mesh_unwrap(
         return Err(invalid(cx, "tile", &o.id, m));
     }
     let m = noise::unwrap(&src.mesh, tile);
-    store(scene, cx, &o.id, m, ch)
+    store(scene, cx, &o.id, m, ch)?;
+    // Its points stay where they are.
+    let redo = |m: &Mesh| Some(m.clone());
+    super::physics_ops::carry_on(scene, cx, (&o.id, &o.source), redo, ch)
 }
 
 /// Bytes of the PNG a pattern describes.

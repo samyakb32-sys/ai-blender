@@ -318,6 +318,7 @@ pub(super) fn mesh_bevel(
     if !src.mesh.colors.is_empty() {
         ch.warnings.push(lost_colors(&o.id, "bevel"));
     }
+    physics_ops::warn_still(scene, &o.id, &o.source, ch);
     scene.meshes.insert(o.id.clone(), MeshAsset::new(out));
     ch.create(&o.id);
     Ok(())

@@ -1,5 +1,6 @@
 //! Device, pipelines and GPU resource caches.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -271,7 +272,8 @@ pub struct Gpu {
     lamp_shadows_dummy: LampShadows,
     white: GpuTexture,
     flat_normal: GpuTexture,
-    pub meshes: HashMap<String, GpuMesh>,
+    /// Shared, because moving meshes come and go while frames are drawn.
+    pub meshes: RefCell<HashMap<String, Arc<GpuMesh>>>,
     textures: HashMap<String, GpuTexture>,
     materials: HashMap<String, wgpu::BindGroup>,
     pub max_dim: u32,
@@ -834,7 +836,7 @@ impl Gpu {
             sun_shadows_dummy,
             lamp_shadows,
             lamp_shadows_dummy,
-            meshes: HashMap::new(),
+            meshes: RefCell::default(),
             textures: HashMap::new(),
             materials: HashMap::new(),
             max_dim: limits.max_texture_dimension_2d,
@@ -942,9 +944,13 @@ impl Gpu {
         self.textures.get(hash).map(|t| Arc::clone(&t.full))
     }
 
+    pub fn mesh(&self, hash: &str) -> Option<Arc<GpuMesh>> {
+        self.meshes.borrow().get(hash).cloned()
+    }
+
     /// Upload every mesh drawn nodes use that is not cached yet.
     pub fn upload_meshes<'a>(
-        &mut self,
+        &self,
         scene: &Scene,
         hashes: impl IntoIterator<Item = &'a str>,
         counts: &mut CacheCounts,
@@ -954,7 +960,7 @@ impl Gpu {
             if !wanted.contains(asset.hash.as_str()) {
                 continue;
             }
-            if self.meshes.contains_key(&asset.hash) {
+            if self.meshes.borrow().contains_key(&asset.hash) {
                 counts.mesh_hits += 1;
                 continue;
             }
@@ -993,14 +999,14 @@ impl Gpu {
                     contents: ibytes,
                     usage: wgpu::BufferUsages::INDEX,
                 });
-            self.meshes.insert(
+            self.meshes.borrow_mut().insert(
                 asset.hash.clone(),
-                GpuMesh {
+                Arc::new(GpuMesh {
                     vertices,
                     indices,
                     index_count: dm.indices.len() as u32,
                     draw: Arc::new(dm),
-                },
+                }),
             );
         }
     }
@@ -1012,7 +1018,7 @@ impl Gpu {
         if self.skin_buffers.contains_key(&key) {
             return key;
         }
-        let Some(mesh) = self.meshes.get(mesh_hash) else {
+        let Some(mesh) = self.mesh(mesh_hash) else {
             return key;
         };
         let mut data = skin_vertices(&mesh.draw, skin);
@@ -1130,9 +1136,11 @@ impl Gpu {
 
     /// Drop cached resources the current scene no longer uses, once caches grow large.
     pub fn trim(&mut self, scene: &Scene) {
-        if self.meshes.len() > CACHE_SOFT_LIMIT {
+        if self.meshes.borrow().len() > CACHE_SOFT_LIMIT {
             let live: HashSet<&str> = scene.meshes.values().map(|m| m.hash.as_str()).collect();
-            self.meshes.retain(|k, _| live.contains(k.as_str()));
+            self.meshes
+                .borrow_mut()
+                .retain(|k, _| live.contains(k.as_str()));
         }
         if self.skin_buffers.len() > CACHE_SOFT_LIMIT {
             let live: HashSet<&str> = scene

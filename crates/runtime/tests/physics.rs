@@ -270,3 +270,131 @@ fn a_sheet_drapes_and_a_curtain_hangs() {
     );
     assert_eq!(v["error"]["path"], "/ops/0/node", "{v}");
 }
+
+fn flag(extra: Value) -> Value {
+    let mut op = json!({"op":"mesh.drape","id":"flying","node":"flag","pin_side":"-x","wind":[6,0,1],"to":20});
+    op.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    json!([{"op":"mesh.plane","id":"sheet","size":[1,0.6],"divisions":10},
+        {"op":"node.create","id":"pole"},
+        {"op":"node.create","id":"flag","mesh":"sheet","parent":"pole","translation":[0.5,2,0],"rotation_euler_deg":[90,0,0]},
+        op])
+}
+
+#[test]
+fn a_flag_moves_from_frame_to_frame() {
+    let r = rt();
+    let (v, first) = at(&r, flag(json!({})), Some(0));
+    let node = |v: &Value| {
+        let n = v["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+        n.iter().find(|n| n["id"] == "flag").unwrap().clone()
+    };
+    assert_eq!(node(&v)["topology"]["moves"], json!([0, 20]));
+    let start = first("flag");
+    assert!((start[0] - 0.5).abs() + (start[1] - 2.0).abs() + start[2].abs() < 1e-9);
+    let (_, last) = at(&r, json!([]), Some(20));
+    let (_, after) = at(&r, json!([]), Some(500));
+    assert!(last("flag")[2].abs() > 0.02, "{:?}", last("flag"));
+    assert_eq!(last("flag"), after("flag"), "it stays as it is at the end");
+    let same = at(&rt(), flag(json!({})), Some(0)).0;
+    assert_eq!(same["scene_hash"], v["scene_hash"]);
+    let other = at(&rt(), flag(json!({"gusts":0})), Some(0)).0;
+    assert_ne!(other["scene_hash"], v["scene_hash"]);
+    let undone = run(&r, json!([{"op":"history.undo"}]), json!([]));
+    assert_eq!(undone["ok"], true);
+}
+
+#[test]
+fn a_lead_in_starts_the_flag_in_the_wind() {
+    let (_, p) = at(&rt(), flag(json!({"lead_in":1})), Some(0));
+    assert!(p("flag")[2].abs() > 0.02, "{:?}", p("flag"));
+}
+
+#[test]
+fn a_held_flag_goes_with_its_pole() {
+    let r = rt();
+    let mut ops = flag(json!({}));
+    let walk = json!({"op":"track.set","node":"pole","path":"translation","keys":[[0,[0,0,0]],[20,[0,0,-3]]]});
+    ops.as_array_mut().unwrap().insert(3, walk);
+    let v = run(&r, ops, json!([{"kind":"inspect","frame":20}]));
+    let n = v["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+    let b = &n.iter().find(|n| n["id"] == "flag").unwrap()["world_bounds"];
+    // The held edge is at the pole, the rest trails behind.
+    assert!((b["min"][2].as_f64().unwrap() + 3.0).abs() < 0.1, "{b}");
+    assert!(b["max"][2].as_f64().unwrap() > -2.8, "{b}");
+}
+
+#[test]
+fn released_cloth_falls_and_smooth_copies_move_too() {
+    let r = rt();
+    let mut ops = flag(json!({"wind":[0,0,0],"to":60,"release":10}));
+    ops.as_array_mut().unwrap().extend([
+        json!({"op":"mesh.subdivide","id":"smooth","source":"flying","levels":1}),
+        json!({"op":"mesh.unwrap","id":"tiled","source":"smooth"}),
+        json!({"op":"node.create","id":"copy","mesh":"tiled","translation":[0.5,2,0],"rotation_euler_deg":[90,0,0]}),
+    ]);
+    let (v, p) = at(&r, ops, Some(60));
+    assert_eq!(v["warnings"], json!([]));
+    assert!(p("flag")[1] < 1.0, "{:?}", p("flag"));
+    assert!((p("copy")[1] - p("flag")[1]).abs() < 0.05);
+    let v = run(
+        &r,
+        json!([{"op":"mesh.displace","id":"rough","source":"flying","height":0.01}]),
+        json!([]),
+    );
+    let w = v["warnings"].to_string();
+    assert!(w.contains("stands still"), "{w}");
+}
+
+#[test]
+fn moving_cloth_exports_as_morph_targets() {
+    let r = rt();
+    let v = run(
+        &r,
+        flag(json!({})),
+        json!([{"kind":"export","format":"glb"}, {"kind":"export","format":"glb","animation":false}]),
+    );
+    let glb = |i: usize| -> (Value, Vec<u8>) {
+        let id = v["outputs"][i]["artifacts"][0]["id"].as_str().unwrap();
+        let b = r.artifact(id).unwrap().bytes.clone();
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        let doc = serde_json::from_slice(&b[20..20 + n]).unwrap();
+        (doc, b[28 + n..].to_vec())
+    };
+    let (doc, _) = glb(0);
+    let mesh = &doc["meshes"][0];
+    let n = mesh["weights"].as_array().unwrap().len();
+    assert!(n > 3);
+    assert_eq!(
+        mesh["primitives"][0]["targets"].as_array().unwrap().len(),
+        n
+    );
+    let path = &doc["animations"][0]["channels"][0]["target"]["path"];
+    assert_eq!(path, "weights");
+    let still = glb(1).0;
+    assert!(still["meshes"][0].get("weights").is_none() && still.get("animations").is_none());
+}
+
+#[test]
+fn moving_cloth_that_makes_no_sense_says_why() {
+    let cases = [
+        (json!({"result":"settle"}), "to"),
+        (json!({"to":0}), "to"),
+        (json!({"to":9000}), "to"),
+        (json!({"release":20}), "release"),
+        (json!({"lead_in":11}), "lead_in"),
+        (json!({"gusts":2}), "gusts"),
+    ];
+    for (extra, field) in cases {
+        let v = run(&rt(), flag(extra.clone()), json!([]));
+        assert_eq!(v["error"]["code"], "INVALID_VALUE", "{extra} {v}");
+        assert_eq!(v["error"]["path"], format!("/ops/3/{field}"), "{v}");
+    }
+    let r = rt();
+    run(&r, flag(json!({})), json!([]));
+    let more = json!([{"op":"mesh.drape","id":"again","node":"flag","to":9}]);
+    assert_eq!(run(&r, more, json!([]))["error"]["path"], "/ops/0/node");
+    let skin = json!([{"op":"skin.create","id":"k","node":"flag","joints":["pole"]}]);
+    assert_eq!(run(&r, skin, json!([]))["error"]["path"], "/ops/0/node");
+}

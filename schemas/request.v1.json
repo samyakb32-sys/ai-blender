@@ -2435,7 +2435,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Let a node's mesh fall as cloth until it rests on what is under it, and store the result as\na new mesh on that node: tablecloths, blankets, curtains, flags. Start from a sheet with\nenough points (`mesh.plane` with `divisions` 30..60) placed above or beside the things.",
+          "description": "Let a node's mesh fall as cloth, and store the shape it rests in, or its motion, as\na new mesh on that node: tablecloths, blankets, curtains, flags. Start from a sheet with\nenough points (`mesh.plane` with `divisions` 30..60) placed above or beside the things.",
           "properties": {
             "floor": {
               "anyOf": [
@@ -2456,6 +2456,14 @@
                 "null"
               ]
             },
+            "from": {
+              "description": "First frame of the motion, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "gravity": {
               "description": "Metres per second squared, default `[0, -9.81, 0]`.",
               "items": {
@@ -2469,9 +2477,25 @@
                 "null"
               ]
             },
+            "gusts": {
+              "description": "How unsteady the wind is, 0 to 1. Default 0.5 for animate, 0 for settle.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "id": {
               "description": "The new mesh.",
               "type": "string"
+            },
+            "lead_in": {
+              "description": "Seconds simulated before `from` with everything else standing still, so that a flag\nalready flies at the first frame. Default 0, at most 10. Animate only.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "node": {
               "description": "The node whose mesh is the cloth.",
@@ -2518,8 +2542,27 @@
                 "null"
               ]
             },
+            "release": {
+              "description": "The frame at which `pins` and `pin_side` let go. Animate only.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default settle: the shape it comes to rest in. Animate keeps the whole motion, seen from\nframe `from` to `to`; naming `to` is enough to ask for it. Things with keyframes then\npush the cloth, and a held cloth follows its own node: a flag on a pole, a cape."
+            },
             "seconds": {
-              "description": "Longest time to fall, default 5, at most 20. It stops when it rests.",
+              "description": "Settle: longest time to fall, default 5, at most 20. It stops when it rests.",
               "format": "double",
               "type": [
                 "number",
@@ -2539,6 +2582,14 @@
               "format": "double",
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame of the motion, default 120 frames after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
                 "null"
               ]
             },

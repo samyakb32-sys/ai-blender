@@ -1084,7 +1084,7 @@ pub enum Side {
     MinusZ,
 }
 
-/// Let a node's mesh fall as cloth until it rests on what is under it, and store the result as
+/// Let a node's mesh fall as cloth, and store the shape it rests in, or its motion, as
 /// a new mesh on that node: tablecloths, blankets, curtains, flags. Start from a sheet with
 /// enough points (`mesh.plane` with `divisions` 30..60) placed above or beside the things.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1103,7 +1103,28 @@ pub struct MeshDrape {
     /// Hold the whole edge that lies farthest this way: `+y` for a curtain, `-x` for a flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_side: Option<Side>,
-    /// Longest time to fall, default 5, at most 20. It stops when it rests.
+    /// Default settle: the shape it comes to rest in. Animate keeps the whole motion, seen from
+    /// frame `from` to `to`; naming `to` is enough to ask for it. Things with keyframes then
+    /// push the cloth, and a held cloth follows its own node: a flag on a pole, a cape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<PhysicsResult>,
+    /// First frame of the motion, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame of the motion, default 120 frames after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Seconds simulated before `from` with everything else standing still, so that a flag
+    /// already flies at the first frame. Default 0, at most 10. Animate only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in: Option<f64>,
+    /// The frame at which `pins` and `pin_side` let go. Animate only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<i64>,
+    /// How unsteady the wind is, 0 to 1. Default 0.5 for animate, 0 for settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gusts: Option<f64>,
+    /// Settle: longest time to fall, default 5, at most 20. It stops when it rests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
     /// 0 is silk, 0.3 cotton (default), 1 leather.
@@ -2839,6 +2860,9 @@ pub struct Topology {
     /// Distinct face tags, sorted (what selectors can name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// First and last frame between which it changes shape (cloth in motion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<[i64; 2]>,
 }
 
 // ---------------------------------------------------------------------------

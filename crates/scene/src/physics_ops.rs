@@ -3,7 +3,7 @@
 use super::super::{finite, finite3, new_id, require, Changes, Ctx};
 use super::{in_range, positive, OUT_OF_RANGE};
 use crate::eval::Pose;
-use crate::model::{Kind, MeshAsset, Node, Scene, Track, TICKS_PER_FRAME};
+use crate::model::{Kind, MeshAsset, Moves, Node, Scene, Track, TICKS_PER_FRAME};
 use engine3d_geometry::{triangulate_polygon, Mesh};
 use engine3d_physics::{
     run, Body, Cloth, Form, Joint, JointKind, Motion, Outcome, Part, Place, World,
@@ -17,6 +17,8 @@ const MAX_BODIES: usize = 1000;
 const MAX_FRAMES: i64 = 3000;
 /// Falling bodies times frames.
 const MAX_WORK: i64 = 200_000;
+/// Most points times frames kept of a cloth in motion.
+const MAX_CLOTH_FRAMES: i64 = 5_000_000;
 const MAX_CLOTH: usize = 5000;
 /// Most triangles all obstacles have together.
 const MAX_OBSTACLE_TRIANGLES: usize = 2_000_000;
@@ -240,6 +242,12 @@ fn in_the_way(
         }
         let why = if n.skin.is_some() {
             "bends with its joints"
+        } else if n
+            .mesh
+            .as_ref()
+            .is_some_and(|m| scene.meshes[m].moves.is_some())
+        {
+            "changes its shape"
         } else if follow.contains(id) {
             "is placed by a constraint on something simulated here"
         } else {
@@ -828,10 +836,45 @@ pub fn drape(
         let m = format!("node '{}' bends with its joints", o.node);
         return Err(invalid(cx, "node", &o.node, m));
     }
+    let fps = frames_per_second(scene);
+    let play = match o.result {
+        Some(r) => r == p::PhysicsResult::Animate,
+        None => o.to.is_some() || o.from.is_some() || o.lead_in.is_some() || o.release.is_some(),
+    };
+    let only_animate = [
+        ("from", o.from.is_some()),
+        ("to", o.to.is_some()),
+        ("lead_in", o.lead_in.is_some()),
+        ("release", o.release.is_some()),
+    ];
+    if let Some((field, _)) = only_animate.iter().find(|f| f.1 && !play) {
+        let m = format!("{field} is for a motion, but result is \"settle\"");
+        return Err(invalid(cx, field, &o.id, m).with_hint("Set \"result\":\"animate\"."));
+    }
     let seconds = positive(cx, "seconds", o.seconds.unwrap_or(5.0), &o.id)?;
     if seconds > 20.0 {
-        return Err(invalid(cx, "seconds", &o.id, "must be at most 20"));
+        return Err(invalid(cx, "seconds", &o.id, "must be at most 20")
+            .with_hint("For a longer motion give from and to."));
     }
+    let from = o.from.unwrap_or(0);
+    // As for physics.simulate; `seconds` also says how long, if there is no `to`.
+    let long = o.seconds.map_or(120, |s| (s * fps).ceil() as i64);
+    let to = o.to.unwrap_or(from.saturating_add(long));
+    let shown = to
+        .checked_sub(from)
+        .filter(|f| (1..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000);
+    let Some(shown) = shown else {
+        let m = format!("to must be 1 to {MAX_FRAMES} frames after from ({from}), got {to}");
+        return Err(invalid(cx, "to", &o.id, m));
+    };
+    let lead_in = ranged(cx, "lead_in", o.lead_in.unwrap_or(0.0), 10.0, &o.id)?;
+    let before = (lead_in * fps).ceil() as usize;
+    if let Some(r) = o.release.filter(|r| !(from..to).contains(r)) {
+        let m = format!("release must be a frame from {from} to before {to}, got {r}");
+        return Err(invalid(cx, "release", &o.id, m));
+    }
+    let gusts = o.gusts.unwrap_or(if play { 0.5 } else { 0.0 });
+    let gusts = ranged(cx, "gusts", gusts, 1.0, &o.id)?;
     let stiffness = ranged(cx, "stiffness", o.stiffness.unwrap_or(0.3), 1.0, &o.id)?;
     let weight = positive(cx, "weight", o.weight.unwrap_or(0.2), &o.id)?;
     let friction = ranged(cx, "friction", o.friction.unwrap_or(0.5), 10.0, &o.id)?;
@@ -845,6 +888,19 @@ pub fn drape(
         );
         return Err(invalid(cx, "node", &o.node, m)
             .with_hint("Use fewer divisions (mesh.plane divisions 40 is 1681 points); smooth the result with mesh.subdivide."));
+    }
+    let kept = mesh.positions.len() as i64 * shown;
+    if play && kept > MAX_CLOTH_FRAMES {
+        let m = format!(
+            "{} points over {shown} frames are more than {MAX_CLOTH_FRAMES} together",
+            mesh.positions.len()
+        );
+        return Err(invalid(cx, "to", &o.id, m).with_hint("Use fewer divisions or frames."));
+    }
+    if scene.meshes[&mesh_id].moves.is_some() {
+        let m = format!("mesh '{mesh_id}' already moves");
+        return Err(invalid(cx, "node", &o.node, m)
+            .with_hint("Set the node's mesh back to the still sheet first."));
     }
     if mesh.positions.len() < 100 {
         ch.warnings.push(format!(
@@ -863,7 +919,11 @@ pub fn drape(
     let blocks = in_the_way(scene, cx, &around, ch)?;
     let mut ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
     ids.push(&o.node);
-    let poses = poses(scene, cx, None, &ids)?;
+    let mut poses = poses(scene, cx, play.then_some((from, to)), &ids)?;
+    if before > 0 {
+        let first = std::iter::repeat_n(poses.0[0].clone(), before);
+        poses.0.splice(0..0, first);
+    }
     let mut parts = Parts::default();
     let around = obstacles(scene, &around, &blocks, &poses, &mut parts);
     let to_world = poses.at(0).world[&o.node];
@@ -925,29 +985,53 @@ pub fn drape(
     }
     let held = !pins.is_empty();
     let floor = floor(cx, o.floor, around.lowest.min(lo.y))?;
-    let fps = 30.0;
+    let pins: Vec<u32> = pins.into_iter().collect();
+    if o.release.is_some() && !held {
+        let m = "nothing holds the cloth: name pins or pin_side";
+        return Err(invalid(cx, "release", &o.id, m));
+    }
+    // The way from the node to the world, frame by frame, if it moves.
+    let ways: Vec<DMat4> = poses.0.iter().map(|p| p.world[&o.node]).collect();
+    let carried = ways.windows(2).any(|w| w[0] != w[1]);
+    let rest = |i: &u32| DVec3::from_array(mesh.positions[*i as usize]);
+    let led = if carried {
+        let at = |w: &DMat4| pins.iter().map(|i| w.transform_point3(rest(i))).collect();
+        ways.iter().map(at).collect()
+    } else {
+        Vec::new()
+    };
+    let frames = if play {
+        before + shown as usize
+    } else {
+        (seconds * fps).ceil() as usize
+    };
     let world = World {
         bodies: around.bodies,
         joints: Vec::new(),
         cloths: vec![Cloth {
             points,
             triangles: cut,
-            pins: pins.into_iter().collect(),
+            pins,
+            led,
+            release: o.release.map(|r| before + (r - from) as usize),
             weight,
             stiffness,
             friction,
             thickness,
-            drag: 2.0,
+            // To come to rest it needs more than the air gives.
+            drag: if play { 0.3 } else { 2.0 },
             wind,
+            gusts,
+            air: play,
         }],
         gravity: pull,
         floor,
         frames_per_second: fps,
-        frames: (seconds * fps).ceil() as usize,
+        frames,
         turn_drag: 0.0,
-        until_rest: true,
+        until_rest: !play,
     };
-    let done = run(&world);
+    let mut done = run(&world);
     let end = done.cloths[0]
         .last()
         .filter(|e| e.len() == mesh.positions.len());
@@ -963,11 +1047,36 @@ pub fn drape(
             "Put it clear of the things below, with a floor or something to land on, or pin it.",
         ));
     };
-    if !done.at_rest && !(held && wind != DVec3::ZERO) {
+    if !play && !done.at_rest && !(held && wind != DVec3::ZERO) {
         ch.warnings.push(format!(
             "mesh.drape '{}': the cloth still moved a little after {seconds} s; its shape is the one at that time",
             o.id
         ));
+    }
+    if play {
+        let mut mesh = Mesh::clone(mesh);
+        let shapes = done.cloths.swap_remove(0);
+        let mut keys = Vec::with_capacity(shapes.len() - before);
+        for (i, points) in shapes.iter().enumerate().skip(before) {
+            let back = ways[i.min(ways.len() - 1)].inverse();
+            let at = |p: &DVec3| back.transform_point3(*p).as_vec3().to_array();
+            let points: Vec<[f32; 3]> = points.iter().map(at).collect();
+            if !points.iter().flatten().all(|v| v.abs() < 1e12) {
+                return Err(invalid(cx, "", &o.id, OUT_OF_RANGE));
+            }
+            keys.push(((from + (i - before) as i64) * TICKS_PER_FRAME, points));
+        }
+        for f in &mut mesh.faces {
+            f.tag = Some("cloth".to_owned());
+        }
+        let b = mesh.local_bounds();
+        // Less than can be seen: a tenth of the gap to what it lies on, or so.
+        let near = (b.max - b.min).max_element() / 2000.0;
+        let keys = thinned(keys, near as f32);
+        scene
+            .meshes
+            .insert(o.id.clone(), MeshAsset::moving(mesh, Moves { keys }));
+        return put_on(scene, o, &node, ch);
     }
     let mut mesh = Mesh::clone(mesh);
     for (p, q) in mesh.positions.iter_mut().zip(end) {
@@ -980,8 +1089,105 @@ pub fn drape(
         return Err(invalid(cx, "", &o.id, OUT_OF_RANGE));
     }
     scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
+    put_on(scene, o, &node, ch)
+}
+
+/// Leaves out the shapes that lie on the straight way between others.
+fn thinned(keys: Vec<(i64, Vec<[f32; 3]>)>, near: f32) -> Vec<(i64, Vec<[f32; 3]>)> {
+    /// Longest stretch tried: beyond it the search would take longer than it saves.
+    const STRETCH: usize = 30;
+    let fits = |a: usize, b: usize| {
+        (a + 1..b).all(|m| {
+            let t = (keys[m].0 - keys[a].0) as f32 / (keys[b].0 - keys[a].0) as f32;
+            let ends = keys[a].1.iter().zip(&keys[b].1);
+            ends.zip(&keys[m].1).all(|((a, b), p)| {
+                let off = |k: usize| a[k] + (b[k] - a[k]) * t - p[k];
+                off(0).powi(2) + off(1).powi(2) + off(2).powi(2) <= near * near
+            })
+        })
+    };
+    let mut keep = vec![0];
+    let mut a = 0;
+    while a + 1 < keys.len() {
+        let mut b = a + 1;
+        while b + 1 < keys.len() && b + 1 - a <= STRETCH && fits(a, b + 1) {
+            b += 1;
+        }
+        keep.push(b);
+        a = b;
+    }
+    let keep: BTreeSet<usize> = keep.into_iter().collect();
+    let all = keys.into_iter().enumerate();
+    all.filter(|(i, _)| keep.contains(i))
+        .map(|(_, k)| k)
+        .collect()
+}
+
+/// Most numbers a moving mesh may hold after an op on it.
+const MAX_MOVING: usize = 60_000_000;
+
+/// Stores what an op made of `source`, moving as that does. `redo` is the op itself.
+pub fn carry_on(
+    scene: &mut Scene,
+    cx: &Ctx,
+    (id, source): (&str, &str),
+    redo: impl Fn(&Mesh) -> Option<Mesh>,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let Some(moves) = scene.meshes[source].moves.clone() else {
+        return Ok(());
+    };
+    let made = Mesh::clone(&scene.meshes[id].mesh);
+    if made.positions.len() * 3 * moves.keys.len() > MAX_MOVING {
+        let m = format!(
+            "'{source}' moves through {} shapes: with {} points each that is too much",
+            moves.keys.len(),
+            made.positions.len()
+        );
+        return Err(
+            invalid(cx, "source", id, m).with_hint("Use fewer levels, divisions or frames.")
+        );
+    }
+    let mut mesh = Mesh::clone(&scene.meshes[source].mesh);
+    let mut keys = Vec::with_capacity(moves.keys.len());
+    for (t, points) in &moves.keys {
+        for (p, q) in mesh.positions.iter_mut().zip(points) {
+            *p = q.map(f64::from);
+        }
+        let now = redo(&mesh).filter(|m| m.positions.len() == made.positions.len());
+        let Some(now) = now else {
+            ch.warnings.push(stands_still(source, id));
+            return Ok(());
+        };
+        let small = |p: &[f64; 3]| p.map(|v| v as f32);
+        keys.push((*t, now.positions.iter().map(small).collect()));
+    }
+    let asset = MeshAsset::moving(made, Moves { keys });
+    scene.meshes.insert(id.to_owned(), asset);
+    Ok(())
+}
+
+fn stands_still(source: &str, id: &str) -> String {
+    format!("mesh '{source}' moves, but '{id}' is made of its shape at rest and stands still")
+}
+
+/// Says so if an op took a moving mesh only as it is at rest.
+pub fn warn_still(scene: &Scene, id: &str, source: &str, ch: &mut Changes) {
+    let moves = scene.meshes.get(source).is_some_and(|m| m.moves.is_some());
+    if moves {
+        ch.warnings.push(stands_still(source, id));
+    }
+}
+
+/// Gives the node its new mesh.
+fn put_on(
+    scene: &mut Scene,
+    o: &p::MeshDrape,
+    node: &Node,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
     ch.create(&o.id);
-    let mut node = (*node).clone();
+    let mut node = node.clone();
     node.mesh = Some(o.id.clone());
     scene.nodes.insert(o.node.clone(), Arc::new(node));
     ch.update(&o.node);

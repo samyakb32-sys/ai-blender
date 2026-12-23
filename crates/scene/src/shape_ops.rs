@@ -212,7 +212,9 @@ pub fn mesh_subdivide(
         )
         .with_id(&o.source)
     })?;
-    store(scene, cx, &o.id, mesh, None, ch)
+    store(scene, cx, &o.id, mesh, None, ch)?;
+    let redo = |m: &Mesh| subdivide(m, levels, &sharp).ok();
+    super::physics_ops::carry_on(scene, cx, (&o.id, &o.source), redo, ch)
 }
 
 pub fn mesh_sculpt(

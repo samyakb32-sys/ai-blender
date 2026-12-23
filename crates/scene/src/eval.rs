@@ -63,6 +63,8 @@ pub(crate) fn local_at(scene: &Scene, id: &str, rest: Trs, ticks: Option<f64>) -
 pub struct Pose {
     pub local: BTreeMap<String, Trs>,
     pub world: BTreeMap<String, DMat4>,
+    /// The time it is for; None is the rest pose.
+    pub ticks: Option<f64>,
 }
 
 impl Pose {
@@ -150,6 +152,7 @@ impl Pose {
         let mut pose = Pose {
             local: BTreeMap::new(),
             world: BTreeMap::new(),
+            ticks,
         };
         let mut chain: Vec<&str> = Vec::new();
         for &id in ids {
@@ -188,8 +191,7 @@ impl Pose {
             return Some(b);
         }
         let node = scene.nodes.get(id)?;
-        let mesh = scene.meshes.get(node.mesh.as_ref()?)?;
-        Some(mesh.mesh.transformed_bounds(self.world.get(id)?))
+        scene.mesh_bounds(node.mesh.as_ref()?, self.world.get(id)?, self.ticks)
     }
 
     /// The skin a node draws with, if it has one that matches its mesh.
@@ -336,6 +338,10 @@ pub fn inspect(
                 genus: m.topology.genus,
                 volume: m.volume,
                 tags: m.tags.clone(),
+                moves: m.moves.as_ref().and_then(|v| {
+                    let frame = |k: &(i64, _)| k.0 / crate::model::TICKS_PER_FRAME;
+                    Some([frame(v.keys.first()?), frame(v.keys.last()?)])
+                }),
             });
         nodes.push(p::NodeReport {
             id: id.to_owned(),

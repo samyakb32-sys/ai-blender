@@ -543,13 +543,33 @@ rest in: tablecloths, blankets, curtains (`"pin_side":"+y"`), flags (`"pin_side"
 `wind`). Start from a `mesh.plane` with `divisions` 30 to 60. `stiffness` goes from silk (0) to
 leather (1). A sheet of 1681 points takes 5 to 10 s here; at most 5000 points.
 
+Name a last frame and the motion itself is kept:
+
+![A ball pushes through a red curtain](docs/images/curtain.gif) ![A striped flag in the wind](docs/images/flag.gif)
+*`examples/cloth.jsonl`*
+
+```json
+{"op":"mesh.drape","id":"flying","node":"flag","pin_side":"-x","wind":[7,0,1],"lead_in":2,"to":90}
+```
+
+- What has keyframes pushes the cloth, falling things from `physics.simulate` too. Cloth does
+  not push back.
+- A held cloth goes where its node goes: a flag on a moving pole, a cape. `release` is the frame
+  at which it is let go.
+- `gusts` (0 to 1, default 0.5) make the wind swirl; `lead_in` runs the cloth for some seconds
+  before the first frame, so that a flag already flies.
+- The node keeps an ordinary mesh with a list of shapes. `mesh.subdivide` and `mesh.unwrap`
+  keep the motion; other mesh ops take the shape at rest and say so. In GLB the shapes are
+  morph targets, which Blender plays to within 0.1 mm.
+- 90 frames of a 1681-point curtain take about 4 s here.
+
 Checked against the textbook in `crates/physics`: free fall, bounce height, sliding on a slope,
 a pendulum's period, how far a hanging sheet leans in the wind. A second run of the same request
 gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200 frames takes
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
 
-Not there yet: cloth that moves in an animation, soft bodies, liquids, smoke, breaking objects.
+Not there yet: cloth that pushes other things or meets a skinned body, soft bodies, liquids, smoke, breaking objects.
 A falling node cannot be skinned or driven by a constraint.
 
 ## Constraints

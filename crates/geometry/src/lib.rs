@@ -675,6 +675,50 @@ pub struct DrawMesh {
 }
 
 impl DrawMesh {
+    /// Leaves one of each set of equal vertices. Returns the vertex each that is left was.
+    pub fn weld(&mut self) -> Vec<u32> {
+        let bits = |v: &[f32]| -> u64 {
+            let two = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
+            two(v[0], v[1])
+        };
+        let mut seen: HashMap<(u32, u64, u32, u64), u32> = HashMap::new();
+        let mut kept: Vec<u32> = Vec::new();
+        let map: Vec<u32> = (0..self.positions.len())
+            .map(|i| {
+                let n = &self.normals[i];
+                let key = (
+                    self.source_vertex[i],
+                    bits(&n[..2]),
+                    n[2].to_bits(),
+                    bits(&self.uvs[i]),
+                );
+                *seen.entry(key).or_insert_with(|| {
+                    kept.push(i as u32);
+                    kept.len() as u32 - 1
+                })
+            })
+            .collect();
+        self.pick(&kept);
+        for i in &mut self.indices {
+            *i = map[*i as usize];
+        }
+        kept
+    }
+
+    /// Only these vertices; the triangles are left as they are.
+    pub fn pick(&mut self, kept: &[u32]) {
+        fn some<T: Copy>(all: &mut Vec<T>, kept: &[u32]) {
+            if !all.is_empty() {
+                *all = kept.iter().map(|i| all[*i as usize]).collect();
+            }
+        }
+        some(&mut self.positions, kept);
+        some(&mut self.normals, kept);
+        some(&mut self.uvs, kept);
+        some(&mut self.colors, kept);
+        some(&mut self.source_vertex, kept);
+    }
+
     pub fn bounds_f32(&self) -> ([f32; 3], [f32; 3]) {
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];

@@ -203,6 +203,7 @@ fn render(
     let mesh_hashes: Vec<&str> = draw_ids
         .iter()
         .filter_map(|id| scene.nodes[id].mesh.as_ref())
+        .filter(|m| scene.meshes[*m].moves.is_none())
         .map(|m| scene.meshes[m].hash.as_str())
         .collect();
     gpu.upload_meshes(scene, mesh_hashes, &mut counts);
@@ -243,7 +244,7 @@ fn render(
         let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
         let first = job.frames.first().copied().unwrap_or(0);
         let pose = Pose::evaluate_nodes(scene, Some(first as f64), &ids);
-        prep::frame_draw(scene, &pose, &draw_ids).bounds
+        prep::frame_draw(&scene.posed(Some(first as f64)), &pose, &draw_ids).bounds
     };
     let (lights, mut warnings) = prep::lights(scene, &extent);
     let lamps: Vec<(usize, DVec3)> = lights
@@ -391,7 +392,21 @@ fn render(
         let mut next_slot = 0;
         let too_big = &mut too_big;
         let mut run = || -> Result<(), ErrorInfo> {
+            let mut passing: Vec<String> = Vec::new();
             for (fi, &frame) in job.frames.iter().enumerate() {
+                // Moving meshes as they are now; the shapes of the last frame are let go.
+                let posed = scene.posed(Some(frame as f64));
+                if let std::borrow::Cow::Owned(now) = &posed {
+                    let moving = draw_ids.iter().filter_map(|id| now.nodes[id].mesh.as_ref());
+                    let moving = moving.filter(|m| scene.meshes[*m].moves.is_some());
+                    let shapes: Vec<String> = moving.map(|m| now.meshes[m].hash.clone()).collect();
+                    let old: Vec<_> = passing.iter().filter(|h| !shapes.contains(h)).collect();
+                    gpu.meshes.borrow_mut().retain(|h, _| !old.contains(&h));
+                    let wanted = shapes.iter().map(String::as_str);
+                    gpu.upload_meshes(now, wanted, &mut CacheCounts::default());
+                    passing = shapes;
+                }
+                let scene: &Scene = &posed;
                 let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
                 let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
@@ -678,14 +693,14 @@ fn gi_sources(
     };
     let mut out = Vec::with_capacity(draw.instances.len());
     for b in &draw.batches {
-        if let Some(m) = gpu.meshes.get(&b.mesh_hash) {
+        if let Some(m) = gpu.mesh(&b.mesh_hash) {
             let range = b.first as usize..(b.first + b.count) as usize;
-            out.extend(draw.instances[range].iter().map(|i| source(m, *i)));
+            out.extend(draw.instances[range].iter().map(|i| source(&m, *i)));
         }
     }
     for d in &draw.skinned {
-        if let Some(m) = gpu.meshes.get(&d.mesh_hash) {
-            let mut s = source(m, draw.instances[d.instance as usize]);
+        if let Some(m) = gpu.mesh(&d.mesh_hash) {
+            let mut s = source(&m, draw.instances[d.instance as usize]);
             let palette = d
                 .palette
                 .iter()
@@ -748,7 +763,7 @@ fn draw_skinned(
     materials: bool,
 ) {
     for (d, &offset) in draw.skinned.iter().zip(&palettes.offsets) {
-        let Some(m) = gpu.meshes.get(&d.mesh_hash) else {
+        let Some(m) = gpu.mesh(&d.mesh_hash) else {
             continue;
         };
         let key = format!("{}:{}", d.mesh_hash, d.skin.weights_hash);
@@ -918,7 +933,7 @@ fn lamp_shadow_pass(
 
 fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materials: bool) {
     for b in &draw.batches {
-        let Some(m) = gpu.meshes.get(&b.mesh_hash) else {
+        let Some(m) = gpu.mesh(&b.mesh_hash) else {
             continue;
         };
         // Without materials these are shadow casters.

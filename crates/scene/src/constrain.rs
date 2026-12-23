@@ -441,6 +441,7 @@ fn cycle_error(
 pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
     let plan = plan(scene)?;
     let mut pose = Pose {
+        ticks,
         local: BTreeMap::new(),
         world: BTreeMap::new(),
     };
@@ -1096,8 +1097,8 @@ fn bounds_at(scene: &Scene, nodes: &[&str], root: DMat4, ticks: Option<f64>) -> 
             pw * local_at(scene, n, node.local, ticks).matrix()
         };
         world.insert(n, m);
-        if let Some(mesh) = node.mesh.as_ref().and_then(|id| scene.meshes.get(id)) {
-            let nb = mesh.mesh.transformed_bounds(&m);
+        let nb = node.mesh.as_ref();
+        if let Some(nb) = nb.and_then(|id| scene.mesh_bounds(id, &m, ticks)) {
             if !nb.is_empty() {
                 b = b.union(&nb);
             }

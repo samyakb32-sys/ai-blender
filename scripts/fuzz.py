@@ -56,6 +56,8 @@ START = [
     {"op": "mesh.plane", "id": "m_f", "divisions": 6},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
+    {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
+    {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},

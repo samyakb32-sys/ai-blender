@@ -61,6 +61,8 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
         ids = scene.nodes_in_order();
         ids.retain(eligible);
     }
+    let posed = scene.posed(req.frame.map(|f| f as f64));
+    let scene: &Scene = &posed;
     let pose =
         Pose::try_evaluate_nodes(scene, req.frame.map(|f| f as f64), &ids).map_err(|mut e| {
             if req.frame.is_some() {

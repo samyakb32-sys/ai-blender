@@ -26,9 +26,79 @@ pub struct MeshAsset {
     pub volume: Option<f64>,
     /// Distinct face tags, sorted.
     pub tags: Vec<String>,
+    /// Shapes it takes over time (cloth in motion). `mesh` is its shape at rest.
+    pub moves: Option<Arc<Moves>>,
+}
+
+/// Positions of a mesh at some times, in ticks, rising. Straight lines between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moves {
+    pub keys: Vec<(i64, Vec<[f32; 3]>)>,
+}
+
+impl Moves {
+    /// The keys around a time, and how far it is from the first to the second.
+    fn around(&self, ticks: f64) -> (usize, usize, f64) {
+        let i = self.keys.partition_point(|k| k.0 as f64 <= ticks);
+        if i == 0 || i == self.keys.len() {
+            let k = i.saturating_sub(1);
+            return (k, k, 0.0);
+        }
+        let (a, b) = (self.keys[i - 1].0, self.keys[i].0);
+        (i - 1, i, (ticks - a as f64) / (b - a) as f64)
+    }
+
+    pub fn at(&self, ticks: f64) -> Vec<[f64; 3]> {
+        let (a, b, t) = self.around(ticks);
+        let (a, b) = (&self.keys[a].1, &self.keys[b].1);
+        let mix = |a: f32, b: f32| f64::from(a) + (f64::from(b) - f64::from(a)) * t;
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])])
+            .collect()
+    }
 }
 
 impl MeshAsset {
+    /// A mesh that changes shape. Every key has a position for each of the mesh's.
+    pub fn moving(mesh: Mesh, moves: Moves) -> Self {
+        debug_assert!(moves.keys.iter().all(|k| k.1.len() == mesh.positions.len()));
+        let mut asset = Self::new(mesh);
+        let mut h = blake3::Hasher::new();
+        h.update(asset.hash.as_bytes());
+        for (t, points) in &moves.keys {
+            h.update(&t.to_le_bytes());
+            for v in points.iter().flatten() {
+                h.update(&v.to_le_bytes());
+            }
+        }
+        asset.hash = h.finalize().to_hex()[..32].to_owned();
+        asset.moves = Some(Arc::new(moves));
+        asset
+    }
+
+    /// The mesh as it is at a time; None if it is always the same.
+    pub fn at(&self, ticks: f64) -> Option<MeshAsset> {
+        let moves = self.moves.as_ref()?;
+        let mut mesh = Mesh::clone(&self.mesh);
+        mesh.positions = moves.at(ticks);
+        let (a, b, t) = moves.around(ticks);
+        let mut h = blake3::Hasher::new();
+        h.update(self.hash.as_bytes());
+        h.update(&(a as u64).to_le_bytes());
+        h.update(&(b as u64).to_le_bytes());
+        h.update(&t.to_le_bytes());
+        Some(MeshAsset {
+            hash: h.finalize().to_hex()[..32].to_owned(),
+            local_bounds: mesh.local_bounds(),
+            topology: self.topology,
+            volume: self.topology.closed_manifold.then(|| mesh.volume()),
+            tags: self.tags.clone(),
+            mesh: Arc::new(mesh),
+            moves: None,
+        })
+    }
+
     pub fn new(mesh: Mesh) -> Self {
         let bytes = serde_json::to_vec(&mesh).unwrap_or_default();
         let hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
@@ -43,6 +113,7 @@ impl MeshAsset {
             topology,
             volume,
             tags,
+            moves: None,
         }
     }
 }
@@ -751,6 +822,34 @@ impl Scene {
             Kind::Skin => self.skins.keys().map(String::as_str).collect(),
             Kind::Constraint => self.constraints.keys().map(String::as_str).collect(),
         }
+    }
+
+    /// The scene with every moving mesh in the shape it has at `frame`.
+    pub fn posed(&self, frame: Option<f64>) -> std::borrow::Cow<'_, Scene> {
+        use std::borrow::Cow;
+        let Some(frame) = frame.filter(|_| self.meshes.values().any(|m| m.moves.is_some())) else {
+            return Cow::Borrowed(self);
+        };
+        let mut scene = self.clone();
+        for m in scene.meshes.values_mut() {
+            if let Some(now) = m.at(Self::frame_to_ticks(frame)) {
+                *m = now;
+            }
+        }
+        Cow::Owned(scene)
+    }
+
+    /// World box of a mesh drawn with `world` at a time.
+    pub fn mesh_bounds(&self, mesh: &str, world: &DMat4, ticks: Option<f64>) -> Option<Aabb> {
+        let asset = self.meshes.get(mesh)?;
+        let (Some(moves), Some(t)) = (&asset.moves, ticks) else {
+            return Some(asset.mesh.transformed_bounds(world));
+        };
+        let mut b = Aabb::EMPTY;
+        for p in moves.at(t) {
+            b.include(world.transform_point3(DVec3::from_array(p)));
+        }
+        Some(b)
     }
 
     /// BLAKE3 hash (128-bit hex) of the canonical JSON of the authoring state.

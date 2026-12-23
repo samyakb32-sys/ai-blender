@@ -77,6 +77,10 @@ pub(super) fn skin_create(
         heads.push(jw.w_axis.truncate());
     }
     let asset = &scene.meshes[&mesh_id];
+    if asset.moves.is_some() {
+        let m = format!("mesh '{mesh_id}' already moves by itself, so it cannot follow joints");
+        return Err(cx.err(ErrorCode::InvalidValue, "node", m).with_id(&o.node));
+    }
     let bind_positions: Vec<DVec3> = asset
         .mesh
         .positions

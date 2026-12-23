@@ -74,8 +74,12 @@ pub struct Cloth {
     /// In the world.
     pub points: Vec<DVec3>,
     pub triangles: Vec<[u32; 3]>,
-    /// Points that stay where they are.
+    /// Points that are held.
     pub pins: Vec<u32>,
+    /// Where the pins are at every frame, if they are led about.
+    pub led: Vec<Vec<DVec3>>,
+    /// The frame at which the pins let go.
+    pub release: Option<usize>,
     /// Kilograms per square metre.
     pub weight: f64,
     /// 0 is silk, 1 is leather.
@@ -86,6 +90,10 @@ pub struct Cloth {
     pub drag: f64,
     /// Metres per second.
     pub wind: DVec3,
+    /// How much the wind swirls, 0..1.
+    pub gusts: f64,
+    /// Whether air that stands still slows it down, as a parachute. Not needed to come to rest.
+    pub air: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -417,8 +425,18 @@ pub fn run(world: &World) -> Outcome {
                 }
             }
         }
+        for (c, h) in world.cloths.iter().zip(&cloth_handles) {
+            if c.release == Some(frame) {
+                if let Some(s) = h.and_then(|h| sim.soft_bodies.get_mut(h)) {
+                    for i in &c.pins {
+                        s.set_particle_pinned(*i as usize, false);
+                    }
+                }
+            }
+        }
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
+            let time = (frame as f64 + t) / world.frames_per_second;
             for (b, h) in world.bodies.iter().zip(&handles) {
                 let led = match &b.motion {
                     Motion::Led(p) => p,
@@ -432,7 +450,12 @@ pub fn run(world: &World) -> Outcome {
             }
             for (c, h) in world.cloths.iter().zip(&cloth_handles) {
                 if let Some(s) = h.and_then(|h| sim.soft_bodies.get_mut(h)) {
-                    blow(c, s);
+                    if let Some([from, to]) = c.led.get(frame..frame + 2) {
+                        for ((i, a), b) in c.pins.iter().zip(from).zip(to) {
+                            s.set_particle_kinematic_target(*i as usize, v(a.lerp(*b, t)));
+                        }
+                    }
+                    blow(c, s, time);
                 }
             }
             sim.step();
@@ -465,11 +488,39 @@ fn still(out: &Outcome, near: f64, draped: &[f64]) -> bool {
         })
 }
 
+/// A wave as smooth as a sine, from plain arithmetic, which is the same on every machine.
+fn wave(turns: f64) -> f64 {
+    let half = (turns * 2.0).floor();
+    let u = turns * 2.0 - half;
+    let up = 4.0 * u * (1.0 - u);
+    if half.rem_euclid(2.0) == 0.0 {
+        up
+    } else {
+        -up
+    }
+}
+
 /// Push of the wind on each point of a cloth, by the way its faces look.
-fn blow(c: &Cloth, s: &mut r::SoftBody) {
-    if c.wind == DVec3::ZERO {
+fn blow(c: &Cloth, s: &mut r::SoftBody, time: f64) {
+    if c.wind == DVec3::ZERO && !c.air {
         return;
     }
+    // Swirls drift with the wind: seen from one place it turns to and fro and swells.
+    let strength = c.wind.length();
+    let along = c.wind.normalize_or_zero();
+    let size = shape::extent(&c.points).max(1e-6);
+    let (side, up) = along.any_orthonormal_pair();
+    let swirl = |p: DVec3| {
+        if c.gusts == 0.0 || strength == 0.0 {
+            return DVec3::ZERO;
+        }
+        let gone = (strength * time - p.dot(along)) / size;
+        let (a, b) = (p.dot(side) / size, p.dot(up) / size);
+        let turn = wave(gone * 0.9 + 0.2 * b) + 0.6 * wave(gone * 1.7 + 0.3 * a + 0.37);
+        let rise = wave(gone * 0.7 + 0.3 * a + 0.61) + 0.5 * wave(gone * 1.9 + 0.2 * b + 0.13);
+        let swell = wave(gone * 0.31 + 0.2);
+        (side * turn * 0.4 + up * rise * 0.25 + along * swell * 0.35) * strength * c.gusts
+    };
     let n = s.num_particles();
     let at: Vec<DVec3> = s.particle_positions().map(w).collect();
     let speed: Vec<DVec3> = s.particle_velocities().map(w).collect();
@@ -477,7 +528,8 @@ fn blow(c: &Cloth, s: &mut r::SoftBody) {
     for t in &c.triangles {
         let [a, b, d] = t.map(|i| i as usize);
         let area = (at[b] - at[a]).cross(at[d] - at[a]) / 2.0;
-        let flow = c.wind - (speed[a] + speed[b] + speed[d]) / 3.0;
+        let middle = (at[a] + at[b] + at[d]) / 3.0;
+        let flow = c.wind + swirl(middle) - (speed[a] + speed[b] + speed[d]) / 3.0;
         // Pressure of moving air on a plate: density times speed squared.
         let push = area.normalize_or_zero() * flow.dot(area) * flow.length() * 1.2;
         for i in [a, b, d] {
