@@ -75,7 +75,9 @@ pub struct Instance {
     /// x 255.
     pub object_id: u32,
     pub ior: f32,
-    pub _pad: [u32; 2],
+    /// The mean colour of a mesh that shines in its own colours, else white: 8 bits each.
+    pub tint: u32,
+    pub _pad: u32,
 }
 
 #[repr(C)]
@@ -143,6 +145,12 @@ struct GpuTexture {
 }
 
 impl Instance {
+    /// The light it gives off, on average over the mesh.
+    pub fn shines(&self) -> [f32; 3] {
+        let share = |k: usize| (self.tint >> (8 * k) & 255) as f32 / 255.0;
+        [0, 1, 2].map(|k| self.emissive[k] * share(k))
+    }
+
     /// Share of light that goes through, as the shader sees it.
     pub fn transmission(&self) -> f32 {
         (self.object_id >> 24) as f32 / 255.0

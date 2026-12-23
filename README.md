@@ -722,6 +722,50 @@ A falling node cannot be skinned or driven by a constraint.
 - Not there yet: smoke seen in mirrors, in reflections and through glass, smoke that glass
   colours, and a volume format to export (glTF has none; the export says so).
 
+### Particles: sparks, rain, snow, confetti
+
+![Sparks fly from a grinding wheel](docs/images/sparks.gif)
+![A cabin in falling snow](docs/images/snow.jpg)
+*`examples/particles.jsonl`*
+
+```json
+{"op":"mesh.particles","id":"flakes","kind":"snow","source":{"at":[0,4,0],"size":[9,0.2,9]},"wind":[0.35,0,0],"to":45},
+{"op":"node.create","id":"falling","mesh":"flakes","material":"white"}
+```
+
+- `kind` is `sparks`, `embers`, `rain`, `snow`, `dust` or `confetti`, and sets everything else:
+  speed, weight, drag, size, colour, what happens on a hit. Any of it can be changed.
+- They start at a point, in a ball or a box, or all over a node, which may move. `rate` is per
+  second, `burst` all at once.
+- They bounce off, stop at or stick to the visible meshes, also those with keyframes.
+- The result is a mesh with another shape at every frame. Give sparks a material that is black
+  with `emissive`; each particle's own colour multiplies it. `mesh` makes them copies of a mesh.
+- At most 50,000 alive at once. Not there yet: particles that push each other or other things,
+  splashes where rain lands, trails that curve.
+
+## Camera blur and camera moves
+
+![The same cups, with the focus on the middle one and on the front one](docs/images/focus.jpg)
+![A fan turns and a ball flies by](docs/images/motion_blur.jpg)
+*`examples/camera.jsonl`*
+
+```json
+{"kind":"render","camera":"cam","focus":{"node":"cup","f_stop":1.8}},
+{"kind":"render","camera":"cam","frames":[15],"motion_blur":0.5}
+```
+
+- `focus` blurs what is nearer or farther than a node, a point (`at`) or a `distance`. A smaller
+  `f_stop` blurs more, as on a camera with a 24 mm high sensor: small things close by need
+  1.4 to 4, a house needs less than 1.
+- `motion_blur` is how much of a frame the shutter is open: 0.5 is what films use.
+- `camera.move` gives a camera keys (`frame`, `eye`, `target`, `vertical_fov_deg`) which it passes
+  smoothly, or an `orbit` round its target: `{"orbit":{"to":90}}` is a turntable. It goes into GLB
+  files, and `constraint.look_at` can still aim it.
+- Both work on the finished picture and its depths, and never change the `object_id`
+  and `depth` passes. A 1920 x 1080 picture took 7.5 s with `focus` and 5.6 s without (one run each). Hidden things that a real lens would see round an edge are
+  guessed from their surroundings, glass is blurred as its front surface, and mirrors as the mirror.
+- Liquids and smoke have no motion blur; bent paths within one frame count as straight.
+
 ## Sky
 
 ![The same hills with a low sun and at noon](docs/images/sky.jpg)

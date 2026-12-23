@@ -19,6 +19,7 @@ pub mod extrude;
 pub mod hair;
 pub mod noise;
 pub mod par;
+pub mod particles;
 pub mod sculpt;
 pub mod select;
 pub mod subdivide;

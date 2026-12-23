@@ -62,6 +62,8 @@ run example_water example examples/water.jsonl ""
 run example_materials example examples/materials.jsonl ""
 run example_hair example examples/hair.jsonl INVALID_VALUE
 run example_fire example examples/fire.jsonl INVALID_VALUE
+run example_particles example examples/particles.jsonl INVALID_VALUE
+run example_camera example examples/camera.jsonl UNKNOWN_NODE
 run example_photo example examples/photo.jsonl "" examples
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE

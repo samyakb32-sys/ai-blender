@@ -130,7 +130,7 @@ pub fn hair(
         (Some(_), Some(to)) => {
             let frames = to
                 .checked_sub(from)
-                .filter(|f| (1..=3000).contains(f) && from.abs() <= 1_000_000);
+                .filter(|f| (1..=3000).contains(f) && from.unsigned_abs() <= 1_000_000);
             let Some(frames) = frames else {
                 let m = format!("to must be 1 to 3000 frames after from ({from}), got {to}");
                 return Err(bad("to", m));

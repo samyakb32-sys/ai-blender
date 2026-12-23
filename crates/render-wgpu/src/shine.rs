@@ -773,7 +773,7 @@ impl<'a> Tracer<'a> {
                 * Vec3::from_slice(&read(&maps.base, true)),
             metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
             rough: (i.params[1] * mr[1] * read(&maps.roughness, false)[0]).clamp(0.03, 1.0),
-            emission: Vec3::from_slice(&i.emissive) * Vec3::from_slice(&read(&maps.emissive, true)),
+            emission: Vec3::from_slice(&i.shines()) * Vec3::from_slice(&read(&maps.emissive, true)),
             cover: self.scene.cover(h.tri, h.u, h.v),
             glass: i.transmission(),
             ior: i.ior,

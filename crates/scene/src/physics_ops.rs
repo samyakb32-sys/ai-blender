@@ -435,7 +435,7 @@ pub fn simulate(
     let frames = to
         .checked_sub(from)
         .filter(|n| (1..=MAX_FRAMES).contains(n));
-    let Some(frames) = frames.filter(|_| from.abs() <= 1_000_000) else {
+    let Some(frames) = frames.filter(|_| from.unsigned_abs() <= 1_000_000) else {
         let m = format!("to must be 1 to {MAX_FRAMES} frames after from, got {from} to {to}");
         return Err(cx.err(ErrorCode::InvalidValue, "to", m));
     };
@@ -870,7 +870,7 @@ pub fn drape(
     let to = o.to.unwrap_or(from.saturating_add(long));
     let shown = to
         .checked_sub(from)
-        .filter(|f| (1..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000);
+        .filter(|f| (1..=MAX_FRAMES).contains(f) && from.unsigned_abs() <= 1_000_000);
     let Some(shown) = shown else {
         let m = format!("to must be 1 to {MAX_FRAMES} frames after from ({from}), got {to}");
         return Err(invalid(cx, "to", &o.id, m));
@@ -965,7 +965,16 @@ pub fn drape(
             (lo.min(*p), hi.max(*p))
         });
     let size = (hi - lo).max_element();
-    let thickness = positive(cx, "thickness", o.thickness.unwrap_or(size / 200.0), &o.id)?;
+    // Thicker than the way between its points, each would push at hundreds of others.
+    let most = (2.0 * area / cut.len() as f64).sqrt();
+    let thickness = o.thickness.unwrap_or(most.min(size / 200.0));
+    let thickness = positive(cx, "thickness", thickness, &o.id)?;
+    if thickness > most {
+        let m = format!(
+            "thickness must be at most {most:.3} m, the way between the cloth's points, got {thickness}"
+        );
+        return Err(invalid(cx, "thickness", &o.id, m));
+    }
     let mut pins: BTreeSet<u32> = BTreeSet::new();
     for (i, at) in o.pins.iter().flatten().enumerate() {
         let at = DVec3::from_array(finite3(cx, &format!("pins/{i}"), *at)?);

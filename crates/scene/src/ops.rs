@@ -213,6 +213,7 @@ pub fn apply_op_with(
         Op::MeshHair(o) => geo::hair_ops::hair(scene, &cx, o, ch)?,
         Op::MeshLiquid(o) => geo::liquid_ops::liquid(scene, &cx, o, ch)?,
         Op::VolumeSmoke(o) => geo::volume_ops::smoke(scene, &cx, o, ch)?,
+        Op::MeshParticles(o) => geo::particle_ops::particles(scene, &cx, o, ch)?,
         Op::VolumeCreate(o) => geo::volume_ops::create(scene, &cx, o, ch)?,
         Op::VolumeDelete(o) => geo::volume_ops::delete(scene, &cx, o, ch)?,
         Op::NodeScatter(o) => geo::make_ops::node_scatter(scene, &cx, o, ch)?,
@@ -783,6 +784,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
             let (cam, warning) = frame_camera(scene, &cx, o)?;
@@ -966,7 +968,107 @@ fn make_camera(
         vertical_fov_deg: fov,
         near,
         far,
+        moves: Vec::new(),
+        even: false,
+        gentle: false,
     })
+}
+
+/// `camera.move`: keys of a camera's way.
+fn move_camera(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::CameraMove,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let Some(old) = scene.cameras.get(&o.camera) else {
+        return Err(unknown(scene, cx, "camera", &o.camera, Kind::Camera));
+    };
+    let mut cam = Camera::clone(old);
+    let bad = |field: &str, m: String| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.camera);
+    if o.orbit.is_some() && !o.keys.is_empty() {
+        return Err(bad("orbit", "send keys or an orbit, not both".into()));
+    }
+    if o.keys.len() > 1000 {
+        return Err(bad("keys", "at most 1000 keys".into()));
+    }
+    let mut keys: Vec<crate::model::CameraKey> = Vec::new();
+    let far = |f: i64| f.unsigned_abs() > 1_000_000;
+    if let Some(orbit) = &o.orbit {
+        let from = orbit.from.unwrap_or(0);
+        let degrees = finite(cx, "orbit/degrees", orbit.degrees.unwrap_or(360.0))?;
+        if degrees.abs() > 36_000.0 || degrees == 0.0 {
+            let m = format!("must be up to 36000 either way and not 0, got {degrees}");
+            return Err(bad("orbit/degrees", m));
+        }
+        if orbit.to <= from || far(from) || far(orbit.to) {
+            return Err(bad("orbit/to", format!("must be after from ({from})")));
+        }
+        let (eye, target) = (DVec3::from_array(cam.eye), DVec3::from_array(cam.target));
+        let axis = DVec3::from_array(cam.up).normalize_or(DVec3::Y);
+        // As many as keep the curve within a thousandth of the circle.
+        let steps = (degrees.abs() / 10.0).ceil().max(2.0) as i64;
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            let turn = DQuat::from_axis_angle(axis, (degrees * t).to_radians());
+            keys.push(crate::model::CameraKey {
+                ticks: ((from as f64 + (orbit.to - from) as f64 * t)
+                    * crate::model::TICKS_PER_FRAME as f64)
+                    .round() as i64,
+                eye: (target + turn * (eye - target)).to_array(),
+                target: cam.target,
+                vertical_fov_deg: cam.vertical_fov_deg,
+            });
+        }
+    }
+    let mut now = (cam.eye, cam.target, cam.vertical_fov_deg);
+    for (i, k) in o.keys.iter().enumerate() {
+        let field = |f: &str| format!("keys/{i}/{f}");
+        if far(k.frame) || (i > 0 && k.frame <= o.keys[i - 1].frame) {
+            return Err(bad(
+                &field("frame"),
+                "frames must rise from key to key".into(),
+            ));
+        }
+        if let Some(v) = k.eye {
+            now.0 = finite3(cx, &field("eye"), v)?;
+        }
+        if let Some(v) = k.target {
+            now.1 = finite3(cx, &field("target"), v)?;
+        }
+        if let Some(v) = k.vertical_fov_deg {
+            now.2 = finite(cx, &field("vertical_fov_deg"), v)?;
+        }
+        // The same checks as for a camera that stands still.
+        make_camera(
+            cx,
+            &o.camera,
+            now.0,
+            now.1,
+            Some(cam.up),
+            now.2,
+            cam.near,
+            cam.far,
+        )
+        .map_err(|mut e| {
+            e.message = format!("key {i} (frame {}): {}", k.frame, e.message);
+            e.path = Some(format!("/ops/{}/keys/{i}", cx.index));
+            e
+        })?;
+        keys.push(crate::model::CameraKey {
+            ticks: k.frame * crate::model::TICKS_PER_FRAME,
+            eye: now.0,
+            target: now.1,
+            vertical_fov_deg: now.2,
+        });
+    }
+    cam.moves = keys;
+    // A turn runs evenly, so that it can go round and round.
+    cam.even = o.linear == Some(true) && !cam.moves.is_empty();
+    cam.gentle = o.orbit.is_none() && !cam.even && !cam.moves.is_empty();
+    scene.cameras.insert(o.camera.clone(), Arc::new(cam));
+    ch.update(&o.camera);
+    Ok(())
 }
 
 /// `camera.frame`: aim at the centre of the subject's bounds and back off along

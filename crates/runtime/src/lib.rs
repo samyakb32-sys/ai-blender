@@ -88,6 +88,10 @@ pub struct RenderJob {
     pub bounce: bool,
     /// Halo around bright emissive materials.
     pub glow: bool,
+    /// Depth of field.
+    pub focus: Option<p::Focus>,
+    /// Share of a frame during which things that move smear.
+    pub motion_blur: f64,
 }
 
 /// Tone mapper for the colour pass.
@@ -695,6 +699,14 @@ impl Runtime {
         }
         let preset = req.preset.clone().unwrap_or_else(|| "studio".to_owned());
         req.check_look()?;
+        if let Some(node) = req.focus.as_ref().and_then(|f| f.node.as_ref()) {
+            if !scene.nodes.contains_key(node) {
+                let m = format!("no node named '{node}'");
+                return Err(ErrorInfo::new(ErrorCode::UnknownNode, m)
+                    .with_path("/focus/node")
+                    .with_id(node));
+            }
+        }
         let high_quality = req.quality.as_deref() == Some("high");
         let tonemap = match req.tonemap.as_deref() {
             Some("neutral") => Tonemap::Neutral,
@@ -715,10 +727,10 @@ impl Runtime {
         }
         // Every frame must solve before anything is rendered, so a failed frame leaves
         // no partial set of images. Constrained cameras and spot lights are kept per frame.
-        let aims = scene.constraints.values().any(|c| !c.on_node());
+        let aims = engine3d_scene::constrain::has_views(scene);
         let mut views = Vec::new();
         let mut short: Vec<(String, i64, usize)> = Vec::new();
-        if !scene.constraints.is_empty() {
+        if aims || !scene.constraints.is_empty() {
             for (j, &f) in frames.iter().enumerate() {
                 let at = |mut e: ErrorInfo| {
                     e.path = Some(if req.frames.is_some() {
@@ -807,6 +819,8 @@ impl Runtime {
             reflections: req.reflections.unwrap_or(high_quality),
             bounce,
             glow: req.glow.unwrap_or(high_quality),
+            focus: req.focus.clone(),
+            motion_blur: req.motion_blur.unwrap_or(0.0),
         };
         let out = if views.is_empty() {
             renderer.render(scene, &job)?

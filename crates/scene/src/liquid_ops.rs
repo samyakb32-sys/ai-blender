@@ -90,7 +90,7 @@ pub(super) fn blocks(
 /// Number of frames from `from` to `to`.
 pub(super) fn frames(cx: &Ctx, id: &str, from: i64, to: i64, least: i64) -> Result<i64, ErrorInfo> {
     to.checked_sub(from)
-        .filter(|f| (least..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000)
+        .filter(|f| (least..=MAX_FRAMES).contains(f) && from.unsigned_abs() <= 1_000_000)
         .ok_or_else(|| {
             let m =
                 format!("to must be {least} to {MAX_FRAMES} frames after from ({from}), got {to}");

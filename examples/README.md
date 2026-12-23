@@ -27,6 +27,8 @@ is printed per request.
 | `materials.jsonl` | Rust on edges, moss on top of a rock, glowing cracks and a brick floor, all by formula (`material.nodes`), with a GLB |
 | `hair.jsonl` | A furry animal on a lawn in the wind (`mesh.hair`), a still and a GIF; one rejected request |
 | `fire.jsonl` | A campfire at night, still and GIF (`volume.smoke`), sun shafts in a hazy hall and a cloud (`volume.create`); one rejected request |
+| `particles.jsonl` | Sparks from a grinder, a cabin in the snow, a burst of confetti (`mesh.particles`); one rejected request |
+| `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI). Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
 | `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |

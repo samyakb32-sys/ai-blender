@@ -1075,7 +1075,7 @@ impl Scene {
         }
         // Light sources count even if no ray found them.
         for (t, &(o, first, n)) in self.info.iter().enumerate() {
-            let e = self.objects[o as usize].source.instance.emissive;
+            let e = self.objects[o as usize].source.instance.shines();
             if e[0].max(e[1]).max(e[2]) > 0.0 && self.tris[t].e1 != self.tris[t].e2 {
                 let ids: Vec<u32> = (first * 2..(first + n * n) * 2).collect();
                 mark(&ids, &mut seen, &mut fresh);
@@ -1258,7 +1258,7 @@ impl Scene {
         let cover = self.cover(tri, u, v);
         let base = Vec3::from_slice(&s.instance.base_color) * self.tint(tri, u, v);
         let base = base.min(Vec3::splat(0.95));
-        let emission = Vec3::from_slice(&s.instance.emissive) * texel(&s.emissive_texture);
+        let emission = Vec3::from_slice(&s.instance.shines()) * texel(&s.emissive_texture);
         (base * texel(&s.base_texture) * cover, emission * cover)
     }
 }
@@ -1529,6 +1529,7 @@ mod tests {
         instance.base_color = [color[0], color[1], color[2], 1.0];
         instance.params = [0.0, 0.5, 1.0, -1.0];
         instance.emissive = [emissive[0], emissive[1], emissive[2], 0.0];
+        instance.tint = !0;
         instance.object_id = 1;
         let normals = positions
             .chunks(3)

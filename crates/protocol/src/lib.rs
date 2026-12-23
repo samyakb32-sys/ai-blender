@@ -126,6 +126,8 @@ pub enum Op {
     MeshLiquid(MeshLiquid),
     #[serde(rename = "volume.smoke")]
     VolumeSmoke(VolumeSmoke),
+    #[serde(rename = "mesh.particles")]
+    MeshParticles(MeshParticles),
     #[serde(rename = "volume.create")]
     VolumeCreate(VolumeCreate),
     #[serde(rename = "volume.delete")]
@@ -142,6 +144,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "camera.move")]
+    CameraMove(CameraMove),
     #[serde(rename = "camera.frame")]
     CameraFrame(CameraFrame),
     #[serde(rename = "mesh.shapes")]
@@ -224,6 +228,7 @@ impl Op {
             Op::MeshHair(_) => "mesh.hair",
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::VolumeSmoke(_) => "volume.smoke",
+            Op::MeshParticles(_) => "mesh.particles",
             Op::VolumeCreate(_) => "volume.create",
             Op::VolumeDelete(_) => "volume.delete",
             Op::MaterialCreate(_) => "material.create",
@@ -240,6 +245,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::CameraMove(_) => "camera.move",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
             Op::TrackDelete(_) => "track.delete",
@@ -1166,7 +1172,8 @@ pub struct MeshDrape {
     /// Default 0.5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friction: Option<f64>,
-    /// Metres it stays clear of things, default 1/200 of its size.
+    /// Metres it stays clear of things, default 1/200 of its size, at most the way
+    /// between its points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<f64>,
     /// Metres per second, in the world.
@@ -1625,6 +1632,148 @@ pub struct MeshHair {
     pub from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// What flies: each kind sets the numbers below that are not named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleKind {
+    /// Thrown up, fall and bounce.
+    Sparks,
+    /// Glowing bits that rise from a fire and whirl.
+    Embers,
+    Rain,
+    Snow,
+    /// Hangs in the air.
+    Dust,
+    /// A burst of tumbling paper.
+    Confetti,
+}
+
+/// What becomes of a particle that meets something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleHit {
+    Die,
+    Bounce,
+    Stick,
+    /// Flies on through everything.
+    Pass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleShape {
+    /// Thin, along its way, `trail` seconds long.
+    Streak,
+    Ball,
+    /// A flat square that tumbles.
+    Flake,
+}
+
+/// Where particles start: a point or ball or box in the world, or the surface of a node.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Anywhere in a ball round `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Anywhere in a box round `at`: wide and flat above the scene for rain and snow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    /// The surface of this node's mesh, wherever it is at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+}
+
+/// Sparks, embers, rain, snow, dust, confetti, or copies of a mesh (leaves, coins): many small
+/// things that fly with the air, fall, and meet the visible meshes. The result is a mesh in
+/// world coordinates that moves from frame `from` to `to`: show it with a `node.create` without
+/// a transform. A material that glows (`emissive`) shines in the colours of the particles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshParticles {
+    pub id: String,
+    /// `sparks`, `embers`, `rain`, `snow`, `dust` or `confetti`. All other fields can change it.
+    pub kind: ParticleKind,
+    pub source: ParticleSource,
+    /// New ones per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    /// How many start all at once at frame `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst: Option<u32>,
+    /// Seconds each lasts, at most. Some last a little shorter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<f64>,
+    /// Half the thickness in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// How much smaller some are, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vary: Option<f64>,
+    /// The speed they start with, m/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<Vec3>,
+    /// Speed added in a direction by chance, up to this, m/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f64>,
+    /// Speed away from the surface of the source node, m/s. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outward: Option<f64>,
+    /// Share of gravity they feel, -10 to 10: 1 falls, 0 floats, below 0 rises.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// How strongly the air holds them, per second. They fall at 9.81 * weight / drag m/s in the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag: Option<f64>,
+    /// m/s, default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    /// Speed of the whirls in the air, m/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swirl: Option<f64>,
+    /// `die`, `bounce`, `stick` or `pass`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit: Option<ParticleHit>,
+    /// Nodes in the way. Default: every visible mesh but moving cloth, liquids and skins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solids: Option<Vec<String>>,
+    /// A ground they also meet: its height, or `false` for none. Default y = 0, or the lowest
+    /// thing if that is below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
+    /// `streak`, `ball` or `flake`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ParticleShape>,
+    /// Copies of this mesh instead, `radius` half as large as its longest side. They tumble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
+    /// Seconds of flight a streak is long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<f64>,
+    /// A colour or a formula with `particle` (another number for each, 0 to 1) and `along`
+    /// (0 at the tail, 1 at the head): `"hsv(particle, 0.8, 1)"`. The material's colours are
+    /// multiplied by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Default 90 frames after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// New ones stop at this frame. Default: they never stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<i64>,
+    /// Seconds they fly before frame `from`. Default: long enough for rain, snow, dust and
+    /// embers to be everywhere already, else 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
 }
@@ -2346,6 +2495,49 @@ pub struct CameraLookAt {
     pub far: Option<f64>,
 }
 
+/// One place on a camera's way. What is left out stays as at the key before (at the first: as
+/// the camera was made).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraKey {
+    pub frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fov_deg: Option<f64>,
+}
+
+/// A turn of the camera round what it looks at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraOrbit {
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    pub to: i64,
+    /// Default 360, once round. Below 0 the other way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degrees: Option<f64>,
+}
+
+/// Lets a camera move: past `keys`, or in an `orbit`. Replaces its earlier way; no keys: it
+/// stands still again, as after another `camera.look_at` or `camera.frame`. To follow a moving
+/// node, use `constraint.look_at` or `constraint.frame` with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraMove {
+    pub camera: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<CameraKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<CameraOrbit>,
+    /// Straight and even between the keys. Default false: smooth, starting and ending gently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<bool>,
+}
+
 /// Perspective camera aimed at the centre of some nodes and pulled back until every
 /// one of them is in view: no need to guess an eye position or render to check.
 /// Creates or replaces the camera; the result is an ordinary look-at camera.
@@ -2715,6 +2907,26 @@ pub struct CheckRequest {
     pub frame: Option<i64>,
 }
 
+/// What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm
+/// lens too, a cup half a metre away blurs its background, a house does not.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Focus {
+    /// The middle of this node (with its children), wherever it is at the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// A point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Metres in front of the camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f64>,
+    /// Smaller blurs more, as on a full-frame camera: default 2.8, a portrait 1.4. Large scenes
+    /// need less than any real lens has: 0.2 makes a street look like a toy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_stop: Option<f64>,
+}
+
 /// The look every render of this scene has unless the request says otherwise: fields left out
 /// of a `render` output come from here. Kept with the scene, so undo and replay know it.
 /// Sending it again replaces all of it; without any field it is cleared. Fields mean what
@@ -2755,6 +2967,12 @@ pub struct RenderSettings {
     pub bounce: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<bool>,
+    /// Depth of field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Focus>,
+    /// 0 to 4; 0.5 is a film camera's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<f64>,
 }
 
 impl RenderSettings {
@@ -2779,6 +2997,8 @@ impl RenderSettings {
         r.reflections = r.reflections.or(self.reflections);
         r.bounce = r.bounce.or(self.bounce);
         r.glow = r.glow.or(self.glow);
+        r.focus = r.focus.or_else(|| self.focus.clone());
+        r.motion_blur = r.motion_blur.or(self.motion_blur);
         r
     }
 }
@@ -2816,6 +3036,31 @@ impl RenderRequest {
             if let Some(v) = value.as_ref().filter(|v| !known.contains(&v.as_str())) {
                 let m = format!("unknown {field} '{v}'");
                 return Err(bad(&format!("/{field}"), m).with_hint(hint));
+            }
+        }
+        if self.motion_blur.is_some_and(|v| !(0.0..=4.0).contains(&v)) {
+            return Err(
+                bad("/motion_blur", "must be 0 to 4".into()).with_hint("0.5 is a film camera's.")
+            );
+        }
+        if let Some(f) = &self.focus {
+            let named = [f.node.is_some(), f.at.is_some(), f.distance.is_some()];
+            if named.iter().filter(|n| **n).count() > 1 {
+                let m = "node, at and distance all say what is sharp; send one".to_owned();
+                return Err(bad("/focus", m));
+            }
+            if f.f_stop.is_some_and(|v| !(0.05..=128.0).contains(&v)) {
+                let m = "must be 0.05 to 128".to_owned();
+                return Err(bad("/focus/f_stop", m)
+                    .with_hint("Small blurs more: 1.4 strong, 2.8, 8 little."));
+            }
+            if f.distance.is_some_and(|v| !(1e-4..=1e9).contains(&v)) {
+                return Err(bad("/focus/distance", "must be more than 0 metres".into()));
+            }
+            if f.at
+                .is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 1e9))
+            {
+                return Err(bad("/focus/at", "must be a place within 1e9 m".into()));
             }
         }
         if let Some(h) = &self.hdri {
@@ -2963,6 +3208,15 @@ pub struct RenderRequest {
     /// Changes only the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<bool>,
+    /// Depth of field: what is nearer or farther than the focus is blurred, as through a real
+    /// lens. `{"node":"cup"}`, `{"at":[0,1,0]}`, `{"distance":2}` or `{}` (what the camera
+    /// aims at), with `f_stop`. Changes only the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Focus>,
+    /// Motion blur: what moves smears over this share of a frame, as on film: 0.5 is a film
+    /// camera's, 1 twice as much, at most 4. Default 0, none. Changes only the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<f64>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
@@ -3595,6 +3849,12 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "volume.smoke" => {
             r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
         }
+        "mesh.particles" => {
+            r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
+        }
+        "camera.move" => {
+            r#"{"op":"camera.move","camera":"cam","keys":[{"frame":0},{"frame":60,"eye":[2,1,3],"target":[0,0.5,0]}]}"#
+        }
         "volume.create" => {
             r#"{"op":"volume.create","id":"cloud","at":[0,3,0],"size":[4,2,3],"density":"smoothstep(0.1, 0.5, noise(p * 1.5, 6) + 0.6 - length(u)) * 12"}"#
         }
@@ -3648,6 +3908,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "material.bake" => "material.nodes",
         "mesh.fur" | "mesh.grass" | "hair.create" | "node.hair" | "mesh.strands"
         | "particles.hair" | "mesh.fibers" => "mesh.hair",
+        "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"
+        | "mesh.snow" | "physics.particles" | "node.particles" | "particles.simulate"
+        | "weather.rain" | "weather.snow" | "mesh.confetti" => "mesh.particles",
+        "camera.animate" | "camera.orbit" | "camera.track" | "camera.path" | "camera.dolly"
+        | "camera.keyframes" | "camera.fly" => "camera.move",
         "volume.fire" | "fire.create" | "smoke.create" | "smoke.simulate" | "fire.simulate"
         | "mesh.smoke" | "mesh.fire" | "physics.fire" | "physics.smoke" | "volume.simulate"
         | "particles.fire" | "particles.smoke" | "volume.explosion" => "volume.smoke",

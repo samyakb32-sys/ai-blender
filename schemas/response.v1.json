@@ -243,6 +243,81 @@
       ],
       "type": "object"
     },
+    "CameraKey": {
+      "additionalProperties": false,
+      "description": "One place on a camera's way. What is left out stays as at the key before (at the first: as\nthe camera was made).",
+      "properties": {
+        "eye": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frame": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "target": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "vertical_fov_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "frame"
+      ],
+      "type": "object"
+    },
+    "CameraOrbit": {
+      "additionalProperties": false,
+      "description": "A turn of the camera round what it looks at.",
+      "properties": {
+        "degrees": {
+          "description": "Default 360, once round. Below 0 the other way.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Default 0.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
     "CameraReport": {
       "properties": {
         "base": {
@@ -656,6 +731,49 @@
         }
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
+    },
+    "Focus": {
+      "additionalProperties": false,
+      "description": "What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm\nlens too, a cup half a metre away blurs its background, a house does not.",
+      "properties": {
+        "at": {
+          "description": "A point.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "distance": {
+          "description": "Metres in front of the camera.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "f_stop": {
+          "description": "Smaller blurs more, as on a full-frame camera: default 2.8, a portrait 1.4. Large scenes\nneed less than any real lens has: 0.2 makes a street look like a toy.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "The middle of this node (with its children), wherever it is at the frame.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Formula": {
       "anyOf": [
@@ -2390,6 +2508,17 @@
                 "null"
               ]
             },
+            "focus": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Focus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Depth of field."
+            },
             "glow": {
               "type": [
                 "boolean",
@@ -2412,6 +2541,14 @@
                 }
               ],
               "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+            },
+            "motion_blur": {
+              "description": "0 to 4; 0.5 is a film camera's.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "op": {
               "const": "render.settings",
@@ -3646,7 +3783,7 @@
               ]
             },
             "thickness": {
-              "description": "Metres it stays clear of things, default 1/200 of its size.",
+              "description": "Metres it stays clear of things, default 1/200 of its size, at most the way\nbetween its points.",
               "format": "double",
               "type": [
                 "number",
@@ -4195,6 +4332,249 @@
             "op",
             "id",
             "sources"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Sparks, embers, rain, snow, dust, confetti, or copies of a mesh (leaves, coins): many small\nthings that fly with the air, fall, and meet the visible meshes. The result is a mesh in\nworld coordinates that moves from frame `from` to `to`: show it with a `node.create` without\na transform. A material that glows (`emissive`) shines in the colours of the particles.",
+          "properties": {
+            "burst": {
+              "description": "How many start all at once at frame `from`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A colour or a formula with `particle` (another number for each, 0 to 1) and `along`\n(0 at the tail, 1 at the head): `\"hsv(particle, 0.8, 1)\"`. The material's colours are\nmultiplied by it."
+            },
+            "drag": {
+              "description": "How strongly the air holds them, per second. They fall at 9.81 * weight / drag m/s in the end.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A ground they also meet: its height, or `false` for none. Default y = 0, or the lowest\nthing if that is below."
+            },
+            "from": {
+              "description": "Default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ParticleHit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`die`, `bounce`, `stick` or `pass`."
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ParticleKind",
+              "description": "`sparks`, `embers`, `rain`, `snow`, `dust` or `confetti`. All other fields can change it."
+            },
+            "lead_in": {
+              "description": "Seconds they fly before frame `from`. Default: long enough for rain, snow, dust and\nembers to be everywhere already, else 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "life": {
+              "description": "Seconds each lasts, at most. Some last a little shorter.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mesh": {
+              "description": "Copies of this mesh instead, `radius` half as large as its longest side. They tumble.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "mesh.particles",
+              "type": "string"
+            },
+            "outward": {
+              "description": "Speed away from the surface of the source node, m/s. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "radius": {
+              "description": "Half the thickness in metres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rate": {
+              "description": "New ones per second.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "shape": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ParticleShape"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`streak`, `ball` or `flake`."
+            },
+            "solids": {
+              "description": "Nodes in the way. Default: every visible mesh but moving cloth, liquids and skins.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "source": {
+              "$ref": "#/$defs/ParticleSource"
+            },
+            "spread": {
+              "description": "Speed added in a direction by chance, up to this, m/s.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "stop": {
+              "description": "New ones stop at this frame. Default: they never stop.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "swirl": {
+              "description": "Speed of the whirls in the air, m/s.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Default 90 frames after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "trail": {
+              "description": "Seconds of flight a streak is long.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "vary": {
+              "description": "How much smaller some are, 0 to 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "velocity": {
+              "description": "The speed they start with, m/s.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "weight": {
+              "description": "Share of gravity they feel, -10 to 10: 1 falls, 0 floats, below 0 rises.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "m/s, default none.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "kind",
+            "source"
           ],
           "type": "object"
         },
@@ -4783,6 +5163,47 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lets a camera move: past `keys`, or in an `orbit`. Replaces its earlier way; no keys: it\nstands still again, as after another `camera.look_at` or `camera.frame`. To follow a moving\nnode, use `constraint.look_at` or `constraint.frame` with it.",
+          "properties": {
+            "camera": {
+              "type": "string"
+            },
+            "keys": {
+              "items": {
+                "$ref": "#/$defs/CameraKey"
+              },
+              "type": "array"
+            },
+            "linear": {
+              "description": "Straight and even between the keys. Default false: smooth, starting and ending gently.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "camera.move",
+              "type": "string"
+            },
+            "orbit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CameraOrbit"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "camera"
           ],
           "type": "object"
         },
@@ -6015,6 +6436,123 @@
       ],
       "description": "One radius, or half extents along X, Y and Z."
     },
+    "ParticleHit": {
+      "description": "What becomes of a particle that meets something.",
+      "oneOf": [
+        {
+          "enum": [
+            "die",
+            "bounce",
+            "stick"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pass",
+          "description": "Flies on through everything.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParticleKind": {
+      "description": "What flies: each kind sets the numbers below that are not named.",
+      "oneOf": [
+        {
+          "enum": [
+            "rain",
+            "snow"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "sparks",
+          "description": "Thrown up, fall and bounce.",
+          "type": "string"
+        },
+        {
+          "const": "embers",
+          "description": "Glowing bits that rise from a fire and whirl.",
+          "type": "string"
+        },
+        {
+          "const": "dust",
+          "description": "Hangs in the air.",
+          "type": "string"
+        },
+        {
+          "const": "confetti",
+          "description": "A burst of tumbling paper.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParticleShape": {
+      "oneOf": [
+        {
+          "enum": [
+            "ball"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "streak",
+          "description": "Thin, along its way, `trail` seconds long.",
+          "type": "string"
+        },
+        {
+          "const": "flake",
+          "description": "A flat square that tumbles.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParticleSource": {
+      "additionalProperties": false,
+      "description": "Where particles start: a point or ball or box in the world, or the surface of a node.",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "The surface of this node's mesh, wherever it is at the time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "radius": {
+          "description": "Anywhere in a ball round `at`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Anywhere in a box round `at`: wide and flat above the scene for rain and snow.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Pattern": {
       "description": "Repeats an operand or node: instance `i` is the operand (or node) placed by its own\ntransform, then moved by the pattern's i-th offset or rotation, in the parent frame.\nInstance 0 of a linear or radial pattern is the original itself. Total instances are\nlimited to 10,000.",
       "oneOf": [
@@ -6354,6 +6892,17 @@
             "null"
           ]
         },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Depth of field."
+        },
         "glow": {
           "type": [
             "boolean",
@@ -6376,6 +6925,14 @@
             }
           ],
           "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+        },
+        "motion_blur": {
+          "description": "0 to 4; 0.5 is a film camera's.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "preset": {
           "description": "`studio`, `sky`, `flat` or `none`.",

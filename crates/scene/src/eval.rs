@@ -302,7 +302,7 @@ pub fn inspect(
         .filter(|c| c.on_node() && c.turns() != [false, false])
         .flat_map(|c| c.followers())
         .collect();
-    let views = if scene.constraints.values().any(|c| !c.on_node()) {
+    let views = if crate::constrain::has_views(scene) {
         crate::constrain::solve_views(scene, &pose).map_err(|e| {
             let mut info = e.info;
             info.frame = req.frame.map(|f| f as f64);

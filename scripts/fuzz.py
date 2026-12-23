@@ -44,7 +44,7 @@ START = [
     {"op": "mesh.box", "id": "m_b"},
     {"op": "mesh.cylinder", "id": "m_c", "rings": 3},
     {"op": "mesh.sphere", "id": "m_s", "segments": 8, "rings": 4},
-    {"op": "mesh.cushion", "id": "m_c", "size": [0.5, 0.15, 0.4], "square": 0.6},
+    {"op": "mesh.cushion", "id": "m_o", "size": [0.5, 0.15, 0.4], "square": 0.6},
     {"op": "mesh.lathe", "id": "m_l", "profile": [[0, 0], [0.3, 0.1], [0.2, 0.5]], "wall": 0.02, "segments": 6},
     {"op": "mesh.tube", "id": "m_t", "path": [[0, 0, 0], [1, 0, 0], [1, 1, 0]], "radius": 0.1, "sides": 6},
     {"op": "mesh.sculpt", "id": "m_u", "parts": [{"at": [0, 0, 0], "radius": 0.3}], "detail": 8},
@@ -54,21 +54,23 @@ START = [
     {"op": "mesh.polygons", "id": "m_p", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "faces": [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]},
     {"op": "mesh.displace", "id": "m_n", "source": "m_s", "height": 0.1},
     {"op": "mesh.plane", "id": "m_f", "divisions": 6},
+    *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
     {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
-    {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "to": 3, "detail": 16},
+    {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
+    {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
+    {"op": "mesh.particles", "id": "m_zz", "kind": "confetti", "source": {"node": "sheet"}, "burst": 20, "mesh": "m_b", "to": 3},
     {"op": "volume.create", "id": "vc", "at": [0, 3, 0], "size": [1, 1, 1], "density": "noise(p * 3)", "detail": 16},
-    {"op": "volume.smoke", "id": "vs", "sources": [{"at": [3, 0, 0], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
+    {"op": "volume.smoke", "id": "vs", "sources": [{"at": [0, 0, -4], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
     {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
-    *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0]}]},
     {"op": "mesh.shapes", "id": "m_k", "source": "m_s", "shapes": {"up": [{"at": [0, 0.5, 0], "radius": 0.4, "move": [0, 0.2, 0]}], "wide": [{"at": [0, 0, 0], "radius": 2, "scale": [1.5, 1, 1]}]}},
     {"op": "node.create", "id": "face", "mesh": "m_k", "translation": [0, 0, 4]},
@@ -78,6 +80,7 @@ START = [
     {"op": "node.create", "id": "foot", "parent": "knee", "translation": [0, -1, 0]},
     {"op": "constraint.reach", "id": "leg", "node": "foot", "target": "n_0", "bend": [0, 0, 1]},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
+    {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
 ]  # fmt: skip
@@ -166,6 +169,12 @@ class Gen:
                 op.setdefault("lead_in", 0.1)
         if name == "material.nodes":
             op["size"] = 64
+        if name == "mesh.subdivide" and op.get("levels") in (4, 5):  # millions of triangles
+            op["levels"] = 3
+        if name == "mesh.particles":
+            op.setdefault("to", 4)
+        if name == "camera.move" and self.r.random() < 0.9:
+            (op.get("keys") or []).sort(key=lambda k: k["frame"])
         if name == "track.set":
             width = 4 if op["path"] in ("rotation", "rotation_axis_angle_deg") else 3
             frames = sorted({self.r.randint(-5, 80) for _ in op["keys"]})
@@ -202,6 +211,8 @@ class Gen:
     def text(self, field, name):
         kind, verb = name.split(".")
         if name in ("material.nodes", "mesh.hair", "volume.create") and field not in ("id", "mesh", "source"):
+            return self.formula()
+        if name == "mesh.particles" and field == "color":
             return self.formula()
         pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if field == "source":
@@ -302,7 +313,10 @@ def fuzz_ops(server, rng, end):
     n = 0
     while time.time() < end:
         scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15])), []
-        before = server.apply(scene, START)["scene_hash"]
+        start = server.apply(scene, START)
+        if not start["ok"]:  # else everything below would be tried on an empty scene
+            raise SystemExit(f"the start scene is refused: {json.dumps(start['error'])}")
+        before = start["scene_hash"]
         for _ in range(25):
             if time.time() > end:
                 break

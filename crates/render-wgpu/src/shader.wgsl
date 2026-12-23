@@ -185,7 +185,9 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     out.uv = uv;
     out.base_color = inst.base_color * vec4<f32>(vertex_color(normal.w), 1.0);
     out.params = inst.params;
-    out.emissive = inst.emissive.xyz;
+    // 0.25 there: it shines in the colours of its corners.
+    let tint = inst.emissive.w > 0.2 && inst.emissive.w < 0.3;
+    out.emissive = inst.emissive.xyz * select(vec3<f32>(1.0), vertex_color(normal.w), tint);
     out.object_id = inst.object_id;
     out.view_depth = -(frame.view * world).z;
     out.ground = inst.emissive.w;

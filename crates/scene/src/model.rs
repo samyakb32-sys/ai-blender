@@ -470,9 +470,80 @@ pub struct Camera {
     pub vertical_fov_deg: f64,
     pub near: f64,
     pub far: f64,
+    /// The way it takes, in order of time. Empty: it stands still.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<CameraKey>,
+    /// Straight from key to key.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub even: bool,
+    /// Starts and ends slowly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gentle: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CameraKey {
+    pub ticks: i64,
+    pub eye: [f64; 3],
+    pub target: [f64; 3],
+    pub vertical_fov_deg: f64,
 }
 
 impl Camera {
+    /// The camera where it is at a time.
+    pub fn at(&self, ticks: Option<f64>) -> Camera {
+        let mut cam = self.clone();
+        let (Some(t), false) = (ticks, self.moves.is_empty()) else {
+            return cam;
+        };
+        let keys = &self.moves;
+        let next = keys.partition_point(|k| k.ticks as f64 <= t);
+        let all = |k: &CameraKey| {
+            let (e, a) = (k.eye, k.target);
+            [e[0], e[1], e[2], a[0], a[1], a[2], k.vertical_fov_deg]
+        };
+        let now = if next == 0 || next == keys.len() {
+            all(&keys[next.saturating_sub(1)])
+        } else {
+            let i = next - 1;
+            let (a, b) = (&keys[i], &keys[i + 1]);
+            let long = (b.ticks - a.ticks) as f64;
+            let u = (t - a.ticks as f64) / long;
+            let (va, vb) = (all(a), all(b));
+            // Change per tick at a key: over both sides of it.
+            let slope = |k: usize| {
+                let (lo, hi) = (k.saturating_sub(1), (k + 1).min(keys.len() - 1));
+                let end = k == 0 || k == keys.len() - 1;
+                if end && self.gentle {
+                    return [0.0; 7];
+                }
+                let time = (keys[hi].ticks - keys[lo].ticks) as f64;
+                let (p, q) = (all(&keys[lo]), all(&keys[hi]));
+                [0, 1, 2, 3, 4, 5, 6].map(|c| (q[c] - p[c]) / time)
+            };
+            let (sa, sb) = (slope(i), slope(i + 1));
+            [0, 1, 2, 3, 4, 5, 6].map(|c| {
+                if self.even {
+                    return va[c] + (vb[c] - va[c]) * u;
+                }
+                let (u2, u3) = (u * u, u * u * u);
+                va[c] * (2.0 * u3 - 3.0 * u2 + 1.0)
+                    + sa[c] * long * (u3 - 2.0 * u2 + u)
+                    + vb[c] * (3.0 * u2 - 2.0 * u3)
+                    + sb[c] * long * (u3 - u2)
+            })
+        };
+        cam.eye = [now[0], now[1], now[2]];
+        cam.target = [now[3], now[4], now[5]];
+        // A curve may swing a little beyond its keys.
+        cam.vertical_fov_deg = now[6].clamp(1.0, 170.0);
+        // Not where it cannot look anywhere.
+        if DVec3::from_array(cam.eye).distance(DVec3::from_array(cam.target)) < 1e-9 {
+            cam.target = self.target;
+        }
+        cam
+    }
+
     /// World-to-view matrix (right-handed, camera looks down -Z).
     pub fn view(&self) -> DMat4 {
         DMat4::look_at_rh(

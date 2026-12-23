@@ -163,15 +163,19 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             names.join(", ")
         ));
     }
-    let solved = if scene.constraints.is_empty() {
-        None
-    } else {
+    let travelling = scene.cameras.iter().filter(|(_, c)| !c.moves.is_empty());
+    let travelling: Vec<&str> = travelling.map(|(id, _)| id.as_str()).collect();
+    let solved = if !scene.constraints.is_empty() {
         warnings.push(format!(
             "CONSTRAINT_BAKED: {} constraint{} exported as the poses they produce; glTF keeps no editable constraints",
             scene.constraints.len(),
             if scene.constraints.len() == 1 { "" } else { "s" }
         ));
         Some(Pose::try_evaluate_nodes(scene, None, &[])?)
+    } else if !travelling.is_empty() {
+        Some(Pose::try_evaluate_nodes(scene, None, &[])?)
+    } else {
+        None
     };
     // Constrained cameras and spot lights, exported where the constraints put them.
     let aimed: std::collections::BTreeSet<&str> = scene
@@ -179,6 +183,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .values()
         .filter(|c| !c.on_node())
         .map(|c| c.follower())
+        .chain(travelling.iter().copied())
         .collect();
     let views = match &solved {
         Some(pose) if !aimed.is_empty() => {
@@ -203,8 +208,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .meshes
         .values()
         .any(|m| m.moves.as_ref().is_some_and(|m| m.skins.is_empty()));
-    let animated =
-        opts.animation && (moving || !scene.tracks.is_empty() || !scene.shape_tracks.is_empty());
+    let animated = opts.animation
+        && (moving
+            || !travelling.is_empty()
+            || !scene.tracks.is_empty()
+            || !scene.shape_tracks.is_empty());
     let baked = match (&solved, animated) {
         (Some(_), true) => Some(bake(scene, &driven, &turned, &aimed, &mut warnings)?),
         _ => None,
@@ -926,6 +934,9 @@ fn move_ticks(scene: &Scene) -> impl Iterator<Item = i64> + '_ {
     let moves = moves.filter(|m| m.skins.is_empty());
     let shapes = scene.shape_tracks.values();
     let shapes = shapes.flat_map(|t| t.keys.iter().map(|k| k.0));
+    let cameras = scene.cameras.values();
+    let cameras = cameras.flat_map(|c| c.moves.iter().map(|k| k.ticks));
+    let shapes = shapes.chain(cameras);
     moves.flat_map(|m| m.keys.iter().map(|k| k.0)).chain(shapes)
 }
 
@@ -1053,6 +1064,9 @@ fn bake(
                 v.extend(translation.map(|x| x as f32));
             }
         }
+    }
+    if scene.constraints.is_empty() {
+        return Ok((times, per_node));
     }
     warnings.push(format!(
         "CONSTRAINT_SAMPLED: constrained motion of {} baked at whole frames {f0}..{f1}; motion between frames is linear",

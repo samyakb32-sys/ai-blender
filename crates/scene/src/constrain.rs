@@ -1075,9 +1075,21 @@ fn view_slots(c: &Constraint) -> &'static [&'static str] {
     }
 }
 
-/// Solve every constrained camera and light against the solved node `pose`.
+/// Whether cameras or lights depend on the time or on nodes.
+pub fn has_views(scene: &Scene) -> bool {
+    scene.constraints.values().any(|c| !c.on_node())
+        || scene.cameras.values().any(|c| !c.moves.is_empty())
+}
+
+/// Solve every moving or constrained camera and light against the solved node `pose`.
 pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
     let mut views = Views::default();
+    if pose.ticks.is_some() {
+        let moving = scene.cameras.iter().filter(|(_, c)| !c.moves.is_empty());
+        views.cameras = moving
+            .map(|(id, c)| (id.clone(), c.at(pose.ticks)))
+            .collect();
+    }
     let mut writer: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     for (cid, c) in scene.constraints.iter().filter(|(_, c)| !c.on_node()) {
         for slot in view_slots(c) {
@@ -1142,7 +1154,7 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
         };
         match c.on {
             Follower::Camera => {
-                let mut cam = scene.cameras[c.node.as_str()].as_ref().clone();
+                let mut cam = scene.cameras[c.node.as_str()].at(pose.ticks);
                 match &c.rule {
                     Rule::LookAt { up } => {
                         let f = away("eye", DVec3::from_array(cam.eye))?;
@@ -1291,7 +1303,7 @@ pub fn measure_view(
                     aspect,
                     bounds,
                 } => {
-                    let base = scene.cameras[c.node.as_str()].as_ref();
+                    let base = &scene.cameras[c.node.as_str()].at(pose.ticks);
                     match frame_fit(
                         scene, pose, "", c, base, *direction, *up, *margin, *aspect, *bounds,
                     ) {

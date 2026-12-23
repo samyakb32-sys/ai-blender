@@ -71,7 +71,7 @@ pub fn glow(draw: &FrameDraw) -> Vec<f32> {
     let mut out = vec![0.0f32; draw.object_bounds.len() + 1];
     for i in &draw.instances {
         if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
-            let e = i.emissive;
+            let e = i.shines();
             *g = e[0].max(e[1]).max(e[2]).clamp(0.0, 1.0);
             // What shows in glass lies elsewhere: no occlusion there either.
             if i.is_clear() {
@@ -89,7 +89,7 @@ pub fn halo(draw: &FrameDraw) -> Option<Vec<[f32; 3]>> {
     let mut any = false;
     for i in &draw.instances {
         if let Some(g) = out.get_mut((i.object_id & 0xffff) as usize) {
-            *g = [i.emissive[0], i.emissive[1], i.emissive[2]];
+            *g = i.shines();
             any |= g.iter().any(|&c| c > 1.0);
         }
     }
@@ -189,6 +189,19 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         };
         let c = mat.base_color;
         let e = mat.emissive;
+        // Particles shine in their own colours: see the shader.
+        let tag = asset.mesh.faces.first().and_then(|f| f.tag.as_deref());
+        let own = tag == Some(engine3d_geometry::particles::TAG);
+        let (tinted, tint) = if own && !asset.mesh.colors.is_empty() {
+            let mut sum = [0.0; 3];
+            for c in &asset.mesh.colors {
+                sum = [0, 1, 2].map(|k| sum[k] + f64::from(c[k]));
+            }
+            let part = |k: usize| (sum[k] / asset.mesh.colors.len() as f64 * 255.0) as u32;
+            (0.25, part(0) | part(1) << 8 | part(2) << 16)
+        } else {
+            (0.0, !0)
+        };
         let key = (material_key(scene, &mat.textures), asset.hash.as_str());
         let instance = Instance {
             model: world.as_mat4().to_cols_array_2d(),
@@ -204,10 +217,11 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                 if det < 0.0 { -1.0 } else { 1.0 },
                 mat.alpha_cutoff.map_or(-1.0, |a| a as f32),
             ],
-            emissive: [e[0] as f32, e[1] as f32, e[2] as f32, 0.0],
+            emissive: [e[0] as f32, e[1] as f32, e[2] as f32, tinted],
             object_id: (i as u32 + 1) | glass_bits(mat),
             ior: mat.ior as f32,
-            _pad: [0; 2],
+            tint,
+            _pad: 0,
         };
         let clear = instance.is_clear();
         match skin {
@@ -613,7 +627,8 @@ pub fn ground_instance(bounds: &Aabb, color: [f32; 4]) -> Instance {
         emissive: [0.0, 0.0, 0.0, 1.0],
         object_id: 0,
         ior: 1.5,
-        _pad: [0; 2],
+        tint: !0,
+        _pad: 0,
     }
 }
 

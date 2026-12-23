@@ -23,6 +23,7 @@
 
 mod ao;
 mod area;
+mod blur;
 mod gi;
 mod glow;
 mod gpu;
@@ -149,6 +150,7 @@ struct Pending {
     halo: Option<Arc<Vec<[f32; 3]>>>,
     /// Smoke and fire, and whether flames get a halo.
     veil: (Option<Arc<volume::Seen>>, bool),
+    blur: (Option<blur::Lens>, Option<blur::Moves>),
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -162,7 +164,40 @@ struct EncodeJob {
     ao: Option<ao::AoParams>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
     veil: (Option<Arc<volume::Seen>>, bool),
+    blur: (Option<blur::Lens>, Option<blur::Moves>),
     objects: Vec<VisibleObject>,
+}
+
+/// The point to be sharp, if it is named: the middle of a node and what is below it, or its
+/// origin if nothing of it is drawn.
+fn focus_point(
+    f: &engine3d_protocol::Focus,
+    scene: &Scene,
+    pose: &Pose,
+    drawn: &[String],
+) -> Option<DVec3> {
+    let Some(node) = &f.node else {
+        return f.at.map(DVec3::from_array);
+    };
+    let below = |id: &String| {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if id == node {
+                return true;
+            }
+            at = scene.nodes.get(id).and_then(|n| n.parent.as_ref());
+        }
+        false
+    };
+    let b = drawn
+        .iter()
+        .filter(|id| below(id))
+        .filter_map(|id| pose.node_bounds(scene, id))
+        .fold(engine3d_geometry::Aabb::EMPTY, |a, b| a.union(&b));
+    if b.is_empty() {
+        return pose.world.get(node).map(|w| w.w_axis.truncate());
+    }
+    Some(b.center())
 }
 
 fn gpu_err(msg: impl Into<String>) -> ErrorInfo {
@@ -367,6 +402,7 @@ fn render(
 
     let gpu = &*gpu;
     let mut too_big = false;
+    let mut behind = false;
     let outcome: Result<(), ErrorInfo> = std::thread::scope(|scope| {
         let (job_tx, job_rx) = mpsc::channel::<EncodeJob>();
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -388,6 +424,7 @@ fn render(
                     ao,
                     halo,
                     veil,
+                    blur,
                     mut objects,
                 }) = next
                 else {
@@ -413,6 +450,10 @@ fn render(
                 let mut readback = readback.downsample(ss);
                 if let Some(source) = halo {
                     glow::apply(&mut readback, source);
+                }
+                // The halo too: what is out of focus has a wide one.
+                if blur.0.is_some() || blur.1.is_some() {
+                    blur::apply(&mut readback, blur.0, blur.1.as_ref(), job.tonemap);
                 }
                 readback.count_pixels(&mut objects);
                 let (ci, fi) = (index / nf, index % nf);
@@ -457,6 +498,7 @@ fn render(
                 ao: p.ao,
                 halo: p.halo,
                 veil: p.veil,
+                blur: p.blur,
                 objects: p.objects,
             });
             Ok(())
@@ -465,6 +507,7 @@ fn render(
         let mut pending: Vec<Option<Pending>> = (0..slots).map(|_| None).collect();
         let mut next_slot = 0;
         let too_big = &mut too_big;
+        let behind = &mut behind;
         let mut run = || -> Result<(), ErrorInfo> {
             let mut passing: Vec<String> = Vec::new();
             for (fi, &frame) in job.frames.iter().enumerate() {
@@ -492,8 +535,10 @@ fn render(
                         }
                     }
                 }
+                let whole = scene;
                 let scene: &Scene = &posed;
-                let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
+                let mut ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
+                ids.extend(job.focus.iter().filter_map(|f| f.node.as_deref()));
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
                 let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
                 let mut medium = volume::Medium::new(scene.volumes.values().map(|v| &**v), frame);
@@ -637,6 +682,20 @@ fn render(
                     }
                     _ => (Vec::new(), gi::Around::default()),
                 };
+                // Where everything is when the shutter opens and when it closes.
+                let shutter = (job.motion_blur > 0.0).then(|| {
+                    [-0.5, 0.5].map(|end| {
+                        let at = frame as f64 + end * job.motion_blur;
+                        let scene = whole.posed(Some(at));
+                        let pose = Pose::evaluate_nodes(&scene, Some(at), &ids);
+                        let views = engine3d_scene::constrain::solve_views(&scene, &pose);
+                        (scene, pose, views.unwrap_or_default().cameras)
+                    })
+                });
+                let focus = job
+                    .focus
+                    .as_ref()
+                    .map(|f| focus_point(f, scene, &pose, &draw_ids));
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
                     next_slot = (next_slot + 1) % slots;
@@ -739,11 +798,56 @@ fn render(
                         glow: glow.clone(),
                         veil: seen.as_ref().map(|s| s.0.clone()),
                     });
+                    let lens = job.focus.as_ref().map(|f| {
+                        let eye = DVec3::from_array(cam.eye);
+                        let ahead = (DVec3::from_array(cam.target) - eye).normalize_or_zero();
+                        let aim = focus.flatten().unwrap_or(DVec3::from_array(cam.target));
+                        let far = f.distance.unwrap_or((aim - eye).dot(ahead));
+                        *behind |= far < cam.near;
+                        blur::Lens {
+                            tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan(),
+                            focus: far.max(cam.near),
+                            f_stop: f.f_stop.unwrap_or(2.8),
+                        }
+                    });
+                    let moves = shutter.as_ref().and_then(|ends| {
+                        let [a, b] = ends;
+                        let vp = |views: &std::collections::BTreeMap<
+                            String,
+                            engine3d_scene::model::Camera,
+                        >| {
+                            let c = views.get(&job.cameras[ci]).unwrap_or(cam);
+                            c.projection(aspect) * c.view()
+                        };
+                        let moment = |e| {
+                            let (scene, pose): (&Scene, &Pose) = e;
+                            blur::Moment { scene, pose }
+                        };
+                        // A liquid is another mesh at every frame: it cannot be followed.
+                        let liquid = |id: &String| {
+                            let mesh = whole.nodes[id].mesh.as_ref();
+                            mesh.and_then(|m| whole.meshes.get(m)?.moves.as_ref())
+                                .is_some_and(|m| !m.skins.is_empty())
+                        };
+                        let ids: Vec<(u32, &str)> = (1..)
+                            .zip(&draw_ids)
+                            .filter(|(_, id)| !liquid(id))
+                            .map(|(n, id)| (n, id.as_str()))
+                            .collect();
+                        blur::Moves::new(
+                            &moment((scene, &pose)),
+                            [&moment((&a.0, &a.1)), &moment((&b.0, &b.1))],
+                            &ids,
+                            [view_proj, vp(&a.2), vp(&b.2)],
+                            [w, h],
+                        )
+                    });
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
                         ao,
                         halo: halo.clone(),
                         veil: (seen.map(|s| s.0), job.glow),
+                        blur: (lens, moves),
                         submission,
                         mapped,
                         objects,
@@ -782,6 +886,9 @@ fn render(
             "alpha-masked materials cast shadows as if opaque (the shadow pass ignores alpha)"
                 .to_owned(),
         );
+    }
+    if behind {
+        warnings.push("the focus is behind the camera or closer than its near plane, so everything is blurred".to_owned());
     }
     if too_big {
         warnings.push(format!(
