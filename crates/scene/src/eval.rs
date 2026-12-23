@@ -389,6 +389,7 @@ pub fn inspect(
             cameras: scene.cameras.len(),
             tracks: scene.tracks.len() + scene.shape_tracks.len(),
             skins: scene.skins.len(),
+            volumes: scene.volumes.len(),
         },
         nodes,
         world_bounds: to_bounds(&total),
@@ -432,6 +433,23 @@ pub fn inspect(
         } else {
             Vec::new()
         },
+        volumes: scene
+            .volumes
+            .iter()
+            .filter(|_| req.nodes.is_none())
+            .map(|(id, v)| p::VolumeReport {
+                id: id.clone(),
+                bounds: v.bounds(req.frame).map(|(min, max)| p::Bounds {
+                    min: clean3(DVec3::from_array(min)),
+                    max: clean3(DVec3::from_array(max)),
+                }),
+                frames: match v.frames[..] {
+                    [ref a, .., ref b] => Some([a.frame, b.frame]),
+                    _ => None,
+                },
+                fire: v.burns(),
+            })
+            .collect(),
         render: scene
             .render
             .as_deref()

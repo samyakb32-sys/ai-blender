@@ -29,6 +29,8 @@ pub struct AoParams {
     /// How far each object ID outshines its lighting, 0 to 1: occlusion skips that share,
     /// since it blocks arriving light, not emitted light.
     pub glow: Arc<Vec<f32>>,
+    /// Smoke in front hides what is occluded.
+    pub veil: Option<Arc<crate::volume::Seen>>,
 }
 
 const TAPS: usize = 12;
@@ -172,6 +174,13 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         }
         let ao = (1.0 - STRENGTH * sum / TAPS as f32).clamp(0.0, 1.0);
         let glow = p.glow.get((rb.ids[i] & 0xffff) as usize).copied();
+        let ao = match &p.veil {
+            Some(v) => {
+                let at = v.at((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32, d);
+                1.0 - (1.0 - ao) * at[3]
+            }
+            None => ao,
+        };
         ao + (1.0 - ao) * glow.unwrap_or(0.0)
     };
     let raw = par::map(w * h, occlusion);
@@ -262,6 +271,7 @@ mod tests {
                 aspect: 1.0,
                 radius: 1.0,
                 glow: Arc::new(Vec::new()),
+                veil: None,
             },
         );
         let at = |px: usize, py: usize| rb.color[(py * w + px) * 4];
@@ -302,6 +312,7 @@ mod tests {
                 aspect: 1.5,
                 radius: 0.9,
                 glow: Arc::new(vec![glow]),
+                veil: None,
             },
         );
         (0..w).map(|x| rb.color[(80 * w + x) * 4]).collect()

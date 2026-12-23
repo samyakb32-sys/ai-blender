@@ -818,6 +818,106 @@ pub struct Track {
     pub keys: Vec<(i64, Vec<f64>)>,
 }
 
+/// What a volume holds at one frame, on the grid of its volume. Only the part that is not
+/// empty is kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeFrame {
+    pub frame: i64,
+    /// First cell and number of cells kept along each axis.
+    pub lo: [u32; 3],
+    pub n: [u32; 3],
+    /// The square root of the thickness over `top[0]`, x fastest.
+    pub smoke: Vec<u8>,
+    /// The same of the flames, over `top[1]`. Empty without any.
+    pub fire: Vec<u8>,
+    pub top: [f32; 2],
+}
+
+/// Smoke, fire, a cloud or fog, in world coordinates.
+#[derive(Debug, Clone)]
+pub struct Volume {
+    /// Corner of the grid, the edge of a cell and the number of cells.
+    pub min: [f64; 3],
+    pub cell: f64,
+    pub n: [u32; 3],
+    /// Share of the light that a metre of smoke of thickness 1 takes away.
+    pub density: f64,
+    /// Brightness of a metre of flames.
+    pub glow: f64,
+    pub color: [f64; 3],
+    pub fire_color: Option<[f64; 3]>,
+    /// Flames light the scene.
+    pub light: bool,
+    /// In order. The first also stands for the time before, the last for the time after.
+    pub frames: Vec<VolumeFrame>,
+    /// BLAKE3 of all of it (128-bit hex).
+    pub hash: String,
+}
+
+impl Volume {
+    /// Works out the hash.
+    pub fn sealed(mut self) -> Self {
+        let mut h = blake3::Hasher::new();
+        let mut put = |b: &[u8]| {
+            h.update(&(b.len() as u64).to_le_bytes());
+            h.update(b);
+        };
+        let mut numbers = vec![self.cell, self.density, self.glow, f64::from(self.light)];
+        numbers.extend(self.min);
+        numbers.extend(self.color);
+        numbers.extend(self.fire_color.iter().flatten());
+        numbers.iter().for_each(|v| put(&v.to_le_bytes()));
+        self.n.iter().for_each(|v| put(&v.to_le_bytes()));
+        for f in &self.frames {
+            put(&f.frame.to_le_bytes());
+            f.lo.iter().chain(&f.n).for_each(|v| put(&v.to_le_bytes()));
+            f.top.iter().for_each(|v| put(&v.to_le_bytes()));
+            put(&f.smoke);
+            put(&f.fire);
+        }
+        self.hash = h.finalize().to_hex()[..32].to_owned();
+        self
+    }
+
+    /// What there is at a frame.
+    pub fn at(&self, frame: i64) -> Option<&VolumeFrame> {
+        let next = self.frames.partition_point(|f| f.frame <= frame);
+        self.frames.get(next.saturating_sub(1))
+    }
+
+    /// Box around what there is at a frame, or over all of them.
+    pub fn bounds(&self, frame: Option<i64>) -> Option<([f64; 3], [f64; 3])> {
+        let mut out: Option<([f64; 3], [f64; 3])> = None;
+        let frames: Vec<&VolumeFrame> = match frame {
+            Some(f) => self.at(f).into_iter().collect(),
+            None => self.frames.iter().collect(),
+        };
+        for f in frames.iter().filter(|f| f.n[0] > 0) {
+            let at = |c: u32, a: usize| self.min[a] + f64::from(c) * self.cell;
+            let lo = [0, 1, 2].map(|a| at(f.lo[a], a));
+            let hi = [0, 1, 2].map(|a| at(f.lo[a] + f.n[a], a));
+            out = Some(match out {
+                None => (lo, hi),
+                Some((l, h)) => (
+                    [0, 1, 2].map(|a| l[a].min(lo[a])),
+                    [0, 1, 2].map(|a| h[a].max(hi[a])),
+                ),
+            });
+        }
+        out
+    }
+
+    pub fn burns(&self) -> bool {
+        self.glow > 0.0 && self.frames.iter().any(|f| !f.fire.is_empty())
+    }
+}
+
+impl Serialize for Volume {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hash)
+    }
+}
+
 /// The full authoring state of one scene at one revision.
 #[derive(Debug, Clone, Serialize)]
 pub struct Scene {
@@ -846,6 +946,9 @@ pub struct Scene {
     /// Left out of the canonical form when empty, so scenes without constraints hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Arc<Constraint>>,
+    /// Left out of the canonical form when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub volumes: BTreeMap<String, Arc<Volume>>,
     /// Defaults for renders. Left out of the canonical form when none, as above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<Arc<engine3d_protocol::RenderSettings>>,
@@ -885,6 +988,7 @@ impl Default for Scene {
             tracks: BTreeMap::new(),
             shape_tracks: BTreeMap::new(),
             constraints: BTreeMap::new(),
+            volumes: BTreeMap::new(),
             render: None,
         }
     }
@@ -901,6 +1005,7 @@ pub enum Kind {
     Camera,
     Skin,
     Constraint,
+    Volume,
 }
 
 impl Kind {
@@ -914,6 +1019,7 @@ impl Kind {
             Kind::Camera => "camera",
             Kind::Skin => "skin",
             Kind::Constraint => "constraint",
+            Kind::Volume => "volume",
         }
     }
 }
@@ -936,6 +1042,8 @@ impl Scene {
             Some(Kind::Skin)
         } else if self.constraints.contains_key(id) {
             Some(Kind::Constraint)
+        } else if self.volumes.contains_key(id) {
+            Some(Kind::Volume)
         } else {
             None
         }
@@ -951,6 +1059,7 @@ impl Scene {
             Kind::Camera => self.cameras.keys().map(String::as_str).collect(),
             Kind::Skin => self.skins.keys().map(String::as_str).collect(),
             Kind::Constraint => self.constraints.keys().map(String::as_str).collect(),
+            Kind::Volume => self.volumes.keys().map(String::as_str).collect(),
         }
     }
 

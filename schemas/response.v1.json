@@ -773,6 +773,13 @@
         "scene_hash": {
           "type": "string"
         },
+        "volumes": {
+          "description": "Every volume, when no `nodes` filter was given.",
+          "items": {
+            "$ref": "#/$defs/VolumeReport"
+          },
+          "type": "array"
+        },
         "world_bounds": {
           "anyOf": [
             {
@@ -4004,6 +4011,316 @@
         },
         {
           "additionalProperties": false,
+          "description": "Fire and smoke that rise, swirl and flow around things. Makes a volume: it shows by itself,\nwithout a node or a material, in every render from frame `from` on. Flames light the scene\nand flicker.",
+          "properties": {
+            "brightness": {
+              "description": "Of the flames, default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "burn": {
+              "description": "Seconds a flame lasts, default 0.5: longer for higher flames.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Of the smoke, a colour as in `material.nodes`: default grey `[0.6,0.6,0.6]`, steam\n`[1,1,1]`, burning oil `[0.05,0.05,0.05]`."
+            },
+            "density": {
+              "description": "How well smoke hides what is behind it: its thickness 1 takes away this share of the\nlight per metre. Default so that the largest source is hidden in it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "Grid cells along the longest side of the space it is worked out in, 16 to 200, default\n64.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fade": {
+              "description": "Seconds until half of the smoke is gone. Default never.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fire_color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Of the flames. Default as a wood fire: from white-yellow to red."
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An endless floor. Default: at y = 0, or under the lowest thing if that is lower."
+            },
+            "from": {
+              "description": "First frame, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The new volume.",
+              "type": "string"
+            },
+            "lead_in": {
+              "description": "Seconds it has been going at frame `from`, 0 to 20. Default 2, or 0 if every source has\na `from`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "light": {
+              "description": "Flames light what is around them (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "volume.smoke",
+              "type": "string"
+            },
+            "rise": {
+              "description": "How fast it goes up: 1 (default) as hot gas does, 0 it hangs in the air.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "solids": {
+              "description": "Only these nodes (and their children) are in the way. Default: every visible one.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sources": {
+              "items": {
+                "$ref": "#/$defs/SmokeSource"
+              },
+              "type": "array"
+            },
+            "swirl": {
+              "description": "Small whirls, 0 (calm) to 1 (wild), default 0.3.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame, default 90 frames after `from`. The same as `from` for a still picture.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Metres per second. A breeze is 1.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "within": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Region"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The space it is worked out in; it fades out at its sides. Default: room above the\nsources."
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "sources"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A cloud, fog, mist or a glow that stands still, by a formula. Formulas are as in\n`material.nodes`, with `p` (metres from the middle of the box) and `u` (-1 to 1 across the\nbox). Fog in a room with sun through a window shows shafts of light.",
+          "properties": {
+            "at": {
+              "description": "Middle of the box.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default white."
+            },
+            "density": {
+              "$ref": "#/$defs/Formula",
+              "description": "Share of the light that a metre takes away: fog 0.05 to 0.3, a cloud 10 or more over\nits size in metres."
+            },
+            "detail": {
+              "description": "Grid cells along the longest side, 8 to 200, default 64.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Light that a metre sends out, any brightness."
+            },
+            "fire_color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Of `fire`, default as a wood fire."
+            },
+            "id": {
+              "description": "The new volume.",
+              "type": "string"
+            },
+            "light": {
+              "description": "What glows lights what is around it (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "volume.create",
+              "type": "string"
+            },
+            "seed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Of the box, in metres.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "at",
+            "size",
+            "density"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Takes a volume away.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "volume.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Directional (sun) light. Shines along `direction`.",
           "properties": {
             "color": {
@@ -6242,6 +6559,11 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "volumes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -6618,6 +6940,95 @@
       ],
       "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
     },
+    "SmokeSource": {
+      "additionalProperties": false,
+      "description": "Where smoke or fire comes from: `node` (all over its surface), `at` with `radius` (a ball),\nor `at` with `size` (a box around `at`).",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "fire": {
+          "description": "Flames: 0 none (default), 1 a good fire, more for higher flames, up to 4.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "First frame. Default: it has been burning for `lead_in` seconds already.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "radius": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "size": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "smoke": {
+          "description": "Thickness of the smoke, 0 to 4. Default 1, with `fire` a thin 0.15.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Frame at which it stops, default never.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "velocity": {
+          "description": "Blown out at this speed (m/s): a jet, a chimney, an explosion.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "TextAlign": {
       "description": "How lines of text line up.",
       "enum": [
@@ -6891,6 +7302,47 @@
         "visible_pixels",
         "projected_bounds",
         "clipped"
+      ],
+      "type": "object"
+    },
+    "VolumeReport": {
+      "description": "Smoke, fire, a cloud or fog.",
+      "properties": {
+        "bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Around what there is of it at this frame, or without one over all frames."
+        },
+        "fire": {
+          "description": "It has flames, which light the scene.",
+          "type": "boolean"
+        },
+        "frames": {
+          "description": "First and last frame, if it moves.",
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "fire"
       ],
       "type": "object"
     }

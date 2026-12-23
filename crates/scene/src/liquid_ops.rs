@@ -3,7 +3,7 @@
 use super::super::{finite3, new_id, require, Changes, Ctx};
 use super::physics_ops::{
     floor, frames_per_second, gravity, in_the_way, invalid, poses, ranged, subtree, triangles,
-    vector, Around,
+    vector, Around, Poses,
 };
 use super::positive;
 use crate::model::{liquid_mesh, Kind, MeshAsset, Moves, Scene, TICKS_PER_FRAME};
@@ -27,12 +27,84 @@ const MAX_LED: usize = 20_000_000;
 const DENSITY: f64 = 1000.0;
 
 /// A node in the way.
-struct Block {
-    id: String,
+pub(super) struct Block {
+    pub id: String,
     /// Over all frames.
-    bounds: Aabb,
-    moves: bool,
-    solid: Solid,
+    pub bounds: Aabb,
+    pub moves: bool,
+    pub solid: Solid,
+}
+
+/// Things as solids, where they are at every frame.
+pub(super) fn blocks(
+    scene: &Scene,
+    cx: &Ctx,
+    of: &str,
+    ids: &[String],
+    poses: &Poses,
+) -> Result<Vec<Block>, ErrorInfo> {
+    let mut solids: Vec<Block> = Vec::new();
+    let mut led = 0;
+    for id in ids {
+        let asset = &scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()];
+        let ways: Vec<_> = poses.0.iter().map(|p| p.world[id]).collect();
+        let moves = ways.windows(2).any(|w| w[0] != w[1]);
+        let ways = if moves { &ways[..] } else { &ways[..1] };
+        led += if moves {
+            ways.len() * asset.mesh.positions.len()
+        } else {
+            0
+        };
+        if led > MAX_LED {
+            let m = "the moving things in the way have too many points".to_owned();
+            return Err(invalid(cx, "solids", of, m)
+                .with_hint("Name only the nodes that matter in solids."));
+        }
+        let points: Vec<Vec<DVec3>> = ways
+            .iter()
+            .map(|w| {
+                let at = |p: &[f64; 3]| w.transform_point3(DVec3::from_array(*p));
+                asset.mesh.positions.iter().map(at).collect()
+            })
+            .collect();
+        let mut b = Aabb::EMPTY;
+        points.iter().flatten().for_each(|p| b.include(*p));
+        if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
+            continue;
+        }
+        let solid = Solid {
+            triangles: Arc::new(triangles(&asset.mesh)),
+            points,
+            closed: asset.topology.closed_manifold,
+        };
+        solids.push(Block {
+            id: id.clone(),
+            bounds: b,
+            moves,
+            solid,
+        });
+    }
+    Ok(solids)
+}
+
+/// Number of frames from `from` to `to`.
+pub(super) fn frames(cx: &Ctx, id: &str, from: i64, to: i64, least: i64) -> Result<i64, ErrorInfo> {
+    to.checked_sub(from)
+        .filter(|f| (least..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000)
+        .ok_or_else(|| {
+            let m =
+                format!("to must be {least} to {MAX_FRAMES} frames after from ({from}), got {to}");
+            invalid(cx, "to", id, m)
+        })
+}
+
+pub(super) fn detail(cx: &Ctx, id: &str, asked: Option<u32>, least: u32) -> Result<u32, ErrorInfo> {
+    let d = asked.unwrap_or(64);
+    if (least..=200).contains(&d) {
+        return Ok(d);
+    }
+    let m = format!("must be {least} to 200, got {d}");
+    Err(invalid(cx, "detail", id, m))
 }
 
 struct Parts {
@@ -77,17 +149,8 @@ pub fn liquid(
     } else {
         o.to.unwrap_or(from.saturating_add(90))
     };
-    let frames = to
-        .checked_sub(from)
-        .filter(|f| (i64::from(!settle)..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000);
-    let Some(frames) = frames else {
-        let m = format!("to must be 1 to {MAX_FRAMES} frames after from ({from}), got {to}");
-        return Err(bad("to", m));
-    };
-    let detail = o.detail.unwrap_or(64);
-    if !(16..=200).contains(&detail) {
-        return Err(bad("detail", format!("must be 16 to 200, got {detail}")));
-    }
+    let frames = self::frames(cx, &o.id, from, to, i64::from(!settle))?;
+    let detail = self::detail(cx, &o.id, o.detail, 16)?;
     let viscosity = ranged(cx, "viscosity", o.viscosity.unwrap_or(0.001), 1e5, &o.id)?;
     let pull = gravity(cx, o.gravity)?;
     if o.walls == Some(true) && o.within.is_none() {
@@ -125,47 +188,7 @@ pub fn liquid(
     }
     let ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
     let poses = poses(scene, cx, (!settle).then_some((from, to)), &ids)?;
-    let mut solids: Vec<Block> = Vec::new();
-    let mut led = 0;
-    for id in &blocks {
-        let asset = &scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()];
-        let ways: Vec<_> = poses.0.iter().map(|p| p.world[id]).collect();
-        let moves = ways.windows(2).any(|w| w[0] != w[1]);
-        let ways = if moves { &ways[..] } else { &ways[..1] };
-        led += if moves {
-            ways.len() * asset.mesh.positions.len()
-        } else {
-            0
-        };
-        if led > MAX_LED {
-            let m = "the moving things in the way have too many points".to_owned();
-            return Err(bad("solids", m).with_hint("Name only the nodes that matter in solids."));
-        }
-        let points: Vec<Vec<DVec3>> = ways
-            .iter()
-            .map(|w| {
-                let at = |p: &[f64; 3]| w.transform_point3(DVec3::from_array(*p));
-                asset.mesh.positions.iter().map(at).collect()
-            })
-            .collect();
-        let mut b = Aabb::EMPTY;
-        points.iter().flatten().for_each(|p| b.include(*p));
-        if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
-            continue;
-        }
-        let solid = Solid {
-            triangles: Arc::new(triangles(&asset.mesh)),
-            points,
-            closed: asset.topology.closed_manifold,
-        };
-        solids.push(Block {
-            id: id.clone(),
-            bounds: b,
-            moves,
-            solid,
-        });
-    }
-
+    let solids = self::blocks(scene, cx, &o.id, &blocks, &poses)?;
     let parts = parts(scene, cx, o, (from, fps), &poses.at(0).world)?;
     let lowest = solids
         .iter()

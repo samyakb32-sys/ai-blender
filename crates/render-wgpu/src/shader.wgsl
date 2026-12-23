@@ -54,6 +54,9 @@ struct Frame {
     // The disc of the sun in the sky: direction to it, radiance times exposure.
     disc_dir: vec4<f32>,
     disc_color: vec4<f32>,
+    // Smoke and fire: nearest and farthest depth in `veil`; one over the size of the picture
+    // in pixels (0: none).
+    volume: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -79,6 +82,11 @@ struct Frame {
 // arrives. gi_surface: the world position and packed normal each texel belongs to.
 @group(0) @binding(10) var gi_light: texture_2d<f32>;
 @group(0) @binding(11) var gi_surface: texture_2d<f32>;
+// Smoke and fire (volume.rs) for places in the picture and depths: the light they send to the
+// camera up to there; a: share of the light from there that they let through. One more layer
+// at the end: the share of the lamps' light that smoke lets through to what is seen.
+@group(0) @binding(12) var veil: texture_3d<f32>;
+@group(0) @binding(13) var smooth_sampler: sampler;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -822,6 +830,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         around = bounced_light(in.clip, in.world_pos, side_n);
         direct = direct * around.through;
     }
+    if (frame.volume.z > 0.0) {
+        let last = 1.0 - 0.5 / f32(textureDimensions(veil).z);
+        let v = textureSampleLevel(veil, smooth_sampler, vec3<f32>(in.clip.xy * frame.volume.zw, last), 0.0).r;
+        direct = direct * v;
+        panels = panels * v;
+    }
     let irradiance = environment(n, 1.0) * frame.env.x * around.light.a + around.light.rgb;
     var prefiltered = environment(r, s.rough) * frame.env.x * around.light.a + around.light.rgb;
     var glass = vec3<f32>(0.0);
@@ -865,12 +879,28 @@ fn tone_mapped(hdr: vec3<f32>) -> vec3<f32> {
     return aces(hdr);
 }
 
-// What shows in direction `d` where there is nothing.
-fn backdrop(d: vec3<f32>) -> vec3<f32> {
-    if (frame.background.w > 0.5) {
-        return frame.background.rgb;
+// Smoke and fire in front of what is at this depth: light, and share let through.
+fn veiled(clip: vec4<f32>, depth: f32) -> vec4<f32> {
+    if (frame.volume.z <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return tone_mapped(environment(d, 0.0) * frame.env.x);
+    let n = f32(textureDimensions(veil).z);
+    let k = clamp((depth - frame.volume.x) / (frame.volume.y - frame.volume.x), 0.0, 1.0);
+    let at = vec3<f32>(clip.xy * frame.volume.zw, (k * (n - 2.0) + 0.5) / n);
+    return textureSampleLevel(veil, smooth_sampler, at, 0.0);
+}
+
+// What shows in direction `d` where there is nothing.
+fn backdrop(d: vec3<f32>, clip: vec4<f32>) -> vec3<f32> {
+    let veil = veiled(clip, 1e30);
+    if (frame.background.w > 0.5) {
+        if (frame.volume.z <= 0.0) {
+            return frame.background.rgb;
+        }
+        // Shown as it is, so the smoke is mapped alone.
+        return min(frame.background.rgb * veil.a + tone_mapped(veil.rgb), vec3<f32>(1.0));
+    }
+    return tone_mapped(environment(d, 0.0) * frame.env.x * veil.a + veil.rgb);
 }
 
 struct SkyOut {
@@ -890,6 +920,11 @@ fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
 
 @fragment
 fn fs_sky(in: SkyOut) -> ColorOut {
+    if (frame.background.w > 0.5) {
+        var plain: ColorOut;
+        plain.color = vec4<f32>(backdrop(vec3<f32>(0.0, 1.0, 0.0), in.clip), 1.0);
+        return plain;
+    }
     let far = frame.rays * vec4<f32>(in.at, 0.5, 1.0);
     let d = normalize(far.xyz / far.w);
     let to_sun = frame.disc_dir.xyz;
@@ -899,27 +934,30 @@ fn fs_sky(in: SkyOut) -> ColorOut {
     var sun = 1.0 - smoothstep(1.0 - width, 1.0 + width, off);
     // The ground hides it.
     sun = sun * step(0.0, d.y) * step(0.0, dot(d, to_sun));
+    let veil = veiled(in.clip, 1e30);
+    let disc = frame.disc_color.rgb * veil.a + veil.rgb;
     var out: ColorOut;
-    out.color = vec4<f32>(mix(backdrop(d), tone_mapped(frame.disc_color.rgb), sun), 1.0);
+    out.color = vec4<f32>(mix(backdrop(d, in.clip), tone_mapped(disc), sun), 1.0);
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     let sh = shade(in, front);
+    let veil = veiled(in.clip, in.view_depth);
     var out: ColorOut;
     if (in.ground > 0.5 && frame.disc_dir.w > 0.5) {
         // The land in the photo, darker where objects keep its light off.
         let d = normalize(in.world_pos - frame.camera_pos.xyz);
         let land = environment(d, 0.0) * frame.env.x * mix(vec3<f32>(1.0), sh.hdr, sh.alpha);
-        out.color = vec4<f32>(tone_mapped(land), 1.0);
+        out.color = vec4<f32>(tone_mapped(land * veil.a + veil.rgb), 1.0);
         return out;
     }
-    let hdr = sh.hdr;
+    let hdr = sh.hdr * veil.a + veil.rgb;
     var ldr = tone_mapped(hdr);
     // Fade the floor into the background towards its edge.
     if (sh.alpha < 1.0) {
-        ldr = mix(backdrop(normalize(in.world_pos - frame.camera_pos.xyz)), ldr, sh.alpha);
+        ldr = mix(backdrop(normalize(in.world_pos - frame.camera_pos.xyz), in.clip), ldr, sh.alpha);
     }
     out.color = vec4<f32>(ldr, 1.0);
     return out;

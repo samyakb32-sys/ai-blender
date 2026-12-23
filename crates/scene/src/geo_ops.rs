@@ -31,6 +31,8 @@ pub(super) mod node_ops;
 pub(super) mod physics_ops;
 #[path = "shape_ops.rs"]
 pub(super) mod shape_ops;
+#[path = "volume_ops.rs"]
+pub(super) mod volume_ops;
 
 /// Most instances one pattern may create.
 pub const MAX_PATTERN: usize = 10_000;

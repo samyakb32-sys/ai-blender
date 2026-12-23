@@ -212,6 +212,9 @@ pub fn apply_op_with(
         Op::MeshDrape(o) => geo::physics_ops::drape(scene, &cx, o, ch)?,
         Op::MeshHair(o) => geo::hair_ops::hair(scene, &cx, o, ch)?,
         Op::MeshLiquid(o) => geo::liquid_ops::liquid(scene, &cx, o, ch)?,
+        Op::VolumeSmoke(o) => geo::volume_ops::smoke(scene, &cx, o, ch)?,
+        Op::VolumeCreate(o) => geo::volume_ops::create(scene, &cx, o, ch)?,
+        Op::VolumeDelete(o) => geo::volume_ops::delete(scene, &cx, o, ch)?,
         Op::NodeScatter(o) => geo::make_ops::node_scatter(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
         Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
@@ -906,7 +909,7 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
             .with_hint(if k == Kind::Mesh {
                 "Meshes are not edited in place: make one under a new ID and set it with node.update, or scale the node."
             } else {
-                "IDs are unique across meshes, textures, materials, nodes, lights and cameras."
+                "IDs are unique across meshes, textures, materials, nodes, lights, cameras and volumes."
             }));
     }
     Ok(())
@@ -1204,6 +1207,7 @@ fn unknown(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> ErrorI
         Kind::Camera => ErrorCode::UnknownCamera,
         Kind::Light | Kind::Skin => ErrorCode::UnknownId,
         Kind::Constraint => ErrorCode::UnknownConstraint,
+        Kind::Volume => ErrorCode::UnknownId,
     };
     let mut e = cx
         .err(code, field, format!("no {} named '{id}'", kind.name()))

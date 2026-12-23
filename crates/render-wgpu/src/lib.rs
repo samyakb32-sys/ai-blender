@@ -32,6 +32,7 @@ mod prep;
 mod shine;
 mod sky;
 mod textures;
+mod volume;
 
 use engine3d_geometry::{bvh, hair, par};
 
@@ -146,6 +147,8 @@ struct Pending {
     index: usize,
     ao: Option<ao::AoParams>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
+    /// Smoke and fire, and whether flames get a halo.
+    veil: (Option<Arc<volume::Seen>>, bool),
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -158,6 +161,7 @@ struct EncodeJob {
     readback: Readback,
     ao: Option<ao::AoParams>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
+    veil: (Option<Arc<volume::Seen>>, bool),
     objects: Vec<VisibleObject>,
 }
 
@@ -262,7 +266,28 @@ fn render(
         (_, "sky") => prep::Surround::Sky,
         _ => prep::Surround::Other,
     };
-    let (lights, mut warnings) = prep::lights(scene, &extent, surround);
+    let (mut lights, mut warnings) = prep::lights(scene, &extent, surround);
+    // Fires are lamps that are set at every frame.
+    let mut fires: Vec<(usize, &engine3d_scene::model::Volume)> = Vec::new();
+    for v in scene.volumes.values().filter(|v| v.light && v.burns()) {
+        if lights.len() >= gpu::MAX_LIGHTS {
+            warnings.push(format!(
+                "there are {} lights: the fires do not light the scene",
+                lights.len()
+            ));
+            break;
+        }
+        fires.push((lights.len(), v));
+        lights.push(prep::RenderLight {
+            kind: prep::LightKind::Point(DVec3::ZERO),
+            color: [1.0; 3],
+            intensity: 0.0,
+            range: None,
+            radius: 0.0,
+            shadows: true,
+            key_lux: 0.0,
+        });
+    }
     let lamps: Vec<(usize, DVec3)> = lights
         .iter()
         .enumerate()
@@ -362,6 +387,7 @@ fn render(
                     mut readback,
                     ao,
                     halo,
+                    veil,
                     mut objects,
                 }) = next
                 else {
@@ -377,7 +403,13 @@ fn render(
                     }
                 }
                 // Emission per output pixel, before downsampling merges object IDs.
-                let halo = halo.and_then(|h| glow::source(&readback, ss, &h, job.tonemap));
+                let flames = veil.0.as_deref().filter(|_| veil.1);
+                let halo = (halo.is_some() || flames.is_some())
+                    .then(|| {
+                        let halo = halo.as_deref().map_or(&[][..], |h| h);
+                        glow::source(&readback, ss, halo, flames, job.tonemap)
+                    })
+                    .flatten();
                 let mut readback = readback.downsample(ss);
                 if let Some(source) = halo {
                     glow::apply(&mut readback, source);
@@ -424,6 +456,7 @@ fn render(
                 readback,
                 ao: p.ao,
                 halo: p.halo,
+                veil: p.veil,
                 objects: p.objects,
             });
             Ok(())
@@ -463,6 +496,24 @@ fn render(
                 let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
                 let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
                 let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
+                let mut medium = volume::Medium::new(scene.volumes.values().map(|v| &**v), frame);
+                let (mut lights, mut lamps) = (lights.clone(), lamps.clone());
+                for (i, v) in &fires {
+                    let Some(fire) = volume::Medium::fire(v, frame) else {
+                        continue;
+                    };
+                    let light = &mut lights[*i];
+                    light.kind = prep::LightKind::Point(fire.at);
+                    light.color = fire.color;
+                    light.intensity = fire.power / exposure;
+                    light.radius = fire.radius;
+                    let far = draw.bounds.center().distance_squared(fire.at);
+                    let far = if draw.bounds.is_empty() { 1.0 } else { far };
+                    light.key_lux = light.intensity / far.max(fire.radius.powi(2)).max(1e-6);
+                    if let Some(lamp) = lamps.iter_mut().find(|l| l.0 == *i) {
+                        lamp.1 = fire.at;
+                    }
+                }
                 stats.draw_calls = draw.batches.len() + draw.skinned.len();
                 // The floor goes last in the instance buffer. The ID pass draws it as id 0
                 // with negative depth, for ambient occlusion only.
@@ -513,7 +564,8 @@ fn render(
                 };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
                 // Everything traced: bounced light, reflections and glass.
-                let world = if (job.bounce || !shiny.is_empty()) && !draw.bounds.is_empty() {
+                let traced = job.bounce || !shiny.is_empty() || medium.is_some();
+                let world = if traced && !draw.bounds.is_empty() {
                     let sources = gi_sources(gpu, scene, &draw_ids, &draw, !shiny.is_empty());
                     let world = gi::Scene::new(sources, r as f32);
                     *too_big |= world.is_none();
@@ -557,6 +609,9 @@ fn render(
                     near: &near,
                     panels: &panels,
                 };
+                if let Some(m) = &mut medium {
+                    m.light(&lighting, world.as_ref());
+                }
                 let (traced, near_light) = match &world {
                     Some(world) if job.bounce || glass => {
                         let views: Vec<_> = cameras
@@ -607,7 +662,19 @@ fn render(
                         let samples = if ss == 1 { 4 } else { 1 };
                         t.image(view_proj, [w * ss, h * ss], &shiny, samples)
                     });
-                    let uniform = prep::frame_uniform(&ViewSetup {
+                    let seen = medium.as_ref().and_then(|m| {
+                        let seen = m.view(view, cam.projection(aspect), [w, h])?;
+                        let shade = world.as_ref().map(|world| {
+                            let burning: Vec<usize> = fires.iter().map(|f| f.0).collect();
+                            let camera = (view, cam.projection(aspect));
+                            m.shades(camera, [w, h], &lighting, world, &burning)
+                        });
+                        let data = seen.with_shade(shade.as_ref());
+                        let size = seen.size.map(|n| n as u32);
+                        let veil = gpu::veil(&gpu.device, &gpu.queue, size, &data);
+                        Some((Arc::new(seen), veil))
+                    });
+                    let mut uniform = prep::frame_uniform(&ViewSetup {
                         view_proj,
                         view,
                         eye: DVec3::from_array(cam.eye),
@@ -624,6 +691,10 @@ fn render(
                         traced_panels,
                         background,
                     });
+                    if let Some((s, _)) = &seen {
+                        let pixel = |n: u32| 1.0 / (n * ss) as f32;
+                        uniform.volume = [s.near, s.far, pixel(w), pixel(h)];
+                    }
                     let shine =
                         shine.map(|s| gpu::float_image(&gpu.device, &gpu.queue, s.size, &s.data));
                     let frame_bg = gpu.frame_bind_group(
@@ -633,6 +704,7 @@ fn render(
                         gi,
                         shine.as_ref(),
                         sky_view.as_ref(),
+                        seen.as_ref().map(|s| &s.1),
                     );
                     let mut enc = gpu
                         .device
@@ -647,6 +719,7 @@ fn render(
                         palettes.as_ref(),
                         ground,
                         background,
+                        medium.is_some(),
                     );
                     t.copy_out(&mut enc);
                     let submission = gpu.queue.submit([enc.finish()]);
@@ -664,11 +737,13 @@ fn render(
                         aspect: aspect as f32,
                         radius: ao::radius_for((draw.bounds.max - draw.bounds.min).length() * 0.5),
                         glow: glow.clone(),
+                        veil: seen.as_ref().map(|s| s.0.clone()),
                     });
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
                         ao,
                         halo: halo.clone(),
+                        veil: (seen.map(|s| s.0), job.glow),
                         submission,
                         mapped,
                         objects,
@@ -926,7 +1001,7 @@ fn draw_shadow(
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
 ) {
-    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None);
+    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None);
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("shadow"),
         color_attachments: &[],
@@ -1043,6 +1118,8 @@ fn draw_view(
     palettes: Option<&Palettes>,
     ground: Option<u32>,
     background: Option<[f64; 3]>,
+    // Smoke shows where there is nothing behind it.
+    smoke: bool,
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -1128,7 +1205,7 @@ fn draw_view(
                 pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
             }
         }
-        if background.is_none() && std::ptr::eq(pipeline, &gpu.color_pipeline) {
+        if (smoke || background.is_none()) && std::ptr::eq(pipeline, &gpu.color_pipeline) {
             pass.set_pipeline(&gpu.sky_pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.draw(0..3, 0..1);

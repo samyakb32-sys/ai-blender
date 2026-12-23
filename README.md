@@ -696,8 +696,31 @@ in `crates/physics`: a cup loses nothing, a tank fills to the right level within
 same request gives the same scene hash, on one core or four. 100 frames of the glass above take
 about 20 s here with `detail` 80. No foam, bubbles or surface tension yet.
 
-Not there yet: things that float, cloth that pushes other things or meets a skinned body, soft bodies, smoke, breaking objects.
+Not there yet: things that float, cloth that pushes other things or meets a skinned body, soft bodies, breaking objects.
 A falling node cannot be skinned or driven by a constraint.
+
+### Smoke, fire, clouds and fog
+
+![A campfire at night](docs/images/fire.gif)
+![Light falls through windows into a hazy hall; a cloud](docs/images/fog_cloud.jpg)
+*`examples/fire.jsonl`: a campfire, a hall full of haze, a cloud*
+
+```json
+{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.16,0],"radius":0.22,"fire":1}],"to":60},
+{"op":"volume.create","id":"haze","at":[0,2,0],"size":[7.6,3.6,5.6],"density":"0.12"}
+```
+
+- `volume.smoke` simulates hot air: it rises, swirls, burns, bends in the `wind` and goes round
+  the visible meshes. A source is a ball, a box or a node (which then burns all over); `velocity`
+  makes jets, `frames` puffs and explosions. `lead_in` seconds run before frame 0.
+- `volume.create` fills a box by a formula, with `p` in metres and `u` from -1 to 1 across it.
+- Both show without a node. They shade themselves and the scene, scenery casts shafts of shadow
+  through them, and each fire is a flickering lamp with shadows.
+- Flames and their light come out equally bright at any exposure; `fire` sets how strong they are.
+- A scene without lights keeps its default light even with a fire in it: for a night, add a dim
+  one and set `exposure_ev100` to about 7.
+- Not there yet: smoke seen in mirrors, in reflections and through glass, smoke that glass
+  colours, and a volume format to export (glTF has none; the export says so).
 
 ## Sky
 
@@ -721,7 +744,7 @@ A falling node cannot be skinned or driven by a constraint.
   clear days (tests in `crates/scene/src/sky.rs`).
 - Below the horizon there is grey land with the colour of the `ground: true` floor, which goes over into it.
 - `"hdri":{"path":"place.hdr"}` puts a real place around the scene instead, see below.
-- Not there yet: clouds and stars. GLB has no sky; the
+- Clouds are `volume.create` (see [Smoke, fire, clouds and fog](#smoke-fire-clouds-and-fog)). Not there yet: stars. GLB has no sky; the
   sun is exported as a directional light.
 
 ### Photos of real places (HDRI)
@@ -1031,7 +1054,7 @@ adds one armature node, `<skin>_rig`.
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
+  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,

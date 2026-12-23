@@ -61,6 +61,8 @@ START = [
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
+    {"op": "volume.create", "id": "vc", "at": [0, 3, 0], "size": [1, 1, 1], "density": "noise(p * 3)", "detail": 16},
+    {"op": "volume.smoke", "id": "vs", "sources": [{"at": [3, 0, 0], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
     {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
@@ -157,6 +159,11 @@ class Gen:
         if name == "mesh.liquid":  # the default grid is slow in a debug build
             op.setdefault("detail", 16)
             op.setdefault("to", 4)
+        if name in ("volume.smoke", "volume.create"):
+            op["detail"] = 16
+            if name == "volume.smoke":
+                op["to"] = 3
+                op.setdefault("lead_in", 0.1)
         if name == "material.nodes":
             op["size"] = 64
         if name == "track.set":
@@ -194,7 +201,7 @@ class Gen:
 
     def text(self, field, name):
         kind, verb = name.split(".")
-        if name in ("material.nodes", "mesh.hair") and field not in ("id", "mesh", "source"):
+        if name in ("material.nodes", "mesh.hair", "volume.create") and field not in ("id", "mesh", "source"):
             return self.formula()
         pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if field == "source":

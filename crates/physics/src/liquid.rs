@@ -72,25 +72,25 @@ pub struct Liquid {
 
 /// A number at every place of a grid.
 #[derive(Clone)]
-struct Grid<T> {
-    n: [usize; 3],
-    v: Vec<T>,
+pub(crate) struct Grid<T> {
+    pub n: [usize; 3],
+    pub v: Vec<T>,
 }
 
 impl<T: Copy> Grid<T> {
-    fn new(n: [usize; 3], v: T) -> Self {
+    pub fn new(n: [usize; 3], v: T) -> Self {
         Grid {
             n,
             v: vec![v; n[0] * n[1] * n[2]],
         }
     }
-    fn i(&self, c: [usize; 3]) -> usize {
+    pub fn i(&self, c: [usize; 3]) -> usize {
         c[0] + self.n[0] * (c[1] + self.n[1] * c[2])
     }
-    fn step(&self, axis: usize) -> usize {
+    pub fn step(&self, axis: usize) -> usize {
         [1, self.n[0], self.n[0] * self.n[1]][axis]
     }
-    fn at(&self, i: usize) -> [usize; 3] {
+    pub fn at(&self, i: usize) -> [usize; 3] {
         [
             i % self.n[0],
             i / self.n[0] % self.n[1],
@@ -100,7 +100,7 @@ impl<T: Copy> Grid<T> {
 }
 
 /// The corner below a place, and how far it is towards the next.
-fn split(x: f32, n: usize) -> (usize, f32) {
+pub(crate) fn split(x: f32, n: usize) -> (usize, f32) {
     let x = x.clamp(0.0, (n - 1) as f32);
     let i = (x as usize).min(n.saturating_sub(2));
     (i, x - i as f32)
@@ -108,7 +108,7 @@ fn split(x: f32, n: usize) -> (usize, f32) {
 
 impl Grid<f32> {
     /// Between the eight places around.
-    fn sample(&self, x: Vec3) -> f32 {
+    pub fn sample(&self, x: Vec3) -> f32 {
         let ((i, a), (j, b), (k, c)) = (
             split(x.x, self.n[0]),
             split(x.y, self.n[1]),
@@ -129,7 +129,7 @@ impl Grid<f32> {
 }
 
 /// Runs `f(first index, piece)` on equal pieces of a list, on every core.
-fn pieces<T: Send>(list: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn pieces<T: Send>(list: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get().min(8));
     let per = (list.len() / unit).div_ceil(threads).max(1) * unit;
     if threads == 1 || list.len() <= per {
@@ -143,7 +143,7 @@ fn pieces<T: Send>(list: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sy
     });
 }
 
-fn half(axis: usize) -> Vec3 {
+pub(crate) fn half(axis: usize) -> Vec3 {
     let mut h = Vec3::splat(0.5);
     h[axis] = 0.0;
     h
@@ -168,14 +168,14 @@ struct Side {
 
 /// How far the solids are from the corners of the grid, in cells.
 #[derive(Clone)]
-struct Walls {
+pub(crate) struct Walls {
     /// Below zero there is no room for liquid.
-    room: Grid<f32>,
+    pub room: Grid<f32>,
     /// To the true surface, below zero inside.
-    near: Grid<f32>,
+    pub near: Grid<f32>,
     /// The way to that surface.
     to: Grid<Vec3>,
-    moves: Grid<[f32; 3]>,
+    pub moves: Grid<[f32; 3]>,
 }
 
 pub struct Simulation<'a> {
@@ -236,7 +236,7 @@ fn nearest(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
 }
 
 /// A steady number from 0 to 1 for a place.
-fn chance(a: usize, b: usize) -> f32 {
+pub(crate) fn chance(a: usize, b: usize) -> f32 {
     let mut h = (a as u32).wrapping_mul(0x9e37_79b1) ^ (b as u32).wrapping_mul(0x85eb_ca77);
     h = (h ^ h >> 15).wrapping_mul(0x2c1b_3c6d);
     h = (h ^ h >> 12).wrapping_mul(0x297a_2d39);
@@ -247,7 +247,7 @@ impl Walls {
     /// How far a wall reaches into the grid.
     const BAND: f32 = 2.0;
 
-    fn new(of: &Liquid, n: [usize; 3]) -> Self {
+    pub fn new(of: &Liquid, n: [usize; 3]) -> Self {
         let corners = n.map(|n| n + 1);
         let mut near = Grid::new(corners, Self::BAND);
         let mut to = Grid::new(corners, Vec3::ZERO);
@@ -283,7 +283,13 @@ impl Walls {
     }
 
     /// Adds a solid with its points `now` in the grid, and how fast they go.
-    fn add(&mut self, triangles: &[[u32; 3]], closed: bool, now: &[Vec3], speed: Option<&[Vec3]>) {
+    pub fn add(
+        &mut self,
+        triangles: &[[u32; 3]],
+        closed: bool,
+        now: &[Vec3],
+        speed: Option<&[Vec3]>,
+    ) {
         let n = self.near.n;
         let (sy, sz) = (self.near.step(1), self.near.step(2));
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));

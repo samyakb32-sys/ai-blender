@@ -77,7 +77,13 @@ pub struct Source {
 
 /// Collect the emission of the visible glowing objects. `ss` is the supersampling factor of
 /// `r`, `halo` the emissive colour per object ID. `None` when nothing in view glows.
-pub fn source(r: &Readback, ss: u32, halo: &[[f32; 3]], tonemap: Tonemap) -> Option<Source> {
+pub fn source(
+    r: &Readback,
+    ss: u32,
+    halo: &[[f32; 3]],
+    veil: Option<&crate::volume::Seen>,
+    tonemap: Tonemap,
+) -> Option<Source> {
     let f = (ss * 2) as usize;
     let (rw, rh) = (r.w as usize, r.h as usize);
     let (w, h) = (rw.div_ceil(f), rh.div_ceil(f));
@@ -114,6 +120,23 @@ pub fn source(r: &Readback, ss: u32, halo: &[[f32; 3]], tonemap: Tonemap) -> Opt
     }
     let n = 1.0 / (f * f) as f32;
     rgb.iter_mut().flatten().for_each(|v| *v *= n);
+    // And from flames.
+    if let Some(v) = veil {
+        for (i, out) in rgb.iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let j = (y * f + f / 2).min(rh - 1) * rw + (x * f + f / 2).min(rw - 1);
+            let at = |k: usize, n: usize| (k as f32 + 0.5) / n as f32;
+            let c = v.at(at(x, w), at(y, h), r.depth[j].abs());
+            let peak = c[0].max(c[1]).max(c[2]);
+            if peak > white {
+                let excess = (peak.min(MAX_EMISSION) - white) / peak;
+                for (o, c) in out.iter_mut().zip(c) {
+                    *o += c * excess;
+                }
+                any = true;
+            }
+        }
+    }
     any.then_some(Source { w, h, rgb })
 }
 
@@ -232,7 +255,7 @@ mod tests {
     fn halo_fades_with_distance_and_keeps_the_emitters_hue() {
         let mut r = dot(128, 128);
         let (ids, before) = (r.ids.clone(), r.color.clone());
-        let src = source(&r, 1, &[[0.0; 3], [8.0, 4.0, 1.0]], Tonemap::Aces).unwrap();
+        let src = source(&r, 1, &[[0.0; 3], [8.0, 4.0, 1.0]], None, Tonemap::Aces).unwrap();
         apply(&mut r, src);
         assert_eq!(r.ids, ids);
         assert!(r.color.iter().zip(&before).all(|(a, b)| a >= b));
@@ -262,9 +285,9 @@ mod tests {
         );
         // Nothing brighter than display white: no halo. Nor where a bright emitter's texture
         // is dark.
-        assert!(source(&dot(32, 32), 1, &[[1.0; 3]; 2], Tonemap::Neutral).is_none());
+        assert!(source(&dot(32, 32), 1, &[[1.0; 3]; 2], None, Tonemap::Neutral).is_none());
         let mut dim = dot(32, 32);
         dim.color.fill(120);
-        assert!(source(&dim, 1, &[[0.0; 3], [8.0; 3]], Tonemap::Agx).is_none());
+        assert!(source(&dim, 1, &[[0.0; 3], [8.0; 3]], None, Tonemap::Agx).is_none());
     }
 }

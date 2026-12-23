@@ -114,6 +114,9 @@ pub struct FrameUniform {
     /// The disc of the sun in the sky: direction to it and radiance times exposure.
     pub disc_dir: [f32; 4],
     pub disc_color: [f32; 4],
+    /// Smoke and fire: nearest and farthest depth, and one over the size of the picture in
+    /// pixels (0: none).
+    pub volume: [f32; 4],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -160,6 +163,46 @@ pub fn skin_vertices(mesh: &DrawMesh, skin: &engine3d_scene::Skin) -> Vec<SkinVe
             weights: skin.weights[v as usize],
         })
         .collect()
+}
+
+/// A number of 0 or more in 16 bits.
+fn half_float(v: f32) -> u16 {
+    let v = v.clamp(0.0, 65504.0);
+    if v < 6.2e-5 {
+        return (v * 16_777_216.0) as u16;
+    }
+    ((v.to_bits() >> 13) - (112 << 10)) as u16
+}
+
+/// Smoke and fire for the shader, layer after layer (volume.rs).
+pub fn veil(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [width, height]: [u32; 2],
+    data: &[[f32; 4]],
+) -> wgpu::TextureView {
+    let half: Vec<[u16; 4]> = data.iter().map(|v| v.map(half_float)).collect();
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("smoke"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: data.len() as u32 / (width * height),
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&half),
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Upload RGBA floats as a texture.
@@ -289,6 +332,8 @@ pub struct Gpu {
     pub ground: GpuMesh,
     gi_dummy: GiTextures,
     shine_dummy: wgpu::TextureView,
+    smooth_sampler: wgpu::Sampler,
+    veil_dummy: wgpu::TextureView,
     /// How surfaces mirror area lights (`area::table`).
     area_table: wgpu::TextureView,
 }
@@ -544,6 +589,17 @@ impl Gpu {
                 sampler(9, wgpu::SamplerBindingType::NonFiltering),
                 texture(10, wgpu::TextureSampleType::Float { filterable: false }),
                 texture(11, wgpu::TextureSampleType::Float { filterable: false }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: float,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                sampler(13, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -771,6 +827,13 @@ impl Gpu {
             label: Some("shadow depth"),
             ..Default::default()
         });
+        let smooth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("smoke"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let veil_dummy = veil(&device, &queue, [1, 1], &[[1.0; 4]]);
         let sun_shadows = SunShadows::new(&device, SHADOW_SIZE, 1);
         let sun_shadows_dummy = SunShadows::new(&device, 1, 1);
         let lamp_shadows = LampShadows::new(&device, POINT_SHADOW_SIZE, 1);
@@ -863,6 +926,8 @@ impl Gpu {
             ground,
             gi_dummy,
             shine_dummy,
+            smooth_sampler,
+            veil_dummy,
             area_table,
         };
         // Warm the default material so the first draw does not pay for it.
@@ -875,6 +940,7 @@ impl Gpu {
         Ok(gpu)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn frame_bind_group(
         &self,
         uniform: &FrameUniform,
@@ -883,6 +949,7 @@ impl Gpu {
         gi: Option<&GiTextures>,
         shine: Option<&wgpu::TextureView>,
         sky: Option<&wgpu::TextureView>,
+        veil: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
         let buf = self
@@ -953,6 +1020,14 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(&gi.surface),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(veil.unwrap_or(&self.veil_dummy)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::Sampler(&self.smooth_sampler),
                 },
             ],
         })

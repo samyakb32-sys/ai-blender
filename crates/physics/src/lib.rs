@@ -1,9 +1,11 @@
-//! Rigid bodies, joints, cloth and liquids, simulated frame by frame. Plain types in and out; the
+//! Rigid bodies, joints, cloth, liquids and smoke, simulated frame by frame. Plain types in and out; the
 //! same input gives the same motion on every machine.
 
 mod hull;
 pub mod liquid;
+mod pressure;
 mod shape;
+pub mod smoke;
 
 use glam::{DQuat, DVec3};
 use rapier3d_f64::prelude as r;

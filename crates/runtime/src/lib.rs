@@ -1038,6 +1038,7 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
     cmp(&mut ch, &a.constraints, &b.constraints, |x, y| {
         Arc::ptr_eq(x, y) || x == y
     });
+    cmp(&mut ch, &a.volumes, &b.volumes, |x, y| x.hash == y.hash);
     for (key, t) in a.tracks.iter().chain(b.tracks.iter()) {
         let same = matches!((a.tracks.get(key), b.tracks.get(key)), (Some(x), Some(y)) if Arc::ptr_eq(x, y) || x == y);
         if !same && b.nodes.contains_key(&key.0) && a.nodes.contains_key(&key.0) {

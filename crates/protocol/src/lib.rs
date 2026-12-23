@@ -124,6 +124,12 @@ pub enum Op {
     MeshHair(MeshHair),
     #[serde(rename = "mesh.liquid")]
     MeshLiquid(MeshLiquid),
+    #[serde(rename = "volume.smoke")]
+    VolumeSmoke(VolumeSmoke),
+    #[serde(rename = "volume.create")]
+    VolumeCreate(VolumeCreate),
+    #[serde(rename = "volume.delete")]
+    VolumeDelete(VolumeDelete),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
     #[serde(rename = "light.sun")]
@@ -217,6 +223,9 @@ impl Op {
             Op::MeshDrape(_) => "mesh.drape",
             Op::MeshHair(_) => "mesh.hair",
             Op::MeshLiquid(_) => "mesh.liquid",
+            Op::VolumeSmoke(_) => "volume.smoke",
+            Op::VolumeCreate(_) => "volume.create",
+            Op::VolumeDelete(_) => "volume.delete",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialNodes(_) => "material.nodes",
             Op::MaterialUpdate(_) => "material.update",
@@ -1271,6 +1280,146 @@ pub struct MeshLiquid {
     /// An endless floor. Default: at y = 0, or under the lowest thing if that is lower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor: Option<PhysicsFloor>,
+}
+
+/// Where smoke or fire comes from: `node` (all over its surface), `at` with `radius` (a ball),
+/// or `at` with `size` (a box around `at`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SmokeSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    /// Flames: 0 none (default), 1 a good fire, more for higher flames, up to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire: Option<f64>,
+    /// Thickness of the smoke, 0 to 4. Default 1, with `fire` a thin 0.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoke: Option<f64>,
+    /// Blown out at this speed (m/s): a jet, a chimney, an explosion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<Vec3>,
+    /// First frame. Default: it has been burning for `lead_in` seconds already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame at which it stops, default never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+}
+
+/// Fire and smoke that rise, swirl and flow around things. Makes a volume: it shows by itself,
+/// without a node or a material, in every render from frame `from` on. Flames light the scene
+/// and flicker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeSmoke {
+    /// The new volume.
+    pub id: String,
+    pub sources: Vec<SmokeSource>,
+    /// First frame, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 90 frames after `from`. The same as `from` for a still picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Seconds it has been going at frame `from`, 0 to 20. Default 2, or 0 if every source has
+    /// a `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in: Option<f64>,
+    /// Metres per second. A breeze is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    /// How fast it goes up: 1 (default) as hot gas does, 0 it hangs in the air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rise: Option<f64>,
+    /// Small whirls, 0 (calm) to 1 (wild), default 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swirl: Option<f64>,
+    /// Seconds a flame lasts, default 0.5: longer for higher flames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn: Option<f64>,
+    /// Seconds until half of the smoke is gone. Default never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<f64>,
+    /// Of the smoke, a colour as in `material.nodes`: default grey `[0.6,0.6,0.6]`, steam
+    /// `[1,1,1]`, burning oil `[0.05,0.05,0.05]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    /// Of the flames. Default as a wood fire: from white-yellow to red.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire_color: Option<Formula>,
+    /// How well smoke hides what is behind it: its thickness 1 takes away this share of the
+    /// light per metre. Default so that the largest source is hidden in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f64>,
+    /// Of the flames, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f64>,
+    /// Flames light what is around them (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<bool>,
+    /// Grid cells along the longest side of the space it is worked out in, 16 to 200, default
+    /// 64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// The space it is worked out in; it fades out at its sides. Default: room above the
+    /// sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Region>,
+    /// Only these nodes (and their children) are in the way. Default: every visible one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solids: Option<Vec<String>>,
+    /// An endless floor. Default: at y = 0, or under the lowest thing if that is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// A cloud, fog, mist or a glow that stands still, by a formula. Formulas are as in
+/// `material.nodes`, with `p` (metres from the middle of the box) and `u` (-1 to 1 across the
+/// box). Fog in a room with sun through a window shows shafts of light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeCreate {
+    /// The new volume.
+    pub id: String,
+    /// Middle of the box.
+    pub at: Vec3,
+    /// Of the box, in metres.
+    pub size: Vec3,
+    /// Share of the light that a metre takes away: fog 0.05 to 0.3, a cloud 10 or more over
+    /// its size in metres.
+    pub density: Formula,
+    /// Light that a metre sends out, any brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire: Option<Formula>,
+    /// Default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    /// Of `fire`, default as a wood fire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire_color: Option<Formula>,
+    /// What glows lights what is around it (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<bool>,
+    /// Grid cells along the longest side, 8 to 200, default 64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// Takes a volume away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeDelete {
+    pub id: String,
 }
 
 /// What a texture pattern draws.
@@ -3152,6 +3301,9 @@ pub struct InspectReport {
     /// Every light, when no `nodes` filter was given (as solved at this pose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<LightReport>,
+    /// Every volume, when no `nodes` filter was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeReport>,
     /// Constraints sorted by ID; with a `nodes` filter, those naming a reported node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintReport>,
@@ -3227,6 +3379,26 @@ pub struct SceneCounts {
     pub tracks: usize,
     #[serde(default)]
     pub skins: usize,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub volumes: usize,
+}
+
+fn is_none(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Smoke, fire, a cloud or fog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VolumeReport {
+    pub id: String,
+    /// Around what there is of it at this frame, or without one over all frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Bounds>,
+    /// First and last frame, if it moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<[i64; 2]>,
+    /// It has flames, which light the scene.
+    pub fire: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -3420,6 +3592,12 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.liquid" => {
             r#"{"op":"mesh.liquid","id":"water","fill":[{"in":"glass","level":0.5}],"pour":[{"at":[0,1.3,0],"radius":0.008,"to":60}],"to":90}"#
         }
+        "volume.smoke" => {
+            r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
+        }
+        "volume.create" => {
+            r#"{"op":"volume.create","id":"cloud","at":[0,3,0],"size":[4,2,3],"density":"smoothstep(0.1, 0.5, noise(p * 1.5, 6) + 0.6 - length(u)) * 12"}"#
+        }
         "material.nodes" => {
             r##"{"op":"material.nodes","id":"rusty","mesh":"pipe","let":{"rust":"smoothstep(0.45, 0.6, noise(p * 9, 5) + edge(0.02) * 0.4)"},"base_color":"mix(#8d9499, #6b2f14, rust)","metallic":"1 - rust","roughness":"mix(0.3, 0.9, rust)","height":"rust * 0.001"}"##
         }
@@ -3470,6 +3648,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "material.bake" => "material.nodes",
         "mesh.fur" | "mesh.grass" | "hair.create" | "node.hair" | "mesh.strands"
         | "particles.hair" | "mesh.fibers" => "mesh.hair",
+        "volume.fire" | "fire.create" | "smoke.create" | "smoke.simulate" | "fire.simulate"
+        | "mesh.smoke" | "mesh.fire" | "physics.fire" | "physics.smoke" | "volume.simulate"
+        | "particles.fire" | "particles.smoke" | "volume.explosion" => "volume.smoke",
+        "volume.cloud" | "volume.fog" | "volume.mist" | "cloud.create" | "fog.create"
+        | "mesh.cloud" | "scene.fog" | "volume.formula" => "volume.create",
         "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
             "mesh.sculpt"
         }

@@ -156,6 +156,13 @@ pub const MAX_BAKE_SAMPLES: u64 = 1_000_000;
 /// rotation, and, when animating, a channel for each sampled at every frame.
 pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo> {
     let mut warnings = Vec::new();
+    if !scene.volumes.is_empty() {
+        let names: Vec<&str> = scene.volumes.keys().map(String::as_str).collect();
+        warnings.push(format!(
+            "smoke and fire are not in the file, glTF has none: {}",
+            names.join(", ")
+        ));
+    }
     let solved = if scene.constraints.is_empty() {
         None
     } else {
