@@ -70,6 +70,7 @@ START = [
     {"op": "volume.create", "id": "vc", "at": [0, 3, 0], "size": [1, 1, 1], "density": "noise(p * 3)", "detail": 16},
     {"op": "volume.smoke", "id": "vs", "sources": [{"at": [0, 0, -4], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
     {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
+    {"op": "mesh.modify", "id": "m_mod", "source": "m_b", "steps": [{"kind": "twist", "axis": "y", "deg": 40}, {"kind": "shell", "thickness": 0.05}, {"kind": "decimate", "ratio": 0.5}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
@@ -179,6 +180,10 @@ class Gen:
                 op.setdefault("lead_in", 0.1)
         if name == "material.nodes":
             op["size"] = 64
+        if name == "mesh.modify":
+            for step in op["steps"]:
+                if step.get("kind") == "remesh" and self.r.random() < 0.9:  # slow in a debug build
+                    step["detail"] = self.r.randint(8, 24)
         if name == "mesh.subdivide" and op.get("levels") in (4, 5):  # millions of triangles
             op["levels"] = 3
         if name == "mesh.particles":
@@ -220,11 +225,17 @@ class Gen:
 
     def text(self, field, name):
         kind, verb = name.split(".")
+        pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if name in ("material.nodes", "mesh.hair", "volume.create") and field not in ("id", "mesh", "source"):
             return self.formula()
+        if name == "mesh.modify" and field in ("by", "where"):
+            return self.formula()
+        if name == "mesh.modify" and field == "onto":
+            return pick("mesh")
+        if name == "mesh.modify" and field == "faces":
+            return self.r.choice(TAGS)
         if name == "mesh.particles" and field == "color":
             return self.formula()
-        pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if field == "source":
             return pick("mesh")
         if field in ("mesh", "material", "skin", "camera", "light"):

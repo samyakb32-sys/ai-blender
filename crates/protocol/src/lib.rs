@@ -84,6 +84,8 @@ pub enum Op {
     MeshDisplace(MeshDisplace),
     #[serde(rename = "mesh.unwrap")]
     MeshUnwrap(MeshUnwrap),
+    #[serde(rename = "mesh.modify")]
+    MeshModify(MeshModify),
     #[serde(rename = "mesh.bevel")]
     MeshBevel(MeshBevel),
     #[serde(rename = "mesh.boolean")]
@@ -215,6 +217,7 @@ impl Op {
             Op::MeshPolygons(_) => "mesh.polygons",
             Op::MeshDisplace(_) => "mesh.displace",
             Op::MeshUnwrap(_) => "mesh.unwrap",
+            Op::MeshModify(_) => "mesh.modify",
             Op::MeshBevel(_) => "mesh.bevel",
             Op::MeshBoolean(_) => "mesh.boolean",
             Op::MeshImport(_) => "mesh.import",
@@ -926,6 +929,166 @@ pub struct MeshUnwrap {
     /// Metres one texture picture covers, default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<f64>,
+}
+
+/// Faces of a mesh: a tag such as `"top"`, `"all"`, those that face one way, those where a
+/// formula of `p` (the face's middle) and `n` (its normal) is above 0, or a list of these.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FaceSelector {
+    Tag(String),
+    Facing {
+        facing: Side,
+        /// How far off they may face, default 30.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        within_deg: Option<f64>,
+    },
+    /// Such as `"p.y > 0.5"` or `"n.y > 0.9 ? random(p) - 0.5 : 0"`.
+    Where {
+        #[serde(rename = "where")]
+        formula: String,
+    },
+    Any(Vec<FaceSelector>),
+}
+
+/// Which side of a surface its thickness goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellPlace {
+    Inside,
+    Outside,
+    Middle,
+}
+
+/// One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModifyStep {
+    /// Keeps the part on the `keep` side (`"+x"`) of the plane at `at` (default 0) and adds its
+    /// mirror image. Both are joined into one where they meet.
+    Mirror {
+        keep: Side,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<f64>,
+    },
+    /// Bends what runs along `axis` by `deg` towards `toward` (360: a ring), from its lower end
+    /// up, or only between `from` and `to`. It is cut finely enough first.
+    Bend {
+        axis: Axis,
+        toward: Side,
+        deg: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<f64>,
+    },
+    /// Turns the far end about `axis` by `deg`, and what lies between by its part of that.
+    Twist {
+        axis: Axis,
+        deg: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<f64>,
+    },
+    /// Makes the far end `scale` times as wide: 0.5 half, 0 a point, 2 twice.
+    Taper {
+        axis: Axis,
+        scale: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<f64>,
+    },
+    /// Turns a surface into a wall of this thickness: a closed mesh becomes hollow, an open one
+    /// a bowl or sheet. New faces are tagged `inside` and `rim`.
+    #[serde(alias = "solidify")]
+    Shell {
+        thickness: f64,
+        /// Default `inside`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<ShellPlace>,
+    },
+    /// Only bars along the edges, this thick: cages, trusses, fences.
+    #[serde(alias = "wireframe")]
+    Wire { thickness: f64 },
+    /// Draws faces in from their border by `inset`, then pulls them out by `depth` (in, if
+    /// below 0). They keep their tags; new ones get `wall`. `each`: every face for itself.
+    #[serde(alias = "inset")]
+    Extrude {
+        faces: FaceSelector,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inset: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        each: Option<bool>,
+    },
+    /// Leaves faces out.
+    Delete { faces: FaceSelector },
+    /// `count` copies in one mesh, each `step` further along, or evenly about `axis` through
+    /// `center` (default origin) over `total_deg` (default 360).
+    #[serde(alias = "array")]
+    Repeat {
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<Vec3>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<Vec3>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_deg: Option<f64>,
+    },
+    /// Moves every point by a formula of `p` (where it is) and `n` (its normal), as in
+    /// `material.nodes`: a number moves it along its normal, `vec3(x, y, z)` any way.
+    Move { by: String },
+    /// Evens out bumps, keeping the size: 1 to 200 rounds, default 10.
+    Smooth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rounds: Option<u32>,
+    },
+    /// Fewer triangles where they are missed least: `ratio` of what there is (0 to 1), or at
+    /// most `triangles`.
+    #[serde(alias = "simplify")]
+    Decimate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        triangles: Option<u32>,
+    },
+    /// A new skin of even squares, `detail` (8 to 200, default 64) along the longest side; parts
+    /// that overlap become one. The mesh must be closed. Tags and textures are lost.
+    Remesh {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<u32>,
+    },
+    /// Joins points closer than `distance` (default a millionth of the size).
+    Weld {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f64>,
+    },
+    /// Lays points onto the nearest spot of the mesh `onto`, `offset` in front of it: only
+    /// those within `reach`, if given.
+    #[serde(alias = "shrinkwrap")]
+    Wrap {
+        onto: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<f64>,
+    },
+}
+
+/// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
+/// mirror, bend, twist, taper, shell, wire, extrude, delete, repeat, move, smooth, decimate,
+/// remesh, weld, wrap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshModify {
+    pub id: String,
+    pub source: String,
+    pub steps: Vec<ModifyStep>,
 }
 
 /// Spread copies of a node at random over another node's surface: trees on terrain,
@@ -3865,6 +4028,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.displace" => {
             r#"{"op":"mesh.displace","id":"hills","source":"plane","height":0.5,"scale":2,"along":"up"}"#
         }
+        "mesh.modify" => {
+            r#"{"op":"mesh.modify","id":"vase","source":"box","steps":[{"kind":"twist","axis":"y","deg":90},{"kind":"taper","axis":"y","scale":0.6},{"kind":"delete","faces":"top"},{"kind":"shell","thickness":0.02}]}"#
+        }
         "mesh.unwrap" => r#"{"op":"mesh.unwrap","id":"wall_uv","source":"wall","tile":1}"#,
         "node.scatter" => {
             r#"{"op":"node.scatter","id":"tree","on":"hill","count":50,"scale":[0.7,1.3],"min_distance":0.5}"#
@@ -3926,6 +4092,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.create" | "mesh.raw" | "mesh.from_vertices" => "mesh.polygons",
         "mesh.noise" | "mesh.terrain" | "mesh.landscape" => "mesh.displace",
         "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
+        "mesh.mirror" | "mesh.solidify" | "mesh.shell" | "mesh.array" | "mesh.bend"
+        | "mesh.twist" | "mesh.taper" | "mesh.deform" | "mesh.simple_deform" | "mesh.wireframe"
+        | "mesh.decimate" | "mesh.simplify" | "mesh.remesh" | "mesh.inset" | "mesh.shrinkwrap"
+        | "mesh.weld" | "mesh.lattice" | "mesh.modifier" | "mesh.modifiers"
+        | "mesh.extrude_faces" => "mesh.modify",
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",

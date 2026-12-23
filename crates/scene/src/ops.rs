@@ -207,6 +207,7 @@ pub fn apply_op_with(
         Op::MeshText(o) => geo::make_ops::mesh_text(scene, &cx, o, ch, assets)?,
         Op::MeshPolygons(o) => geo::make_ops::mesh_polygons(scene, &cx, o, ch)?,
         Op::MeshDisplace(o) => geo::make_ops::mesh_displace(scene, &cx, o, ch)?,
+        Op::MeshModify(o) => geo::modify_ops::mesh_modify(scene, &cx, o, ch)?,
         Op::MeshUnwrap(o) => geo::make_ops::mesh_unwrap(scene, &cx, o, ch)?,
         Op::PhysicsSimulate(o) => geo::physics_ops::simulate(scene, &cx, o, ch)?,
         Op::MeshDrape(o) => geo::physics_ops::drape(scene, &cx, o, ch)?,

@@ -25,6 +25,8 @@ pub(super) mod hair_ops;
 pub(super) mod liquid_ops;
 #[path = "make_ops.rs"]
 pub(super) mod make_ops;
+#[path = "modify_ops.rs"]
+pub(super) mod modify_ops;
 #[path = "node_ops.rs"]
 pub(super) mod node_ops;
 #[path = "particle_ops.rs"]

@@ -323,6 +323,51 @@
       ],
       "type": "string"
     },
+    "FaceSelector": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "facing": {
+              "$ref": "#/$defs/Side"
+            },
+            "within_deg": {
+              "description": "How far off they may face, default 30.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "facing"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Such as `\"p.y > 0.5\"` or `\"n.y > 0.9 ? random(p) - 0.5 : 0\"`.",
+          "properties": {
+            "where": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "where"
+          ],
+          "type": "object"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/FaceSelector"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Faces of a mesh: a tag such as `\"top\"`, `\"all\"`, those that face one way, those where a\nformula of `p` (the face's middle) and `n` (its normal) is above 0, or a list of these."
+    },
     "FallingNode": {
       "anyOf": [
         {
@@ -671,6 +716,461 @@
         "radius"
       ],
       "type": "object"
+    },
+    "ModifyStep": {
+      "description": "One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keeps the part on the `keep` side (`\"+x\"`) of the plane at `at` (default 0) and adds its\nmirror image. Both are joined into one where they meet.",
+          "properties": {
+            "at": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "keep": {
+              "$ref": "#/$defs/Side"
+            },
+            "kind": {
+              "const": "mirror",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "keep"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bends what runs along `axis` by `deg` towards `toward` (360: a ring), from its lower end\nup, or only between `from` and `to`. It is cut finely enough first.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "deg": {
+              "format": "double",
+              "type": "number"
+            },
+            "from": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "bend",
+              "type": "string"
+            },
+            "to": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "toward": {
+              "$ref": "#/$defs/Side"
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "toward",
+            "deg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turns the far end about `axis` by `deg`, and what lies between by its part of that.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "deg": {
+              "format": "double",
+              "type": "number"
+            },
+            "from": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "twist",
+              "type": "string"
+            },
+            "to": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "deg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Makes the far end `scale` times as wide: 0.5 half, 0 a point, 2 twice.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "from": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "taper",
+              "type": "string"
+            },
+            "scale": {
+              "format": "double",
+              "type": "number"
+            },
+            "to": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "scale"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turns a surface into a wall of this thickness: a closed mesh becomes hollow, an open one\na bowl or sheet. New faces are tagged `inside` and `rim`.",
+          "properties": {
+            "kind": {
+              "const": "shell",
+              "type": "string"
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ShellPlace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `inside`."
+            },
+            "thickness": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "thickness"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only bars along the edges, this thick: cages, trusses, fences.",
+          "properties": {
+            "kind": {
+              "const": "wire",
+              "type": "string"
+            },
+            "thickness": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "thickness"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Draws faces in from their border by `inset`, then pulls them out by `depth` (in, if\nbelow 0). They keep their tags; new ones get `wall`. `each`: every face for itself.",
+          "properties": {
+            "depth": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "each": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "faces": {
+              "$ref": "#/$defs/FaceSelector"
+            },
+            "inset": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "extrude",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "faces"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Leaves faces out.",
+          "properties": {
+            "faces": {
+              "$ref": "#/$defs/FaceSelector"
+            },
+            "kind": {
+              "const": "delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "faces"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`count` copies in one mesh, each `step` further along, or evenly about `axis` through\n`center` (default origin) over `total_deg` (default 360).",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "repeat",
+              "type": "string"
+            },
+            "step": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "total_deg": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Moves every point by a formula of `p` (where it is) and `n` (its normal), as in\n`material.nodes`: a number moves it along its normal, `vec3(x, y, z)` any way.",
+          "properties": {
+            "by": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "by"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Evens out bumps, keeping the size: 1 to 200 rounds, default 10.",
+          "properties": {
+            "kind": {
+              "const": "smooth",
+              "type": "string"
+            },
+            "rounds": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fewer triangles where they are missed least: `ratio` of what there is (0 to 1), or at\nmost `triangles`.",
+          "properties": {
+            "kind": {
+              "const": "decimate",
+              "type": "string"
+            },
+            "ratio": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "triangles": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A new skin of even squares, `detail` (8 to 200, default 64) along the longest side; parts\nthat overlap become one. The mesh must be closed. Tags and textures are lost.",
+          "properties": {
+            "detail": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remesh",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Joins points closer than `distance` (default a millionth of the size).",
+          "properties": {
+            "distance": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "weld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lays points onto the nearest spot of the mesh `onto`, `offset` in front of it: only\nthose within `reach`, if given.",
+          "properties": {
+            "kind": {
+              "const": "wrap",
+              "type": "string"
+            },
+            "offset": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "onto": {
+              "type": "string"
+            },
+            "reach": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "onto"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "NoiseKind": {
       "description": "Shape of the noise in `mesh.displace`.",
@@ -1613,6 +2113,35 @@
             "op",
             "id",
             "source"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, shell, wire, extrude, delete, repeat, move, smooth, decimate,\nremesh, weld, wrap.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.modify",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/ModifyStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "steps"
           ],
           "type": "object"
         },
@@ -6578,6 +7107,15 @@
         "radius"
       ],
       "type": "object"
+    },
+    "ShellPlace": {
+      "description": "Which side of a surface its thickness goes to.",
+      "enum": [
+        "inside",
+        "outside",
+        "middle"
+      ],
+      "type": "string"
     },
     "Side": {
       "description": "Side of the world a cloth is held at.",

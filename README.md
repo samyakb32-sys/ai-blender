@@ -698,6 +698,40 @@ in `crates/physics`: a cup loses nothing, a tank fills to the right level within
 same request gives the same scene hash, on one core or four. 100 frames of the glass above take
 about 20 s here with `detail` 80. No foam, bubbles or surface tension yet.
 
+### Changing whole meshes
+
+![Six objects made of plain boxes, balls and rings](docs/images/modify.jpg)
+*`examples/modify.jsonl`: everything here is a box, ball, plane or ring with one `mesh.modify`*
+
+`mesh.modify` makes a copy of a mesh with changes made one after the other, as Blender's modifiers do:
+
+```json
+{"op":"mesh.modify","id":"vase","source":"block","steps":[
+ {"kind":"taper","axis":"y","scale":1.5},{"kind":"twist","axis":"y","deg":120},
+ {"kind":"delete","faces":"top"},{"kind":"shell","thickness":0.035}]}
+```
+
+| Step | Does |
+|---|---|
+| `mirror` | Keeps the part on one side of a plane and adds its mirror image, joined |
+| `bend`, `twist`, `taper` | Between `from` and `to`, or all of it. A plain box is cut finely enough by itself |
+| `shell` | Gives a surface a thickness; makes a closed mesh hollow |
+| `wire` | Only bars along the edges, as one closed solid |
+| `extrude` | Draws faces in (`inset`) and pulls them out or in (`depth`), together or `each` on its own |
+| `delete` | Leaves faces out |
+| `repeat` | Copies in a row or round an axis, in one mesh |
+| `move` | Moves points by a formula of `p` and `n`, as in `material.nodes` |
+| `smooth` | Evens out bumps, keeping the size |
+| `decimate` | Fewer triangles where they are missed least; tags, borders and textures stay |
+| `remesh` | A new skin of even squares; parts that overlap become one |
+| `weld` | Joins points that lie together |
+| `wrap` | Lays points onto another mesh |
+
+`faces` is a tag (`"top"`), `"all"`, `{"facing":"+y"}`, `{"where":"p.y > 0.5"}` or a list. If the
+source moves (cloth, water), the result moves too as long as it keeps its number of points.
+`remesh` needs a closed mesh and loses tags and textures. `extrude`, `shell` and `bend` do not
+check whether the result runs into itself.
+
 ### Things that float
 
 ![Ice cubes drop into tea and come up again](docs/images/floating.gif)
@@ -1141,7 +1175,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

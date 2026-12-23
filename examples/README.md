@@ -23,6 +23,7 @@ is printed per request.
 | `cafe.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
+| `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; one rejected request |
 | `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |
 | `floating.jsonl` | Ice cubes in a glass of tea, toys that float in a tank and a stone that sinks (`mesh.liquid` with `floats`); one rejected request |
 | `soft.jsonl` | A jelly, a rubber ball and a steel ball on a cushion (`physics.simulate` with `soft`); one rejected request |

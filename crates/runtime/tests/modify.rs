@@ -1,0 +1,223 @@
+//! `mesh.modify` through whole requests.
+
+use engine3d_protocol::Response;
+use engine3d_runtime::{Config, Runtime};
+use serde_json::{json, Value};
+
+fn run(ops: Value, outputs: Value) -> Response {
+    let rt = Runtime::new(Config::default());
+    rt.apply_value(json!({"version":1,"scene":"s","ops":ops,"outputs":outputs}))
+}
+
+/// What `mesh.modify` with these steps makes of a mesh, as `inspect` tells it.
+fn made(source: Value, steps: Value) -> Value {
+    let mut source = source;
+    source["id"] = json!("a");
+    let r = run(
+        json!([source, {"op":"mesh.modify","id":"b","source":"a","steps":steps},
+            {"op":"node.create","id":"n","mesh":"b"}]),
+        json!([{"kind":"inspect"}]),
+    );
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(r.ok, "{v}");
+    v["outputs"][0]["inspect"]["nodes"][0].clone()
+}
+
+fn cube() -> Value {
+    json!({"op":"mesh.box","size":[1,1,1]})
+}
+
+fn closed(n: &Value) -> f64 {
+    assert_eq!(n["topology"]["closed_manifold"], true, "{n}");
+    n["topology"]["volume"].as_f64().unwrap()
+}
+
+#[test]
+fn a_stack_of_steps_makes_solids() {
+    let vase = made(
+        cube(),
+        json!([{"kind":"taper","axis":"y","scale":1.5},{"kind":"twist","axis":"y","deg":90},
+            {"kind":"delete","faces":"top"},{"kind":"shell","thickness":0.05}]),
+    );
+    let v = closed(&vase);
+    assert!((0.15..0.4).contains(&v), "{v}");
+
+    // Four windows in each storey, six storeys that touch.
+    let tower = made(
+        cube(),
+        json!([{"kind":"extrude","faces":{"where":"0.5 - abs(n.y)"},"inset":0.1,"depth":-0.1,"each":true},
+            {"kind":"repeat","count":6,"step":[0,1,0]}]),
+    );
+    let v = closed(&tower);
+    assert!((v - 6.0 * (1.0 - 4.0 * 0.064)).abs() < 1e-3, "{v}");
+
+    let ring = made(
+        json!({"op":"mesh.box","size":[6,0.5,0.5]}),
+        json!([{"kind":"bend","axis":"x","toward":"+y","deg":180},{"kind":"mirror","keep":"+y","at":0.0}]),
+    );
+    closed(&ring);
+
+    let stone = made(
+        json!({"op":"mesh.sphere","radius":1}),
+        json!([{"kind":"move","by":"(noise(p * 2) - 0.5) * 0.3"},{"kind":"smooth","rounds":3},
+            {"kind":"decimate","triangles":200},{"kind":"remesh","detail":30}]),
+    );
+    let v = closed(&stone);
+    assert!((3.0..5.5).contains(&v), "{v}");
+
+    // A sheet laid onto a ball.
+    let r = run(
+        json!([{"op":"mesh.sphere","id":"ball","radius":1},{"op":"mesh.plane","id":"p","divisions":10},
+            {"op":"mesh.modify","id":"patch","source":"p","steps":[{"kind":"move","by":"vec3(0, 2, 0)"},
+                {"kind":"wrap","onto":"ball","offset":0.01},{"kind":"shell","thickness":0.02,"place":"outside"}]},
+            {"op":"node.create","id":"n","mesh":"patch"}]),
+        json!([{"kind":"inspect"}]),
+    );
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(r.ok, "{v}");
+    let top = &v["outputs"][0]["inspect"]["nodes"][0]["world_bounds"]["max"][1];
+    assert!((top.as_f64().unwrap() - 1.03).abs() < 0.01, "{top}");
+}
+
+#[test]
+fn blender_names_work_and_moving_meshes_keep_moving() {
+    made(
+        cube(),
+        json!([{"kind":"solidify","thickness":0.1},{"kind":"array","count":2,"step":[2,0,0]}]),
+    );
+    made(cube(), json!([{"kind":"wireframe","thickness":0.1}]));
+    let r = run(
+        json!([{"op":"mesh.plane","id":"p","size":[1,1],"divisions":12},
+            {"op":"node.create","id":"sheet","mesh":"p","translation":[0,1,0]},
+            {"op":"mesh.drape","id":"cloth","node":"sheet","pin_side":"+x","to":20},
+            {"op":"mesh.modify","id":"thick","source":"cloth","steps":[{"kind":"shell","thickness":0.02,"place":"middle"}]},
+            {"op":"node.update","id":"sheet","mesh":"thick"}]),
+        json!([{"kind":"inspect","nodes":["sheet"],"frame":0},{"kind":"inspect","nodes":["sheet"],"frame":20}]),
+    );
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(r.ok, "{v}");
+    assert!(
+        !v["warnings"].to_string().contains("stands still"),
+        "{}",
+        v["warnings"]
+    );
+    let low = |i: usize| {
+        let n = &v["outputs"][i]["inspect"]["nodes"][0];
+        n["world_bounds"]["min"][1].as_f64().unwrap()
+    };
+    assert!(low(1) < low(0) - 0.2, "{} {}", low(0), low(1));
+}
+
+#[test]
+fn steps_that_cannot_be_say_why() {
+    let sheet = json!({"op":"mesh.plane"});
+    let cases = [
+        (
+            cube(),
+            json!([]),
+            "INVALID_VALUE",
+            "/ops/1/steps",
+            "1 to 64",
+        ),
+        (
+            sheet,
+            json!([{"kind":"remesh"}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0",
+            "open",
+        ),
+        (
+            cube(),
+            json!([{"kind":"delete","faces":"all"}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0",
+            "nothing is left",
+        ),
+        (
+            cube(),
+            json!([{"kind":"delete","faces":"lid"}]),
+            "UNKNOWN_TAG",
+            "/ops/1/steps/0/faces",
+            "lid",
+        ),
+        (
+            cube(),
+            json!([{"kind":"extrude","faces":{"where":"p.x > 9"},"depth":1}]),
+            "EMPTY_SELECTION",
+            "/ops/1/steps/0/faces",
+            "no faces",
+        ),
+        (
+            cube(),
+            json!([{"kind":"extrude","faces":"top","inset":0.6}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/inset",
+            "top",
+        ),
+        (
+            cube(),
+            json!([{"kind":"bend","axis":"y","toward":"+y","deg":9}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/toward",
+            "axis",
+        ),
+        (
+            cube(),
+            json!([{"kind":"twist","axis":"y","deg":9,"from":4,"to":4}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0",
+            "runs from",
+        ),
+        (
+            cube(),
+            json!([{"kind":"mirror","keep":"+x","at":2}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/keep",
+            "nothing lies",
+        ),
+        (
+            cube(),
+            json!([{"kind":"repeat","count":3}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0",
+            "step",
+        ),
+        (
+            cube(),
+            json!([{"kind":"decimate"}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0",
+            "ratio",
+        ),
+        (
+            cube(),
+            json!([{"kind":"smooth"},{"kind":"move","by":"p +"}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/1/by",
+            "",
+        ),
+        (
+            cube(),
+            json!([{"kind":"wrap","onto":"zz"}]),
+            "UNKNOWN_MESH",
+            "/ops/1/steps/0/onto",
+            "zz",
+        ),
+    ];
+    let spot = json!([{"kind":"move","by":"-p"},{"kind":"remesh"}]);
+    let last = (cube(), spot, "INVALID_VALUE", "/ops/1/steps/0", "one spot");
+    for (mut source, steps, code, path, says) in cases.into_iter().chain([last]) {
+        source["id"] = json!("a");
+        let r = run(
+            json!([source, {"op":"mesh.modify","id":"b","source":"a","steps":steps}]),
+            json!([]),
+        );
+        let e = serde_json::to_value(r.error.expect("an error")).unwrap();
+        assert_eq!(
+            (&e["code"], &e["path"]),
+            (&json!(code), &json!(path)),
+            "{e}"
+        );
+        assert!(e["message"].as_str().unwrap().contains(says), "{e}");
+    }
+}

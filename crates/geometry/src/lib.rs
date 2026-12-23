@@ -17,6 +17,7 @@ pub mod csg;
 pub mod expr;
 pub mod extrude;
 pub mod hair;
+pub mod modify;
 pub mod noise;
 pub mod par;
 pub mod particles;
