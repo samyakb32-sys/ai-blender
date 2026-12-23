@@ -24,6 +24,8 @@ is printed per request.
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |
+| `materials.jsonl` | Rust on edges, moss on top of a rock, glowing cracks and a brick floor, all by formula (`material.nodes`), with a GLB |
+| `hair.jsonl` | A furry animal on a lawn in the wind (`mesh.hair`), a still and a GIF; one rejected request |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI). Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
 | `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |

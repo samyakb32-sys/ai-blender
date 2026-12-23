@@ -60,6 +60,8 @@ START = [
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "to": 3, "detail": 16},
+    {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
+    {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
@@ -155,6 +157,8 @@ class Gen:
         if name == "mesh.liquid":  # the default grid is slow in a debug build
             op.setdefault("detail", 16)
             op.setdefault("to", 4)
+        if name == "material.nodes":
+            op["size"] = 64
         if name == "track.set":
             width = 4 if op["path"] in ("rotation", "rotation_axis_angle_deg") else 3
             frames = sorted({self.r.randint(-5, 80) for _ in op["keys"]})
@@ -180,8 +184,18 @@ class Gen:
             return self.r.choice(NUMBERS)
         return round(self.r.choice([self.r.uniform(-3, 3), self.r.uniform(0.05, 2), self.r.randint(1, 5)]), 3)
 
+    def formula(self, depth=0):
+        r = self.r
+        if depth > 3 or r.random() < 0.3:
+            return r.choice(["p", "n", "uv", "p.x", "n.y", "along", "strand", "up", "wide", "#a06030", "1", str(self.number())])
+        a, b = self.formula(depth + 1), self.formula(depth + 1)
+        return r.choice([f"({a} {r.choice('+-*/%^<>')} {b})", f"noise({a}, 3)", f"mix({a}, {b}, 0.3)", f"edge({a})", f"cavity(0.1)", f"bricks({a}, 3)",
+                         f"cells({a}).x", f"length({a})", f"smoothstep(0, 1, {a})", f"blackbody({a})", f"({a} > 0 ? {b} : 1)", f"sqrt({a})", f"-{a}", f"vec3({a}, 1, 2)", f"{a} {b}"])
+
     def text(self, field, name):
         kind, verb = name.split(".")
+        if name in ("material.nodes", "mesh.hair") and field not in ("id", "mesh", "source"):
+            return self.formula()
         pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if field == "source":
             return pick("mesh")

@@ -220,6 +220,27 @@
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
     },
+    "Formula": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A number, a linear RGB colour, or a formula such as\n`\"mix(#b0b4b8, #6b2f14, smoothstep(0.4, 0.6, noise(p * 8)))\"`."
+    },
     "GifRange": {
       "additionalProperties": false,
       "description": "Frames of a moving picture, which plays at the scene's speed.",
@@ -1940,6 +1961,141 @@
         },
         {
           "additionalProperties": false,
+          "description": "A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,\nwood that runs through the whole object. What Blender does with a graph of shader nodes.\nThe result is baked into textures, so it also shows in reflections, bounced light and GLB\nfiles. Used again on the same `id` it replaces the maps named.\n\nFormulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,\nnumbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and\nabs floor ceil fract sqrt exp log sin cos tan min max pow mod step smoothstep(from,to,x)\nclamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb\nhsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)\nridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the\nmiddle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker\nstripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also\nedge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.",
+          "properties": {
+            "alpha": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Holes where this is below 0.5."
+            },
+            "base_color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "emissive": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Glow, any brightness."
+            },
+            "height": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bumps, in metres."
+            },
+            "id": {
+              "type": "string"
+            },
+            "ior": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps, in any order: `{\"rust\": \"smoothstep(0.5, 0.6, noise(p * 9) + edge(0.02) * 0.4)\"}`.",
+              "type": "object"
+            },
+            "mesh": {
+              "description": "The mesh it is for: `p`, `n`, edge and cavity are read from it, nothing repeats or\nstretches, and the mesh gets UVs to match. Without it the maps are a picture that repeats\n(multiply `uv` by whole numbers) for any mesh with UVs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "metallic": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "op": {
+              "const": "material.nodes",
+              "type": "string"
+            },
+            "roughness": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "seed": {
+              "description": "Another number, another pattern. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Texels along a side, 64 to 2048, default 1024.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tile": {
+              "description": "Without `mesh`: how many metres the picture covers, for `height`. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "transmission": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Change some fields of an existing material. Omitted fields keep their value.",
           "properties": {
             "alpha_cutoff": {
@@ -2795,6 +2951,190 @@
             "op",
             "id",
             "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hair, fur or grass: thin strands that grow out of a mesh, as one new mesh in the same place.\nShow it with a `node.create` that has the source's node as `parent` (no transform) and a\nmaterial (white `base_color`; the strands bring their colours).\n\nFormulas (see `material.nodes`) know `p` and `n` of the root in the source mesh, `strand` (a\nnumber per strand, 0 to 1) and, for `color`, `along` (0 root, 1 tip).",
+          "properties": {
+            "blades": {
+              "description": "Flat blades, for grass and feathers. Default false: round.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "clump": {
+              "description": "How much strands gather in locks or tufts, 0 to 1, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "clumps": {
+              "description": "How many locks, default a fortieth of the strands.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default a light brown that gets lighter towards the tip."
+            },
+            "comb": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Added to the way out of the surface: `[0,-2,0]` lies downwards, `\"cross(n, p) * 3\"` whirls."
+            },
+            "count": {
+              "description": "How many strands, 1..=100000. Fur on a toy 30000, a head 40000, a lawn of 4 x 4 m 40000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "curl": {
+              "description": "Radius of curls in metres, default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "density": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Share of strands that grow at a place, 0 to 1: `\"n.y > 0.2\"`, `\"noise(p * 4) > 0.5\"`.\nDefault 1."
+            },
+            "droop": {
+              "description": "How much it hangs, 0 to 1, default 0.2. Long hair 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frizz": {
+              "description": "0 to 1, default 0.1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Formula",
+              "description": "Metres."
+            },
+            "op": {
+              "const": "mesh.hair",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Half the thickness at the root in metres. Default 1/150 of the length (real hair, 0.00004,\nis too thin to see from afar). Fewer, thicker strands look fuller.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "segments": {
+              "description": "Points along a strand, 2..=32, default 6. Curls need 5 per turn.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "The mesh it grows on.",
+              "type": "string"
+            },
+            "to": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "turns": {
+              "description": "Turns from root to tip, default 3.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "vary": {
+              "description": "How much shorter some strands are, 0 to 1, default 0.3.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Sways in this wind (m/s) from frame `from` to `to`. A breeze is 2, strong wind 8.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "count",
+            "length"
           ],
           "type": "object"
         },

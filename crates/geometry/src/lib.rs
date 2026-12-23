@@ -9,11 +9,16 @@ use glam::{DMat4, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
+pub mod bake;
 pub mod bevel;
 mod bevel_solid;
+pub mod bvh;
 pub mod csg;
+pub mod expr;
 pub mod extrude;
+pub mod hair;
 pub mod noise;
+pub mod par;
 pub mod sculpt;
 pub mod select;
 pub mod subdivide;
@@ -607,7 +612,12 @@ impl Mesh {
             }
         }
         let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
-        let cloth = |f: usize| matches!(self.faces[f].tag.as_deref(), Some("cloth" | "liquid"));
+        let cloth = |f: usize| {
+            matches!(
+                self.faces[f].tag.as_deref(),
+                Some("cloth" | "liquid" | "hair")
+            )
+        };
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
             if f.indices.len() < 3 {

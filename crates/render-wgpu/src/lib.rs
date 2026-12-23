@@ -23,17 +23,17 @@
 
 mod ao;
 mod area;
-mod bvh;
 mod gi;
 mod glow;
 mod gpu;
 mod output;
-mod par;
 mod photo;
 mod prep;
 mod shine;
 mod sky;
 mod textures;
+
+use engine3d_geometry::{bvh, hair, par};
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -721,6 +721,9 @@ fn render(
     })
 }
 
+/// Triangles of one head of hair or lawn that light is traced through.
+const MAX_TRACED_HAIR: usize = 250_000;
+
 /// Everything drawn in a frame, for tracing light. `detailed`: with full textures.
 fn gi_sources(
     gpu: &Gpu,
@@ -758,7 +761,20 @@ fn gi_sources(
     for b in &draw.batches {
         if let Some(m) = gpu.mesh(&b.mesh_hash) {
             let range = b.first as usize..(b.first + b.count) as usize;
+            let first = out.len();
             out.extend(draw.instances[range].iter().map(|i| source(&m, *i)));
+            // Thick hair is traced with fewer, wider strands.
+            if m.draw.indices.len() / 3 > MAX_TRACED_HAIR {
+                let node = (out.get(first)).map(|s| (s.instance.object_id & 0xffff) as usize);
+                let node = node.and_then(|i| draw_ids.get(i.checked_sub(1)?));
+                let mesh = node.and_then(|n| scene.meshes.get(scene.nodes[n].mesh.as_ref()?));
+                let few = mesh.and_then(|m| hair::sparse(&m.mesh, MAX_TRACED_HAIR));
+                if let Some(few) = few.map(|f| Arc::new(f.to_draw_mesh())) {
+                    for s in &mut out[first..] {
+                        s.mesh = Arc::clone(&few);
+                    }
+                }
+            }
         }
     }
     for d in &draw.skinned {

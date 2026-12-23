@@ -210,6 +210,7 @@ pub fn apply_op_with(
         Op::MeshUnwrap(o) => geo::make_ops::mesh_unwrap(scene, &cx, o, ch)?,
         Op::PhysicsSimulate(o) => geo::physics_ops::simulate(scene, &cx, o, ch)?,
         Op::MeshDrape(o) => geo::physics_ops::drape(scene, &cx, o, ch)?,
+        Op::MeshHair(o) => geo::hair_ops::hair(scene, &cx, o, ch)?,
         Op::MeshLiquid(o) => geo::liquid_ops::liquid(scene, &cx, o, ch)?,
         Op::NodeScatter(o) => geo::make_ops::node_scatter(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
@@ -265,6 +266,7 @@ pub fn apply_op_with(
             scene.materials.insert(o.id.clone(), Arc::new(m));
             ch.create(&o.id);
         }
+        Op::MaterialNodes(o) => geo::node_ops::material_nodes(scene, &cx, o, ch)?,
         Op::MaterialUpdate(o) => {
             let cur = scene
                 .materials

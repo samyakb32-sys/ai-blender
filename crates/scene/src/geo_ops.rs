@@ -19,10 +19,14 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "hair_ops.rs"]
+pub(super) mod hair_ops;
 #[path = "liquid_ops.rs"]
 pub(super) mod liquid_ops;
 #[path = "make_ops.rs"]
 pub(super) mod make_ops;
+#[path = "node_ops.rs"]
+pub(super) mod node_ops;
 #[path = "physics_ops.rs"]
 pub(super) mod physics_ops;
 #[path = "shape_ops.rs"]

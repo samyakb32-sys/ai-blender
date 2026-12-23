@@ -59,6 +59,8 @@ run example_sky example examples/sky.jsonl INVALID_VALUE
 run example_cloth example examples/cloth.jsonl INVALID_VALUE
 run example_character example examples/character.jsonl INVALID_VALUE
 run example_water example examples/water.jsonl ""
+run example_materials example examples/materials.jsonl ""
+run example_hair example examples/hair.jsonl INVALID_VALUE
 run example_photo example examples/photo.jsonl "" examples
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE

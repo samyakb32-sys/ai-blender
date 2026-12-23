@@ -100,6 +100,8 @@ pub enum Op {
     TextureCreate(TextureCreate),
     #[serde(rename = "material.create")]
     MaterialCreate(MaterialCreate),
+    #[serde(rename = "material.nodes")]
+    MaterialNodes(MaterialNodes),
     #[serde(rename = "material.update")]
     MaterialUpdate(MaterialUpdate),
     #[serde(rename = "node.create")]
@@ -118,6 +120,8 @@ pub enum Op {
     PhysicsSimulate(PhysicsSimulate),
     #[serde(rename = "mesh.drape")]
     MeshDrape(MeshDrape),
+    #[serde(rename = "mesh.hair")]
+    MeshHair(MeshHair),
     #[serde(rename = "mesh.liquid")]
     MeshLiquid(MeshLiquid),
     #[serde(rename = "light.directional")]
@@ -211,8 +215,10 @@ impl Op {
             Op::NodeScatter(_) => "node.scatter",
             Op::PhysicsSimulate(_) => "physics.simulate",
             Op::MeshDrape(_) => "mesh.drape",
+            Op::MeshHair(_) => "mesh.hair",
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::MaterialCreate(_) => "material.create",
+            Op::MaterialNodes(_) => "material.nodes",
             Op::MaterialUpdate(_) => "material.update",
             Op::TextureCreate(_) => "texture.create",
             Op::NodeCreate(_) => "node.create",
@@ -1404,6 +1410,154 @@ pub struct TextureCreate {
     pub data_base64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<TexturePattern>,
+}
+
+/// Hair, fur or grass: thin strands that grow out of a mesh, as one new mesh in the same place.
+/// Show it with a `node.create` that has the source's node as `parent` (no transform) and a
+/// material (white `base_color`; the strands bring their colours).
+///
+/// Formulas (see `material.nodes`) know `p` and `n` of the root in the source mesh, `strand` (a
+/// number per strand, 0 to 1) and, for `color`, `along` (0 root, 1 tip).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshHair {
+    pub id: String,
+    /// The mesh it grows on.
+    pub source: String,
+    /// How many strands, 1..=100000. Fur on a toy 30000, a head 40000, a lawn of 4 x 4 m 40000.
+    pub count: u32,
+    /// Metres.
+    pub length: Formula,
+    /// Share of strands that grow at a place, 0 to 1: `"n.y > 0.2"`, `"noise(p * 4) > 0.5"`.
+    /// Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<Formula>,
+    /// Added to the way out of the surface: `[0,-2,0]` lies downwards, `"cross(n, p) * 3"` whirls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comb: Option<Formula>,
+    /// Default a light brown that gets lighter towards the tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    /// Half the thickness at the root in metres. Default 1/150 of the length (real hair, 0.00004,
+    /// is too thin to see from afar). Fewer, thicker strands look fuller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Flat blades, for grass and feathers. Default false: round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blades: Option<bool>,
+    /// Points along a strand, 2..=32, default 6. Curls need 5 per turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    /// How much it hangs, 0 to 1, default 0.2. Long hair 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub droop: Option<f64>,
+    /// How much shorter some strands are, 0 to 1, default 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vary: Option<f64>,
+    /// 0 to 1, default 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frizz: Option<f64>,
+    /// Radius of curls in metres, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curl: Option<f64>,
+    /// Turns from root to tip, default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<f64>,
+    /// How much strands gather in locks or tufts, 0 to 1, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clump: Option<f64>,
+    /// How many locks, default a fortieth of the strands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clumps: Option<u32>,
+    /// Sways in this wind (m/s) from frame `from` to `to`. A breeze is 2, strong wind 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// A number, a linear RGB colour, or a formula such as
+/// `"mix(#b0b4b8, #6b2f14, smoothstep(0.4, 0.6, noise(p * 8)))"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Formula {
+    Number(f64),
+    Color([f64; 3]),
+    Text(String),
+}
+
+impl Formula {
+    pub fn text(&self) -> String {
+        match self {
+            Formula::Number(v) => format!("{v:?}"),
+            Formula::Color([r, g, b]) => format!("rgb({r:?}, {g:?}, {b:?})"),
+            Formula::Text(t) => t.clone(),
+        }
+    }
+}
+
+/// A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,
+/// wood that runs through the whole object. What Blender does with a graph of shader nodes.
+/// The result is baked into textures, so it also shows in reflections, bounced light and GLB
+/// files. Used again on the same `id` it replaces the maps named.
+///
+/// Formulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,
+/// numbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and
+/// abs floor ceil fract sqrt exp log sin cos tan min max pow mod step smoothstep(from,to,x)
+/// clamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb
+/// hsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)
+/// ridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the
+/// middle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker
+/// stripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also
+/// edge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialNodes {
+    pub id: String,
+    /// The mesh it is for: `p`, `n`, edge and cavity are read from it, nothing repeats or
+    /// stretches, and the mesh gets UVs to match. Without it the maps are a picture that repeats
+    /// (multiply `uv` by whole numbers) for any mesh with UVs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
+    /// Named steps, in any order: `{"rust": "smoothstep(0.5, 0.6, noise(p * 9) + edge(0.02) * 0.4)"}`.
+    #[serde(
+        default,
+        rename = "let",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lets: std::collections::BTreeMap<String, Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color: Option<Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<Formula>,
+    /// Glow, any brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Formula>,
+    /// Bumps, in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Formula>,
+    /// Holes where this is below 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transmission: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ior: Option<f64>,
+    /// Texels along a side, 64 to 2048, default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// Without `mesh`: how many metres the picture covers, for `height`. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<f64>,
+    /// Another number, another pattern. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// Change some fields of an existing material. Omitted fields keep their value.
@@ -3260,8 +3414,14 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"physics.simulate","nodes":["brick*",{"node":"ball","velocity":[4,0,0],"density":2000}],"to":90}"#
         }
         "mesh.drape" => r#"{"op":"mesh.drape","id":"cloth_on_table","node":"cloth"}"#,
+        "mesh.hair" => {
+            r##"{"op":"mesh.hair","id":"fur","source":"body","count":30000,"length":"0.04 + 0.03 * noise(p * 5)","comb":[0,-1.5,0],"color":"mix(#3a2110, #b98a55, along)","clump":0.4}"##
+        }
         "mesh.liquid" => {
             r#"{"op":"mesh.liquid","id":"water","fill":[{"in":"glass","level":0.5}],"pour":[{"at":[0,1.3,0],"radius":0.008,"to":60}],"to":90}"#
+        }
+        "material.nodes" => {
+            r##"{"op":"material.nodes","id":"rusty","mesh":"pipe","let":{"rust":"smoothstep(0.45, 0.6, noise(p * 9, 5) + edge(0.02) * 0.4)"},"base_color":"mix(#8d9499, #6b2f14, rust)","metallic":"1 - rust","roughness":"mix(0.3, 0.9, rust)","height":"rust * 0.001"}"##
         }
         "texture.create" => {
             r#"{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}"#
@@ -3301,6 +3461,15 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.cloth" | "physics.cloth" | "cloth.simulate" | "physics.drape" => "mesh.drape",
         "mesh.water" | "mesh.fluid" | "fluid.simulate" | "liquid.simulate" | "physics.fluid"
         | "physics.liquid" | "physics.water" | "liquid.pour" | "mesh.pour" => "mesh.liquid",
+        "material.shader"
+        | "material.graph"
+        | "material.node_tree"
+        | "shader.nodes"
+        | "material.procedural"
+        | "texture.bake"
+        | "material.bake" => "material.nodes",
+        "mesh.fur" | "mesh.grass" | "hair.create" | "node.hair" | "mesh.strands"
+        | "particles.hair" | "mesh.fibers" => "mesh.hair",
         "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
             "mesh.sculpt"
         }

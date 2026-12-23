@@ -154,7 +154,7 @@ pub enum Pattern {
 
 /// Where a pattern stands at a point of the picture (0 to 1 both ways, y down): place among
 /// the main colours, share of the joint colour, and height, each 0 to 1.
-fn look(p: Pattern, x: f64, y: f64, repeat: u32, seed: u64) -> [f64; 3] {
+pub(crate) fn look(p: Pattern, x: f64, y: f64, repeat: u32, seed: u64) -> [f64; 3] {
     let n = repeat as f64;
     let r = repeat as i64;
     let step = |a: f64, b: f64, v: f64| {

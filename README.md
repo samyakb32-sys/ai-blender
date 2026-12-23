@@ -326,6 +326,36 @@ Images become textures with `texture.create`, then go in material slots:
   tangents needed) and `occlusion` (R). Textures used by materials are embedded in GLB
   exports.
 
+### Materials by formula
+
+![Rust on a pot, moss on a rock, glowing cracks, bricks](docs/images/materials.jpg)
+*`examples/materials.jsonl`: four `material.nodes`, no picture files*
+
+What Blender does with a graph of shader nodes takes one op with a few formulas here:
+
+```json
+{"op":"material.nodes","id":"rusty","mesh":"pot",
+ "let":{"rust":"smoothstep(0.5, 0.62, noise(p * 7, 6) + edge(0.03) * 0.25)"},
+ "base_color":"mix(#9aa3a8, #6b2f14, rust)","metallic":"1 - rust",
+ "roughness":"mix(0.3, 0.9, rust)","height":"rust * 0.004"}
+```
+
+- Maps: `base_color`, `roughness`, `metallic`, `emissive` (any brightness), `height` (bumps, in
+  metres) and `alpha` (holes). Each is a number, a colour or a formula. `let` names steps that
+  the maps and other steps can use, in any order.
+- Formulas know `p` (the place on the mesh, in metres), `n` (which way it faces: `n.y` is 1 on
+  top) and `uv`; `edge(m)` is 1 on sharp edges, `cavity(m)` 1 deep in corners.
+- Patterns: `noise` `ridged` `cracks` `cells` `random` of a place; `bricks` `tiles` `planks`
+  `wood` `marble` `checker` `stripes` `dots` `pebbles` of `(uv, repeat)`, each giving `.x` tone,
+  `.y` joint and `.z` height. Colours are written `#b5541c`, `rgb()`, `hsv()`, `blackbody(1900)`
+  or `ramp(x, #.., #..)`. The rest is as in GLSL: `mix`, `smoothstep`, `a ? b : c`, ...
+- With `mesh` nothing repeats or stretches, and the mesh gets UVs to match. Without it the result
+  is a picture that repeats, for any mesh with UVs; a warning says if a formula leaves a seam.
+- The result is baked into textures (`size`, default 1024), so it shows in reflections, bounced
+  light and GLB files. A map that is the same everywhere stays a plain number.
+- The same `id` again replaces the maps named and keeps the others.
+- A mistake is told with its place: `/ops/3/let/rust`, "no 'rusty' here", and what there is.
+
 ### Render statistics
 
 Each render output's result carries `render`: the adapter, image and view counts, mesh and
@@ -613,6 +643,27 @@ a pendulum's period, how far a hanging sheet leans in the wind. A second run of 
 gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200 frames takes
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
+
+### Hair, fur and grass
+
+![A furry animal on a lawn in the wind](docs/images/hair.gif)
+*`examples/hair.jsonl`: fur and lawn are one `mesh.hair` each*
+
+```json
+{"op":"mesh.hair","id":"fur","source":"body","count":26000,"length":"0.05 + 0.03 * noise(p * 6)",
+ "comb":[0,-1.3,0],"clump":0.45,"color":"mix(#2c1509, #d9a566, along)","wind":[3.5,0,0.8],"to":48},
+{"op":"node.create","id":"coat","mesh":"fur","material":"white","parent":"bear"}
+```
+
+- `length`, `density` (where it grows), `comb` and `color` take the formulas of `material.nodes`,
+  with `along` (0 at the root, 1 at the tip) and `strand` (a number per strand).
+- `droop` (hangs down, over the body and not through it), `curl` and `turns`, `clump` (locks and
+  tufts), `frizz`, `vary`; `blades` makes flat ones for grass.
+- `wind` with `to` lets it sway in gusts. It is not simulated: hair does not swing after a head
+  that turns.
+- Strands are real geometry with their colours in the mesh, so they cast shadows on each other and
+  go into GLB files. Up to 100,000 a mesh. Bounced light and reflections see thick hair with fewer,
+  wider strands.
 
 ### Water and other liquids
 
@@ -980,7 +1031,7 @@ adds one armature node, `<skin>_rig`.
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `material.create`, `material.update`, `node.create`, `node.update`,
+  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
