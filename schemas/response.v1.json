@@ -2206,7 +2206,7 @@
               "type": "string"
             },
             "preset": {
-              "description": "`studio`, `flat` or `none`.",
+              "description": "`studio`, `sky`, `flat` or `none`.",
               "type": [
                 "string",
                 "null"
@@ -3386,6 +3386,47 @@
             },
             "op": {
               "const": "light.directional",
+              "type": "string"
+            },
+            "shadows": {
+              "description": "Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The sun at a height above the horizon, with the strength and colour it has there on a clear\nday: white and 100000 lux at noon, orange and weak when low. Makes a directional light;\nrender it with `preset: \"sky\"` for the sky that goes with it.",
+          "properties": {
+            "azimuth_deg": {
+              "description": "Where it stands: 0 is +Z (behind a camera that looks along -Z), 90 is +X, 180 is -Z.\nDefault 45.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "elevation_deg": {
+              "description": "Height above the horizon in degrees, 0 to 90, default 40. Sunset is about 3, golden\nhour 6 to 12.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "light.sun",
               "type": "string"
             },
             "shadows": {
@@ -5170,7 +5211,7 @@
           ]
         },
         "preset": {
-          "description": "`studio`, `flat` or `none`.",
+          "description": "`studio`, `sky`, `flat` or `none`.",
           "type": [
             "string",
             "null"

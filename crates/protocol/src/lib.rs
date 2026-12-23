@@ -120,6 +120,8 @@ pub enum Op {
     MeshDrape(MeshDrape),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
+    #[serde(rename = "light.sun")]
+    LightSun(LightSun),
     #[serde(rename = "light.point")]
     LightPoint(LightPoint),
     #[serde(rename = "light.spot")]
@@ -209,6 +211,7 @@ impl Op {
             Op::NodeDelete(_) => "node.delete",
             Op::NodeMakeUnique(_) => "node.make_unique",
             Op::LightDirectional(_) => "light.directional",
+            Op::LightSun(_) => "light.sun",
             Op::LightPoint(_) => "light.point",
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
@@ -1500,6 +1503,26 @@ pub struct LightDirectional {
     pub shadows: Option<bool>,
 }
 
+/// The sun at a height above the horizon, with the strength and colour it has there on a clear
+/// day: white and 100000 lux at noon, orange and weak when low. Makes a directional light;
+/// render it with `preset: "sky"` for the sky that goes with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightSun {
+    pub id: String,
+    /// Height above the horizon in degrees, 0 to 90, default 40. Sunset is about 3, golden
+    /// hour 6 to 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_deg: Option<f64>,
+    /// Where it stands: 0 is +Z (behind a camera that looks along -Z), 90 is +X, 180 is -Z.
+    /// Default 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azimuth_deg: Option<f64>,
+    /// Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
 /// Point light (a bulb): shines in every direction from `position`, falling off with the
 /// square of the distance. Creates or replaces the light.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2200,7 +2223,7 @@ pub struct RenderSettings {
     pub camera: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
-    /// `studio`, `flat` or `none`.
+    /// `studio`, `sky`, `flat` or `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2261,8 +2284,8 @@ impl RenderRequest {
             (
                 "preset",
                 &self.preset,
-                &["studio", "flat", "none"],
-                "Presets are studio, flat and none.",
+                &["studio", "sky", "flat", "none"],
+                "Presets are studio, sky, flat and none.",
             ),
             (
                 "quality",
@@ -2331,7 +2354,9 @@ pub struct RenderRequest {
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
-    /// Lighting preset: `studio` (default; built-in environment with soft boxes),
+    /// Lighting preset: `studio` (default; built-in environment with soft boxes), `sky` (a
+    /// clear sky around the scene's sun: blue by day, orange when the sun is low; seen behind
+    /// everything, in reflections and as light; see `light.sun`),
     /// `flat` (uniform grey surround) or `none` (scene lights only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
@@ -2352,7 +2377,7 @@ pub struct RenderRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tonemap: Option<String>,
     /// Colour behind everything, linear RGB 0..1, shown as set whatever the exposure and tone
-    /// mapper; `ground` fades into it. Default dark grey `[0.045, 0.05, 0.06]`. It gives no
+    /// mapper; `ground` fades into it. Default dark grey `[0.045, 0.05, 0.06]`, or the sky with `preset: "sky"`. It gives no
     /// light and is not seen in reflections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<[f64; 3]>,

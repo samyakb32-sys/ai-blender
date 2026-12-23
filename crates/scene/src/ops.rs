@@ -597,6 +597,32 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::LightSun(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            let up = finite(&cx, "elevation_deg", o.elevation_deg.unwrap_or(40.0))?;
+            if !(0.0..=90.0).contains(&up) {
+                let m = "elevation_deg must be between 0 and 90";
+                return Err(cx
+                    .err(ErrorCode::InvalidValue, "elevation_deg", m)
+                    .with_id(&o.id));
+            }
+            let around = finite(&cx, "azimuth_deg", o.azimuth_deg.unwrap_or(45.0))?;
+            let (y, flat) = up.to_radians().sin_cos();
+            let (x, z) = around.to_radians().sin_cos();
+            let (lux, color) = crate::sky::sun(up);
+            let light = Light::Directional {
+                direction: [-x * flat, -y, -z * flat],
+                lux,
+                color,
+                shadows: o.shadows.unwrap_or(true),
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
         Op::LightPoint(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
             let position = finite3(&cx, "position", o.position)?;

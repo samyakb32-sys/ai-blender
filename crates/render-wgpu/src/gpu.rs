@@ -109,6 +109,11 @@ pub struct FrameUniform {
     /// map, and the size of a texel and the depth range in metres.
     pub sun_view_proj: [[[f32; 4]; 4]; MAX_SUNS],
     pub sun_size: [[f32; 4]; MAX_SUNS],
+    /// From the corners of the picture to directions from the camera.
+    pub rays: [[f32; 4]; 4],
+    /// The disc of the sun in the sky: direction to it and radiance times exposure.
+    pub disc_dir: [f32; 4],
+    pub disc_color: [f32; 4],
 }
 
 /// Per draw vertex: four joint indices and four weights.
@@ -247,6 +252,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub color_pipeline: wgpu::RenderPipeline,
+    /// Fills what is left of the picture.
+    pub sky_pipeline: wgpu::RenderPipeline,
     pub id_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// Skinned variants: an extra per-vertex buffer (joints, weights) and the joint palette
@@ -523,6 +530,7 @@ impl Gpu {
                     count: None,
                 },
                 texture(6, wgpu::TextureSampleType::Float { filterable: false }),
+                texture(7, wgpu::TextureSampleType::Float { filterable: false }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -640,6 +648,8 @@ impl Gpu {
             let buffers: &[Option<wgpu::VertexBufferLayout>] =
                 if vs == "vs_skin" || vs == "vs_shadow_skin" {
                     &skin_buffers
+                } else if vs == "vs_sky" {
+                    &[]
                 } else {
                     &plain_buffers
                 };
@@ -673,6 +683,14 @@ impl Gpu {
             &layout,
             "vs_main",
             Some(("fs_main", &[Some(COLOR_FORMAT.into())])),
+            samples,
+            Default::default(),
+        );
+        let sky_pipeline = pipeline(
+            "sky",
+            &shadow_layout,
+            "vs_sky",
+            Some(("fs_sky", &[Some(COLOR_FORMAT.into())])),
             samples,
             Default::default(),
         );
@@ -819,6 +837,7 @@ impl Gpu {
             device,
             queue,
             color_pipeline,
+            sky_pipeline,
             id_pipeline,
             shadow_pipeline,
             color_skin_pipeline,
@@ -863,6 +882,7 @@ impl Gpu {
         lamp_shadows: bool,
         gi: Option<&GiTextures>,
         shine: Option<&wgpu::TextureView>,
+        sky: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
         let buf = self
@@ -909,6 +929,10 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(&self.area_table),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(sky.unwrap_or(&self.shine_dummy)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,

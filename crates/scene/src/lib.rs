@@ -13,6 +13,7 @@ pub mod eval;
 pub mod framing;
 pub mod model;
 pub mod ops;
+pub mod sky;
 
 pub use check::check;
 pub use eval::{inspect, sample, Pose};

@@ -55,6 +55,7 @@ START = [
     {"op": "mesh.displace", "id": "m_n", "source": "m_s", "height": 0.1},
     {"op": "mesh.plane", "id": "m_f", "divisions": 6},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
+    {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},

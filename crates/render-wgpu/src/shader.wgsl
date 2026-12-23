@@ -49,6 +49,11 @@ struct Frame {
     // Per sun with shadows: world to shadow map; x: size of a texel, y: depth range (metres)
     sun_view_proj: array<mat4x4<f32>, 4>,
     sun_size: array<vec4<f32>, 4>,
+    // From the corners of the picture to directions from the camera.
+    rays: mat4x4<f32>,
+    // The disc of the sun in the sky: direction to it, radiance times exposure.
+    disc_dir: vec4<f32>,
+    disc_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -63,6 +68,8 @@ struct Frame {
 @group(0) @binding(5) var gi_panels: texture_2d_array<f32>;
 // How rough surfaces mirror area lights (area.rs).
 @group(0) @binding(6) var area_table: texture_2d<f32>;
+// The sky (sky.rs): as it is, and four blurred copies below.
+@group(0) @binding(7) var sky_map: texture_2d<f32>;
 // Point and spot light shadows, one cube per light: depth of the nearest caster along each
 // direction from the light.
 @group(0) @binding(8) var point_shadow_map: texture_depth_cube_array;
@@ -251,8 +258,34 @@ fn softbox(d: vec3<f32>, c: vec3<f32>, radius2: f32, power: f32, rough: f32) -> 
 }
 
 // Relative environment radiance in direction d, prefiltered for `rough` (1 = diffuse).
+// The sky in direction `d`: `SkyMap::level` in sky.rs.
+fn sky_level(d: vec3<f32>, level: i32) -> vec3<f32> {
+    var size = vec2<i32>(256, 128);
+    var corner = vec2<i32>(0);
+    if (level > 0) {
+        size = vec2<i32>(64, 32);
+        corner = vec2<i32>((level - 1) * 64, 128);
+    }
+    let high = atan2(d.y, length(d.xz)) / (PI * 0.5);
+    let row = 0.5 - 0.5 * sqrt(abs(high)) * sign(high);
+    let x = (atan2(d.z, d.x) / (2.0 * PI) + 0.5) * f32(size.x) - 0.5;
+    let y = clamp(row * f32(size.y) - 0.5, 0.0, f32(size.y - 1));
+    let i = (vec2<i32>(i32(floor(x)), i32(floor(x)) + 1) + size.x) % size.x;
+    let j = min(vec2<i32>(i32(y), i32(y) + 1), vec2<i32>(size.y - 1));
+    let a = textureLoad(sky_map, corner + vec2<i32>(i.x, j.x), 0).rgb;
+    let b = textureLoad(sky_map, corner + vec2<i32>(i.y, j.x), 0).rgb;
+    let c = textureLoad(sky_map, corner + vec2<i32>(i.x, j.y), 0).rgb;
+    let e = textureLoad(sky_map, corner + vec2<i32>(i.y, j.y), 0).rgb;
+    return mix(mix(a, b, fract(x)), mix(c, e, fract(x)), fract(y));
+}
+
 fn environment(d: vec3<f32>, rough: f32) -> vec3<f32> {
     let preset = frame.env.y;
+    if (preset > 2.5) {
+        let l = clamp(rough, 0.0, 1.0) * 4.0;
+        let i = min(i32(l), 3);
+        return mix(sky_level(d, i), sky_level(d, i + 1), l - f32(i));
+    }
     if (preset < 0.5) {
         return vec3<f32>(0.0);
     }
@@ -810,19 +843,64 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     return o;
 }
 
+fn tone_mapped(hdr: vec3<f32>) -> vec3<f32> {
+    if (frame.env.z > 1.5) {
+        return agx(hdr);
+    } else if (frame.env.z > 0.5) {
+        return pbr_neutral(hdr);
+    }
+    return aces(hdr);
+}
+
+// What shows in direction `d` where there is nothing.
+fn backdrop(d: vec3<f32>) -> vec3<f32> {
+    if (frame.background.w > 0.5) {
+        return frame.background.rgb;
+    }
+    return tone_mapped(environment(d, 0.0) * frame.env.x);
+}
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec2<f32>,
+};
+
+// One triangle over the whole picture, behind everything.
+@vertex
+fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
+    let at = vec2<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
+    var out: SkyOut;
+    out.clip = vec4<f32>(at, 0.99999994, 1.0);
+    out.at = at;
+    return out;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> ColorOut {
+    let far = frame.rays * vec4<f32>(in.at, 0.5, 1.0);
+    let d = normalize(far.xyz / far.w);
+    let to_sun = frame.disc_dir.xyz;
+    // Distance from the middle of the sun in units of its radius.
+    let off = length(d - to_sun) / 0.00465;
+    let width = max(fwidth(off), 1e-4);
+    var sun = 1.0 - smoothstep(1.0 - width, 1.0 + width, off);
+    // The ground hides it.
+    sun = sun * step(0.0, d.y) * step(0.0, dot(d, to_sun));
+    var out: ColorOut;
+    out.color = vec4<f32>(mix(backdrop(d), tone_mapped(frame.disc_color.rgb), sun), 1.0);
+    return out;
+}
+
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     let sh = shade(in, front);
     let hdr = sh.hdr;
     var out: ColorOut;
-    var ldr = aces(hdr);
-    if (frame.env.z > 1.5) {
-        ldr = agx(hdr);
-    } else if (frame.env.z > 0.5) {
-        ldr = pbr_neutral(hdr);
-    }
+    var ldr = tone_mapped(hdr);
     // Fade the floor into the background towards its edge.
-    ldr = mix(frame.background.rgb, ldr, sh.alpha);
+    if (sh.alpha < 1.0) {
+        ldr = mix(backdrop(normalize(in.world_pos - frame.camera_pos.xyz)), ldr, sh.alpha);
+    }
     out.color = vec4<f32>(ldr, 1.0);
     return out;
 }

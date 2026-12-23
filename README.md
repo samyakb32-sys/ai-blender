@@ -112,7 +112,9 @@ PNGs on the same machine.
 
 Four kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
 
-- `light.directional`: the sun. `direction`, `lux` (default 10000). Up to four suns
+- `light.sun`: the sun at a height above the horizon (`elevation_deg`, `azimuth_deg`), with the
+  strength and colour it has there. See [Sky](#sky).
+- `light.directional`: a sun of your own. `direction`, `lux` (default 10000). Up to four suns
   cast shadows, the strongest ones with `shadows` on; more light without (with a warning).
 - `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
   in metres (glTF's smooth fade to zero). Light falls off with the square of the distance.
@@ -572,6 +574,30 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 Not there yet: cloth that pushes other things or meets a skinned body, soft bodies, liquids, smoke, breaking objects.
 A falling node cannot be skinned or driven by a constraint.
 
+## Sky
+
+![The same hills with a low sun and at noon](docs/images/sky.jpg)
+*`examples/sky.jsonl`: between the two pictures only `light.sun` changes*
+
+```json
+{"op":"light.sun","id":"sun","elevation_deg":8,"azimuth_deg":200}
+{"kind":"render","camera":"cam","preset":"sky"}
+```
+
+- `preset: "sky"` puts a clear sky around the scene: seen behind everything, in reflections and
+  through glass, and as the light that fills the shadows. With `bounce` it only reaches what it
+  can see, so a room is lit through its window.
+- The sky belongs to the strongest directional light: blue by day, orange when it is low, and as
+  bright as that light is. Without one it brings the sun of a clear day along.
+- `light.sun` gives the light its strength (about 100000 lux high up, a quarter of that 5
+  degrees above the horizon) and colour. `azimuth_deg` 0 is +Z, behind a camera that looks along -Z; 180 is in front of it.
+- It is computed from how air, haze and ozone scatter sunlight, more than once, not from a
+  picture. The light of sun and sky at 60, 30 and 10 degrees is in the range typical for
+  clear days (tests in `crates/scene/src/sky.rs`).
+- Below the horizon there is grey land with the colour of the `ground: true` floor, which goes over into it.
+- Not there yet: clouds, stars, and pictures of real surroundings (HDRI). GLB has no sky; the
+  sun is exported as a directional light.
+
 ## Constraints
 
 A constraint is a persistent, one-way rule: a follower node takes part of its position from
@@ -862,7 +888,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `material.create`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

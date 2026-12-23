@@ -13,7 +13,7 @@ use engine3d_geometry::Aabb;
 use engine3d_runtime::Tonemap;
 use glam::{DMat4, DVec3, Vec3};
 
-use crate::gi::{environment, lattice, spread, Around, Lighting, Scene};
+use crate::gi::{lattice, spread, Around, Lighting, Scene};
 use crate::par;
 use crate::{glow, prep};
 
@@ -306,8 +306,8 @@ pub struct Tracer<'a> {
     light: &'a Lighting<'a>,
     around: &'a Around,
     tonemap: Tonemap,
-    /// Light that shows as the background.
-    background: Vec3,
+    /// Light that shows as the background, unless that is the sky.
+    background: Option<Vec3>,
 }
 
 impl<'a> Tracer<'a> {
@@ -316,18 +316,20 @@ impl<'a> Tracer<'a> {
         light: &'a Lighting<'a>,
         around: &'a Around,
         tonemap: Tonemap,
-        background: [f64; 3],
+        background: Option<[f64; 3]>,
     ) -> Tracer<'a> {
         Tracer {
             scene,
             light,
             around,
             tonemap,
-            background: Vec3::from_array(background.map(|c| {
-                // Just short of white, which stands for any amount of light: tinted glass
-                // in front would be white too.
-                glow::exposed(tonemap, (c as f32).min(0.95))
-            })),
+            background: background.map(|b| {
+                Vec3::from_array(b.map(|c| {
+                    // Just short of white, which stands for any amount of light: tinted glass
+                    // in front would be white too.
+                    glow::exposed(tonemap, (c as f32).min(0.95))
+                }))
+            }),
         }
     }
 
@@ -699,17 +701,17 @@ impl<'a> Tracer<'a> {
 
     /// What is seen where there is no surface.
     fn nothing(&self, dir: Vec3, straight: bool) -> Vec3 {
-        if straight {
-            self.background
+        if let Some(b) = self.background.filter(|_| straight) {
+            b
         } else {
-            environment(dir, 0.0, self.light.preset) * self.light.env
+            self.light.around.light(dir, 0.0) * self.light.env
         }
     }
 
     /// Light from about direction `d` at a surface, without following a ray.
     fn about(&self, s: &Surface, d: Vec3, rough: f32) -> Vec3 {
         let (bounced, sky) = self.around.at(s.pos, s.n);
-        environment(d, rough, self.light.preset) * (self.light.env * sky) + bounced
+        self.light.around.light(d, rough) * (self.light.env * sky) + bounced
     }
 
     fn surface(&self, h: &crate::bvh::Hit, org: Vec3, dir: Vec3) -> Surface {

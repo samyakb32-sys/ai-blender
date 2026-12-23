@@ -31,6 +31,7 @@ mod output;
 mod par;
 mod prep;
 mod shine;
+mod sky;
 mod textures;
 
 use std::sync::mpsc;
@@ -40,7 +41,7 @@ use std::time::Instant;
 use engine3d_protocol::{ErrorCode, ErrorInfo, RenderStats, VisibleObject};
 use engine3d_runtime::{RenderBackend, RenderJob, RenderOutput, RenderedImage};
 use engine3d_scene::{Material, Pose, Scene};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use wgpu::util::DeviceExt;
 
 use gpu::{CacheCounts, Gpu};
@@ -246,7 +247,7 @@ fn render(
         let pose = Pose::evaluate_nodes(scene, Some(first as f64), &ids);
         prep::frame_draw(&scene.posed(Some(first as f64)), &pose, &draw_ids).bounds
     };
-    let (lights, mut warnings) = prep::lights(scene, &extent);
+    let (lights, mut warnings) = prep::lights(scene, &extent, job.preset == "sky");
     let lamps: Vec<(usize, DVec3)> = lights
         .iter()
         .enumerate()
@@ -261,15 +262,33 @@ fn render(
         .filter_map(|(i, l)| Some((i, l.sun_dir()?)))
         .collect();
     gpu.reserve_sun_shadows(suns.len());
+    // The sky belongs to the strongest sun.
+    let sky = lights
+        .iter()
+        .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
+        .max_by(|a, b| a.intensity.total_cmp(&b.intensity))
+        .map(|sun| sky::SkyMap::new(sun, Vec3::from_slice(&prep::GROUND_COLOR[..3])));
+    let sky_view = sky.as_ref().map(|s| {
+        let size = sky::SIZE.map(|n| n as u32);
+        gpu::float_image(&gpu.device, &gpu.queue, size, &s.data)
+    });
     let ev100 = job
         .exposure_ev100
-        .unwrap_or_else(|| prep::auto_ev100(&lights));
+        .unwrap_or_else(|| prep::auto_ev100(&lights, sky.as_ref().map(|s| s.key)));
     let exposure = prep::exposure(ev100);
-    let preset = match job.preset.as_str() {
-        "none" => 0,
-        "flat" => 1,
-        _ => 2,
+    let around = match (&sky, job.preset.as_str()) {
+        (Some(sky), _) => sky::Around::Sky(sky),
+        (_, "none") => sky::Around::None,
+        (_, "flat") => sky::Around::Flat,
+        _ => sky::Around::Studio,
     };
+    // The sky comes in cd/m2.
+    let env = match around {
+        sky::Around::Sky(_) => exposure,
+        _ => prep::env_scale(&lights, exposure),
+    };
+    // Nothing named: the sky shows.
+    let background = job.background.or(sky.is_none().then_some(BACKGROUND));
 
     let (nc, nf) = (cameras.len(), job.frames.len());
     let total = nc * nf;
@@ -498,21 +517,21 @@ fn render(
                 let lighting = gi::Lighting {
                     lights: &lights,
                     exposure,
-                    env: prep::env_scale(&lights, exposure) as f32,
-                    preset,
+                    env: env as f32,
+                    around,
                     near: &near,
                     panels: &panels,
                 };
-                let (traced, around) = match &world {
+                let (traced, near_light) = match &world {
                     Some(world) if job.bounce || glass => {
                         let views: Vec<_> = cameras
                             .iter()
                             .map(|cam| {
                                 let vp = cam.projection(aspect) * cam.view();
-                                world.view(vp, [w, h], preset, job.bounce)
+                                world.view(vp, [w, h], around, job.bounce)
                             })
                             .collect();
-                        let (images, around) = if job.bounce {
+                        let (images, near_light) = if job.bounce {
                             world.solve(&views, &lighting, !shiny.is_empty())
                         } else {
                             (
@@ -524,13 +543,12 @@ fn render(
                             .iter()
                             .map(|i| gpu::GiTextures::new(&gpu.device, &gpu.queue, i))
                             .collect();
-                        (images, around)
+                        (images, near_light)
                     }
                     _ => (Vec::new(), gi::Around::default()),
                 };
-                let background = job.background.unwrap_or(BACKGROUND);
                 let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
-                    shine::Tracer::new(world, &lighting, &around, job.tonemap, background)
+                    shine::Tracer::new(world, &lighting, &near_light, job.tonemap, background)
                 });
                 for (ci, cam) in cameras.iter().enumerate() {
                     let slot = next_slot;
@@ -552,7 +570,8 @@ fn render(
                         eye: DVec3::from_array(cam.eye),
                         lights: &lights,
                         exposure,
-                        preset,
+                        env,
+                        around,
                         sun_shadows: &sun_shadows,
                         soft_shadows: job.high_quality,
                         tonemap: job.tonemap,
@@ -570,6 +589,7 @@ fn render(
                         !lamp_shadows.is_empty(),
                         gi,
                         shine.as_ref(),
+                        sky_view.as_ref(),
                     );
                     let mut enc = gpu
                         .device
@@ -846,7 +866,7 @@ fn draw_shadow(
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
 ) {
-    let bg = gpu.frame_bind_group(uniform, false, false, None, None);
+    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None);
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("shadow"),
         color_attachments: &[],
@@ -962,7 +982,7 @@ fn draw_view(
     instances: Option<&wgpu::Buffer>,
     palettes: Option<&Palettes>,
     ground: Option<u32>,
-    background: [f64; 3],
+    background: Option<[f64; 3]>,
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -990,7 +1010,7 @@ fn draw_view(
             stencil_ops: None,
         })
     };
-    let [r, g, b] = background;
+    let [r, g, b] = background.unwrap_or_default();
     let bg = wgpu::Color { r, g, b, a: 1.0 };
     let color_attachment = match &t.color_msaa {
         Some(msaa) => clear(msaa, Some(&t.color_view), bg),
@@ -1047,6 +1067,11 @@ fn draw_view(
                 pass.set_index_buffer(gpu.ground.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
             }
+        }
+        if background.is_none() && std::ptr::eq(pipeline, &gpu.color_pipeline) {
+            pass.set_pipeline(&gpu.sky_pipeline);
+            pass.set_bind_group(0, frame_bg, &[]);
+            pass.draw(0..3, 0..1);
         }
     }
 }

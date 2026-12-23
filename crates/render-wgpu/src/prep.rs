@@ -333,8 +333,9 @@ const BULB_RADIUS: f64 = 0.03;
 /// Lights in shader order, at most `MAX_LIGHTS` by `key_lux`, except that the strongest
 /// directional light with shadows goes first (it is never left out). `bounds` is the
 /// scene's extent, to rank point lights. Scenes without lights get a default key light
-/// from above, front and left, casting shadows.
-pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
+/// from above, front and left, casting shadows; under a `sky` one without a sun gets that of a
+/// clear day.
+pub fn lights(scene: &Scene, bounds: &Aabb, sky: bool) -> (Vec<RenderLight>, Vec<String>) {
     let mut warnings = Vec::new();
     let (center, radius) = if bounds.is_empty() {
         (DVec3::ZERO, 1.0)
@@ -445,6 +446,19 @@ pub fn lights(scene: &Scene, bounds: &Aabb) -> (Vec<RenderLight>, Vec<String>) {
         })
         .filter(|l| l.intensity > 0.0)
         .collect();
+    if sky && !all.iter().any(|l| l.sun_dir().is_some()) {
+        let dir = DVec3::new(0.45, -0.8, -0.4).normalize();
+        let (lux, color) = engine3d_scene::sky::sun((-dir.y).asin().to_degrees());
+        all.push(RenderLight {
+            kind: LightKind::Directional(dir),
+            color,
+            intensity: lux,
+            range: None,
+            radius: 0.0,
+            shadows: true,
+            key_lux: lux,
+        });
+    }
     all.sort_by(|a, b| b.key_lux.total_cmp(&a.key_lux));
     if let Some(i) = all.iter().position(|l| l.shadows && l.sun_dir().is_some()) {
         let caster = all.remove(i);
@@ -512,8 +526,13 @@ pub fn point_shadow_planes(pos: DVec3, bounds: &Aabb) -> (f64, f64) {
 
 /// Auto exposure (EV100, rounded to 3 decimals so passing it back reproduces the image):
 /// a white Lambert surface facing the strongest light renders at `AUTO_WHITE`.
-pub fn auto_ev100(lights: &[RenderLight]) -> f64 {
-    let key = lights.iter().map(|l| l.key_lux).fold(1.0, f64::max);
+/// Outdoors `sky` ([`crate::sky::SkyMap::key`]) stands for the sun.
+pub fn auto_ev100(lights: &[RenderLight], sky: Option<f64>) -> f64 {
+    let key = lights
+        .iter()
+        .filter(|l| sky.is_none() || l.sun_dir().is_none())
+        .map(|l| l.key_lux)
+        .fold(sky.unwrap_or(0.0).max(1.0), f64::max);
     // L = E / pi, exposure = 1 / (1.2 * 2^EV)  =>  2^EV = E / (1.2 * pi * AUTO_WHITE)
     let ev = (key / (1.2 * std::f64::consts::PI * AUTO_WHITE)).log2();
     (ev * 1000.0).round() / 1000.0
@@ -555,6 +574,9 @@ pub fn ground_height(bounds: &Aabb) -> f64 {
     bounds.min.y.min(0.0)
 }
 
+/// Colour of the floor, and of the ground under the sky.
+pub const GROUND_COLOR: [f32; 4] = [0.42, 0.42, 0.43, 1.0];
+
 /// The floor instance: a quad six times the subject's radius around it, object ID 0
 /// (background) and `emissive.w = 1` so the shader fades its edge into the background.
 pub fn ground_instance(bounds: &Aabb) -> Instance {
@@ -574,7 +596,7 @@ pub fn ground_instance(bounds: &Aabb) -> Instance {
             nm.y_axis.as_vec3().extend(0.0).to_array(),
             nm.z_axis.as_vec3().extend(0.0).to_array(),
         ],
-        base_color: [0.42, 0.42, 0.43, 1.0],
+        base_color: GROUND_COLOR,
         params: [0.0, 0.85, 1.0, -1.0],
         emissive: [0.0, 0.0, 0.0, 1.0],
         object_id: 0,
@@ -615,8 +637,9 @@ pub struct ViewSetup<'a> {
     pub eye: DVec3,
     pub lights: &'a [RenderLight],
     pub exposure: f64,
-    /// 0 none, 1 flat, 2 studio.
-    pub preset: u32,
+    /// Factor for the light from around, and what is there.
+    pub env: f64,
+    pub around: crate::sky::Around<'a>,
     /// Shadow maps of directional lights in use.
     pub sun_shadows: &'a [SunShadow],
     /// Corner of the image of traced reflections and glass, if there is one.
@@ -631,8 +654,8 @@ pub struct ViewSetup<'a> {
     pub gi_texel: u32,
     /// The traced light includes the shadows of area lights.
     pub traced_panels: bool,
-    /// Colour behind everything (linear).
-    pub background: [f64; 3],
+    /// Colour behind everything (linear), unless the sky shows there.
+    pub background: Option<[f64; 3]>,
 }
 
 /// Environment luminance follows the key light: 0.3 of a white surface's luminance under it,
@@ -682,14 +705,31 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         }
     }
     u.gi[0] = v.gi_texel as f32;
-    let [r, g, b] = v.background.map(|c| c as f32);
-    u.background = [r, g, b, 1.0];
+    if let Some([r, g, b]) = v.background.map(|b| b.map(|c| c as f32)) {
+        u.background = [r, g, b, 1.0];
+    } else {
+        let mut turn = v.view;
+        turn.w_axis = glam::DVec4::W;
+        u.rays = (v.view_proj * v.view.inverse() * turn)
+            .inverse()
+            .as_mat4()
+            .to_cols_array_2d();
+        let suns = v.lights.iter().filter_map(|l| Some((l, l.sun_dir()?)));
+        if let Some((l, d)) = suns.max_by(|a, b| a.0.intensity.total_cmp(&b.0.intensity)) {
+            u.disc_dir = (-d).as_vec3().extend(0.0).to_array();
+            // Half a degree wide.
+            let bright = l.intensity / 6.8e-5 * v.exposure;
+            u.disc_color = [0, 1, 2, 3]
+                .map(|k| *l.color.get(k).unwrap_or(&0.0) * bright)
+                .map(|c| c.min(1e6) as f32);
+        }
+    }
     if let Some([x, y]) = v.shine_at {
         u.gi[1..].copy_from_slice(&[1.0, x as f32, y as f32]);
     }
     u.env = [
-        env_scale(v.lights, v.exposure) as f32,
-        v.preset as f32,
+        v.env as f32,
+        v.around.code(),
         match v.tonemap {
             engine3d_runtime::Tonemap::Aces => 0.0,
             engine3d_runtime::Tonemap::Neutral => 1.0,
@@ -781,9 +821,9 @@ mod tests {
             shadows: false,
             key_lux: lux,
         };
-        let ev = auto_ev100(&[l(12_000.0)]);
+        let ev = auto_ev100(&[l(12_000.0)], None);
         let white = 12_000.0 / std::f64::consts::PI * exposure(ev);
         assert!((white - AUTO_WHITE).abs() < 1e-3, "{white}");
-        assert!((auto_ev100(&[l(24_000.0)]) - ev - 1.0).abs() < 2e-3);
+        assert!((auto_ev100(&[l(24_000.0)], None) - ev - 1.0).abs() < 2e-3);
     }
 }

@@ -36,6 +36,7 @@ use crate::bvh::{Bvh, Tri};
 use crate::gpu::Instance;
 use crate::par;
 use crate::prep::{LightKind, RenderLight};
+use crate::sky;
 use crate::textures::{FullTexture, SmallTexture};
 
 /// Output pixels per texel of a view's image, along each side.
@@ -127,9 +128,9 @@ fn is_closed(mesh: &DrawMesh) -> bool {
 pub struct Lighting<'a> {
     pub lights: &'a [RenderLight],
     pub exposure: f64,
-    /// Environment luminance scale and preset.
+    /// Factor for the light from around, and what is there.
     pub env: f32,
-    pub preset: u32,
+    pub around: sky::Around<'a>,
     /// Per light: shadow rays stop this far from a point light, like its shadow map's near plane.
     pub near: &'a [f32],
     /// Per light: the rectangle of an area light.
@@ -339,30 +340,6 @@ impl Around {
 
 /// Tile side in texels, which is also the spacing of the first gather points.
 const TILE: usize = 16;
-
-/// Relative environment radiance in direction `d`, blurred for `rough` (1: diffuse):
-/// `environment` in shader.wgsl.
-pub fn environment(d: Vec3, rough: f32, preset: u32) -> Vec3 {
-    match preset {
-        0 => return Vec3::ZERO,
-        1 => return Vec3::splat(0.5),
-        _ => {}
-    }
-    let edge = 0.05 + rough * 0.6;
-    let sky = Vec3::new(0.55, 0.57, 0.6).lerp(Vec3::new(0.8, 0.82, 0.85), d.y.clamp(0.0, 1.0));
-    let t = ((d.y + edge) / (2.0 * edge)).clamp(0.0, 1.0);
-    let mut c = Vec3::new(0.32, 0.31, 0.3).lerp(sky, t * t * (3.0 - 2.0 * t));
-    for (dir, radius2, power) in [
-        (Vec3::new(0.3, 1.0, 0.4), 0.06, 7.0),
-        (Vec3::new(-1.0, 0.3, 0.2), 0.03, 4.0),
-        (Vec3::new(1.0, 0.25, -0.3), 0.03, 3.0),
-        (Vec3::new(0.0, 0.2, 1.0), 0.08, 1.5),
-    ] {
-        let w: f32 = radius2 + rough * rough * 0.9;
-        c += power * (radius2 / w) * ((d.dot(dir.normalize()) - 1.0) / w).exp();
-    }
-    c
-}
 
 fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
@@ -702,7 +679,7 @@ impl Scene {
         normal: Vec3,
         geo: Vec3,
         turn: (f32, f32),
-        preset: u32,
+        around: sky::Around,
         out: &mut [u32],
     ) -> Fan {
         let side = (out.len() as f32).sqrt() as usize;
@@ -725,7 +702,7 @@ impl Scene {
                 continue;
             }
             f.rays += 1.0;
-            let env = environment(dir, 1.0, preset);
+            let env = around.sample(dir);
             f.open += env;
             match self.trace(org, dir, f32::INFINITY, false, false) {
                 Some(h) => {
@@ -759,7 +736,13 @@ impl Scene {
 
     /// Find what a camera sees and cast the rays its image needs. `view_proj` maps the world
     /// to clip space with y up in the image. Without `gather` only the surfaces are found.
-    pub fn view(&self, view_proj: DMat4, [w, h]: [u32; 2], preset: u32, gather: bool) -> View {
+    pub fn view(
+        &self,
+        view_proj: DMat4,
+        [w, h]: [u32; 2],
+        around: sky::Around,
+        gather: bool,
+    ) -> View {
         let (width, height) = (w.div_ceil(TEXEL), h.div_ceil(TEXEL));
         let (tw, th) = (width as usize, height as usize);
         let inv = view_proj.inverse();
@@ -823,7 +806,7 @@ impl Scene {
                 let t = &view.texels[y * tw + x];
                 let mut hits = vec![MISS; RAYS];
                 let turn = lattice(x / step, y / step);
-                let f = self.fan(t.pos, t.normal, t.geo, turn, preset, &mut hits);
+                let f = self.fan(t.pos, t.normal, t.geo, turn, around, &mut hits);
                 let sample = Sample {
                     pos: t.pos,
                     normal: t.normal,
@@ -1159,7 +1142,7 @@ impl Scene {
                 for (k, hits) in c.hits.chunks_mut(share).enumerate() {
                     let (p, normal) = c.points[k * c.points.len() * share / CELL_RAYS];
                     let turn = hash2((p.x * 977.0 + p.y * 431.0 + p.z * 199.0).to_bits());
-                    let f = self.fan(p, normal, normal, turn, l.preset, hits);
+                    let f = self.fan(p, normal, normal, turn, l.around, hits);
                     c.sky += f.sky * l.env;
                     c.open += f.open * l.env;
                     c.rays += f.rays;
@@ -1600,7 +1583,7 @@ mod tests {
         lights: &[],
         exposure: 1.0,
         env: 1.0,
-        preset: 0,
+        around: sky::Around::None,
         near: &[],
         panels: &[],
     };
@@ -1641,7 +1624,12 @@ mod tests {
             [0.1, -0.9, 0.4],
             [0.7, 0.1, 0.7],
         ] {
-            let view = scene.view(look(DVec3::ZERO, DVec3::from_array(to)), [64, 64], 0, true);
+            let view = scene.view(
+                look(DVec3::ZERO, DVec3::from_array(to)),
+                [64, 64],
+                sky::Around::None,
+                true,
+            );
             let image = &scene.solve(&[view], &DARK, false).0[0];
             let mean = image.light.iter().map(|l| l[0]).sum::<f32>() / image.light.len() as f32;
             assert!(
@@ -1674,8 +1662,16 @@ mod tests {
             let scene = Scene::new(sources, 3.0).unwrap();
             // Straight down on a spot half a metre from the screen: no wall in view.
             let eye = DVec3::new(-1.0, 0.4, 0.0);
-            let view = scene.view(look(eye, DVec3::new(-1.0, 0.0, 0.001)), [32, 32], 1, true);
-            let lit = Lighting { preset: 1, ..DARK };
+            let view = scene.view(
+                look(eye, DVec3::new(-1.0, 0.0, 0.001)),
+                [32, 32],
+                sky::Around::Flat,
+                true,
+            );
+            let lit = Lighting {
+                around: sky::Around::Flat,
+                ..DARK
+            };
             scene.solve(&[view], &lit, false).0[0].light[8 * 16 + 8]
         };
         let (open, blocked) = (run(false), run(true));

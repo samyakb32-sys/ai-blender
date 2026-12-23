@@ -89,3 +89,38 @@ fn an_area_light_can_be_aimed_inspected_and_exported() {
         {"op":"light.point","id":"w","position":[0,0,0]}]}));
     assert!(!r.ok);
 }
+
+#[test]
+fn the_sun_gets_its_light_from_its_height() {
+    let rt = engine3d_runtime::Runtime::new(engine3d_runtime::Config::default());
+    let glb = |up: f64, around: f64| -> serde_json::Value {
+        let r = rt.apply_value(json!({"version":1,"scene":"s","ops":[
+            {"op":"light.sun","id":"sun","elevation_deg":up,"azimuth_deg":around}],
+            "outputs":[{"kind":"export","format":"glb"}]}));
+        assert!(r.ok, "{r:?}");
+        let r = serde_json::to_value(r).unwrap();
+        let id = r["outputs"][0]["artifacts"][0]["id"].as_str().unwrap();
+        let b = rt.artifact(id).unwrap().bytes.clone();
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice(&b[20..20 + n]).unwrap()
+    };
+    let light =
+        |doc: &serde_json::Value| doc["extensions"]["KHR_lights_punctual"]["lights"][0].clone();
+    let (high, low) = (light(&glb(60.0, 0.0)), light(&glb(5.0, 0.0)));
+    let lux = |l: &serde_json::Value| {
+        let c = |k: usize| l["color"][k].as_f64().unwrap();
+        l["intensity"].as_f64().unwrap() * (0.2126 * c(0) + 0.7152 * c(1) + 0.0722 * c(2))
+    };
+    assert!(
+        lux(&high) > 80_000.0 && lux(&low) < 35_000.0,
+        "{high} {low}"
+    );
+    let blue = |l: &serde_json::Value| l["color"][2].as_f64().unwrap();
+    assert!(blue(&high) > 0.7 && blue(&low) < 0.4, "{high} {low}");
+    for (field, v) in [("elevation_deg", 91.0), ("elevation_deg", -1.0)] {
+        let r = rt.apply_value(json!({"version":1,"scene":"s","ops":[
+            {"op":"light.sun","id":"sun",field:v}],"outputs":[]}));
+        let r = serde_json::to_value(r).unwrap();
+        assert_eq!(r["error"]["path"], format!("/ops/0/{field}"));
+    }
+}
