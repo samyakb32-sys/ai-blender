@@ -147,3 +147,75 @@ fn liquids_that_cannot_be_say_why() {
     let r = ask(&rt, "a", with(ops, op), json!([]));
     assert_eq!(r["error"]["path"], "/ops/2/fill", "{r}");
 }
+
+fn floating(floats: Value, more: Value) -> Value {
+    let mut op = json!({"op":"mesh.liquid","id":"water","fill":[{"at":[0,0.1,0],"size":[0.6,0.2,0.4]}],
+        "within":{"min":[-0.3,0,-0.2],"max":[0.3,0.45,0.2]},"walls":true,"detail":24,"to":40,
+        "floats":floats});
+    for (k, v) in more.as_object().unwrap() {
+        op[k] = v.clone();
+    }
+    json!([{"op":"mesh.box","id":"block","size":[0.14,0.1,0.14]},
+        {"op":"mesh.plane","id":"sheet","size":[0.1,0.1]},
+        {"op":"node.create","id":"cork","mesh":"block","translation":[-0.14,0.27,0]},
+        {"op":"node.create","id":"stone","mesh":"block","translation":[0.14,0.27,0]},
+        {"op":"node.create","id":"leaf","mesh":"sheet","translation":[0,0.3,0]}, op])
+}
+
+#[test]
+fn some_things_float_and_some_sink() {
+    let height = |r: &Runtime, id: &str, f: i64| {
+        let v = ask(
+            r,
+            "s",
+            json!([]),
+            json!([{"kind":"inspect","nodes":[id],"frame":f}]),
+        );
+        node(&v, id)["world_bounds"]["min"][1].as_f64().unwrap()
+    };
+    let r = Runtime::new(Config::default());
+    let ops = floating(
+        json!([{"node":"cork","density":250},{"node":"stone","density":2600}]),
+        json!({}),
+    );
+    let v = ask(&r, "s", ops.clone(), json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    assert!((height(&r, "cork", 0) - 0.22).abs() < 1e-3);
+    let (cork, stone) = (height(&r, "cork", 40), height(&r, "stone", 40));
+    assert!((0.12..0.21).contains(&cork), "{cork}");
+    assert!(stone < 0.03, "{stone}");
+    let again = ask(&Runtime::new(Config::default()), "s", ops, json!([]));
+    assert_eq!(again["scene_hash"], v["scene_hash"]);
+
+    // At rest: the node just stands there.
+    let r = Runtime::new(Config::default());
+    let ops = json!({"result":"settle","to":null,"solids":[]});
+    let v = ask(&r, "s", floating(json!(["cork"]), ops), json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    let cork = height(&r, "cork", 0);
+    assert!((0.1..0.19).contains(&cork), "half under: {cork}");
+}
+
+#[test]
+fn floats_that_cannot_be_say_why() {
+    for (floats, path, says) in [
+        (json!(["leaf"]), "floats/0", "closed"),
+        (json!(["gone"]), "floats/0", "gone"),
+        (
+            json!(["cork",{"node":"stone","soft":"jelly"}]),
+            "floats/1/soft",
+            "soft",
+        ),
+        (
+            json!([{"node":"cork","density":-1}]),
+            "floats/0/density",
+            "density",
+        ),
+    ] {
+        let r = Runtime::new(Config::default());
+        let v = ask(&r, "s", floating(floats, json!({})), json!([]));
+        assert_eq!(v["error"]["path"], format!("/ops/5/{path}"), "{v}");
+        assert!(v["error"].to_string().contains(says), "{v}");
+    }
+}

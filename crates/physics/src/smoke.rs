@@ -204,6 +204,8 @@ impl<'a> Simulation<'a> {
             walls: false,
             gravity: of.gravity,
             viscosity: 0.0,
+            density: 1.0,
+            floats: None,
             frames_per_second: of.frames_per_second,
         };
         let mut still = Walls::new(&frame, n);
@@ -212,7 +214,7 @@ impl<'a> Simulation<'a> {
             if s.points.len() > 1 {
                 moving.push(s);
             } else {
-                still.add(&s.triangles, s.closed, &grid(of, &s.points[0]), None);
+                still.add(&s.triangles, s.closed, &grid(of, &s.points[0]), None, 0);
             }
         }
         let wind = (of.wind / of.cell).as_vec3();
@@ -269,7 +271,7 @@ impl<'a> Simulation<'a> {
                     .collect();
                 let go = if at < 0.0 || by == 0.0 { 0.0 } else { speed };
                 let v: Vec<Vec3> = a.iter().zip(&b).map(|(a, b)| (*b - *a) * go).collect();
-                self.walls.add(&s.triangles, s.closed, &now, Some(&v));
+                self.walls.add(&s.triangles, s.closed, &now, Some(&v), 0);
             }
         } else if by > 0.0 {
             return;
@@ -418,7 +420,7 @@ impl<'a> Simulation<'a> {
                         air.floor = None;
                         skin = Walls::new(&air, n);
                     }
-                    skin.add(&solid.triangles, solid.closed, &points, None);
+                    skin.add(&solid.triangles, solid.closed, &points, None, 0);
                     around(lo, hi, &|x| 1.7 - skin.near.sample(x).abs());
                 }
             }

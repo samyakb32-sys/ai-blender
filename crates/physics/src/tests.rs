@@ -55,6 +55,7 @@ fn world(bodies: Vec<Body>, frames: usize) -> World {
         bodies,
         joints: Vec::new(),
         cloths: Vec::new(),
+        softs: Vec::new(),
         gravity: DVec3::new(0.0, -9.81, 0.0),
         floor: Some(0.0),
         frames_per_second: 30.0,

@@ -59,7 +59,7 @@ transaction: all apply or none do. Outputs run on the committed revision.
 
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace` (terrain, rocks), `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings` (defaults kept with the scene),
-`scene.import`, `node.pattern`, `node.scatter`, `physics.simulate` (falling, colliding, jointed bodies, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `mesh.liquid` (water, honey: poured, splashing, at rest), `mesh.hair` (hair, fur, grass, in wind), `mesh.particles` (sparks, embers, rain, snow, dust, confetti), `volume.smoke` (smoke, fire), `volume.create` (clouds, fog), `volume.delete`, `node.create/update/delete/make_unique`,
+`scene.import`, `node.pattern`, `node.scatter`, `physics.simulate` (falling, colliding, jointed and soft bodies, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `mesh.liquid` (water, honey: poured, splashing, at rest), `mesh.hair` (hair, fur, grass, in wind), `mesh.particles` (sparks, embers, rain, snow, dust, confetti), `volume.smoke` (smoke, fire), `volume.create` (clouds, fog), `volume.delete`, `node.create/update/delete/make_unique`,
 `material.create/update`, `material.nodes` (rust, moss, lava: formulas baked to textures, in place of a node graph), `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `camera.move` (camera keys, orbits), `track.set/delete` (keyframes), `skin.create/delete`, `mesh.shapes` and `shape.set` (shape keys),
 `constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/reach/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
@@ -114,7 +114,7 @@ of juice is within 7 levels on average.
 Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
 colours with depth, area lights
 are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending. Physics has rigid bodies, joints, cloth and
-liquids, smoke and fire, but no soft bodies, and nothing floats. Smoke does not show in mirrors or through glass. Hair sways but does not swing. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
+liquids that things float in, soft bodies, smoke and fire, but nothing breaks, and soft bodies and cloth do not meet liquid. Smoke does not show in mirrors or through glass. Hair sways but does not swing. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
 hand-made UV seams, and a user interface.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)

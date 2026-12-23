@@ -1,17 +1,20 @@
-//! Rigid bodies, joints, cloth, liquids and smoke, simulated frame by frame. Plain types in and out; the
+//! Rigid and soft bodies, joints, cloth, liquids and smoke, simulated frame by frame. Plain types in and out; the
 //! same input gives the same motion on every machine.
 
 mod hull;
 pub mod liquid;
 mod pressure;
+mod raft;
 mod shape;
 pub mod smoke;
+mod soft;
 
 use glam::{DQuat, DVec3};
 use rapier3d_f64::prelude as r;
 use rapier3d_f64::prelude::PhysicsWorld;
 
 pub use shape::{Form, Part};
+pub use soft::Soft;
 
 /// Where a body is: position and turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +107,7 @@ pub struct World {
     pub bodies: Vec<Body>,
     pub joints: Vec<Joint>,
     pub cloths: Vec<Cloth>,
+    pub softs: Vec<Soft>,
     pub gravity: DVec3,
     /// Height of an endless floor.
     pub floor: Option<f64>,
@@ -123,6 +127,8 @@ pub struct Outcome {
     pub bodies: Vec<Vec<Place>>,
     /// Points of every cloth at every frame.
     pub cloths: Vec<Vec<Vec<DVec3>>>,
+    /// Points of every soft body at every frame; empty if it could not be filled with cells.
+    pub softs: Vec<Vec<Vec<DVec3>>>,
     /// Pairs that start inside each other, and how deep; `None` is the floor.
     pub overlaps: Vec<(usize, Option<usize>, f64)>,
     /// Whether everything had come to rest by the last frame.
@@ -159,6 +165,14 @@ fn between(a: Place, b: Place, t: f64) -> Place {
     }
 }
 
+/// Lets go a body that was led.
+fn release(body: &mut r::RigidBody, velocity: DVec3, spin: DVec3) {
+    let (lin, ang) = (body.linvel(), body.angvel());
+    body.set_body_type(r::RigidBodyType::Dynamic, true);
+    body.set_linvel(lin + v(velocity), true);
+    body.set_angvel(ang + v(spin), true);
+}
+
 /// A world made ready, and which part of it is which.
 struct Stage {
     sim: PhysicsWorld,
@@ -181,6 +195,7 @@ fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
         .filter(|b| matches!(b.motion, Motion::Free { .. }))
         .map(|b| shape::size(&b.parts))
         .chain(world.cloths.iter().map(|c| shape::extent(&c.points) / 3.0))
+        .chain(world.softs.iter().map(|s| shape::extent(&s.points)))
         .filter(|s| *s > 0.0 && s.is_finite())
         .collect();
     sizes.sort_by(f64::total_cmp);
@@ -245,6 +260,8 @@ fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
                 builder
                     .pose(pose(start))
                     .ccd_enabled(free)
+                    // What lies on something soft must feel it move.
+                    .can_sleep(world.softs.is_empty())
                     .angular_damping(world.turn_drag)
                     .user_data(i as u128),
             );
@@ -389,13 +406,16 @@ pub fn run(world: &World) -> Outcome {
         cloth_handles.push(insert_cloth(&mut sim, c));
     }
 
+    let mut softs = soft::Softs::new(&world.softs);
+
     let mut out = Outcome {
         bodies: vec![Vec::with_capacity(world.frames + 1); handles.len()],
         cloths: vec![Vec::new(); world.cloths.len()],
+        softs: vec![Vec::new(); world.softs.len()],
         overlaps,
         at_rest: false,
     };
-    let record = |sim: &PhysicsWorld, out: &mut Outcome| {
+    let record = |sim: &PhysicsWorld, softs: &soft::Softs, out: &mut Outcome| {
         for (h, o) in handles.iter().zip(&mut out.bodies) {
             o.push(place(sim.bodies[*h].position()));
         }
@@ -403,13 +423,18 @@ pub fn run(world: &World) -> Outcome {
             let points = h.and_then(|h| sim.soft_bodies.get(h));
             o.push(points.map_or(Vec::new(), |s| s.particle_positions().map(w).collect()));
         }
+        for (s, o) in softs.list.iter().zip(&mut out.softs) {
+            o.extend(s.as_ref().map(soft::Jelly::points));
+        }
     };
-    record(&sim, &mut out);
+    record(&sim, &softs, &mut out);
     let mut calm = 0;
+    let long = 1.0 / (world.frames_per_second * steps as f64);
     let draped: Vec<f64> = world
         .cloths
         .iter()
         .map(|c| shape::extent(&c.points) * 1e-3)
+        .chain(world.softs.iter().map(|s| shape::extent(&s.points) * 3e-4))
         .collect();
     for frame in 0..world.frames {
         for (b, h) in world.bodies.iter().zip(&handles) {
@@ -420,11 +445,7 @@ pub fn run(world: &World) -> Outcome {
             } = &b.motion
             {
                 if held.len() > 1 && held.len() == frame + 1 {
-                    let body = &mut sim.bodies[*h];
-                    let (lin, ang) = (body.linvel(), body.angvel());
-                    body.set_body_type(r::RigidBodyType::Dynamic, true);
-                    body.set_linvel(lin + v(*velocity), true);
-                    body.set_angvel(ang + v(*spin), true);
+                    release(&mut sim.bodies[*h], *velocity, *spin);
                 }
             }
         }
@@ -435,6 +456,11 @@ pub fn run(world: &World) -> Outcome {
                         s.set_particle_pinned(*i as usize, false);
                     }
                 }
+            }
+        }
+        for (s, j) in world.softs.iter().zip(&mut softs.list) {
+            if let Some(j) = j.as_mut().filter(|_| s.release == Some(frame)) {
+                j.let_go(s);
             }
         }
         for step in 1..=steps {
@@ -461,9 +487,11 @@ pub fn run(world: &World) -> Outcome {
                     blow(c, s, time);
                 }
             }
+            let now = (frame, (step - 1) as f64 / steps as f64, t);
+            softs.advance(&mut sim, &world.softs, long, now);
             sim.step();
         }
-        record(&sim, &mut out);
+        record(&sim, &softs, &mut out);
         // Nothing has moved for a third of a second: it is over.
         calm = if still(&out, 1e-4 * unit, &draped) {
             calm + 1
@@ -478,17 +506,22 @@ pub fn run(world: &World) -> Outcome {
     out
 }
 
-/// Whether nothing moved more than `near` in the last frame, and no cloth more than its own.
+/// Whether nothing moved more than `near` in the last frame, and no cloth or soft body more than its own.
 fn still(out: &Outcome, near: f64, draped: &[f64]) -> bool {
     let bodies = out.bodies.iter().all(|b| {
         let [.., a, b] = &b[..] else { return true };
         (a.at - b.at).length() <= near && a.turn.dot(b.turn).abs() > 1.0 - 1e-8
     });
     bodies
-        && out.cloths.iter().zip(draped).all(|(c, near)| {
-            let [.., a, b] = &c[..] else { return true };
-            a.iter().zip(b).all(|(a, b)| (*a - *b).length() <= *near)
-        })
+        && out
+            .cloths
+            .iter()
+            .chain(&out.softs)
+            .zip(draped)
+            .all(|(c, near)| {
+                let [.., a, b] = &c[..] else { return true };
+                a.iter().zip(b).all(|(a, b)| (*a - *b).length() <= *near)
+            })
 }
 
 /// A wave as smooth as a sine, from plain arithmetic, which is the same on every machine.

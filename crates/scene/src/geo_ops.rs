@@ -33,6 +33,8 @@ pub(super) mod particle_ops;
 pub(super) mod physics_ops;
 #[path = "shape_ops.rs"]
 pub(super) mod shape_ops;
+#[path = "soft_ops.rs"]
+pub(super) mod soft_ops;
 #[path = "volume_ops.rs"]
 pub(super) mod volume_ops;
 

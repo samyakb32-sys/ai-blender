@@ -1007,6 +1007,34 @@ pub struct BodySettings {
     /// Frame it is let go at; until then it stays, or follows its keyframes. Default `from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<i64>,
+    /// It squashes, wobbles and springs back (clay keeps its dents). Needs a closed mesh; the
+    /// node gets a new mesh `<node>_soft` that changes shape and stays where it is itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<SoftKind>,
+    /// Soft: 1 is usual for what it is made of, 2 twice as firm, 0.5 half. 0.05 to 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmness: Option<f64>,
+    /// Soft: this side stays with the node and follows its keyframes while the rest wobbles:
+    /// `-y` for a jelly on a tray or a tail on a body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_side: Option<Side>,
+    /// Soft: cells along its longest side, 4 to 24, default 10. More show finer bends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+}
+
+/// What a soft thing is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SoftKind {
+    /// Wobbles: jelly, pudding, a belly.
+    Jelly,
+    /// Bounces: a rubber ball, a tyre, a balloon full of water.
+    Rubber,
+    /// Gives way and comes back slowly: a cushion, foam, a mattress.
+    Cushion,
+    /// Keeps its dents: clay, dough, snow.
+    Clay,
 }
 
 /// A node that falls: its ID (or `"brick*"` for all that start so), or settings.
@@ -1281,6 +1309,11 @@ pub struct MeshLiquid {
     /// Only these nodes (and their children) are in the way. Default: every visible one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<Vec<String>>,
+    /// Nodes that fall into it, float, bob and sink, as in `physics.simulate`: `["duck",
+    /// {"node":"stone","density":2500}]`. They get keyframes. Below 1000 kg/m3 they float
+    /// (default 500, half under; ice 917); they need closed meshes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floats: Vec<FallingNode>,
     /// Metres per second squared, default `[0, -9.81, 0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gravity: Option<Vec3>,

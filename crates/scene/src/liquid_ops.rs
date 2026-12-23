@@ -2,13 +2,15 @@
 
 use super::super::{finite3, new_id, require, Changes, Ctx};
 use super::physics_ops::{
-    floor, frames_per_second, gravity, in_the_way, invalid, poses, ranged, subtree, triangles,
-    vector, Around, Poses,
+    can_fall, count, falling, floor, frames_per_second, gravity, in_the_way, invalid, obstacles,
+    poses, ranged, rigid_bodies, soft_free, store_bodies, subtree, triangles, vector, Around,
+    Named, Parts as Shapes, Poses,
 };
 use super::positive;
 use crate::model::{liquid_mesh, Kind, MeshAsset, Moves, Scene, TICKS_PER_FRAME};
 use engine3d_geometry::{sculpt, Aabb};
 use engine3d_physics::liquid::{Fill, Liquid, Pour, Simulation, Solid};
+use engine3d_physics::{Place, World};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::{DMat4, DVec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,13 +161,16 @@ pub fn liquid(
     }
 
     // What is in the way, and where it is at every frame.
-    let moved = BTreeSet::new();
+    let floats = falling(scene, cx, &o.floats, "floats")?;
+    count(cx, "floats", floats.len(), 0)?;
+    soft_free(cx, &floats)?;
+    let moved: BTreeSet<String> = can_fall(scene, cx, &floats, settle)?.into_keys().collect();
     let around = Around {
         field: "solids",
         only: o.solids.as_deref(),
         moved: &moved,
-        friction: 0.0,
-        bounce: 0.0,
+        friction: 0.5,
+        bounce: 0.2,
     };
     for (i, f) in o.fill.iter().enumerate() {
         if let Some(v) = &f.vessel {
@@ -181,13 +186,19 @@ pub fn liquid(
                 .mesh
                 .as_ref()
                 .is_some_and(|m| scene.meshes[m].moves.is_none());
-            if solid && node.skin.is_none() && !blocks.contains(&n) {
+            if solid && node.skin.is_none() && !blocks.contains(&n) && !moved.contains(&n) {
                 blocks.push(n);
             }
         }
     }
-    let ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
+    let ids: Vec<&str> = blocks.iter().chain(&moved).map(String::as_str).collect();
     let poses = poses(scene, cx, (!settle).then_some((from, to)), &ids)?;
+    let mut shapes = Shapes::default();
+    let hard = if floats.is_empty() {
+        Vec::new()
+    } else {
+        obstacles(scene, &around, &blocks, &poses, &mut shapes).bodies
+    };
     let solids = self::blocks(scene, cx, &o.id, &blocks, &poses)?;
     let parts = parts(scene, cx, o, (from, fps), &poses.at(0).world)?;
     let lowest = solids
@@ -226,6 +237,28 @@ pub fn liquid(
     }
     // Thin space keeps a few cells.
     cell = cell.min((max - min).min_element() / 4.0);
+    let (rafts, scales) = rafts(
+        scene,
+        cx,
+        &floats,
+        &poses,
+        &mut shapes,
+        (from, to),
+        cell,
+        ch,
+    )?;
+    let raft = (!floats.is_empty()).then(|| World {
+        bodies: rafts.into_iter().chain(hard).collect(),
+        joints: Vec::new(),
+        cloths: Vec::new(),
+        softs: Vec::new(),
+        gravity: pull,
+        floor,
+        frames_per_second: fps,
+        frames: frames as usize,
+        turn_drag: 0.1,
+        until_rest: false,
+    });
     let world = Liquid {
         min,
         max,
@@ -237,6 +270,8 @@ pub fn liquid(
         walls: o.walls == Some(true),
         gravity: pull,
         viscosity: viscosity / DENSITY,
+        density: DENSITY,
+        floats: raft,
         frames_per_second: fps,
     };
     let size = |v: DVec3| format!("[{:.3}, {:.3}, {:.3}]", v.x, v.y, v.z);
@@ -257,6 +292,13 @@ pub fn liquid(
     }
 
     let mut sim = Simulation::new(&world);
+    let mut ways: Vec<Vec<Place>> = vec![Vec::new(); floats.len()];
+    let note = |sim: &Simulation, ways: &mut [Vec<Place>]| {
+        for (w, p) in ways.iter_mut().zip(sim.places()) {
+            w.push(p);
+        }
+    };
+    note(&sim, &mut ways);
     let small = |v: DVec3| v.as_vec3().to_array();
     let skin = |sim: &mut Simulation| -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
         let (lo, cell, n, values) = sim.field(1.5);
@@ -273,10 +315,11 @@ pub fn liquid(
     let mut keys = Vec::new();
     let mut skins = Vec::new();
     let mut kept = 0;
-    let mut rest = false;
+    let (mut rest, mut still) = (false, 0);
     if settle {
         // What still moves then is too slow to see.
         let calm = 0.15 * (pull.length() * cell).sqrt();
+        let wait = if floats.is_empty() { 1 } else { 10 };
         let poured = world
             .pours
             .iter()
@@ -284,7 +327,11 @@ pub fn liquid(
             .fold(0.0, f64::max);
         for f in 0..frames {
             sim.frame();
-            rest = f as f64 > poured && f > 5 && sim.liveliness() < calm;
+            note(&sim, &mut ways);
+            // What bobs stands still for a moment at every turn.
+            let quiet = sim.liveliness() < calm && sim.drifting() < 2.0 * calm;
+            still = if quiet { still + 1 } else { 0 };
+            rest = f as f64 > poured && f > 5 && still >= wait;
             if rest {
                 break;
             }
@@ -296,6 +343,7 @@ pub fn liquid(
         for f in 0..=frames {
             if f > 0 {
                 sim.frame();
+                note(&sim, &mut ways);
             }
             let (points, skin) = skin(&mut sim);
             kept += points.len();
@@ -344,6 +392,15 @@ pub fn liquid(
             o.id
         ));
     }
+    store_bodies(
+        scene,
+        cx,
+        (&floats, &scales, "floats"),
+        &poses,
+        &ways,
+        (from, settle),
+        ch,
+    )?;
     let last = keys.len() - 1;
     let mesh = liquid_mesh(&keys[last].1, &skins[last]);
     let asset = if settle {
@@ -354,6 +411,56 @@ pub fn liquid(
     scene.meshes.insert(o.id.clone(), asset);
     ch.create(&o.id);
     Ok(())
+}
+
+/// What floats, as bodies that weigh what their true shapes do.
+#[allow(clippy::too_many_arguments)]
+fn rafts(
+    scene: &Scene,
+    cx: &Ctx,
+    floats: &[Named],
+    poses: &Poses,
+    shapes: &mut Shapes,
+    range: (i64, i64),
+    cell: f64,
+    ch: &mut Changes,
+) -> Result<(Vec<engine3d_physics::Body>, Vec<DVec3>), ErrorInfo> {
+    let (mut bodies, scales, _) =
+        rigid_bodies(scene, cx, floats, poses, shapes, range, (0.5, 0.2))?;
+    let mut small: Option<(&str, f64)> = None;
+    for (b, (id, field, _)) in bodies.iter_mut().zip(floats) {
+        let mut volume = 0.0;
+        let mut size = Aabb::EMPTY;
+        for n in subtree(scene, id) {
+            let Some(mesh) = scene.nodes[&n].mesh.as_ref() else {
+                continue;
+            };
+            let (asset, world) = (&scene.meshes[mesh], &poses.at(0).world[&n]);
+            size = size.union(&asset.mesh.transformed_bounds(world));
+            if let Some(v) = asset.volume.filter(|_| asset.topology.closed_manifold) {
+                volume += v.abs() * world.determinant().abs();
+            }
+        }
+        if volume <= 0.0 {
+            let m = format!("node '{id}' has no closed mesh, so it cannot float");
+            return Err(
+                invalid(cx, field, id, m).with_hint("Give it thickness, or close its holes.")
+            );
+        }
+        b.mass = Some(b.mass.unwrap_or(volume * b.density));
+        let mut span = (size.max - size.min).to_array();
+        span.sort_by(f64::total_cmp);
+        let across = span[1] / cell;
+        if across < 4.0 && small.is_none_or(|s| across < s.1) {
+            small = Some((id, across));
+        }
+    }
+    if let Some((id, across)) = small {
+        ch.warnings.push(format!(
+            "mesh.liquid: '{id}' is only {across:.1} grid cells across, so it floats roughly; raise detail, or name a smaller within"
+        ));
+    }
+    Ok((bodies, scales))
 }
 
 /// The liquid named in the request, checked.

@@ -398,3 +398,145 @@ fn moving_cloth_that_makes_no_sense_says_why() {
     let skin = json!([{"op":"skin.create","id":"k","node":"flag","joints":["pole"]}]);
     assert_eq!(run(&r, skin, json!([]))["error"]["path"], "/ops/0/node");
 }
+
+/// Where a node's mesh reaches to at a frame: its lowest and highest corner.
+fn span(rt: &Runtime, id: &str, frame: i64) -> ([f64; 3], [f64; 3]) {
+    let v = run(
+        rt,
+        json!([]),
+        json!([{"kind":"inspect","nodes":[id],"frame":frame}]),
+    );
+    let b = &v["outputs"][0]["inspect"]["nodes"][0]["world_bounds"];
+    let c = |s: &str| [0, 1, 2].map(|k| b[s][k].as_f64().unwrap());
+    (c("min"), c("max"))
+}
+
+#[test]
+fn soft_things_squash_and_come_back_and_clay_does_not() {
+    let r = rt();
+    let ops = json!([cube(0.2),
+        {"op":"node.create","id":"jelly","mesh":"cube","translation":[0,0.5,0]},
+        {"op":"node.create","id":"clay","mesh":"cube","translation":[1,0.8,0]},
+        {"op":"node.create","id":"hard","mesh":"cube","translation":[2,0.5,0]},
+        {"op":"physics.simulate","nodes":[{"node":"jelly","soft":"jelly","detail":6},
+            {"node":"clay","soft":"clay","detail":6},"hard"],"to":75}]);
+    let v = run(&r, ops.clone(), json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    assert!(v["created"].to_string().contains("jelly_soft"), "{v}");
+    let tall = |id: &str, f: i64| {
+        let (a, b) = span(&r, id, f);
+        b[1] - a[1]
+    };
+    // It hits the floor a quarter of a second on.
+    let least = (7..16).map(|f| tall("jelly", f)).fold(1.0, f64::min);
+    assert!(least < 0.16, "{least}");
+    let end = tall("jelly", 75);
+    assert!((0.17..0.205).contains(&end), "{end}");
+    assert!(tall("clay", 75) < 0.17, "{}", tall("clay", 75));
+    for id in ["jelly", "clay", "hard"] {
+        let low = span(&r, id, 75).0[1];
+        assert!(low.abs() < 0.006, "{id}: {low}");
+    }
+    // The same on every run, and other outputs take it.
+    let again = run(&rt(), ops, json!([]));
+    assert_eq!(again["scene_hash"], v["scene_hash"]);
+    let glb = run(&r, json!([]), json!([{"kind":"export","format":"glb"}]));
+    assert_eq!(glb["outputs"][0]["ok"], true, "{glb}");
+}
+
+#[test]
+fn hard_things_lie_on_soft_ones_and_pinned_sides_stay() {
+    let r = rt();
+    let ops = json!([cube(0.1),{"op":"mesh.box","id":"slab","size":[0.5,0.16,0.5]},
+        {"op":"node.create","id":"pad","mesh":"slab","translation":[0,0.08,0]},
+        {"op":"node.create","id":"brick","mesh":"cube","translation":[0,0.35,0]},
+        {"op":"node.create","id":"tail","mesh":"slab","translation":[3,1,0],"scale":[1,0.5,0.2]},
+        {"op":"physics.simulate","nodes":[{"node":"pad","soft":"cushion","detail":8},
+            {"node":"brick","density":1500},
+            {"node":"tail","soft":"rubber","firmness":20,"pin_side":"-x","detail":8}],"to":60}]);
+    let v = run(&r, ops, json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    let (low, _) = span(&r, "brick", 60);
+    assert!((0.08..0.155).contains(&low[1]), "it sinks in: {low:?}");
+    let (a, b) = span(&r, "tail", 60);
+    assert!((a[0] - 2.75).abs() < 0.03, "held at its left: {a:?}");
+    assert!(a[1] < 0.94 && b[1] > 1.02, "the rest hangs: {a:?} {b:?}");
+    // At rest the mesh is a still one.
+    let r = rt();
+    let settled = run(
+        &r,
+        json!([cube(0.2),{"op":"node.create","id":"a","mesh":"cube","translation":[0,0.3,0]},
+            {"op":"physics.simulate","nodes":[{"node":"a","soft":"jelly","detail":5}],"result":"settle"}]),
+        json!([]),
+    );
+    assert_eq!(settled["ok"], true, "{settled}");
+    let (a, b) = span(&r, "a", 0);
+    assert!(a[1].abs() < 0.006 && b[1] < 0.2, "{a:?} {b:?}");
+}
+
+#[test]
+fn soft_things_that_cannot_be_say_why() {
+    let scene = || {
+        vec![
+            cube(0.2),
+            json!({"op":"mesh.plane","id":"sheet","size":[1,1]}),
+            json!({"op":"node.create","id":"a","mesh":"cube","translation":[0,1,0]}),
+            json!({"op":"node.create","id":"b","mesh":"cube","translation":[1,1,0]}),
+            json!({"op":"node.create","id":"open","mesh":"sheet"}),
+            json!({"op":"node.create","id":"both","mesh":"cube","translation":[2,1,0]}),
+            json!({"op":"node.create","id":"part","mesh":"cube","parent":"both","translation":[0,0.3,0]}),
+        ]
+    };
+    for (nodes, path, says) in [
+        (
+            json!([{"node":"open","soft":"jelly"}]),
+            "nodes/0/node",
+            "closed",
+        ),
+        (
+            json!([{"node":"both","soft":"jelly"}]),
+            "nodes/0/node",
+            "part",
+        ),
+        (
+            json!(["b",{"node":"a","firmness":2}]),
+            "nodes/1/firmness",
+            "soft",
+        ),
+        (
+            json!([{"node":"a","soft":"clay","bounce":1}]),
+            "nodes/0/bounce",
+            "material",
+        ),
+        (
+            json!([{"node":"a","soft":"clay","detail":99}]),
+            "nodes/0/detail",
+            "4 to 24",
+        ),
+        (
+            json!([{"node":"a","soft":"clay","firmness":0}]),
+            "nodes/0/firmness",
+            "0.05",
+        ),
+        (
+            json!([{"node":"a","soft":"clay","release":900}]),
+            "nodes/0/release",
+            "0 to 30",
+        ),
+    ] {
+        let mut ops = scene();
+        ops.push(json!({"op":"physics.simulate","nodes":nodes,"to":30}));
+        let v = run(&rt(), json!(ops), json!([]));
+        let e = &v["error"];
+        assert_eq!(e["path"], format!("/ops/7/{path}"), "{v}");
+        assert!(e.to_string().contains(says), "{e}");
+    }
+    let mut ops = scene();
+    ops.push(
+        json!({"op":"physics.simulate","nodes":[{"node":"a","soft":"jelly"},"b"],
+        "joints":[{"kind":"ball","a":"b","b":"a","at":[0.5,1,0]}],"to":30}),
+    );
+    let v = run(&rt(), json!(ops), json!([]));
+    assert_eq!(v["error"]["path"], "/ops/7/joints/0/b", "{v}");
+}

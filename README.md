@@ -680,7 +680,7 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 - `fill` is liquid that is there at the start: `{"in":"glass","level":0.6}` fills whatever that
   node can hold; or a box, a ball or a cylinder in the air. `pour` is a stream. Both take lists.
 - Everything visible is in its way. What has keyframes pushes it, and a jug that tips pours out.
-  The liquid does not push back, so nothing floats yet.
+  It pushes back only at what is listed in `floats` (below).
 - The mesh is another one at every frame, in world coordinates: show it with a node without a
   transform, and render `frames`, `gif` or `video`. `"result":"settle"` keeps only the shape at
   rest, for a still picture.
@@ -698,7 +698,49 @@ in `crates/physics`: a cup loses nothing, a tank fills to the right level within
 same request gives the same scene hash, on one core or four. 100 frames of the glass above take
 about 20 s here with `detail` 80. No foam, bubbles or surface tension yet.
 
-Not there yet: things that float, cloth that pushes other things or meets a skinned body, soft bodies, breaking objects.
+### Things that float
+
+![Ice cubes drop into tea and come up again](docs/images/floating.gif)
+*`examples/floating.jsonl`: tea and ice are one `mesh.liquid`*
+
+```json
+{"op":"mesh.liquid","id":"tea","fill":[{"in":"cup","level":0.62}],"to":60,
+ "floats":[{"node":"ice*","density":917},{"node":"spoon","density":7800}]}
+```
+
+- `floats` takes nodes as `physics.simulate` does: with `density` or `mass`, `velocity`, `spin_deg`,
+  `release` and the rest. They fall in, splash, bob, drift, turn and hit each other, the vessel
+  and the floor. Below 1000 kg/m³ they float; the default is 500. They need closed meshes.
+- They get keyframes; `"result":"settle"` only puts them where they come to rest.
+- Water and floating things are worked out together, so that very light ones stay calm too.
+  Checked in `crates/physics`: blocks of 300, 600 and 900 kg/m³ float within half a grid cell of
+  the depth Archimedes gives; heavy ones sink and no water is lost; what lies on the ground rises.
+- Give what floats some 6 grid cells across or more: a warning says when it has fewer than 4. In
+  a tight glass the liquid rises less than it should: by 8 mm instead of 11 with three ice cubes.
+- Soft things and cloth do not float yet.
+
+### Soft bodies
+
+![A jelly, a rubber ball and a steel ball on a cushion](docs/images/soft.gif)
+*`examples/soft.jsonl`: all four fall in one `physics.simulate`*
+
+```json
+{"op":"physics.simulate","nodes":[{"node":"jelly","soft":"jelly"},{"node":"seat","soft":"cushion"},
+ {"node":"ball","soft":"rubber","velocity":[1.1,0,0]},{"node":"shot","density":4000}],"to":75}
+```
+
+- `soft` is what it is made of: `jelly` wobbles, `rubber` bounces, `cushion` gives way and comes
+  back slowly, `clay` keeps its dents. `firmness` 2 is twice as firm. The same name wobbles as
+  much on a small thing as on a large one.
+- Soft and hard things push each other. `pin_side` holds a side to the node while the rest
+  wobbles, and follows its keyframes: a tail on a body, a jelly on a tray that is carried.
+- The node gets a mesh `<node>_soft` that changes shape and keeps its place; long faces are split
+  so that even a plain box bends. GLB files get it as morph targets.
+- `detail` (4 to 24, default 10) is the number of cells along the longest side. Three seconds of
+  one jelly take about 3 s here.
+- Needs a closed mesh. It does not touch itself, cloth or liquid.
+
+Not there yet: cloth that pushes other things or meets a skinned body, breaking objects.
 A falling node cannot be skinned or driven by a constraint.
 
 ### Smoke, fire, clouds and fog

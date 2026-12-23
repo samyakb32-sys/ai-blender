@@ -57,10 +57,13 @@ START = [
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
     {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
+    {"op": "node.create", "id": "cork", "mesh": "m_b", "translation": [0, 6.4, 0], "scale": [0.4, 0.4, 0.4]},
+    {"op": "node.create", "id": "pudding", "mesh": "m_c", "translation": [-3, 2, 0]},
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
+    {"op": "mesh.liquid", "id": "m_qf", "fill": [{"at": [0, 6, 0], "size": [1, 0.5, 1]}], "within": {"min": [-0.6, 5.6, -0.6], "max": [0.6, 7, 0.6]}, "walls": True, "floats": [{"node": "cork", "density": 300}], "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
     {"op": "mesh.particles", "id": "m_zz", "kind": "confetti", "source": {"node": "sheet"}, "burst": 20, "mesh": "m_b", "to": 3},
@@ -72,6 +75,7 @@ START = [
     {"op": "material.create", "id": "mm"},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0]}]},
+    {"op": "physics.simulate", "nodes": [{"node": "pudding", "soft": "jelly", "detail": 4}], "to": 4},
     {"op": "mesh.shapes", "id": "m_k", "source": "m_s", "shapes": {"up": [{"at": [0, 0.5, 0], "radius": 0.4, "move": [0, 0.2, 0]}], "wide": [{"at": [0, 0, 0], "radius": 2, "scale": [1.5, 1, 1]}]}},
     {"op": "node.create", "id": "face", "mesh": "m_k", "translation": [0, 0, 4]},
     {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"wide": [[0, 0], [10, 1]]}},
@@ -162,6 +166,12 @@ class Gen:
         if name == "mesh.liquid":  # the default grid is slow in a debug build
             op.setdefault("detail", 16)
             op.setdefault("to", 4)
+        if name == "physics.simulate" and any(isinstance(n, dict) and "soft" in n for n in op["nodes"]):
+            op["to"] = self.r.randint(-1, 6)
+            op.pop("from", None)
+            for n in op["nodes"]:
+                if isinstance(n, dict) and "soft" in n and self.r.random() < 0.9:
+                    n["detail"] = self.r.randint(4, 6)
         if name in ("volume.smoke", "volume.create"):
             op["detail"] = 16
             if name == "volume.smoke":

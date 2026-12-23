@@ -4,6 +4,8 @@
 //! Inside, lengths are grid cells and the grid starts at zero. Every sum runs in a fixed
 //! order whatever the number of threads, so the same input gives the same motion.
 
+use crate::raft::{Drift, Feel, Raft, Small};
+use crate::{Place, World};
 use glam::{DVec3, Vec3};
 use std::sync::Arc;
 
@@ -17,6 +19,8 @@ const WALL: f32 = 0.75;
 const STRIDE: f32 = 2.5;
 /// Share of its missing volume that liquid gains in a second.
 const SWELL: f64 = 6.0;
+/// Fewer cells than this that are shut in by something floating have no pressure.
+const SHUT_IN: usize = 300;
 const MAX_STEPS: f32 = 12.0;
 
 /// A surface the liquid cannot pass.
@@ -67,7 +71,11 @@ pub struct Liquid {
     pub gravity: DVec3,
     /// Square metres per second: water 1e-6, honey 1e-2.
     pub viscosity: f64,
+    /// Kilograms per cubic metre: what weighs less floats.
+    pub density: f64,
     pub frames_per_second: f64,
+    /// What moves with the liquid: the free bodies of this world, and what else they can hit.
+    pub floats: Option<World>,
 }
 
 /// A number at every place of a grid.
@@ -158,6 +166,7 @@ struct Particle {
 }
 
 /// One direction of the velocity, on the faces of the cells across it.
+#[derive(Clone)]
 struct Side {
     v: Grid<f32>,
     /// Which faces have a velocity.
@@ -176,6 +185,8 @@ pub(crate) struct Walls {
     /// The way to that surface.
     to: Grid<Vec3>,
     pub moves: Grid<[f32; 3]>,
+    /// The floating body the room ends at, counted from 1; 0 for anything else.
+    owner: Grid<u16>,
 }
 
 pub struct Simulation<'a> {
@@ -197,6 +208,11 @@ pub struct Simulation<'a> {
     lost: usize,
     /// How far the front of every stream is behind the next layer.
     due: Vec<f32>,
+    raft: Option<Raft<'a>>,
+    /// How each floating body moves in this step.
+    drifts: Vec<Drift>,
+    /// How much liquid is pushed together next to them and walls, in cells.
+    crowd: f64,
 }
 
 /// Nearest place on a triangle.
@@ -279,6 +295,7 @@ impl Walls {
             near,
             to,
             moves: Grid::new(corners, [0.0; 3]),
+            owner: Grid::new(corners, 0),
         }
     }
 
@@ -289,6 +306,7 @@ impl Walls {
         closed: bool,
         now: &[Vec3],
         speed: Option<&[Vec3]>,
+        owner: u16,
     ) {
         let n = self.near.n;
         let (sy, sz) = (self.near.step(1), self.near.step(2));
@@ -403,6 +421,7 @@ impl Walls {
                 if within {
                     self.near.v[g] = -Self::BAND;
                     self.room.v[g] = -Self::BAND;
+                    self.owner.v[g] = owner;
                 }
                 continue;
             }
@@ -431,6 +450,7 @@ impl Walls {
             }
             if room < self.room.v[g] {
                 self.room.v[g] = room;
+                self.owner.v[g] = owner;
             }
             if let Some(speed) = speed.filter(|_| d < 1.8 || within) {
                 let v = triangles[k as usize].map(|i| speed[i as usize]);
@@ -450,6 +470,24 @@ impl Walls {
             }
         }
     }
+}
+
+/// Where the walls of the space stand, if it has some, and which way they face.
+fn sides_of(of: &Liquid) -> Vec<(DVec3, DVec3)> {
+    if !of.walls {
+        return Vec::new();
+    }
+    let (lo, hi) = (of.min + of.cell, of.max - of.cell);
+    let mut out = vec![
+        (lo, DVec3::X),
+        (lo, DVec3::Z),
+        (hi, DVec3::NEG_X),
+        (hi, DVec3::NEG_Z),
+    ];
+    if of.floor.is_none() {
+        out.push((lo, DVec3::Y));
+    }
+    out
 }
 
 impl<'a> Simulation<'a> {
@@ -475,7 +513,7 @@ impl<'a> Simulation<'a> {
         let to_grid = |p: &DVec3| ((*p - of.min) / of.cell).as_vec3();
         for s in fixed {
             let points: Vec<Vec3> = s.points.iter().flatten().map(to_grid).collect();
-            still.add(&s.triangles, s.closed, &points, None);
+            still.add(&s.triangles, s.closed, &points, None, 0);
         }
         let mut sim = Simulation {
             of,
@@ -492,6 +530,12 @@ impl<'a> Simulation<'a> {
             started: 0,
             lost: 0,
             due: vec![0.0; of.pours.len()],
+            raft: of
+                .floats
+                .as_ref()
+                .map(|w| Raft::new(w, &sides_of(of), of.cell)),
+            drifts: Vec::new(),
+            crowd: 0.0,
         };
         sim.place_solids(0.0, 0.0);
         sim.measure_openings();
@@ -508,6 +552,18 @@ impl<'a> Simulation<'a> {
     /// Fastest particle, in metres per second.
     pub fn fastest(&self) -> f64 {
         f64::from(self.top_speed()) * self.of.cell
+    }
+
+    /// Where every floating body is.
+    pub fn places(&self) -> Vec<Place> {
+        let raft = self.raft.iter();
+        raft.flat_map(|r| (0..r.floats.len()).map(|k| r.place(k)))
+            .collect()
+    }
+
+    /// Fastest floating body, in metres per second.
+    pub fn drifting(&self) -> f64 {
+        self.raft.as_ref().map_or(0.0, Raft::fastest)
     }
 
     /// Mean speed of the particles, in metres per second.
@@ -530,7 +586,7 @@ impl<'a> Simulation<'a> {
 
     /// Moving solids as they are `now` (in frames) and as fast as they go until `then`.
     fn place_solids(&mut self, now: f64, then: f64) {
-        if self.moving.is_empty() {
+        if self.moving.is_empty() && self.raft.is_none() {
             return;
         }
         let of = self.of;
@@ -552,8 +608,39 @@ impl<'a> Simulation<'a> {
             } else {
                 vec![Vec3::ZERO; a.len()]
             };
-            self.walls.add(&s.triangles, s.closed, &b, Some(&speed));
+            self.walls.add(&s.triangles, s.closed, &b, Some(&speed), 0);
         }
+        let Some(raft) = &self.raft else { return };
+        self.drifts.clear();
+        for (k, f) in raft.floats.iter().enumerate() {
+            let (drift, to) = raft.drift(k, now, then);
+            for h in &f.hulls {
+                let at = |p: &DVec3| to.at + to.turn * *p;
+                let points: Vec<DVec3> = h.points.iter().map(at).collect();
+                let speed: Vec<Vec3> = points
+                    .iter()
+                    .map(|p| (drift.at(*p) / of.cell).as_vec3())
+                    .collect();
+                let points: Vec<Vec3> = points
+                    .iter()
+                    .map(|p| ((*p - of.min) / of.cell).as_vec3())
+                    .collect();
+                let owner = k as u16 + 1;
+                self.walls
+                    .add(&h.triangles, h.closed, &points, Some(&speed), owner);
+            }
+            self.drifts.push(drift);
+        }
+    }
+
+    /// The floating body that closes a face, if one does.
+    fn owner(&self, face: [usize; 3], axis: usize) -> Option<usize> {
+        let (room, owner) = (&self.walls.room, &self.walls.owner);
+        let (su, sw) = (room.step((axis + 1) % 3), room.step((axis + 2) % 3));
+        let g = room.i(face);
+        let corners = [g, g + su, g + sw, g + su + sw].into_iter();
+        let least = corners.min_by(|a, b| room.v[*a].total_cmp(&room.v[*b]))?;
+        (owner.v[least] as usize).checked_sub(1)
     }
 
     /// The open part of every face, from the room at its corners.
@@ -700,7 +787,12 @@ impl<'a> Simulation<'a> {
                                 z as f32 + spot(2),
                             );
                             let slot = i * PER_CELL + k;
-                            if !taken[slot] && hit(p, i) && self.walls.room.sample(p) > 0.0 {
+                            let dry = || {
+                                let p = of.min + p.as_dvec3() * of.cell;
+                                self.raft.as_ref().is_some_and(|r| r.holds(p))
+                            };
+                            let free = !taken[slot] && hit(p, i);
+                            if free && self.walls.room.sample(p) > 0.0 && !dry() {
                                 taken[slot] = true;
                                 self.particles.push(Particle {
                                     at: p,
@@ -797,9 +889,13 @@ impl<'a> Simulation<'a> {
         let fps = self.of.frames_per_second;
         let g = (self.of.gravity / self.of.cell).as_vec3();
         let mut steps = 0.0f32;
+        if let Some(raft) = &mut self.raft {
+            raft.let_go(self.now.round() as usize);
+        }
         while left > 1e-9 {
             let rest = (left / fps) as f32;
-            let mut speed = self.top_speed() + g.length() * rest * 0.5;
+            let floats = (self.drifting() / self.of.cell) as f32;
+            let mut speed = self.top_speed().max(floats) + g.length() * rest * 0.5;
             for p in &self.of.pours {
                 speed = speed.max((p.velocity / self.of.cell).length() as f32);
             }
@@ -816,7 +912,7 @@ impl<'a> Simulation<'a> {
 
     fn step(&mut self, frames: f64, gravity: Vec3) {
         let time = (frames / self.of.frames_per_second) as f32;
-        if !self.moving.is_empty() {
+        if !self.moving.is_empty() || self.raft.is_some() {
             self.place_solids(self.now, self.now + frames);
             self.measure_openings();
         }
@@ -835,7 +931,7 @@ impl<'a> Simulation<'a> {
             self.spread();
             self.thicken(thick as f32);
         }
-        self.keep_volume(time);
+        self.keep_volume_with_floats(time, frames);
         self.spread();
         self.follow(time);
         self.now += frames;
@@ -982,8 +1078,48 @@ impl<'a> Simulation<'a> {
         }
     }
 
-    /// Finds the pressure that keeps every cell as full as it is, and lets it push.
-    fn keep_volume(&mut self, time: f32) {
+    /// Keeps the volume, and moves the floating bodies on. One that is stopped by something
+    /// else goes another way than the liquid thinks, which would flow into it: then the liquid
+    /// is told where it went and thinks again. So it does where a body pushed it together.
+    fn keep_volume_with_floats(&mut self, time: f32, frames: f64) {
+        if self.raft.is_none() {
+            self.keep_volume(time, true);
+            return;
+        }
+        let start = [0, 1, 2].map(|a| self.sides[a].clone());
+        let slow: Vec<Drift> = self.drifts.clone();
+        let pushes = self.keep_volume(time, false);
+        let t = f64::from(time);
+        let Some(raft) = &mut self.raft else { return };
+        let count = raft.steps(self.now, self.now + frames);
+        let share = (count + 1.0) / (2.0 * count);
+        let before: Vec<Place> = (0..raft.floats.len()).map(|k| raft.place(k)).collect();
+        raft.advance(self.now, self.now + frames, &pushes);
+        let mut stopped = false;
+        let mut went = Vec::with_capacity(before.len());
+        for (k, from) in before.into_iter().enumerate() {
+            let real = Drift::between(from, raft.place(k), t);
+            let d = &self.drifts[k];
+            if d.light > 0.0 {
+                let was = &slow[k];
+                let ang = was.ang + (d.ang - was.ang) * share;
+                let lin = was.lin + (d.lin - was.lin + self.of.gravity * t) * share;
+                let meant = lin + ang.cross(from.at - d.middle);
+                let off = (real.lin - meant).length() + (real.ang - ang).length() * raft.reach(k);
+                stopped |= off * t > 0.03 * self.of.cell;
+            }
+            went.push(real);
+        }
+        if stopped || self.crowd > 1.0 {
+            self.sides = start;
+            self.drifts = went;
+            self.keep_volume(time, true);
+        }
+    }
+
+    /// Finds the pressure that keeps every cell as full as it is, and lets it push. Gives how
+    /// much that changes the speeds of the floating bodies, along and about.
+    fn keep_volume(&mut self, time: f32, last: bool) -> Vec<Option<(DVec3, DVec3)>> {
         const NONE: u32 = u32::MAX;
         let n = self.n;
         let steps = [0, 1, 2].map(|a| self.depth.step(a));
@@ -1003,7 +1139,7 @@ impl<'a> Simulation<'a> {
             }
         }
         if cells.is_empty() {
-            return;
+            return vec![None; self.drifts.len()];
         }
         // One row per cell: the diagonal and its links to the next cell along x, y and z.
         struct Row {
@@ -1016,7 +1152,32 @@ impl<'a> Simulation<'a> {
         let mut rows: Vec<Row> = Vec::with_capacity(cells.len());
         let mut wanted: Vec<f64> = Vec::with_capacity(cells.len());
         let moves = &self.walls.moves;
-        let still = self.moving.is_empty();
+        let still = self.moving.is_empty() && self.raft.is_none();
+        // The floating bodies in cells, as fast as they are once they have fallen a step.
+        let of = self.of;
+        let (per, heavy) = (1.0 / of.cell, of.density * of.cell.powi(3));
+        let bodies: Vec<Small> = self
+            .drifts
+            .iter()
+            .map(|d| Small {
+                middle: ((d.middle - of.min) * per).as_vec3(),
+                lin: (d.lin
+                    + if d.light > 0.0 {
+                        of.gravity * t
+                    } else {
+                        DVec3::ZERO
+                    })
+                    * per,
+                ang: d.ang,
+                light: d.light * heavy,
+                turns: d.turns * (heavy * of.cell * of.cell),
+            })
+            .collect();
+        let mut feels: Vec<Feel> = Vec::new();
+        let mut crowd = 0.0;
+        let mut shut = vec![false; cells.len()];
+        // The speed of the liquid round each, and how much of it touches it.
+        let mut round = vec![(DVec3::ZERO, 0.0f64); bodies.len()];
         let surface = |a: f32, b: f32| f64::from((a / (a - b)).clamp(0.05, 1.0));
         for &i in &cells {
             let i = i as usize;
@@ -1044,7 +1205,34 @@ impl<'a> Simulation<'a> {
                     let sign = if up == 1 { 1.0 } else { -1.0 };
                     out += sign * open * f64::from(side.v.v[f]);
                     if !still && open < 1.0 {
-                        out += sign * (1.0 - open) * f64::from(moves.v[moves.i(face)][a]);
+                        let shut = sign * (1.0 - open);
+                        if let Some(k) = self.owner(face, a) {
+                            let b = &bodies[k];
+                            let at = Vec3::new(face[0] as f32, face[1] as f32, face[2] as f32);
+                            let arm = (at + half(a) - b.middle).as_dvec3();
+                            let mut lin = DVec3::ZERO;
+                            lin[a] = shut;
+                            let ang = arm.cross(lin);
+                            out += lin.dot(b.lin) + ang.dot(b.ang);
+                            let row = rows.len();
+                            match feels.last_mut().filter(|f| f.row == row && f.body == k) {
+                                Some(f) => {
+                                    f.lin += lin;
+                                    f.ang += ang;
+                                }
+                                None => feels.push(Feel {
+                                    cell: i,
+                                    row,
+                                    body: k,
+                                    lin,
+                                    ang,
+                                }),
+                            }
+                            round[k].1 += shut.abs();
+                            round[k].0 += self.around(c) * shut.abs();
+                        } else {
+                            out += shut * f64::from(moves.v[moves.i(face)][a]);
+                        }
                     }
                     if open <= 0.0 {
                         continue;
@@ -1085,9 +1273,113 @@ impl<'a> Simulation<'a> {
             if deep {
                 let over = count / (7 * PER_CELL) as f64 - 1.0;
                 out -= over.clamp(-0.3, 0.3) * SWELL;
+            } else if self.raft.is_some() {
+                // Between a body and a wall there is seldom a cell with nothing but liquid
+                // around it, and a body pushes the liquid together there.
+                let (mut count, mut space) = (0.0, 0.0);
+                let mut inside = true;
+                for (a, step) in steps.iter().enumerate() {
+                    for j in [
+                        (c[a] > 0).then(|| i - step),
+                        (c[a] + 1 < n[a]).then_some(i + step),
+                    ] {
+                        let Some(j) = j else { continue };
+                        let share = self.share(j);
+                        inside &= share <= 0.0 || number[j] != NONE;
+                        space += share;
+                        count += f64::from(self.first[j + 1] - self.first[j]);
+                    }
+                }
+                space += self.share(i);
+                count += f64::from(self.first[i + 1] - self.first[i]);
+                let over = count / (space.max(1e-3) * PER_CELL as f64) - 1.05;
+                if inside && space > 1.0 && over > 0.0 {
+                    crowd += over.min(0.3);
+                    // Not while it is worked out how the bodies move: it would lift them.
+                    if last {
+                        out -= over.min(0.3) * SWELL;
+                    }
+                }
             }
             wanted.push(-out);
             rows.push(row);
+        }
+        self.crowd = crowd;
+        if self.raft.is_some() {
+            // Liquid shut in between a body and a wall has nowhere to go, so no pressure is
+            // right for it: little of it is let be, much keeps its volume on the whole.
+            let mut seen = vec![false; rows.len()];
+            let mut pool: Vec<usize> = Vec::new();
+            for i in 0..rows.len() {
+                if seen[i] {
+                    continue;
+                }
+                pool.clear();
+                pool.push(i);
+                seen[i] = true;
+                let (mut k, mut free) = (0, false);
+                while k < pool.len() {
+                    let r = &rows[pool[k]];
+                    k += 1;
+                    let mut links = 0.0;
+                    for a in 0..3 {
+                        let (up, down) = (r.next[a], r.before[a]);
+                        if up != NONE {
+                            links -= r.up[a];
+                        }
+                        if down != NONE {
+                            links -= rows[down as usize].up[a];
+                        }
+                        for j in [up, down] {
+                            if j != NONE && !seen[j as usize] {
+                                seen[j as usize] = true;
+                                pool.push(j as usize);
+                            }
+                        }
+                    }
+                    free |= r.diagonal > links * (1.0 + 1e-9) + 1e-12;
+                }
+                if free {
+                    continue;
+                }
+                if pool.len() < SHUT_IN {
+                    for &j in &pool {
+                        rows[j].diagonal = 0.0;
+                        wanted[j] = 0.0;
+                    }
+                } else {
+                    let mean = pool.iter().map(|j| wanted[*j]).sum::<f64>() / pool.len() as f64;
+                    pool.iter().for_each(|j| wanted[*j] -= mean);
+                }
+            }
+            for i in 0..rows.len() {
+                if rows[i].diagonal == 0.0 {
+                    // Its neighbours are shut in with it.
+                    (rows[i].up, rows[i].next, rows[i].before) = ([0.0; 3], [NONE; 3], [NONE; 3]);
+                    rows[i].diagonal = t;
+                    self.pressure.v[cells[i] as usize] = 0.0;
+                    shut[i] = true;
+                }
+            }
+            feels.retain(|f| !shut[f.row]);
+        }
+        // What the pressure does to the bodies: their change of speed.
+        let pushed = |x: &[f64]| -> Vec<(DVec3, DVec3)> {
+            let mut sums = vec![(DVec3::ZERO, DVec3::ZERO); bodies.len()];
+            for f in &feels {
+                sums[f.body].0 += f.lin * x[f.row];
+                sums[f.body].1 += f.ang * x[f.row];
+            }
+            let each = sums.into_iter().zip(&bodies);
+            each.map(|((l, a), b)| (l * (b.light * t), b.turns * a * t))
+                .collect()
+        };
+        // The surface is taken to be a little above the highest particles, so that they hold
+        // together. What floats must not feel that much more water.
+        let extra = f64::from(REACH - 0.25) * of.gravity.length() * per;
+        let lift = pushed(&vec![extra; rows.len()]);
+        for f in &feels {
+            wanted[f.row] += f.lin.dot(lift[f.body].0) + f.ang.dot(lift[f.body].1);
         }
         let times = |x: &[f64], y: &mut [f64]| {
             let rows = &rows;
@@ -1107,6 +1399,12 @@ impl<'a> Simulation<'a> {
                     *y = sum;
                 }
             });
+            if !feels.is_empty() {
+                let by = pushed(x);
+                for f in &feels {
+                    y[f.row] += f.lin.dot(by[f.body].0) + f.ang.dot(by[f.body].1);
+                }
+            }
         };
         // An incomplete factor of the rows makes the search short.
         let mut factor = vec![0.0f64; rows.len()];
@@ -1180,6 +1478,19 @@ impl<'a> Simulation<'a> {
                 s[i] = z[i] + beta * s[i];
             }
         }
+        let mut by = pushed(&x);
+        for (by, lift) in by.iter_mut().zip(&lift) {
+            by.0 -= lift.0;
+            by.1 -= lift.1;
+        }
+        for (k, (lin, ang)) in self
+            .pushed_from_below(&x, &number, &feels, &bodies)
+            .into_iter()
+            .enumerate()
+        {
+            by[k].0 += lin * (bodies[k].light * t);
+            by[k].1 += bodies[k].turns * ang * t;
+        }
         self.pressure.v.iter_mut().for_each(|p| *p = 0.0);
         for (i, x) in cells.iter().zip(&x) {
             self.pressure.v[*i as usize] = *x;
@@ -1219,6 +1530,126 @@ impl<'a> Simulation<'a> {
                 known.v[i] = true;
             }
         }
+        let Some(raft) = &self.raft else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(by.len());
+        let fast = f64::from(self.top_speed()) * of.cell;
+        for (k, (lin, ang)) in by.into_iter().enumerate() {
+            let d = &mut self.drifts[k];
+            if d.light == 0.0 {
+                out.push(None);
+                continue;
+            }
+            let was = *d;
+            // No more than turns it round and carries it: a pocket that is nearly shut could
+            // shoot it off.
+            let most = 2.0 * d.lin.length() + 2.0 * fast + 20.0 * of.gravity.length() * t;
+            let most_ang = most / raft.reach(k).max(1e-9) + 2.0 * d.ang.length();
+            let whole = |v: DVec3| if v.is_finite() { v } else { DVec3::ZERO };
+            d.lin += whole(lin * of.cell).clamp_length_max(most);
+            d.ang += whole(ang).clamp_length_max(most_ang);
+            let (sum, area) = round[k];
+            if area > 0.0 {
+                let wet = area * of.cell * of.cell;
+                let ease = raft.drag(k, d, wet, of.viscosity, of.density) * t;
+                let ease = ease / (1.0 + ease);
+                d.lin += (sum / area * of.cell - d.lin) * ease;
+                d.ang -= d.ang * ease;
+            }
+            out.push(Some((d.lin - was.lin, d.ang - was.ang)));
+        }
+        // The liquid at their sides goes with them.
+        let (moves, owner) = (&mut self.walls.moves, &self.walls.owner);
+        for (i, k) in owner.v.iter().enumerate().filter(|(_, k)| **k > 0) {
+            let c = owner.at(i).map(|c| c as f64);
+            let at = of.min + DVec3::from_array(c) * of.cell;
+            let d = &self.drifts[*k as usize - 1];
+            let fall = if d.light > 0.0 {
+                of.gravity * t
+            } else {
+                DVec3::ZERO
+            };
+            let speed = d.at(at) + fall;
+            moves.v[i] = (speed * per).as_vec3().to_array();
+        }
+        out
+    }
+
+    /// A body that lies on something has no cells of liquid under it, but the liquid creeps in
+    /// there all the same and pushes. Force and torque of that, for every body.
+    fn pushed_from_below(
+        &self,
+        x: &[f64],
+        number: &[u32],
+        feels: &[Feel],
+        bodies: &[Small],
+    ) -> Vec<(DVec3, DVec3)> {
+        let mut out = vec![(DVec3::ZERO, DVec3::ZERO); bodies.len()];
+        let Some(raft) = &self.raft else { return out };
+        // Mean pressure on each, and where that is.
+        let mut mean = vec![(0.0f64, DVec3::ZERO, 0.0f64); bodies.len()];
+        for f in feels {
+            let w = f.lin.length();
+            let c = self.depth.at(f.cell).map(|c| c as f64 + 0.5);
+            let m = &mut mean[f.body];
+            m.0 += w * x[f.row];
+            m.1 += DVec3::from_array(c) * w;
+            m.2 += w;
+        }
+        let of = self.of;
+        let pull = of.gravity / of.cell;
+        for (k, (sum, middle, area)) in mean.into_iter().enumerate() {
+            if area <= 0.0 || bodies[k].light == 0.0 {
+                continue;
+            }
+            let extra = f64::from(REACH - 0.25) * pull.length();
+            let (p, middle) = (sum / area - extra, middle / area);
+            for (at, n) in raft.skin(k) {
+                let at = (at - of.min) / of.cell;
+                let n = n / (of.cell * of.cell);
+                let beside = at + n.normalize_or_zero() * 0.6;
+                let c = beside.to_array().map(|v| v.max(0.0) as usize);
+                if (0..3).any(|a| beside[a] < 0.0 || c[a] >= self.n[a]) {
+                    continue;
+                }
+                let shut = (0..3).all(|a| {
+                    let open = &self.sides[a].open;
+                    let i = open.i(c);
+                    open.v[i] <= 0.0 && open.v[i + open.step(a)] <= 0.0
+                });
+                let here = p + pull.dot(at - middle);
+                if shut && number[self.depth.i(c)] == u32::MAX && here > 0.0 {
+                    let push = -n * here;
+                    out[k].0 += push;
+                    out[k].1 += (at - bodies[k].middle.as_dvec3()).cross(push);
+                }
+            }
+        }
+        out
+    }
+
+    /// How much of a cell is not solid, or so.
+    fn share(&self, i: usize) -> f64 {
+        let c = self.depth.at(i).map(|c| c as f32 + 0.5);
+        let room = self.walls.room.sample(Vec3::from_array(c));
+        f64::from((room + 0.5).clamp(0.0, 1.0))
+    }
+
+    /// The liquid's speed in a cell, by its faces that are open.
+    fn around(&self, c: [usize; 3]) -> DVec3 {
+        let mut out = DVec3::ZERO;
+        for a in 0..3 {
+            let side = &self.sides[a];
+            let (i, step) = (side.v.i(c), side.v.step(a));
+            let mut open = 0.0;
+            for f in [i, i + step] {
+                out[a] += f64::from(side.v.v[f] * side.open.v[f]);
+                open += f64::from(side.open.v[f]);
+            }
+            out[a] /= f64::max(open, 1.0);
+        }
+        out
     }
 
     /// Carries the velocities on into the air and the walls around the liquid.
@@ -1290,7 +1721,7 @@ impl<'a> Simulation<'a> {
     fn follow(&mut self, time: f32) {
         let mut list = std::mem::take(&mut self.particles);
         let sim = &*self;
-        let still = self.moving.is_empty();
+        let still = self.moving.is_empty() && self.raft.is_none();
         let first = &self.first;
         let before = list.clone();
         let wall_speed = |p: Vec3| {
@@ -1555,6 +1986,8 @@ mod tests {
             walls: false,
             gravity: DVec3::NEG_Y * 9.81,
             viscosity: 1e-6,
+            density: 1000.0,
+            floats: None,
             frames_per_second: 30.0,
         }
     }
@@ -1675,5 +2108,104 @@ mod tests {
         };
         let (water, honey) = (spread(1e-6), spread(0.05));
         assert!(water > honey * 1.5, "{water} {honey}");
+    }
+
+    /// A block of 6 cm that weighs `density`, `high` up over 10 cm of water, after `frames`:
+    /// its middle over the last second, how much of the water is left, and how fast it still goes.
+    fn dropped(density: f64, high: f64, frames: usize) -> (DVec3, f64, f64) {
+        use crate::{Body, Form, Motion, Part};
+        let h = 0.03;
+        let side = |i: usize, bit: usize| if i & bit > 0 { h } else { -h };
+        let corner = |i| DVec3::new(side(i, 1), side(i, 2), side(i, 4));
+        let faces = [
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ];
+        let halves = |q: &[u32; 4]| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]];
+        let place = Place {
+            at: DVec3::new(0.01, high, 0.005),
+            turn: glam::DQuat::IDENTITY,
+        };
+        let body = Body {
+            parts: vec![Part {
+                points: Arc::new((0..8).map(corner).collect()),
+                triangles: Arc::new(faces.iter().flat_map(halves).collect()),
+                form: Form::Hull,
+            }],
+            motion: Motion::Free {
+                held: vec![place],
+                velocity: DVec3::ZERO,
+                spin: DVec3::ZERO,
+            },
+            density,
+            mass: None,
+            friction: 0.5,
+            bounce: 0.2,
+        };
+        let mut of = around_cup(Vec::new());
+        of.walls = true;
+        (of.min, of.max) = (DVec3::new(-0.1, 0.0, -0.1), DVec3::new(0.1, 0.24, 0.1));
+        of.cell = 0.008;
+        of.fills = vec![(Fill::Box(of.min, DVec3::new(0.1, 0.1, 0.1)), DVec3::ZERO)];
+        of.floats = Some(World {
+            bodies: vec![body],
+            joints: Vec::new(),
+            cloths: Vec::new(),
+            softs: Vec::new(),
+            gravity: of.gravity,
+            floor: None,
+            frames_per_second: 30.0,
+            frames,
+            turn_drag: 0.1,
+            until_rest: false,
+        });
+        let mut sim = Simulation::new(&of);
+        let mean =
+            |sim: &Simulation| sim.particles().map(|p| p.y).sum::<f64>() / sim.count().0 as f64;
+        let before = mean(&sim);
+        let mut at = DVec3::ZERO;
+        for f in 0..frames {
+            sim.frame();
+            if f + 30 >= frames {
+                at += sim.places()[0].at / 30.0;
+            }
+        }
+        (at, mean(&sim) / before, sim.drifting())
+    }
+
+    #[test]
+    fn light_things_float_as_deep_as_they_are_heavy() {
+        // The water fills what is left inside of walls of a cell; it rises by what goes under.
+        let wide = (0.2f64 - 2.0 * 0.008).powi(2);
+        for density in [300.0, 600.0, 900.0] {
+            let (at, _, speed) = dropped(density, 0.14, 75);
+            let share = density / 1000.0;
+            let level = 0.1 + share * 0.06f64.powi(3) / wide;
+            let hoped = level - share * 0.06 + 0.03;
+            println!("{density}: {} {hoped}", at.y);
+            assert!((at.y - hoped).abs() < 0.004, "{density}: {} {hoped}", at.y);
+            assert!(speed < 0.2, "{density}: {speed}");
+        }
+    }
+
+    #[test]
+    fn heavy_things_sink_and_the_water_stays() {
+        let (at, water, speed) = dropped(3000.0, 0.14, 60);
+        // On the floor, a cell up.
+        assert!((at.y - 0.038).abs() < 0.003, "{at}");
+        assert!(speed < 0.05, "{speed}");
+        // It pushes the water up, and none flows into it.
+        assert!((1.0..1.12).contains(&water), "{water}");
+    }
+
+    #[test]
+    fn what_lies_on_the_ground_rises() {
+        // No water is under it at the start.
+        let (at, ..) = dropped(400.0, 0.0381, 60);
+        assert!(at.y > 0.09, "{at}");
     }
 }

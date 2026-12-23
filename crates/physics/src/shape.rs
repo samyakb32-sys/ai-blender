@@ -61,7 +61,7 @@ fn volume(p: &Part) -> f64 {
 }
 
 /// Whether every edge is used once each way: a solid.
-fn closed(p: &Part) -> bool {
+pub fn closed(p: &Part) -> bool {
     let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
     for t in p.triangles.iter() {
         for k in 0..3 {
