@@ -24,6 +24,7 @@ mod triangulate;
 pub use triangulate::triangulate_polygon;
 
 /// Faces meeting at less than this angle are shaded smooth across their shared vertex.
+/// Those tagged `cloth` always are: a fold is tight, but never a crease.
 pub const AUTO_SMOOTH_DEG: f64 = 40.0;
 
 /// One polygon. Vertices wind counter-clockwise seen from outside.
@@ -606,6 +607,7 @@ impl Mesh {
             }
         }
         let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
+        let cloth = |f: usize| self.faces[f].tag.as_deref() == Some("cloth");
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
             if f.indices.len() < 3 {
@@ -623,7 +625,7 @@ impl Mesh {
                 let (mut n, mut bevels) = (DVec3::ZERO, DVec3::ZERO);
                 for (gi, wn) in &around[f.indices[k] as usize] {
                     let gi = *gi as usize;
-                    if gi == fi || normals[gi].dot(nf) >= cos_limit {
+                    if gi == fi || normals[gi].dot(nf) >= cos_limit || (cloth(gi) && cloth(fi)) {
                         if self.faces[gi].tag.as_deref() == Some("bevel") {
                             bevels += *wn;
                         } else {

@@ -1,0 +1,16 @@
+[package]
+name = "engine3d-physics"
+description = "Rigid body and cloth simulation behind plain types. Knows nothing of scenes, files or GPUs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+# The same motion on every machine: replays and scene hashes depend on it.
+rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+
+[lints]
+workspace = true

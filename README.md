@@ -509,6 +509,49 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
   back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
   warning.
 
+## Physics
+
+![A wrecking ball goes through a brick wall](docs/images/wall.gif)
+![A checked cloth hangs over a round table with a bowl of fruit](docs/images/tablecloth.jpg)
+*`examples/physics.jsonl`: the wall is one `physics.simulate`; the cloth is one `mesh.drape`,
+and the fruit fell into the bowl by itself.*
+
+`physics.simulate` lets nodes fall, collide and come to rest:
+
+```json
+{"op":"physics.simulate","nodes":["brick*",{"node":"ball","velocity":[8,0,0],"density":7800}],"to":90}
+```
+
+- `nodes` names what falls; `"brick*"` takes every node with a mesh whose ID starts so. With
+  settings: `mass` or `density` (500 kg/m³), `friction`, `bounce`, `velocity`, `spin_deg`,
+  `release` (the frame it is let go at) and `shape`.
+- Every other visible node with a mesh is in the way, or only the `obstacles` you name. Those
+  with keyframes push what they meet. There is an endless `floor` at y = 0 unless you say
+  otherwise.
+- The result is ordinary keyframes: it renders, makes GIFs, exports to GLB and can be edited or
+  undone like any animation. What rests costs no keys. Keys from `from` on are replaced.
+- `"result":"settle"` stores only where things come to rest: heaps, scattered toys, fruit in a
+  bowl, for a still picture.
+- `joints` hold a falling node to another or to the world: `fixed`, `ball` (chains, a wrecking
+  ball) or `hinge` (doors, wheels), with `limits_deg`.
+- Hollow and bent meshes collide as they are: obstacles by their triangles, falling ones as up
+  to 32 convex pieces.
+- Things that start inside each other are reported, because they fly apart.
+
+`mesh.drape` lets a sheet fall as cloth over what is under it and stores the shape it comes to
+rest in: tablecloths, blankets, curtains (`"pin_side":"+y"`), flags (`"pin_side":"-x"` with
+`wind`). Start from a `mesh.plane` with `divisions` 30 to 60. `stiffness` goes from silk (0) to
+leather (1). A sheet of 1681 points takes 5 to 10 s here; at most 5000 points.
+
+Checked against the textbook in `crates/physics`: free fall, bounce height, sliding on a slope,
+a pendulum's period, how far a hanging sheet leans in the wind. A second run of the same request
+gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200 frames takes
+10 s on this 4-core machine, using one core. The solver is
+[Rapier](https://rapier.rs) (Apache-2.0).
+
+Not there yet: cloth that moves in an animation, soft bodies, liquids, smoke, breaking objects.
+A falling node cannot be skinned or driven by a constraint.
+
 ## Constraints
 
 A constraint is a persistent, one-way rule: a follower node takes part of its position from
@@ -798,7 +841,7 @@ adds one armature node, `<skin>_rig`.
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `material.create`, `material.update`, `node.create`, `node.update`,
+  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
@@ -826,6 +869,7 @@ kept) and says so in `warnings`.
 |---|---|
 | `crates/protocol` | Request/response types, error codes, JSON Schema |
 | `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
+| `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
 | `crates/import` | OBJ, STL and glTF/GLB readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`) |
@@ -928,14 +972,14 @@ Caveats:
 
 ## Requirements and licences
 
-- Rust 1.88+ (developed on 1.97); boolmesh needs 1.88.
+- Rust 1.90+ (developed on 1.97); the physics solver needs 1.90.
 - Rendering needs a Vulkan, Metal or DX12 adapter. On machines without a GPU (and in CI)
   Mesa lavapipe works: `apt install mesa-vulkan-drivers`. Without any adapter, render
   outputs fail with `GPU_UNAVAILABLE` and everything else still works. The render tests
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
-  bytemuck, boolmesh, manifold3d and their transitive crates. All but one are permissive: MIT,
+  bytemuck, boolmesh, manifold3d, rapier3d-f64 and their transitive crates. All but one are permissive: MIT,
   Apache-2.0, Zlib, ISC, BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with
   `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own
   files must stay MPL, but it does not affect the licence of our code. Manifold itself

@@ -1,0 +1,989 @@
+//! Falling and colliding bodies and cloth, on `engine3d-physics`.
+
+use super::super::{finite, finite3, new_id, require, Changes, Ctx};
+use super::{in_range, positive, OUT_OF_RANGE};
+use crate::eval::Pose;
+use crate::model::{Kind, MeshAsset, Node, Scene, Track, TICKS_PER_FRAME};
+use engine3d_geometry::{triangulate_polygon, Mesh};
+use engine3d_physics::{
+    run, Body, Cloth, Form, Joint, JointKind, Motion, Outcome, Part, Place, World,
+};
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, TrackPath};
+use glam::{DMat3, DMat4, DQuat, DVec3};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+const MAX_BODIES: usize = 1000;
+const MAX_FRAMES: i64 = 3000;
+/// Falling bodies times frames.
+const MAX_WORK: i64 = 200_000;
+const MAX_CLOTH: usize = 5000;
+/// Most triangles all obstacles have together.
+const MAX_OBSTACLE_TRIANGLES: usize = 2_000_000;
+
+fn invalid(cx: &Ctx, field: &str, id: &str, message: impl Into<String>) -> ErrorInfo {
+    cx.err(ErrorCode::InvalidValue, field, message).with_id(id)
+}
+
+fn ranged(cx: &Ctx, field: &str, v: f64, most: f64, id: &str) -> Result<f64, ErrorInfo> {
+    if (0.0..=most).contains(&finite(cx, field, v)?) {
+        return Ok(v);
+    }
+    let m = format!("must be 0 to {most}, got {v}");
+    Err(invalid(cx, field, id, m))
+}
+
+fn vector(cx: &Ctx, field: &str, v: [f64; 3], most: f64) -> Result<DVec3, ErrorInfo> {
+    let v = DVec3::from_array(finite3(cx, field, v)?);
+    if v.length() > most {
+        let m = format!("is longer than {most}");
+        return Err(cx.err(ErrorCode::InvalidValue, field, m));
+    }
+    Ok(v)
+}
+
+/// The node and all below it.
+fn subtree(scene: &Scene, id: &str) -> Vec<String> {
+    let mut all = vec![id.to_owned()];
+    let mut k = 0;
+    while k < all.len() {
+        if let Some(n) = scene.nodes.get(&all[k]) {
+            all.extend(n.children.iter().cloned());
+        }
+        k += 1;
+    }
+    all
+}
+
+fn triangles(mesh: &Mesh) -> Vec<[u32; 3]> {
+    let mut out = Vec::with_capacity(mesh.triangle_count());
+    for (i, f) in mesh.faces.iter().enumerate() {
+        match f.indices[..] {
+            [a, b, c] => out.push([a, b, c]),
+            _ => {
+                let at = |i: &u32| DVec3::from_array(mesh.positions[*i as usize]);
+                let points: Vec<DVec3> = f.indices.iter().map(at).collect();
+                let cut = triangulate_polygon(&points, mesh.face_normal(i));
+                out.extend(cut.iter().map(|t| t.map(|k| f.indices[k as usize])));
+            }
+        }
+    }
+    out
+}
+
+/// Position, turn and stretch of a matrix; None if it is skewed or mirrored by more than one
+/// axis can say.
+fn taken_apart(m: &DMat4) -> Option<(Place, DVec3)> {
+    let (scale, turn, at) = m.to_scale_rotation_translation();
+    if !turn.is_finite() || scale.min_element().abs().min(scale.max_element().abs()) == 0.0 {
+        return None;
+    }
+    let turn = turn.normalize();
+    let back = DMat3::from_quat(turn) * DMat3::from_diagonal(scale);
+    let off = (back - DMat3::from_mat4(*m)).to_cols_array();
+    let near = 1e-6 * scale.abs().max_element();
+    let ok = off.iter().all(|v| v.abs() <= near);
+    ok.then_some((Place { at, turn }, scale))
+}
+
+fn rigid(p: &Place) -> DMat4 {
+    DMat4::from_rotation_translation(p.turn, p.at)
+}
+
+/// Meshes as parts of bodies, each shape made once.
+#[derive(Default)]
+struct Parts {
+    cut: HashMap<String, Arc<Vec<[u32; 3]>>>,
+    placed: HashMap<(String, [i64; 12]), Arc<Vec<DVec3>>>,
+}
+
+impl Parts {
+    fn part(&mut self, scene: &Scene, mesh: &str, local: DMat4, form: Form) -> Part {
+        let m = &scene.meshes[mesh].mesh;
+        let cut = self.cut.entry(mesh.to_owned());
+        let triangles = cut.or_insert_with(|| Arc::new(triangles(m))).clone();
+        // Copies that differ by rounding only share their shape.
+        let c = local.to_cols_array();
+        let unit = c[..12].iter().fold(1e-30f64, |a, v| a.max(v.abs())) * 1e-10;
+        let key = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14].map(|i| (c[i] / unit).round() as i64);
+        let points = self
+            .placed
+            .entry((mesh.to_owned(), key))
+            .or_insert_with(|| {
+                let at = |p: &[f64; 3]| local.transform_point3(DVec3::from_array(*p));
+                Arc::new(m.positions.iter().map(at).collect())
+            })
+            .clone();
+        // A mirrored mesh is inside out.
+        let triangles = if local.determinant() < 0.0 {
+            Arc::new(triangles.iter().map(|t| [t[0], t[2], t[1]]).collect())
+        } else {
+            triangles
+        };
+        Part {
+            points,
+            triangles,
+            form,
+        }
+    }
+}
+
+/// Poses at every frame, or one for all where nothing moves.
+struct Poses(Vec<Pose>);
+
+impl Poses {
+    fn at(&self, i: usize) -> &Pose {
+        &self.0[i.min(self.0.len() - 1)]
+    }
+    fn places(&self, id: &str) -> Option<(Vec<Place>, DVec3)> {
+        let mut out = Vec::with_capacity(self.0.len());
+        let (_, scale) = taken_apart(&self.0[0].world[id])?;
+        for p in &self.0 {
+            // A size that changes is left out: the shape is the one at the start.
+            out.push(taken_apart(&p.world[id])?.0);
+        }
+        Some((out, scale))
+    }
+}
+
+fn poses(
+    scene: &Scene,
+    cx: &Ctx,
+    frames: Option<(i64, i64)>,
+    ids: &[&str],
+) -> Result<Poses, ErrorInfo> {
+    let at = |f: Option<f64>| {
+        Pose::try_evaluate_nodes(scene, f, ids).map_err(|mut e| {
+            e.path = Some(format!("/ops/{}", cx.index));
+            e.op_index = Some(cx.index);
+            e
+        })
+    };
+    let Some((from, to)) = frames else {
+        return Ok(Poses(vec![at(None)?]));
+    };
+    let to = if scene.tracks.is_empty() { from } else { to };
+    let all: Result<Vec<Pose>, _> = (from..=to).map(|f| at(Some(f as f64))).collect();
+    Ok(Poses(all?))
+}
+
+/// Nodes whose place follows from that of `moved` through constraints.
+fn followers(scene: &Scene, moved: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut all = moved.clone();
+    loop {
+        let before = all.len();
+        for c in scene.constraints.values().filter(|c| c.on_node()) {
+            if all.contains(c.target()) {
+                for f in c.followers() {
+                    all.extend(subtree(scene, f));
+                }
+            }
+        }
+        if all.len() == before {
+            return all.difference(moved).cloned().collect();
+        }
+    }
+}
+
+struct Obstacles {
+    bodies: Vec<Body>,
+    /// The body each node belongs to.
+    of: HashMap<String, usize>,
+    lowest: f64,
+}
+
+struct Around<'a> {
+    field: &'static str,
+    only: Option<&'a [String]>,
+    /// Nodes that are not in the way of themselves.
+    moved: &'a BTreeSet<String>,
+    friction: f64,
+    bounce: f64,
+}
+
+/// Nodes that may be in the way, checked.
+fn in_the_way(
+    scene: &Scene,
+    cx: &Ctx,
+    a: &Around,
+    ch: &mut Changes,
+) -> Result<Vec<String>, ErrorInfo> {
+    let follow = followers(scene, a.moved);
+    let mut picked = Vec::new();
+    match a.only {
+        Some(list) => {
+            let mut seen = BTreeSet::new();
+            for (i, id) in list.iter().enumerate() {
+                let field = format!("{}/{i}", a.field);
+                require(scene, cx, &field, id, Kind::Node)?;
+                if a.moved.contains(id) {
+                    let m = format!("node '{id}' is itself simulated here");
+                    return Err(invalid(cx, &field, id, m));
+                }
+                for n in subtree(scene, id) {
+                    if seen.insert(n.clone()) && !a.moved.contains(&n) {
+                        picked.push(n);
+                    }
+                }
+            }
+        }
+        None => {
+            let all = scene.nodes_in_order().into_iter();
+            let all = all.filter(|id| !a.moved.contains(*id) && scene.effectively_visible(id));
+            picked.extend(all.map(str::to_owned));
+        }
+    }
+    picked.retain(|id| {
+        let n = &scene.nodes[id];
+        if n.mesh.is_none() {
+            return false;
+        }
+        let why = if n.skin.is_some() {
+            "bends with its joints"
+        } else if follow.contains(id) {
+            "is placed by a constraint on something simulated here"
+        } else {
+            return true;
+        };
+        ch.warnings
+            .push(format!("node '{id}' {why}, so it is not in the way"));
+        false
+    });
+    let total: usize = picked
+        .iter()
+        .map(|id| {
+            scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()]
+                .mesh
+                .triangle_count()
+        })
+        .sum();
+    if total > MAX_OBSTACLE_TRIANGLES {
+        let m = format!("the obstacles have {total} triangles, at most {MAX_OBSTACLE_TRIANGLES}");
+        return Err(cx
+            .err(ErrorCode::InvalidValue, a.field, m)
+            .with_hint("Name only the nodes that matter."));
+    }
+    Ok(picked)
+}
+
+fn obstacles(
+    scene: &Scene,
+    a: &Around,
+    ids: &[String],
+    poses: &Poses,
+    parts: &mut Parts,
+) -> Obstacles {
+    let mut out = Obstacles {
+        bodies: Vec::new(),
+        of: HashMap::new(),
+        lowest: f64::INFINITY,
+    };
+    for id in ids {
+        let mesh = scene.nodes[id].mesh.as_deref().unwrap_or_default();
+        let world = poses.at(0).world[id];
+        let (places, local) = match poses.places(id) {
+            Some((places, scale)) => (places, DMat4::from_scale(scale)),
+            // Skewed: as it stands at the start.
+            None => (
+                vec![Place {
+                    at: DVec3::ZERO,
+                    turn: DQuat::IDENTITY,
+                }],
+                world,
+            ),
+        };
+        let b = scene.meshes[mesh].mesh.transformed_bounds(&world);
+        if b.is_empty() {
+            continue;
+        }
+        out.lowest = out.lowest.min(b.min.y);
+        let still = places.windows(2).all(|p| p[0] == p[1]);
+        out.of.insert(id.clone(), out.bodies.len());
+        out.bodies.push(Body {
+            parts: vec![parts.part(scene, mesh, local, Form::Auto)],
+            motion: if still {
+                Motion::Still(places[0])
+            } else {
+                Motion::Led(places)
+            },
+            friction: a.friction,
+            bounce: a.bounce,
+            density: 0.0,
+            mass: None,
+        });
+    }
+    out
+}
+
+fn floor(cx: &Ctx, asked: Option<p::PhysicsFloor>, lowest: f64) -> Result<Option<f64>, ErrorInfo> {
+    Ok(match asked {
+        Some(p::PhysicsFloor::On(false)) => None,
+        Some(p::PhysicsFloor::On(true)) => Some(0.0),
+        Some(p::PhysicsFloor::At(y)) => Some(finite(cx, "floor", y)?),
+        None => Some(if lowest.is_finite() {
+            lowest.min(0.0)
+        } else {
+            0.0
+        }),
+    })
+}
+
+fn gravity(cx: &Ctx, asked: Option<[f64; 3]>) -> Result<DVec3, ErrorInfo> {
+    vector(cx, "gravity", asked.unwrap_or([0.0, -9.81, 0.0]), 1000.0)
+}
+
+fn frames_per_second(scene: &Scene) -> f64 {
+    f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1))
+}
+
+/// Settings of each falling node, with `brick*` spelled out.
+fn falling(
+    scene: &Scene,
+    cx: &Ctx,
+    list: &[p::FallingNode],
+) -> Result<Vec<(String, String, p::BodySettings)>, ErrorInfo> {
+    let mut out: BTreeMap<String, (bool, usize, String, p::BodySettings)> = BTreeMap::new();
+    for (i, n) in list.iter().enumerate() {
+        let (field, s) = match n {
+            p::FallingNode::Id(id) => (
+                format!("nodes/{i}"),
+                p::BodySettings {
+                    node: id.clone(),
+                    mass: None,
+                    density: None,
+                    friction: None,
+                    bounce: None,
+                    velocity: None,
+                    spin_deg: None,
+                    shape: None,
+                    release: None,
+                },
+            ),
+            p::FallingNode::Settings(s) => (format!("nodes/{i}/node"), s.clone()),
+        };
+        let start = s.node.strip_suffix('*');
+        let start = start.filter(|_| !scene.nodes.contains_key(&s.node));
+        let Some(start) = start else {
+            require(scene, cx, &field, &s.node, Kind::Node)?;
+            let was = out.insert(s.node.clone(), (true, i, field.clone(), s.clone()));
+            if was.is_some_and(|w| w.0) {
+                let m = format!("node '{}' is listed twice", s.node);
+                return Err(invalid(cx, &field, &s.node, m));
+            }
+            continue;
+        };
+        let mut any = false;
+        for id in scene.nodes.keys().filter(|id| id.starts_with(start)) {
+            // Groups are not things: what is in them is matched by its own name.
+            if !subtree(scene, id)
+                .iter()
+                .any(|n| scene.nodes[n].mesh.is_some())
+            {
+                continue;
+            }
+            any = true;
+            // One named by itself keeps its own settings.
+            if !out.get(id).is_some_and(|w| w.0) {
+                out.insert(id.clone(), (false, i, field.clone(), s.clone()));
+            }
+        }
+        if !any {
+            let m = format!("no node with a mesh has an ID that starts with '{start}'");
+            return Err(cx.err(ErrorCode::UnknownNode, &field, m).with_id(&s.node));
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|(id, (_, _, field, s))| (id, field, s))
+        .collect())
+}
+
+pub fn simulate(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::PhysicsSimulate,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let settle = o.result == Some(p::PhysicsResult::Settle);
+    let bodies = falling(scene, cx, &o.nodes)?;
+    if bodies.is_empty() || bodies.len() > MAX_BODIES {
+        let m = format!(
+            "1 to {MAX_BODIES} nodes can fall at once, got {}",
+            bodies.len()
+        );
+        return Err(cx.err(ErrorCode::InvalidValue, "nodes", m));
+    }
+    let from = o.from.unwrap_or(0);
+    let to =
+        o.to.unwrap_or(from.saturating_add(if settle { 600 } else { 120 }));
+    let frames = to
+        .checked_sub(from)
+        .filter(|n| (1..=MAX_FRAMES).contains(n));
+    let Some(frames) = frames.filter(|_| from.abs() <= 1_000_000) else {
+        let m = format!("to must be 1 to {MAX_FRAMES} frames after from, got {from} to {to}");
+        return Err(cx.err(ErrorCode::InvalidValue, "to", m));
+    };
+    if frames * bodies.len() as i64 > MAX_WORK {
+        let m = format!(
+            "{} nodes over {frames} frames is too much at once: at most {MAX_WORK} together",
+            bodies.len()
+        );
+        return Err(cx.err(ErrorCode::InvalidValue, "to", m));
+    }
+    let friction = ranged(cx, "friction", o.friction.unwrap_or(0.5), 10.0, "")?;
+    let bounce = ranged(cx, "bounce", o.bounce.unwrap_or(0.2), 1.0, "")?;
+    let pull = gravity(cx, o.gravity)?;
+
+    // Whom each falling node carries along.
+    let mut carried: HashMap<String, usize> = HashMap::new();
+    for (i, (id, field, _)) in bodies.iter().enumerate() {
+        for n in subtree(scene, id) {
+            if let Some(j) = carried.insert(n.clone(), i) {
+                let (a, b) = (&bodies[j].0, id);
+                let m = format!("'{a}' and '{b}' both fall, but one belongs to the other");
+                return Err(invalid(cx, field, id, m)
+                    .with_hint("List only the parent: its children move with it."));
+            }
+            if scene.nodes[&n].skin.is_some() {
+                let m = format!("node '{n}' bends with its joints; it cannot fall as one piece");
+                return Err(invalid(cx, field, &n, m));
+            }
+        }
+    }
+    let moved: BTreeSet<String> = carried.keys().cloned().collect();
+    let follow = followers(scene, &moved);
+    for (id, field, _) in &bodies {
+        let driven = scene
+            .constraints
+            .iter()
+            .find(|(_, c)| c.on_node() && c.followers().iter().any(|f| f == id));
+        if let Some((cid, _)) = driven {
+            let m = format!("node '{id}' is placed by the constraint '{cid}', so it cannot fall");
+            return Err(invalid(cx, field, id, m)
+                .with_hint("Delete the constraint, and place the node where it should start."));
+        }
+        let parent = scene.nodes[id].parent.as_ref();
+        if parent.is_some_and(|p| follow.contains(p)) {
+            let m =
+                format!("the parent of '{id}' is placed by a constraint on something that falls");
+            return Err(invalid(cx, field, id, m));
+        }
+        let keyed = |path| scene.tracks.contains_key(&(id.clone(), path));
+        if settle && (keyed(TrackPath::Translation) || keyed(TrackPath::Rotation)) {
+            let m = format!("node '{id}' has keyframes, which would hide the place it settles in");
+            return Err(invalid(cx, field, id, m)
+                .with_hint("Delete them with track.delete, or use result \"animate\"."));
+        }
+    }
+
+    let around = Around {
+        field: "obstacles",
+        only: o.obstacles.as_deref(),
+        moved: &moved,
+        friction,
+        bounce,
+    };
+    let blocks = in_the_way(scene, cx, &around, ch)?;
+    let mut ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
+    ids.extend(moved.iter().map(String::as_str));
+    let poses = poses(scene, cx, (!settle).then_some((from, to)), &ids)?;
+    let mut parts = Parts::default();
+    let around = obstacles(scene, &around, &blocks, &poses, &mut parts);
+
+    let mut all: Vec<Body> = Vec::with_capacity(bodies.len() + around.bodies.len());
+    let mut scales = Vec::with_capacity(bodies.len());
+    let mut lowest = around.lowest;
+    for (i, (id, field, s)) in bodies.iter().enumerate() {
+        let base = field.trim_end_matches("/node");
+        let at = |f: &str| format!("{base}/{f}");
+        let Some((places, scale)) = poses.places(id) else {
+            let m = format!("node '{id}' is skewed or flattened by its scale and its parents'");
+            return Err(invalid(cx, field, id, m)
+                .with_hint("Give its parents the same scale along all axes."));
+        };
+        if let Some(parent) = &scene.nodes[id].parent {
+            let even = |p: &Pose| {
+                let (s, ..) = p.world[parent].to_scale_rotation_translation();
+                s.min_element() > 0.0 && s.max_element() - s.min_element() < 1e-6 * s.max_element()
+            };
+            if !poses.0.iter().all(even) {
+                let m = format!("'{parent}', the parent of '{id}', is stretched or mirrored");
+                return Err(invalid(cx, field, id, m)
+                    .with_hint("Give its parents the same positive scale along all axes."));
+            }
+        }
+        let form = match s.shape.unwrap_or(p::CollisionShape::Auto) {
+            p::CollisionShape::Auto => Form::Auto,
+            p::CollisionShape::Box => Form::Box,
+            p::CollisionShape::Sphere => Form::Sphere,
+            p::CollisionShape::Hull => Form::Hull,
+        };
+        let back = rigid(&places[0]).inverse();
+        let mut own = Vec::new();
+        for n in subtree(scene, id) {
+            let Some(mesh) = scene.nodes[&n].mesh.as_deref() else {
+                continue;
+            };
+            // Its own node's shape is free of rounding, so that copies share it.
+            let local = if n == *id {
+                DMat4::from_scale(scale)
+            } else {
+                back * poses.at(0).world[&n]
+            };
+            let world = poses.at(0).world[&n];
+            let b = scene.meshes[mesh].mesh.transformed_bounds(&world);
+            if !b.is_empty() {
+                lowest = lowest.min(b.min.y);
+                own.push(parts.part(scene, mesh, local, form));
+            }
+        }
+        if own.is_empty() {
+            let m = format!("node '{id}' has no mesh, so nothing to fall");
+            return Err(invalid(cx, field, id, m));
+        }
+        let release = s.release.unwrap_or(from);
+        if !(from..=to).contains(&release) {
+            let m = format!("release must be a frame from {from} to {to}, got {release}");
+            return Err(invalid(cx, &at("release"), id, m));
+        }
+        let held = (0..=(release - from) as usize)
+            .map(|k| places[k.min(places.len() - 1)])
+            .collect();
+        let zero = [0.0; 3];
+        let spin = vector(cx, &at("spin_deg"), s.spin_deg.unwrap_or(zero), 36_000.0)?;
+        let mass = s.mass.map(|m| positive(cx, &at("mass"), m, id));
+        all.push(Body {
+            parts: own,
+            motion: Motion::Free {
+                held,
+                velocity: vector(cx, &at("velocity"), s.velocity.unwrap_or(zero), 1000.0)?,
+                spin: spin * std::f64::consts::PI / 180.0,
+            },
+            friction: ranged(
+                cx,
+                &at("friction"),
+                s.friction.unwrap_or(friction),
+                10.0,
+                id,
+            )?,
+            bounce: ranged(cx, &at("bounce"), s.bounce.unwrap_or(bounce), 1.0, id)?,
+            density: positive(cx, &at("density"), s.density.unwrap_or(500.0), id)?,
+            mass: mass.transpose()?,
+        });
+        scales.push(scale);
+        debug_assert_eq!(all.len(), i + 1);
+    }
+    let first_block = all.len();
+    all.extend(around.bodies);
+
+    let mut joints = Vec::new();
+    for (i, j) in o.joints.iter().flatten().enumerate() {
+        let at = |f: &str| format!("joints/{i}/{f}");
+        require(scene, cx, &at("a"), &j.a, Kind::Node)?;
+        let Some(&a) = carried.get(&j.a) else {
+            let m = format!("node '{}' does not fall here", j.a);
+            return Err(invalid(cx, &at("a"), &j.a, m).with_hint("List it in nodes."));
+        };
+        let b = match &j.b {
+            None => None,
+            Some(b) => {
+                require(scene, cx, &at("b"), b, Kind::Node)?;
+                let of = around.of.get(b).map(|k| first_block + k);
+                let Some(k) = carried.get(b).copied().or(of) else {
+                    let m = format!("node '{b}' neither falls nor is in the way");
+                    return Err(invalid(cx, &at("b"), b, m)
+                        .with_hint("Leave b out to hold it to the world."));
+                };
+                if k == a {
+                    let m = format!("'{}' and '{b}' already move as one", j.a);
+                    return Err(invalid(cx, &at("b"), b, m));
+                }
+                Some(k)
+            }
+        };
+        let kind = match j.kind {
+            p::JointType::Fixed => JointKind::Fixed,
+            p::JointType::Ball => JointKind::Ball,
+            p::JointType::Hinge => {
+                let axis = vector(cx, &at("axis"), j.axis.unwrap_or([0.0, 0.0, 1.0]), 1e9)?;
+                if axis.length() < 1e-9 {
+                    return Err(invalid(cx, &at("axis"), &j.a, "has no direction"));
+                }
+                let limits = match j.limits_deg {
+                    Some([lo, hi]) => {
+                        if !(-180.0..=0.0).contains(&lo) || !(0.0..=180.0).contains(&hi) {
+                            let m = "limits_deg must be [-180..0, 0..180]: it starts at 0";
+                            return Err(invalid(cx, &at("limits_deg"), &j.a, m));
+                        }
+                        Some([lo.to_radians(), hi.to_radians()])
+                    }
+                    None => None,
+                };
+                JointKind::Hinge { axis, limits }
+            }
+        };
+        joints.push(Joint {
+            a,
+            b,
+            at: vector(cx, &at("at"), j.at, 1e6)?,
+            kind,
+        });
+    }
+
+    let floor = floor(cx, o.floor, lowest)?;
+    let world = World {
+        bodies: all,
+        joints,
+        cloths: Vec::new(),
+        gravity: pull,
+        floor,
+        frames_per_second: frames_per_second(scene),
+        frames: frames as usize,
+        // A heap for a picture should lie still; in an animation things may roll on a while.
+        turn_drag: if settle { 3.0 } else { 0.3 },
+        until_rest: settle,
+    };
+    let done = run(&world);
+    let name = |i: usize| -> String {
+        if i < first_block {
+            return format!("'{}'", bodies[i].0);
+        }
+        format!("'{}'", blocks_name(&around.of, i - first_block))
+    };
+    report_overlaps(&done, first_block, &name, ch);
+    let lost: Vec<&str> = (0..first_block)
+        .filter(|i| {
+            let end = done.bodies[*i].last();
+            end.is_none_or(|p| !p.at.is_finite() || p.at.length() > 1e5)
+        })
+        .map(|i| bodies[i].0.as_str())
+        .collect();
+    if let Some(id) = lost.first() {
+        let m = format!("node '{id}' flies off without end");
+        return Err(invalid(cx, "nodes", id, m).with_hint(
+            "Check that it does not start deep inside something, and that there is a floor.",
+        ));
+    }
+    if settle && !done.at_rest {
+        ch.warnings.push(format!(
+            "physics.simulate: not everything had come to rest after {frames} frames; the places are those at that time"
+        ));
+    }
+    for (i, (id, ..)) in bodies.iter().enumerate() {
+        let parent = scene.nodes[id].parent.clone();
+        let local = |k: usize, at: &Place| -> Place {
+            let Some(p) = &parent else { return *at };
+            let up = poses.at(k).world[p];
+            let (_, turn, _) = up.to_scale_rotation_translation();
+            Place {
+                at: up.inverse().transform_point3(at.at),
+                turn: (turn.inverse() * at.turn).normalize(),
+            }
+        };
+        // Mirrored nodes keep the turn they were written with: only the change is added.
+        let start = rigid(&done.bodies[i][0]);
+        let written = poses.at(0).local[id];
+        let first = local(0, &place_of(&start));
+        let fix = first.turn.inverse() * DQuat::from_array(written.rotation).normalize();
+        let places: Vec<Place> = done.bodies[i]
+            .iter()
+            .enumerate()
+            .map(|(k, at)| {
+                let l = local(k, at);
+                Place {
+                    at: l.at,
+                    turn: (l.turn * fix).normalize(),
+                }
+            })
+            .collect();
+        if settle {
+            let node: &mut Node = Arc::make_mut(scene.nodes.get_mut(id).expect("checked above"));
+            let end = places.last().expect("at least the start");
+            node.local.translation = finite3(cx, "nodes", end.at.to_array())?;
+            node.local.rotation = end.turn.to_array();
+        } else {
+            let size = scales[i].abs().max_element() * extent(scene, id);
+            write_tracks(scene, id, from, &places, size);
+        }
+        ch.update(id);
+    }
+    Ok(())
+}
+
+fn blocks_name(of: &HashMap<String, usize>, k: usize) -> &str {
+    of.iter().find(|(_, v)| **v == k).map_or("?", |(n, _)| n)
+}
+
+fn extent(scene: &Scene, id: &str) -> f64 {
+    let mesh = scene.nodes[id].mesh.as_ref();
+    let b = mesh.map(|m| scene.meshes[m].local_bounds);
+    b.filter(|b| !b.is_empty())
+        .map_or(1.0, |b| (b.max - b.min).max_element())
+}
+
+fn place_of(m: &DMat4) -> Place {
+    let (_, turn, at) = m.to_scale_rotation_translation();
+    Place { at, turn }
+}
+
+/// One warning for all that start inside each other.
+fn report_overlaps(
+    done: &Outcome,
+    falling: usize,
+    name: &dyn Fn(usize) -> String,
+    ch: &mut Changes,
+) {
+    let deep: Vec<_> = done
+        .overlaps
+        .iter()
+        .filter(|(a, b, d)| *d > 2e-3 && (*a < falling || b.is_some_and(|b| b < falling)))
+        .collect();
+    let Some((a, b, d)) = deep.iter().max_by(|x, y| x.2.total_cmp(&y.2)) else {
+        return;
+    };
+    let other = b.map_or("the floor".to_owned(), name);
+    let more = match deep.len() {
+        1 => String::new(),
+        n => format!(" (and {} more pairs)", n - 1),
+    };
+    ch.warnings.push(format!(
+        "physics.simulate: {} starts {d:.3} m inside {other}{more}; it is pushed out with a jolt. Leave a gap at the start",
+        name(*a)
+    ));
+}
+
+/// Replace what a node does from a frame on.
+fn write_tracks(scene: &mut Scene, id: &str, from: i64, places: &[Place], size: f64) {
+    let mut last = DQuat::from_array([0.0; 4]);
+    let turns: Vec<Vec<f64>> = places
+        .iter()
+        .map(|p| {
+            // The same side of the sphere as before, so it never turns the long way round.
+            last = if last.dot(p.turn) < 0.0 {
+                -p.turn
+            } else {
+                p.turn
+            };
+            last.to_array().to_vec()
+        })
+        .collect();
+    let spots: Vec<Vec<f64>> = places.iter().map(|p| p.at.to_array().to_vec()).collect();
+    let near = (size * 1e-5).clamp(1e-9, 1e-4);
+    for (path, interpolation, values, near) in [
+        (TrackPath::Translation, Interpolation::Linear, spots, near),
+        (TrackPath::Rotation, Interpolation::Slerp, turns, 1e-5),
+    ] {
+        let key = (id.to_owned(), path);
+        let mut keys: Vec<(i64, Vec<f64>)> = Vec::new();
+        let start = from * TICKS_PER_FRAME;
+        if let Some(old) = scene.tracks.get(&key) {
+            if old.interpolation == interpolation {
+                keys.extend(old.keys.iter().filter(|k| k.0 < start).cloned());
+            } else if let Some((first, _)) = old.keys.first().filter(|k| k.0 < start) {
+                let first = first.div_euclid(TICKS_PER_FRAME).max(from - MAX_FRAMES);
+                keys.extend((first..from).map(|f| {
+                    let t = f * TICKS_PER_FRAME;
+                    (t, crate::eval::sample(old, t as f64))
+                }));
+            }
+        }
+        // What does not move needs no keys: only where it stops and starts again.
+        let off = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > near);
+        let mut kept = 0;
+        for (k, v) in values.iter().enumerate() {
+            let t = |k: usize| (from + k as i64) * TICKS_PER_FRAME;
+            if k > 0 && !off(&values[kept], v) {
+                continue;
+            }
+            if k > kept + 1 {
+                keys.push((t(k - 1), values[kept].clone()));
+            }
+            keys.push((t(k), v.clone()));
+            kept = k;
+        }
+        scene.tracks.insert(
+            key,
+            Arc::new(Track {
+                interpolation,
+                keys,
+            }),
+        );
+    }
+}
+
+pub fn drape(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshDrape,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    require(scene, cx, "node", &o.node, Kind::Node)?;
+    let node = scene.nodes[&o.node].clone();
+    let Some(mesh_id) = node.mesh.clone() else {
+        let m = format!("node '{}' has no mesh to drape", o.node);
+        return Err(invalid(cx, "node", &o.node, m));
+    };
+    if node.skin.is_some() {
+        let m = format!("node '{}' bends with its joints", o.node);
+        return Err(invalid(cx, "node", &o.node, m));
+    }
+    let seconds = positive(cx, "seconds", o.seconds.unwrap_or(5.0), &o.id)?;
+    if seconds > 20.0 {
+        return Err(invalid(cx, "seconds", &o.id, "must be at most 20"));
+    }
+    let stiffness = ranged(cx, "stiffness", o.stiffness.unwrap_or(0.3), 1.0, &o.id)?;
+    let weight = positive(cx, "weight", o.weight.unwrap_or(0.2), &o.id)?;
+    let friction = ranged(cx, "friction", o.friction.unwrap_or(0.5), 10.0, &o.id)?;
+    let wind = vector(cx, "wind", o.wind.unwrap_or([0.0; 3]), 60.0)?;
+    let pull = gravity(cx, o.gravity)?;
+    let mesh = &scene.meshes[&mesh_id].mesh;
+    if mesh.positions.len() > MAX_CLOTH {
+        let m = format!(
+            "the cloth has {} points, at most {MAX_CLOTH} can be simulated",
+            mesh.positions.len()
+        );
+        return Err(invalid(cx, "node", &o.node, m)
+            .with_hint("Use fewer divisions (mesh.plane divisions 40 is 1681 points); smooth the result with mesh.subdivide."));
+    }
+    if mesh.positions.len() < 100 {
+        ch.warnings.push(format!(
+            "mesh '{mesh_id}' has only {} points to bend at, so it hangs like cardboard: use mesh.plane with divisions 30..60",
+            mesh.positions.len()
+        ));
+    }
+    let moved: BTreeSet<String> = [o.node.clone()].into();
+    let around = Around {
+        field: "over",
+        only: o.over.as_deref(),
+        moved: &moved,
+        friction: 0.6,
+        bounce: 0.0,
+    };
+    let blocks = in_the_way(scene, cx, &around, ch)?;
+    let mut ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
+    ids.push(&o.node);
+    let poses = poses(scene, cx, None, &ids)?;
+    let mut parts = Parts::default();
+    let around = obstacles(scene, &around, &blocks, &poses, &mut parts);
+    let to_world = poses.at(0).world[&o.node];
+    let back = to_world.inverse();
+    if !back.is_finite() {
+        let m = format!("node '{}' is scaled to nothing along an axis", o.node);
+        return Err(invalid(cx, "node", &o.node, m));
+    }
+    let points: Vec<DVec3> = mesh
+        .positions
+        .iter()
+        .map(|p| to_world.transform_point3(DVec3::from_array(*p)))
+        .collect();
+    // Points no face uses would fall by themselves.
+    let cut = triangles(mesh);
+    let used: BTreeSet<u32> = cut.iter().flatten().copied().collect();
+    let area: f64 = cut
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| points[i as usize]);
+            (b - a).cross(c - a).length() / 2.0
+        })
+        .sum();
+    if !(area > 0.0 && area.is_finite()) || used.len() != points.len() {
+        let m = format!("mesh '{mesh_id}' is not a surface that can hang");
+        return Err(invalid(cx, "node", &o.node, m));
+    }
+    let (lo, hi) = points
+        .iter()
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(*p), hi.max(*p))
+        });
+    let size = (hi - lo).max_element();
+    let thickness = positive(cx, "thickness", o.thickness.unwrap_or(size / 200.0), &o.id)?;
+    let mut pins: BTreeSet<u32> = BTreeSet::new();
+    for (i, at) in o.pins.iter().flatten().enumerate() {
+        let at = DVec3::from_array(finite3(cx, &format!("pins/{i}"), *at)?);
+        let far = |k: &u32| (points[*k as usize] - at).length();
+        let near = (0..points.len() as u32).min_by(|a, b| far(a).total_cmp(&far(b)));
+        pins.extend(near);
+    }
+    if let Some(side) = o.pin_side {
+        let way = match side {
+            p::Side::PlusX => DVec3::X,
+            p::Side::MinusX => DVec3::NEG_X,
+            p::Side::PlusY => DVec3::Y,
+            p::Side::MinusY => DVec3::NEG_Y,
+            p::Side::PlusZ => DVec3::Z,
+            p::Side::MinusZ => DVec3::NEG_Z,
+        };
+        let most = points.iter().map(|p| p.dot(way)).fold(f64::MIN, f64::max);
+        let edge =
+            (0..points.len() as u32).filter(|k| points[*k as usize].dot(way) > most - size * 1e-4);
+        pins.extend(edge);
+        if pins.len() == points.len() {
+            let m = "the whole cloth lies on that side, so all of it is held";
+            return Err(invalid(cx, "pin_side", &o.id, m));
+        }
+    }
+    let held = !pins.is_empty();
+    let floor = floor(cx, o.floor, around.lowest.min(lo.y))?;
+    let fps = 30.0;
+    let world = World {
+        bodies: around.bodies,
+        joints: Vec::new(),
+        cloths: vec![Cloth {
+            points,
+            triangles: cut,
+            pins: pins.into_iter().collect(),
+            weight,
+            stiffness,
+            friction,
+            thickness,
+            drag: 2.0,
+            wind,
+        }],
+        gravity: pull,
+        floor,
+        frames_per_second: fps,
+        frames: (seconds * fps).ceil() as usize,
+        turn_drag: 0.0,
+        until_rest: true,
+    };
+    let done = run(&world);
+    let end = done.cloths[0]
+        .last()
+        .filter(|e| e.len() == mesh.positions.len());
+    let past = |e: &[DVec3]| {
+        let under = around.lowest.min(lo.y) - size;
+        floor.is_none() && !held && e.iter().all(|p| p.y < under)
+    };
+    let Some(end) =
+        end.filter(|e| !past(e) && e.iter().all(|p| p.is_finite() && (*p - lo).length() < 1e4))
+    else {
+        let m = "the cloth misses everything below it, or is torn apart";
+        return Err(invalid(cx, "node", &o.node, m).with_hint(
+            "Put it clear of the things below, with a floor or something to land on, or pin it.",
+        ));
+    };
+    if !done.at_rest && !(held && wind != DVec3::ZERO) {
+        ch.warnings.push(format!(
+            "mesh.drape '{}': the cloth still moved a little after {seconds} s; its shape is the one at that time",
+            o.id
+        ));
+    }
+    let mut mesh = Mesh::clone(mesh);
+    for (p, q) in mesh.positions.iter_mut().zip(end) {
+        *p = back.transform_point3(*q).to_array();
+    }
+    for f in &mut mesh.faces {
+        f.tag = Some("cloth".to_owned());
+    }
+    if !in_range(&mesh) {
+        return Err(invalid(cx, "", &o.id, OUT_OF_RANGE));
+    }
+    scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
+    ch.create(&o.id);
+    let mut node = (*node).clone();
+    node.mesh = Some(o.id.clone());
+    scene.nodes.insert(o.node.clone(), Arc::new(node));
+    ch.update(&o.node);
+    Ok(())
+}

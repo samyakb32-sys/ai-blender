@@ -55,6 +55,7 @@ run example_glass example examples/glass.jsonl ""
 run example_area_lights example examples/area_lights.jsonl ""
 run example_painted_fox example examples/painted_fox.jsonl ""
 run example_cafe example examples/cafe.jsonl INVALID_VALUE
+run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""
 run example_constraints example examples/constraints_dining.jsonl IN_USE

@@ -9,6 +9,97 @@
       ],
       "type": "string"
     },
+    "BodySettings": {
+      "additionalProperties": false,
+      "description": "A node that falls, with settings of its own.",
+      "properties": {
+        "bounce": {
+          "description": "0 stops dead, 1 bounces back up. Default: that of the op.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "density": {
+          "description": "Kilograms per cubic metre, default 500 (wood). Water 1000, stone 2500, steel 7800.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "friction": {
+          "description": "0 is ice, 1 is rubber. Default: that of the op.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mass": {
+          "description": "Kilograms. Default: from `density` and the volume.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "A node ID, or the start of several and `*`: `\"brick*\"`.",
+          "type": "string"
+        },
+        "release": {
+          "description": "Frame it is let go at; until then it stays, or follows its keyframes. Default `from`.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollisionShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default auto."
+        },
+        "spin_deg": {
+          "description": "Degrees per second about the world axes at the start.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "velocity": {
+          "description": "Metres per second at the start, in the world.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "type": "object"
+    },
     "BooleanOp": {
       "enum": [
         "union",
@@ -24,6 +115,28 @@
         "subtree"
       ],
       "type": "string"
+    },
+    "CollisionShape": {
+      "description": "What stands in for a mesh when things collide.",
+      "oneOf": [
+        {
+          "enum": [
+            "box",
+            "sphere"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Follows the mesh: ball, box or hull if it is one, else several hulls together.",
+          "type": "string"
+        },
+        {
+          "const": "hull",
+          "description": "As if wrapped tightly: hollows are filled. Fastest for detailed meshes.",
+          "type": "string"
+        }
+      ]
     },
     "DisplaceAlong": {
       "description": "Which way `mesh.displace` moves points.",
@@ -96,6 +209,17 @@
       ],
       "type": "string"
     },
+    "FallingNode": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/BodySettings"
+        }
+      ],
+      "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
+    },
     "GifRange": {
       "additionalProperties": false,
       "description": "Frames of a moving picture. It plays at the scene's speed, over and over.",
@@ -138,6 +262,26 @@
         {
           "const": "slerp",
           "description": "Shortest-path quaternion interpolation (rotation only).",
+          "type": "string"
+        }
+      ]
+    },
+    "JointType": {
+      "oneOf": [
+        {
+          "enum": [
+            "fixed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ball",
+          "description": "Turns every way about the point: chains, ropes of beads, ragdolls.",
+          "type": "string"
+        },
+        {
+          "const": "hinge",
+          "description": "Turns about an axis only: doors, wheels, pendulums.",
           "type": "string"
         }
       ]
@@ -2182,6 +2326,253 @@
         },
         {
           "additionalProperties": false,
+          "description": "Let nodes fall, collide and come to rest. The motion is stored as ordinary keyframes, so\nit renders, exports and edits like any other animation. Every other visible node with a\nmesh is an obstacle; those with keyframes push what they meet. Children move with the\nfalling node they belong to.",
+          "properties": {
+            "bounce": {
+              "description": "As friction. Default 0.2.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An endless floor. Default: at y = 0, or under the lowest thing if that is lower."
+            },
+            "friction": {
+              "description": "For all that have none of their own and for obstacles. Default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "gravity": {
+              "description": "Metres per second squared, default `[0, -9.81, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "joints": {
+              "description": "What holds together.",
+              "items": {
+                "$ref": "#/$defs/PhysicsJoint"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "nodes": {
+              "description": "What falls.",
+              "items": {
+                "$ref": "#/$defs/FallingNode"
+              },
+              "type": "array"
+            },
+            "obstacles": {
+              "description": "Only these (and their children) are in the way. Default: every other visible node with a mesh.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "physics.simulate",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default animate."
+            },
+            "to": {
+              "description": "Last frame. Default 120 frames after `from`; settle stops by itself, after 600 at most.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "nodes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Let a node's mesh fall as cloth until it rests on what is under it, and store the result as\na new mesh on that node: tablecloths, blankets, curtains, flags. Start from a sheet with\nenough points (`mesh.plane` with `divisions` 30..60) placed above or beside the things.",
+          "properties": {
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An endless floor. Default: at y = 0, or under the lowest thing if that is lower."
+            },
+            "friction": {
+              "description": "Default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gravity": {
+              "description": "Metres per second squared, default `[0, -9.81, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The new mesh.",
+              "type": "string"
+            },
+            "node": {
+              "description": "The node whose mesh is the cloth.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.drape",
+              "type": "string"
+            },
+            "over": {
+              "description": "Only these (and their children) are in the way. Default: every other visible node with a mesh.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "pin_side": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Side"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hold the whole edge that lies farthest this way: `+y` for a curtain, `-x` for a flag."
+            },
+            "pins": {
+              "description": "World positions: the cloth is held at its points nearest to these.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seconds": {
+              "description": "Longest time to fall, default 5, at most 20. It stops when it rests.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "stiffness": {
+              "description": "0 is silk, 0.3 cotton (default), 1 leather.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "thickness": {
+              "description": "Metres it stays clear of things, default 1/200 of its size.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "weight": {
+              "description": "Kilograms per square metre, default 0.2.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Metres per second, in the world.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Directional (sun) light. Shines along `direction`.",
           "properties": {
             "color": {
@@ -4067,6 +4458,95 @@
       ],
       "type": "string"
     },
+    "PhysicsFloor": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        }
+      ],
+      "description": "`false` for none, `true` for one at y = 0, or its height."
+    },
+    "PhysicsJoint": {
+      "additionalProperties": false,
+      "description": "Holds a falling node to another node, or to the world, at a point.",
+      "properties": {
+        "a": {
+          "description": "A falling node.",
+          "type": "string"
+        },
+        "at": {
+          "description": "World position at the start.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "axis": {
+          "description": "World direction a hinge turns about. Default `[0, 0, 1]`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "b": {
+          "description": "Another falling node or an obstacle. Default: the world itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/JointType"
+        },
+        "limits_deg": {
+          "description": "How far a hinge turns, from where it starts: least and most degrees.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "a",
+        "at"
+      ],
+      "type": "object"
+    },
+    "PhysicsResult": {
+      "description": "What becomes of a simulation.",
+      "oneOf": [
+        {
+          "const": "animate",
+          "description": "Keyframes: play it, render a GIF, export it.",
+          "type": "string"
+        },
+        {
+          "const": "settle",
+          "description": "Only the place where each comes to rest: a natural heap for a still picture.",
+          "type": "string"
+        }
+      ]
+    },
     "SculptPart": {
       "additionalProperties": false,
       "description": "A ball or ellipsoid at `at`, or a limb from `at` to `to`.",
@@ -4153,6 +4633,18 @@
         "radius"
       ],
       "type": "object"
+    },
+    "Side": {
+      "description": "Side of the world a cloth is held at.",
+      "enum": [
+        "+x",
+        "-x",
+        "+y",
+        "-y",
+        "+z",
+        "-z"
+      ],
+      "type": "string"
     },
     "Sidecar": {
       "description": "What a GLB cannot carry for itself, kept next to it when a scene crosses tools:\nstable engine IDs per glTF index, the original parents, frame rate and range, units,\nand the data each side dropped. Unknown keys are kept for the other side and ignored.",

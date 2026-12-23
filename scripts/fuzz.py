@@ -53,11 +53,15 @@ START = [
     {"op": "mesh.text", "id": "m_w", "text": "Ab", "steps": 2},
     {"op": "mesh.polygons", "id": "m_p", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "faces": [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]},
     {"op": "mesh.displace", "id": "m_n", "source": "m_s", "height": 0.1},
+    {"op": "mesh.plane", "id": "m_f", "divisions": 6},
+    {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
+    {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
+    {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0]}]},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
@@ -127,7 +131,8 @@ class Gen:
         self.r, self.extreme = rng, extreme
         self.ids = {}
         for op in START:
-            self.ids.setdefault(op["op"].split(".")[0], []).append(op["id"])
+            if "id" in op:
+                self.ids.setdefault(op["op"].split(".")[0], []).append(op["id"])
 
     def op(self):
         schema = self.r.choice(OPS)
@@ -162,7 +167,7 @@ class Gen:
             return pick("mesh")
         if field in ("mesh", "material", "skin", "camera", "light"):
             return pick(field)
-        if field in ("node", "nodes", "target", "parent", "joints", "on"):
+        if field in ("node", "nodes", "target", "parent", "joints", "on", "a", "b", "over", "obstacles"):
             return pick("node")
         if field in ("tag", "between", "edges"):
             return self.r.choice(TAGS)

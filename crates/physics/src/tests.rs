@@ -1,0 +1,406 @@
+use super::*;
+use std::sync::Arc;
+
+fn cuboid(size: DVec3) -> Part {
+    let h = size / 2.0;
+    let points = (0..8)
+        .map(|i| {
+            let s = |b: i32| if i >> b & 1 == 1 { 1.0 } else { -1.0 };
+            DVec3::new(s(0), s(1), s(2)) * h
+        })
+        .collect();
+    let quads = [
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ];
+    let triangles = quads
+        .iter()
+        .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        .collect();
+    Part {
+        points: Arc::new(points),
+        triangles: Arc::new(triangles),
+        form: Form::Auto,
+    }
+}
+
+fn at(x: f64, y: f64, z: f64) -> Place {
+    Place {
+        at: DVec3::new(x, y, z),
+        turn: DQuat::IDENTITY,
+    }
+}
+
+fn free(part: Part, start: Place) -> Body {
+    Body {
+        parts: vec![part],
+        motion: Motion::Free {
+            held: vec![start],
+            velocity: DVec3::ZERO,
+            spin: DVec3::ZERO,
+        },
+        friction: 0.6,
+        bounce: 0.0,
+        density: 500.0,
+        mass: None,
+    }
+}
+
+fn world(bodies: Vec<Body>, frames: usize) -> World {
+    World {
+        bodies,
+        joints: Vec::new(),
+        cloths: Vec::new(),
+        gravity: DVec3::new(0.0, -9.81, 0.0),
+        floor: Some(0.0),
+        frames_per_second: 30.0,
+        frames,
+        turn_drag: 0.0,
+        until_rest: false,
+    }
+}
+
+fn ball_part(r: f64) -> Part {
+    let mut p = cuboid(DVec3::splat(r));
+    p.form = Form::Sphere;
+    // Corner distance is the radius.
+    p.points = Arc::new(p.points.iter().map(|q| q.normalize() * r).collect());
+    p
+}
+
+#[test]
+fn falls_as_gravity_says_and_stops_on_the_floor() {
+    let o = run(&world(
+        vec![free(cuboid(DVec3::splat(0.2)), at(0.0, 5.0, 0.0))],
+        90,
+    ));
+    // Half a second of free fall: 1.226 m.
+    let fallen = 5.0 - o.bodies[0][15].at.y;
+    assert!((fallen - 0.5 * 9.81 * 0.25).abs() < 0.02, "{fallen}");
+    let end = o.bodies[0].last().unwrap();
+    assert!((end.at.y - 0.1).abs() < 2e-3, "{end:?}");
+    assert!(o.at_rest && o.overlaps.is_empty());
+}
+
+#[test]
+fn a_ball_bounces_to_the_height_its_bounce_gives() {
+    let mut b = free(ball_part(0.1), at(0.0, 1.1, 0.0));
+    b.bounce = 1.0;
+    // The floor's own bounce is 0.5; the two average to 0.75, squared for the height.
+    let o = run(&world(vec![b], 45));
+    let ys: Vec<f64> = o.bodies[0].iter().map(|p| p.at.y - 0.1).collect();
+    let hit = ys.iter().position(|y| *y < 0.1).unwrap();
+    let top = ys[hit + 2..].iter().fold(0.0f64, |m, y| m.max(*y));
+    assert!((top - 0.5625).abs() < 0.03, "{top}");
+}
+
+#[test]
+fn friction_decides_whether_a_box_slides_down_a_slope() {
+    // 20 degrees: it holds above a friction of 0.364.
+    let tilt = DQuat::from_rotation_z(-20f64.to_radians());
+    for (friction, slides) in [(0.45, false), (0.25, true)] {
+        let ramp = Body {
+            parts: vec![cuboid(DVec3::new(10.0, 0.2, 2.0))],
+            motion: Motion::Still(Place {
+                at: DVec3::ZERO,
+                turn: tilt,
+            }),
+            friction,
+            bounce: 0.0,
+            density: 500.0,
+            mass: None,
+        };
+        let mut b = free(cuboid(DVec3::splat(0.2)), at(0.0, 0.0, 0.0));
+        b.friction = friction;
+        if let Motion::Free { held, .. } = &mut b.motion {
+            held[0] = Place {
+                at: tilt * DVec3::new(-2.0, 0.2, 0.0),
+                turn: tilt,
+            };
+        }
+        let mut w = world(vec![ramp, b], 30);
+        w.floor = None;
+        let o = run(&w);
+        let moved = (o.bodies[1][30].at - o.bodies[1][0].at).length();
+        let want = 0.5 * 9.81 * (20f64.to_radians().sin() - friction * 20f64.to_radians().cos());
+        if slides {
+            assert!((moved - want).abs() < 0.06, "{moved} {want}");
+        } else {
+            assert!(moved < 0.01, "{moved}");
+        }
+    }
+}
+
+#[test]
+fn a_pendulum_keeps_its_length_and_its_time() {
+    let mut w = world(vec![free(ball_part(0.05), at(0.1, 1.0, 0.0))], 90);
+    w.joints = vec![Joint {
+        a: 0,
+        b: None,
+        at: DVec3::new(0.0, 2.0, 0.0),
+        kind: JointKind::Ball,
+    }];
+    let o = run(&w);
+    let xs: Vec<f64> = o.bodies[0].iter().map(|p| p.at.x).collect();
+    for p in &o.bodies[0] {
+        assert!(((p.at - DVec3::new(0.0, 2.0, 0.0)).length() - 1.005).abs() < 5e-3);
+    }
+    // Back on its side after one swing to and fro of 2.006 s.
+    let back = (40..80).max_by(|a, b| xs[*a].total_cmp(&xs[*b])).unwrap();
+    assert!((back as f64 / 30.0 - 2.006).abs() < 0.05, "{back}");
+}
+
+#[test]
+fn hinges_stop_at_their_limits() {
+    let door = free(cuboid(DVec3::new(1.0, 2.0, 0.05)), at(0.5, 1.5, 0.0));
+    let mut w = world(vec![door], 60);
+    if let Motion::Free { spin, .. } = &mut w.bodies[0].motion {
+        *spin = DVec3::Y * 6.0;
+    }
+    w.joints = vec![Joint {
+        a: 0,
+        b: None,
+        at: DVec3::new(0.0, 1.5, 0.0),
+        kind: JointKind::Hinge {
+            axis: DVec3::Y,
+            limits: Some([0.0, 1.5]),
+        },
+    }];
+    let o = run(&w);
+    let angles: Vec<f64> = o.bodies[0]
+        .iter()
+        .map(|p| {
+            let x = p.turn * DVec3::X;
+            (-x.z).atan2(x.x)
+        })
+        .collect();
+    let most = angles.iter().fold(0.0f64, |m, a| m.max(*a));
+    let least = angles.iter().fold(0.0f64, |m, a| m.min(*a));
+    assert!((1.3..1.6).contains(&most) && least > -0.1, "{least} {most}");
+    assert!(o.bodies[0].iter().all(|p| (p.at.y - 1.5).abs() < 0.01));
+}
+
+#[test]
+fn led_bodies_push_and_held_ones_wait() {
+    let push = Body {
+        parts: vec![cuboid(DVec3::splat(0.4))],
+        motion: Motion::Led(
+            (0..=30)
+                .map(|i| at(-1.0 + i as f64 / 30.0, 0.2, 0.0))
+                .collect(),
+        ),
+        friction: 0.3,
+        bounce: 0.0,
+        density: 500.0,
+        mass: None,
+    };
+    let mut late = free(cuboid(DVec3::splat(0.2)), at(5.0, 2.0, 0.0));
+    if let Motion::Free { held, .. } = &mut late.motion {
+        *held = vec![at(5.0, 2.0, 0.0); 21];
+    }
+    let o = run(&world(
+        vec![
+            push,
+            free(cuboid(DVec3::splat(0.4)), at(0.0, 0.2, 0.0)),
+            late,
+        ],
+        30,
+    ));
+    assert!(o.bodies[1][30].at.x > 0.38, "{:?}", o.bodies[1][30]);
+    assert_eq!(o.bodies[2][20].at.y, 2.0);
+    assert!(o.bodies[2][30].at.y < 1.6);
+}
+
+#[test]
+fn overlaps_at_the_start_are_told() {
+    let a = free(cuboid(DVec3::splat(0.4)), at(0.0, 0.2, 0.0));
+    let b = free(cuboid(DVec3::splat(0.4)), at(0.0, 0.5, 0.0));
+    let o = run(&world(vec![a, b], 1));
+    assert_eq!(o.overlaps.len(), 1);
+    assert!((o.overlaps[0].2 - 0.1).abs() < 1e-6, "{:?}", o.overlaps);
+}
+
+#[test]
+fn a_thousand_steps_are_the_same_twice() {
+    let stack: Vec<Body> = (0..12)
+        .map(|i| {
+            free(
+                cuboid(DVec3::splat(0.2)),
+                at((i % 3) as f64 * 0.07, 0.3 + 0.25 * i as f64, 0.0),
+            )
+        })
+        .collect();
+    let w = world(stack, 60);
+    assert_eq!(run(&w), run(&w));
+}
+
+fn sheet(n: usize, side: f64, y: f64) -> Cloth {
+    let m = n + 1;
+    let points = (0..m * m)
+        .map(|i| {
+            let c = |k: usize| (k as f64 / n as f64 - 0.5) * side;
+            DVec3::new(c(i % m), y, c(i / m))
+        })
+        .collect();
+    let mut triangles = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = (j * m + i) as u32;
+            let (b, c, d) = (a + 1, a + m as u32, a + m as u32 + 1);
+            triangles.extend([[a, c, b], [b, c, d]]);
+        }
+    }
+    Cloth {
+        points,
+        triangles,
+        pins: Vec::new(),
+        weight: 0.2,
+        stiffness: 0.2,
+        friction: 0.5,
+        thickness: 0.01,
+        drag: 2.0,
+        wind: DVec3::ZERO,
+    }
+}
+
+#[test]
+fn a_cloth_hangs_over_a_table() {
+    let table = Body {
+        parts: vec![cuboid(DVec3::new(0.8, 0.7, 0.8))],
+        motion: Motion::Still(at(0.0, 0.35, 0.0)),
+        friction: 0.6,
+        bounce: 0.0,
+        density: 500.0,
+        mass: None,
+    };
+    let mut w = world(vec![table], 130);
+    w.cloths = vec![sheet(28, 1.4, 0.75)];
+    let o = run(&w);
+    let end = o.cloths[0].last().unwrap();
+    let on = end.iter().filter(|p| p.x.abs() < 0.38 && p.z.abs() < 0.38);
+    assert!(on.clone().count() > 100);
+    for p in on {
+        assert!((0.695..0.73).contains(&p.y), "{p}");
+    }
+    // Edges hang down; corners, with more cloth, further.
+    let edge = end[14];
+    assert!((0.35..0.5).contains(&edge.y), "{edge}");
+    assert!(end[0].y < edge.y, "{}", end[0]);
+    let (most, mean) = stretch(&w.cloths[0], end);
+    assert!(
+        most < 0.05 && mean < 2e-3 && o.at_rest,
+        "{most} {mean} {}",
+        o.at_rest
+    );
+}
+
+/// How much longer the most pulled edge is, and the average.
+fn stretch(c: &Cloth, now: &[DVec3]) -> (f64, f64) {
+    let (mut most, mut sum) = (0.0f64, 0.0);
+    for t in &c.triangles {
+        let len = |p: &[DVec3]| (p[t[0] as usize] - p[t[1] as usize]).length();
+        let s = len(now) / len(&c.points) - 1.0;
+        most = most.max(s);
+        sum += s;
+    }
+    (most, sum / c.triangles.len() as f64)
+}
+
+#[test]
+fn a_hanging_sheet_leans_in_the_wind_as_far_as_its_weight_allows() {
+    let mut c = sheet(12, 1.0, 2.0);
+    for p in &mut c.points {
+        *p = DVec3::new(p.x, 2.0 + p.z, 0.0);
+    }
+    c.pins = (156..169).collect();
+    c.wind = DVec3::Z * 1.3;
+    let mut w = world(Vec::new(), 240);
+    w.floor = None;
+    w.cloths = vec![c.clone()];
+    let o = run(&w);
+    let end = o.cloths[0].last().unwrap();
+    let d = end[162] - end[6];
+    let lean = (-d.z).atan2(d.y);
+    // Pressure against weight on every bit of it alike.
+    let want = (1.2 * 1.3 * 1.3 / (c.weight * 9.81)).atan();
+    assert!((lean - want).abs() < 0.03, "{lean} {want}");
+    assert!(stretch(&c, end).0 < 0.01);
+    for i in &c.pins {
+        assert!((end[*i as usize] - c.points[*i as usize]).length() < 1e-6);
+    }
+}
+
+/// A prism with this many sides, one across and 4 cm high.
+fn disc(n: u32) -> Part {
+    let ring = |y: f64| {
+        (0..n).map(move |i| {
+            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            DVec3::new(c * 0.5, y, s * 0.5)
+        })
+    };
+    let points: Vec<DVec3> = ring(-0.02).chain(ring(0.02)).collect();
+    let mut triangles = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        triangles.extend([[i, i + n, j], [j, i + n, j + n]]);
+        if (1..n - 1).contains(&i) {
+            triangles.extend([[0, i, i + 1], [n, n + i + 1, n + i]]);
+        }
+    }
+    Part {
+        points: Arc::new(points),
+        triangles: Arc::new(triangles),
+        form: Form::Auto,
+    }
+}
+
+#[test]
+fn discs_lie_flat_on_the_floor_and_on_each_other() {
+    for n in [5, 6, 9, 24, 48, 64] {
+        let tilt = DQuat::from_rotation_x(0.3);
+        let mut stack: Vec<Body> = (0..4)
+            .map(|i| free(disc(n), at(0.02 * i as f64, 0.021 + 0.041 * i as f64, 0.0)))
+            .collect();
+        stack.push(free(
+            disc(n),
+            Place {
+                turn: tilt,
+                ..at(3.0, 0.4, 0.0)
+            },
+        ));
+        let mut w = world(stack, 150);
+        w.turn_drag = 0.3;
+        let o = run(&w);
+        for (i, b) in o.bodies.iter().enumerate() {
+            let end = b.last().unwrap();
+            let want = if i < 4 { 0.02 + 0.04 * i as f64 } else { 0.02 };
+            let up = end.turn * DVec3::Y;
+            assert!(
+                (end.at.y - want).abs() < 2e-3 && up.y.abs() > 0.9999,
+                "{n} {i} {end:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rolling_ball_comes_to_rest() {
+    let mut b = free(ball_part(0.1), at(0.0, 0.1, 0.0));
+    if let Motion::Free { velocity, .. } = &mut b.motion {
+        velocity.x = 1.0;
+    }
+    let mut w = world(vec![b], 600);
+    w.turn_drag = 3.0;
+    w.until_rest = true;
+    let o = run(&w);
+    let x = o.bodies[0].last().unwrap().at.x;
+    assert!(
+        o.at_rest && (0.5..1.5).contains(&x),
+        "{x} {}",
+        o.bodies[0].len()
+    );
+}

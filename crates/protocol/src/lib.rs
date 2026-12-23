@@ -114,6 +114,10 @@ pub enum Op {
     NodePattern(NodePattern),
     #[serde(rename = "node.scatter")]
     NodeScatter(NodeScatter),
+    #[serde(rename = "physics.simulate")]
+    PhysicsSimulate(PhysicsSimulate),
+    #[serde(rename = "mesh.drape")]
+    MeshDrape(MeshDrape),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
     #[serde(rename = "light.point")]
@@ -195,6 +199,8 @@ impl Op {
             Op::SceneImport(_) => "scene.import",
             Op::NodePattern(_) => "node.pattern",
             Op::NodeScatter(_) => "node.scatter",
+            Op::PhysicsSimulate(_) => "physics.simulate",
+            Op::MeshDrape(_) => "mesh.drape",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialUpdate(_) => "material.update",
             Op::TextureCreate(_) => "texture.create",
@@ -921,6 +927,206 @@ pub struct NodeScatter {
     /// Default: the node's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+}
+
+/// What stands in for a mesh when things collide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CollisionShape {
+    /// Follows the mesh: ball, box or hull if it is one, else several hulls together.
+    Auto,
+    Box,
+    Sphere,
+    /// As if wrapped tightly: hollows are filled. Fastest for detailed meshes.
+    Hull,
+}
+
+/// A node that falls, with settings of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodySettings {
+    /// A node ID, or the start of several and `*`: `"brick*"`.
+    pub node: String,
+    /// Kilograms. Default: from `density` and the volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f64>,
+    /// Kilograms per cubic metre, default 500 (wood). Water 1000, stone 2500, steel 7800.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f64>,
+    /// 0 is ice, 1 is rubber. Default: that of the op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
+    /// 0 stops dead, 1 bounces back up. Default: that of the op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<f64>,
+    /// Metres per second at the start, in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<Vec3>,
+    /// Degrees per second about the world axes at the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin_deg: Option<Vec3>,
+    /// Default auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<CollisionShape>,
+    /// Frame it is let go at; until then it stays, or follows its keyframes. Default `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<i64>,
+}
+
+/// A node that falls: its ID (or `"brick*"` for all that start so), or settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FallingNode {
+    Id(String),
+    Settings(BodySettings),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum JointType {
+    Fixed,
+    /// Turns every way about the point: chains, ropes of beads, ragdolls.
+    Ball,
+    /// Turns about an axis only: doors, wheels, pendulums.
+    Hinge,
+}
+
+/// Holds a falling node to another node, or to the world, at a point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsJoint {
+    pub kind: JointType,
+    /// A falling node.
+    pub a: String,
+    /// Another falling node or an obstacle. Default: the world itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<String>,
+    /// World position at the start.
+    pub at: Vec3,
+    /// World direction a hinge turns about. Default `[0, 0, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Vec3>,
+    /// How far a hinge turns, from where it starts: least and most degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_deg: Option<[f64; 2]>,
+}
+
+/// `false` for none, `true` for one at y = 0, or its height.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PhysicsFloor {
+    On(bool),
+    At(f64),
+}
+
+/// What becomes of a simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PhysicsResult {
+    /// Keyframes: play it, render a GIF, export it.
+    Animate,
+    /// Only the place where each comes to rest: a natural heap for a still picture.
+    Settle,
+}
+
+/// Let nodes fall, collide and come to rest. The motion is stored as ordinary keyframes, so
+/// it renders, exports and edits like any other animation. Every other visible node with a
+/// mesh is an obstacle; those with keyframes push what they meet. Children move with the
+/// falling node they belong to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsSimulate {
+    /// What falls.
+    pub nodes: Vec<FallingNode>,
+    /// Only these (and their children) are in the way. Default: every other visible node with a mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacles: Option<Vec<String>>,
+    /// Default animate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<PhysicsResult>,
+    /// First frame, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame. Default 120 frames after `from`; settle stops by itself, after 600 at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Metres per second squared, default `[0, -9.81, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<Vec3>,
+    /// An endless floor. Default: at y = 0, or under the lowest thing if that is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
+    /// For all that have none of their own and for obstacles. Default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
+    /// As friction. Default 0.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<f64>,
+    /// What holds together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<Vec<PhysicsJoint>>,
+}
+
+/// Side of the world a cloth is held at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Side {
+    #[serde(rename = "+x")]
+    PlusX,
+    #[serde(rename = "-x")]
+    MinusX,
+    #[serde(rename = "+y")]
+    PlusY,
+    #[serde(rename = "-y")]
+    MinusY,
+    #[serde(rename = "+z")]
+    PlusZ,
+    #[serde(rename = "-z")]
+    MinusZ,
+}
+
+/// Let a node's mesh fall as cloth until it rests on what is under it, and store the result as
+/// a new mesh on that node: tablecloths, blankets, curtains, flags. Start from a sheet with
+/// enough points (`mesh.plane` with `divisions` 30..60) placed above or beside the things.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshDrape {
+    /// The new mesh.
+    pub id: String,
+    /// The node whose mesh is the cloth.
+    pub node: String,
+    /// Only these (and their children) are in the way. Default: every other visible node with a mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Vec<String>>,
+    /// World positions: the cloth is held at its points nearest to these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<Vec3>>,
+    /// Hold the whole edge that lies farthest this way: `+y` for a curtain, `-x` for a flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_side: Option<Side>,
+    /// Longest time to fall, default 5, at most 20. It stops when it rests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// 0 is silk, 0.3 cotton (default), 1 leather.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f64>,
+    /// Kilograms per square metre, default 0.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// Default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
+    /// Metres it stays clear of things, default 1/200 of its size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
+    /// Metres per second, in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    /// Metres per second squared, default `[0, -9.81, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<Vec3>,
+    /// An endless floor. Default: at y = 0, or under the lowest thing if that is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
 }
 
 /// What a texture pattern draws.
@@ -2743,6 +2949,10 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "node.scatter" => {
             r#"{"op":"node.scatter","id":"tree","on":"hill","count":50,"scale":[0.7,1.3],"min_distance":0.5}"#
         }
+        "physics.simulate" => {
+            r#"{"op":"physics.simulate","nodes":["brick*",{"node":"ball","velocity":[4,0,0],"density":2000}],"to":90}"#
+        }
+        "mesh.drape" => r#"{"op":"mesh.drape","id":"cloth_on_table","node":"cloth"}"#,
         "texture.create" => {
             r#"{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}"#
         }
@@ -2776,6 +2986,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.noise" | "mesh.terrain" | "mesh.landscape" => "mesh.displace",
         "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
+        "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
+        | "rigid_body" => "physics.simulate",
+        "mesh.cloth" | "physics.cloth" | "cloth.simulate" | "physics.drape" => "mesh.drape",
         "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
             "mesh.sculpt"
         }

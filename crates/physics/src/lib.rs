@@ -1,0 +1,527 @@
+//! Rigid bodies, joints and cloth, simulated frame by frame. Plain types in and out; the
+//! same input gives the same motion on every machine.
+
+mod hull;
+mod shape;
+
+use glam::{DQuat, DVec3};
+use rapier3d_f64::prelude as r;
+use rapier3d_f64::prelude::PhysicsWorld;
+
+pub use shape::{Form, Part};
+
+/// Where a body is: position and turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub at: DVec3,
+    pub turn: DQuat,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Motion {
+    /// Never moves.
+    Still(Place),
+    /// Follows these places, one per frame, whatever it meets.
+    Led(Vec<Place>),
+    /// Falls. `held` leads it as [`Motion::Led`] does, up to and with the frame it is let go
+    /// at; it needs at least one place, the start.
+    Free {
+        held: Vec<Place>,
+        /// Metres per second, on top of the motion it is let go with.
+        velocity: DVec3,
+        /// Radians per second about each axis.
+        spin: DVec3,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Body {
+    pub parts: Vec<Part>,
+    pub motion: Motion,
+    pub friction: f64,
+    /// 0 stops dead, 1 bounces back as fast as it came.
+    pub bounce: f64,
+    /// Kilograms per cubic metre, if there is no mass.
+    pub density: f64,
+    /// Kilograms.
+    pub mass: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JointKind {
+    Fixed,
+    /// Turns every way about a point.
+    Ball,
+    /// Turns about an axis, between these angles in radians if given.
+    Hinge {
+        axis: DVec3,
+        limits: Option<[f64; 2]>,
+    },
+}
+
+/// Two bodies held together at a point in the world, as they are at the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    pub a: usize,
+    /// None: the world itself.
+    pub b: Option<usize>,
+    pub at: DVec3,
+    pub kind: JointKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cloth {
+    /// In the world.
+    pub points: Vec<DVec3>,
+    pub triangles: Vec<[u32; 3]>,
+    /// Points that stay where they are.
+    pub pins: Vec<u32>,
+    /// Kilograms per square metre.
+    pub weight: f64,
+    /// 0 is silk, 1 is leather.
+    pub stiffness: f64,
+    pub friction: f64,
+    pub thickness: f64,
+    /// Share of its speed the air takes per second: more comes to rest sooner.
+    pub drag: f64,
+    /// Metres per second.
+    pub wind: DVec3,
+}
+
+#[derive(Debug, Clone)]
+pub struct World {
+    pub bodies: Vec<Body>,
+    pub joints: Vec<Joint>,
+    pub cloths: Vec<Cloth>,
+    pub gravity: DVec3,
+    /// Height of an endless floor.
+    pub floor: Option<f64>,
+    pub frames_per_second: f64,
+    /// Frames after the first.
+    pub frames: usize,
+    /// Share of their turning speed bodies lose per second. Without it a ball on a level floor
+    /// rolls for ever.
+    pub turn_drag: f64,
+    /// Stop when everything has come to rest.
+    pub until_rest: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Outcome {
+    /// Places of every body at every frame, the first included.
+    pub bodies: Vec<Vec<Place>>,
+    /// Points of every cloth at every frame.
+    pub cloths: Vec<Vec<Vec<DVec3>>>,
+    /// Pairs that start inside each other, and how deep; `None` is the floor.
+    pub overlaps: Vec<(usize, Option<usize>, f64)>,
+    /// Whether everything had come to rest by the last frame.
+    pub at_rest: bool,
+}
+
+fn v(p: DVec3) -> r::Vector {
+    r::Vector::new(p.x, p.y, p.z)
+}
+
+fn w(p: r::Vector) -> DVec3 {
+    DVec3::new(p.x, p.y, p.z)
+}
+
+fn pose(p: Place) -> r::Pose {
+    r::Pose::from_parts(
+        v(p.at),
+        r::Rotation::from_xyzw(p.turn.x, p.turn.y, p.turn.z, p.turn.w),
+    )
+}
+
+fn place(p: &r::Pose) -> Place {
+    let q = p.rotation;
+    Place {
+        at: w(p.translation),
+        turn: DQuat::from_xyzw(q.x, q.y, q.z, q.w).normalize(),
+    }
+}
+
+fn between(a: Place, b: Place, t: f64) -> Place {
+    Place {
+        at: a.at.lerp(b.at, t),
+        turn: a.turn.slerp(b.turn, t),
+    }
+}
+
+/// A world made ready, and which part of it is which.
+struct Stage {
+    sim: PhysicsWorld,
+    /// Steps per frame.
+    steps: usize,
+    unit: f64,
+    floor: Option<r::ColliderHandle>,
+    handles: Vec<r::RigidBodyHandle>,
+}
+
+fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
+    let mut sim = PhysicsWorld {
+        gravity: v(world.gravity),
+        ..Default::default()
+    };
+    // Tolerances are set for things a metre across: scale them to what is there.
+    let mut sizes: Vec<f64> = world
+        .bodies
+        .iter()
+        .filter(|b| matches!(b.motion, Motion::Free { .. }))
+        .map(|b| shape::size(&b.parts))
+        .chain(world.cloths.iter().map(|c| shape::extent(&c.points) / 3.0))
+        .filter(|s| *s > 0.0 && s.is_finite())
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    let unit = sizes
+        .get(sizes.len() / 2)
+        .copied()
+        .unwrap_or(1.0)
+        .clamp(1e-3, 1e3);
+    let smallest = sizes.first().copied().unwrap_or(1.0);
+    sim.integration_parameters.length_unit = unit;
+    // Twice as stiff as usual: things in a stack sink into each other by less than can be seen.
+    sim.integration_parameters
+        .contact_softness
+        .natural_frequency = 60.0;
+    // Small things fall their own size sooner, so they need finer steps.
+    let rate = if world.cloths.is_empty() {
+        240.0 * (0.1 / smallest).sqrt().clamp(1.0, 3.0)
+    } else {
+        // Twice this gives the same folds at twice the time.
+        120.0
+    };
+    let steps = (rate / world.frames_per_second).ceil().max(1.0) as usize;
+    sim.integration_parameters.dt = 1.0 / (world.frames_per_second * steps as f64);
+    if !world.cloths.is_empty() {
+        sim.integration_parameters.num_solver_iterations = 4;
+    }
+
+    let floor = world.floor.map(|y| {
+        let c = r::ColliderBuilder::new(r::SharedShape::halfspace(r::Vector::Y))
+            .friction(0.6)
+            .restitution(0.5);
+        sim.insert(
+            r::RigidBodyBuilder::fixed().translation(r::Vector::new(0.0, y, 0.0)),
+            c,
+        )
+        .1
+    });
+    let handles: Vec<r::RigidBodyHandle> = world
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let free = matches!(b.motion, Motion::Free { .. });
+            let (builder, start) = match &b.motion {
+                Motion::Still(p) => (r::RigidBodyBuilder::fixed(), *p),
+                Motion::Led(p) => (r::RigidBodyBuilder::kinematic_position_based(), p[0]),
+                Motion::Free {
+                    held,
+                    velocity,
+                    spin,
+                } if held.len() == 1 => (
+                    r::RigidBodyBuilder::dynamic()
+                        .linvel(v(*velocity))
+                        .angvel(v(*spin)),
+                    held[0],
+                ),
+                Motion::Free { held, .. } => {
+                    (r::RigidBodyBuilder::kinematic_position_based(), held[0])
+                }
+            };
+            let body = sim.insert_body(
+                builder
+                    .pose(pose(start))
+                    .ccd_enabled(free)
+                    .angular_damping(world.turn_drag)
+                    .user_data(i as u128),
+            );
+            let shapes: Vec<r::SharedShape> = b
+                .parts
+                .iter()
+                .filter_map(|p| cache.collider(p, free))
+                .collect();
+            let volume: f64 = shapes.iter().map(|s| s.mass_properties(1.0).mass()).sum();
+            let density = match b.mass {
+                Some(m) if volume > 0.0 => m / volume,
+                _ => b.density,
+            };
+            for s in shapes {
+                let c = r::ColliderBuilder::new(s)
+                    .density(if free { density } else { 0.0 })
+                    .friction(b.friction)
+                    .restitution(b.bounce);
+                sim.insert_collider(c, Some(body));
+            }
+            body
+        })
+        .collect();
+
+    let anchor = world
+        .joints
+        .iter()
+        .any(|j| j.b.is_none())
+        .then(|| sim.insert_body(r::RigidBodyBuilder::fixed()));
+    for j in &world.joints {
+        let (Some(b), a) = (j.b.map(|b| handles[b]).or(anchor), handles[j.a]) else {
+            continue;
+        };
+        let local = |h: r::RigidBodyHandle| *sim.bodies[h].position();
+        let (pa, pb) = (local(a), local(b));
+        let (la, lb) = (
+            pa.inverse_transform_point(v(j.at)),
+            pb.inverse_transform_point(v(j.at)),
+        );
+        let made: r::GenericJoint = match j.kind {
+            JointKind::Ball => r::SphericalJointBuilder::new()
+                .local_anchor1(la)
+                .local_anchor2(lb)
+                .build()
+                .into(),
+            JointKind::Fixed | JointKind::Hinge { .. } => {
+                // Both sides agree on a frame turned so that X runs along the axis.
+                let axis = match j.kind {
+                    JointKind::Hinge { axis, .. } => axis.normalize_or(DVec3::X),
+                    _ => DVec3::X,
+                };
+                let frame = pose(Place {
+                    at: j.at,
+                    turn: DQuat::from_rotation_arc(DVec3::X, axis),
+                });
+                let locked = match j.kind {
+                    JointKind::Fixed => r::JointAxesMask::LOCKED_FIXED_AXES,
+                    _ => r::JointAxesMask::LOCKED_REVOLUTE_AXES,
+                };
+                let mut g = r::GenericJointBuilder::new(locked)
+                    .local_frame1(pb.inverse() * frame)
+                    .local_frame2(pa.inverse() * frame);
+                if let JointKind::Hinge {
+                    limits: Some(l), ..
+                } = j.kind
+                {
+                    g = g.limits(r::JointAxis::AngX, l);
+                }
+                g.build()
+            }
+        };
+        let mut made = made;
+        made.set_contacts_enabled(false);
+        if j.kind == JointKind::Ball {
+            sim.insert_impulse_joint(a, b, made);
+        } else {
+            // First the side that stays, so that positive angles turn `a` about the axis.
+            sim.insert_impulse_joint(b, a, made);
+        }
+    }
+
+    Stage {
+        sim,
+        steps,
+        unit,
+        floor,
+        handles,
+    }
+}
+
+/// Pairs that start inside each other. Looked for in a world of its own: the search uses up
+/// what the first real step needs.
+fn overlaps(world: &World, cache: &mut shape::Cache) -> Vec<(usize, Option<usize>, f64)> {
+    let Stage {
+        mut sim,
+        floor,
+        handles,
+        ..
+    } = stage(world, cache);
+    let mut out: Vec<(usize, Option<usize>, f64)> = Vec::new();
+    sim.detect_collisions(&(), &());
+    let owner = |sim: &PhysicsWorld, c: r::ColliderHandle| {
+        if Some(c) == floor {
+            return Some(None);
+        }
+        let body = sim.colliders.get(c)?.parent()?;
+        handles.iter().position(|h| *h == body).map(Some)
+    };
+    for pair in sim.contact_pairs() {
+        let (Some(a), Some(b)) = (owner(&sim, pair.collider1), owner(&sim, pair.collider2)) else {
+            continue;
+        };
+        let deep = pair.manifolds().iter().flat_map(|m| &m.points);
+        let deep = deep.fold(0.0f64, |d, p| d.max(-p.dist));
+        let (first, second) = match (a, b) {
+            (Some(a), b) => (a, b),
+            (None, Some(b)) => (b, None),
+            (None, None) => continue,
+        };
+        if deep > 0.0 {
+            out.push((first, second, deep));
+        }
+    }
+    out.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.total_cmp(&a.2)));
+    out.dedup_by_key(|o| (o.0, o.1));
+    out
+}
+
+/// Run a world. Bodies without a usable shape stay at their first place.
+pub fn run(world: &World) -> Outcome {
+    let mut cache = shape::Cache::default();
+    let overlaps = overlaps(world, &mut cache);
+    let Stage {
+        mut sim,
+        steps,
+        unit,
+        handles,
+        ..
+    } = stage(world, &mut cache);
+    let mut cloth_handles = Vec::new();
+    for c in &world.cloths {
+        cloth_handles.push(insert_cloth(&mut sim, c));
+    }
+
+    let mut out = Outcome {
+        bodies: vec![Vec::with_capacity(world.frames + 1); handles.len()],
+        cloths: vec![Vec::new(); world.cloths.len()],
+        overlaps,
+        at_rest: false,
+    };
+    let record = |sim: &PhysicsWorld, out: &mut Outcome| {
+        for (h, o) in handles.iter().zip(&mut out.bodies) {
+            o.push(place(sim.bodies[*h].position()));
+        }
+        for (h, o) in cloth_handles.iter().zip(&mut out.cloths) {
+            let points = h.and_then(|h| sim.soft_bodies.get(h));
+            o.push(points.map_or(Vec::new(), |s| s.particle_positions().map(w).collect()));
+        }
+    };
+    record(&sim, &mut out);
+    let mut calm = 0;
+    let draped: Vec<f64> = world
+        .cloths
+        .iter()
+        .map(|c| shape::extent(&c.points) * 1e-3)
+        .collect();
+    for frame in 0..world.frames {
+        for (b, h) in world.bodies.iter().zip(&handles) {
+            if let Motion::Free {
+                held,
+                velocity,
+                spin,
+            } = &b.motion
+            {
+                if held.len() > 1 && held.len() == frame + 1 {
+                    let body = &mut sim.bodies[*h];
+                    let (lin, ang) = (body.linvel(), body.angvel());
+                    body.set_body_type(r::RigidBodyType::Dynamic, true);
+                    body.set_linvel(lin + v(*velocity), true);
+                    body.set_angvel(ang + v(*spin), true);
+                }
+            }
+        }
+        for step in 1..=steps {
+            let t = step as f64 / steps as f64;
+            for (b, h) in world.bodies.iter().zip(&handles) {
+                let led = match &b.motion {
+                    Motion::Led(p) => p,
+                    Motion::Free { held, .. } => held,
+                    Motion::Still(_) => continue,
+                };
+                if let Some([from, to]) = led.get(frame..frame + 2) {
+                    let next = pose(between(*from, *to, t));
+                    sim.bodies[*h].set_next_kinematic_position(next);
+                }
+            }
+            for (c, h) in world.cloths.iter().zip(&cloth_handles) {
+                if let Some(s) = h.and_then(|h| sim.soft_bodies.get_mut(h)) {
+                    blow(c, s);
+                }
+            }
+            sim.step();
+        }
+        record(&sim, &mut out);
+        // Nothing has moved for a third of a second: it is over.
+        calm = if still(&out, 1e-4 * unit, &draped) {
+            calm + 1
+        } else {
+            0
+        };
+        out.at_rest = calm as f64 >= world.frames_per_second / 3.0;
+        if world.until_rest && out.at_rest {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether nothing moved more than `near` in the last frame, and no cloth more than its own.
+fn still(out: &Outcome, near: f64, draped: &[f64]) -> bool {
+    let bodies = out.bodies.iter().all(|b| {
+        let [.., a, b] = &b[..] else { return true };
+        (a.at - b.at).length() <= near && a.turn.dot(b.turn).abs() > 1.0 - 1e-8
+    });
+    bodies
+        && out.cloths.iter().zip(draped).all(|(c, near)| {
+            let [.., a, b] = &c[..] else { return true };
+            a.iter().zip(b).all(|(a, b)| (*a - *b).length() <= *near)
+        })
+}
+
+/// Push of the wind on each point of a cloth, by the way its faces look.
+fn blow(c: &Cloth, s: &mut r::SoftBody) {
+    if c.wind == DVec3::ZERO {
+        return;
+    }
+    let n = s.num_particles();
+    let at: Vec<DVec3> = s.particle_positions().map(w).collect();
+    let speed: Vec<DVec3> = s.particle_velocities().map(w).collect();
+    let mut force = vec![DVec3::ZERO; n];
+    for t in &c.triangles {
+        let [a, b, d] = t.map(|i| i as usize);
+        let area = (at[b] - at[a]).cross(at[d] - at[a]) / 2.0;
+        let flow = c.wind - (speed[a] + speed[b] + speed[d]) / 3.0;
+        // Pressure of moving air on a plate: density times speed squared.
+        let push = area.normalize_or_zero() * flow.dot(area) * flow.length() * 1.2;
+        for i in [a, b, d] {
+            force[i] += push / 3.0;
+        }
+    }
+    s.reset_forces(false);
+    for (i, f) in force.into_iter().enumerate() {
+        s.add_particle_force(i, v(f), true);
+    }
+}
+
+fn insert_cloth(sim: &mut PhysicsWorld, c: &Cloth) -> Option<r::SoftBodyHandle> {
+    let points: Vec<r::Vector> = c.points.iter().map(|p| v(*p)).collect();
+    let mut masses = vec![0.0; points.len()];
+    for t in &c.triangles {
+        let [a, b, d] = t.map(|i| c.points[i as usize]);
+        let area = (b - a).cross(d - a).length() / 2.0;
+        for i in t {
+            masses[*i as usize] += area * c.weight / 3.0;
+        }
+    }
+    let least = masses.iter().sum::<f64>() / masses.len().max(1) as f64 * 1e-3;
+    for m in &mut masses {
+        *m = m.max(least);
+    }
+    let bend = 1.0 + 25.0 * c.stiffness * c.stiffness;
+    let material = r::SoftBodyMaterial {
+        edge_softness: r::SpringCoefficients::new(1000.0, 1.0),
+        bend_softness: r::SpringCoefficients::new(bend, 1.0),
+        ..Default::default()
+    };
+    let builder = r::SoftBodyBuilder::trimesh(points, c.triangles.clone())?
+        // On, it would hold the sheet's first shape, as jelly does.
+        .shape_matching(false)
+        .masses(masses)
+        .material(material)
+        .pinned_particles(c.pins.iter().copied())
+        .particle_radius(c.thickness / 2.0)
+        .self_contacts(true)
+        .linear_damping(c.drag)
+        .surface_collider(r::ColliderBuilder::ball(1.0).friction(c.friction));
+    Some(sim.insert_soft_body(builder))
+}
+
+#[cfg(test)]
+mod tests;

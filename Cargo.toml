@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/geometry",
     "crates/import",
+    "crates/physics",
     "crates/scene",
     "crates/formats",
     "crates/runtime",
@@ -16,7 +17,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 # Licensed (decision A1), but not published to crates.io yet.
 publish = false
@@ -26,6 +27,7 @@ engine3d-protocol = { path = "crates/protocol" }
 # No default features: the binary (crates/cli) picks the boolean kernels.
 engine3d-geometry = { path = "crates/geometry", default-features = false }
 engine3d-import = { path = "crates/import" }
+engine3d-physics = { path = "crates/physics" }
 engine3d-scene = { path = "crates/scene" }
 engine3d-formats = { path = "crates/formats" }
 engine3d-runtime = { path = "crates/runtime" }
@@ -45,6 +47,14 @@ manifold3d = { version = "0.5.1", default-features = false }
 all = { level = "warn", priority = -1 }
 # ErrorInfo is the structured wire error; it is only built on the cold failure path.
 result_large_err = "allow"
+
+# Unoptimised, a second of physics takes minutes.
+[profile.dev.package.rapier3d-f64]
+opt-level = 3
+[profile.dev.package.parry3d-f64]
+opt-level = 3
+[profile.dev.package.glamx]
+opt-level = 3
 
 [profile.release]
 lto = "thin"
