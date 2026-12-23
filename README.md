@@ -71,8 +71,10 @@ camera × frame × pass, in that order:
 | `depth` | 16-bit grey | distance along the view axis in mm, 0 = background, clamped at 65.535 m |
 
 `"gif": {"from": 0, "to": 57, "step": 3}` in place of `frames` makes one looping moving
-picture per camera, at the scene's speed (GIF, so at most 256 colours a frame; no other video
-format yet).
+picture per camera, at the scene's speed (GIF, so at most 256 colours a frame). `"video"` with
+the same fields writes an `.mp4` instead: every frame, full colour, a tenth of the size (AV1,
+which current browsers, phones and VLC play; iPhones and Macs only from the A17 and M3 chip on;
+no sound). 70 frames of 480 x 480 take 17 s here, drawing included.
 
 ![Two turning gears](docs/images/gears.gif)
 *`examples/gears.jsonl`*
@@ -612,7 +614,38 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
 
-Not there yet: cloth that pushes other things or meets a skinned body, soft bodies, liquids, smoke, breaking objects.
+### Water and other liquids
+
+![Water pours into a glass and comes to rest](docs/images/water.gif)
+*`examples/water.jsonl`: the water is one `mesh.liquid`*
+
+```json
+{"op":"mesh.liquid","id":"water","pour":[{"at":[0,0.21,0],"radius":0.007,"velocity":[0,-0.7,0],"to":66}],"to":110},
+{"op":"node.create","id":"water_n","mesh":"water","material":"water_mat"}
+```
+
+- `fill` is liquid that is there at the start: `{"in":"glass","level":0.6}` fills whatever that
+  node can hold; or a box, a ball or a cylinder in the air. `pour` is a stream. Both take lists.
+- Everything visible is in its way. What has keyframes pushes it, and a jug that tips pours out.
+  The liquid does not push back, so nothing floats yet.
+- The mesh is another one at every frame, in world coordinates: show it with a node without a
+  transform, and render `frames`, `gif` or `video`. `"result":"settle"` keeps only the shape at
+  rest, for a still picture.
+- `within` with `"walls":true` is a tank or a stretch of sea. Without `within` the space is
+  chosen around the vessel or the fall; what leaves it is gone, and a warning says how much.
+- `viscosity` in Pa s: water 0.001, syrup 3, honey 10. `detail` (default 64) is the number of
+  grid cells along the longest side.
+- Up to a cell and a half from a wall the surface is drawn onto it. Where walls are thinner than
+  a cell, a poured glass therefore looks too full: the one above by 17 % with `detail` 80, by
+  32 % with 40.
+- GLB cannot hold it: the file gets the last shape, and a warning.
+
+It is a particle and grid method (APIC). Checked
+in `crates/physics`: a cup loses nothing, a tank fills to the right level within 12 %, and the
+same request gives the same scene hash, on one core or four. 100 frames of the glass above take
+about 20 s here with `detail` 80. No foam, bubbles or surface tension yet.
+
+Not there yet: things that float, cloth that pushes other things or meets a skinned body, soft bodies, smoke, breaking objects.
 A falling node cannot be skinned or driven by a constraint.
 
 ## Sky
@@ -636,8 +669,26 @@ A falling node cannot be skinned or driven by a constraint.
   picture. The light of sun and sky at 60, 30 and 10 degrees is in the range typical for
   clear days (tests in `crates/scene/src/sky.rs`).
 - Below the horizon there is grey land with the colour of the `ground: true` floor, which goes over into it.
-- Not there yet: clouds, stars, and pictures of real surroundings (HDRI). GLB has no sky; the
+- `"hdri":{"path":"place.hdr"}` puts a real place around the scene instead, see below.
+- Not there yet: clouds and stars. GLB has no sky; the
   sun is exported as a directional light.
+
+### Photos of real places (HDRI)
+
+![A mirror ball, a vase and a copper ball by the sea and in a street](docs/images/photo.jpg)
+*`examples/photo.jsonl`: the same scene, with the photo turned by 180 degrees*
+
+```json
+{"kind":"render","camera":"cam","ground":true,"hdri":{"path":"assets/venice_sunset_1k.hdr","turn_deg":180}}
+```
+
+- A panorama (`.hdr` or `.exr`, twice as wide as high) under the asset root lights the scene, is
+  seen behind it, in reflections and through glass. Poly Haven has hundreds, free (CC0).
+- A sun in the photo is taken out of it and becomes a directional light, so that shadows are
+  sharp and fall the right way. `"sun":false` leaves it in.
+- With `ground: true` the floor takes on the colours of the photo and catches shadows.
+- `lux` is the light on level ground; it only matters next to lamps, as exposure follows it.
+- The photo belongs to the picture, not to the scene: GLB files do not carry it.
 
 ## Constraints
 
@@ -929,7 +980,7 @@ adds one armature node, `<skin>_rig`.
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `material.create`, `material.update`, `node.create`, `node.update`,
+  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
@@ -1067,8 +1118,9 @@ Caveats:
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
-  bytemuck, boolmesh, manifold3d, rapier3d-f64 and their transitive crates. All but one are permissive: MIT,
-  Apache-2.0, Zlib, ISC, BSD-2-Clause, CC0, Unlicense, Unicode-3.0 (checked with
+  bytemuck, boolmesh, manifold3d, rapier3d-f64, image (HDRI photos), rav1e and muxide (video)
+  and their transitive crates. All but one are permissive: MIT, Apache-2.0, Zlib, ISC,
+  BSD-2-Clause, BSD-3-Clause, NCSA, CC0, Unlicense, Unicode-3.0 (checked with
   `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own
   files must stay MPL, but it does not affect the licence of our code. Manifold itself
   is Apache-2.0. `manifold-parallel` adds oneTBB (Apache-2.0). The static libstdc++ is

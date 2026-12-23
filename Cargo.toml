@@ -56,7 +56,9 @@ opt-level = 3
 [profile.dev.package.glamx]
 opt-level = 3
 
-# So does a video.
+# So do liquids and videos.
+[profile.dev.package.engine3d-physics]
+opt-level = 2
 [profile.dev.package.rav1e]
 opt-level = 3
 [profile.dev.package.v_frame]

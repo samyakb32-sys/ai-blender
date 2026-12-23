@@ -366,6 +366,134 @@
       ],
       "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
     },
+    "LiquidFill": {
+      "additionalProperties": false,
+      "description": "Liquid that is there at the start: the inside of a vessel (`in`), a box (`at`, `size`), a\nball (`at`, `radius`) or an upright cylinder (`at`, `radius`, `height`). `at` is the middle.",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "in": {
+          "description": "A node that can hold liquid as it stands: a cup, a bowl, a bath, or the group it is in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "description": "How high the vessel is filled, 0..1 of its height. Default 0.7.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "radius": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "size": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "velocity": {
+          "description": "Metres per second at the start. Default none.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LiquidPour": {
+      "additionalProperties": false,
+      "description": "A stream of liquid: a tap, a jug out of the picture, a fountain.",
+      "properties": {
+        "at": {
+          "description": "Where it comes from, clear of everything.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "from": {
+          "description": "First frame, default the first of the simulation.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "radius": {
+          "description": "Of the stream, in metres.",
+          "format": "double",
+          "type": "number"
+        },
+        "to": {
+          "description": "Frame at which it stops, default never.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "velocity": {
+          "description": "Metres per second, default `[0, -0.5, 0]`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "radius"
+      ],
+      "type": "object"
+    },
     "NoiseKind": {
       "description": "Shape of the noise in `mesh.displace`.",
       "oneOf": [
@@ -2672,6 +2800,141 @@
         },
         {
           "additionalProperties": false,
+          "description": "Water, milk, honey: liquid that falls, splashes and fills what holds it. Makes a mesh in\nworld coordinates that is another shape at every frame: show it with a node without a\ntransform and a material (water: transmission 1, ior 1.33, roughness 0). Every other\nvisible mesh is in its way; those with keyframes push and tip it.",
+          "properties": {
+            "detail": {
+              "description": "Grid cells along the longest side of the space it is worked out in, 16 to 200, default 64.\nTwice as many show finer drops and take about ten times as long.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fill": {
+              "items": {
+                "$ref": "#/$defs/LiquidFill"
+              },
+              "type": "array"
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An endless floor. Default: at y = 0, or under the lowest thing if that is lower."
+            },
+            "from": {
+              "description": "First frame, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "gravity": {
+              "description": "Metres per second squared, default `[0, -9.81, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The new mesh.",
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.liquid",
+              "type": "string"
+            },
+            "pour": {
+              "items": {
+                "$ref": "#/$defs/LiquidPour"
+              },
+              "type": "array"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Animate (default) keeps the motion from frame `from` to `to`; settle only the shape at\nrest, for a still picture."
+            },
+            "seconds": {
+              "description": "Settle: longest time to come to rest, default 5, at most 20.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "solids": {
+              "description": "Only these nodes (and their children) are in the way. Default: every visible one.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame, default 90 frames after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "viscosity": {
+              "description": "In Pa s: water 0.001 (default), oil 0.1, syrup 3, honey 10.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "walls": {
+              "description": "The sides of `within` hold the liquid in: a tank, a stretch of sea. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "within": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Region"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The space it is worked out in; what leaves it is gone. Default: around the vessel, or\naround the liquid and the floor below it."
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Directional (sun) light. Shines along `direction`.",
           "properties": {
             "color": {
@@ -4859,6 +5122,35 @@
           "type": "string"
         }
       ]
+    },
+    "Region": {
+      "additionalProperties": false,
+      "description": "A box in the world.",
+      "properties": {
+        "max": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "min": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
     },
     "SculptPart": {
       "additionalProperties": false,

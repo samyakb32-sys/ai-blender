@@ -19,6 +19,8 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "liquid_ops.rs"]
+pub(super) mod liquid_ops;
 #[path = "make_ops.rs"]
 pub(super) mod make_ops;
 #[path = "physics_ops.rs"]

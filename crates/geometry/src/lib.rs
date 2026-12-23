@@ -607,7 +607,7 @@ impl Mesh {
             }
         }
         let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
-        let cloth = |f: usize| self.faces[f].tag.as_deref() == Some("cloth");
+        let cloth = |f: usize| matches!(self.faces[f].tag.as_deref(), Some("cloth" | "liquid"));
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
             if f.indices.len() < 3 {

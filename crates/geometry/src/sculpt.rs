@@ -307,6 +307,38 @@ pub fn sculpt(
     Err(SculptError::TooCoarse)
 }
 
+/// The surface where a field on a grid passes zero, below zero inside, rounded a little. The
+/// values run along x first; those at the border must be above zero for it to be closed.
+pub fn surface(
+    lo: DVec3,
+    cell: f64,
+    n: [usize; 3],
+    values: Vec<f64>,
+) -> (Vec<DVec3>, Vec<[u32; 4]>) {
+    let grid = Grid {
+        lo,
+        cell,
+        n,
+        values,
+    };
+    let (mut points, quads) = grid.net();
+    // Out again after every pass in, so that drops do not shrink.
+    for by in [0.5, -0.52, 0.5, -0.52] {
+        let mut sum = vec![(DVec3::ZERO, 0.0); points.len()];
+        for q in &quads {
+            for i in 0..4 {
+                let s = &mut sum[q[i] as usize];
+                s.0 += points[q[(i + 1) % 4] as usize];
+                s.1 += 1.0;
+            }
+        }
+        for (p, (s, n)) in points.iter_mut().zip(sum) {
+            *p = p.lerp(s / f64::max(n, 1.0), by);
+        }
+    }
+    (points, quads)
+}
+
 struct Grid {
     lo: DVec3,
     cell: f64,
@@ -373,6 +405,12 @@ impl Grid {
 
     /// One vertex per sheet of surface in a cell, one quad per grid edge that crosses it.
     fn skin(&self, parts: &[Part]) -> Mesh {
+        let (mut points, quads) = self.net();
+        self.settle(parts, &mut points, &quads);
+        finish(points, quads)
+    }
+
+    fn net(&self) -> (Vec<DVec3>, Vec<[u32; 4]>) {
         let n = self.n;
         let step = [1, n[0], n[0] * n[1]];
         let corner = |c: usize| (c & 1) * step[0] + (c >> 1 & 1) * step[1] + (c >> 2) * step[2];
@@ -439,8 +477,7 @@ impl Grid {
                 }
             }
         }
-        self.settle(parts, &mut points, &quads);
-        finish(points, quads)
+        (points, quads)
     }
 
     /// Move the vertices onto the true surface, evenly spread.

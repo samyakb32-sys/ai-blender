@@ -34,9 +34,9 @@ run schemas_current bash -c "./target/release/engine3d schema --write '$D/out/sc
 # Stage examples. Some contain one deliberately rejected request, so the CLI exits 1;
 # the check is that exactly the documented error codes come back and nothing else fails.
 example() {
-  local file=$1 expect=$2 out="$D/out/$(basename "$1" .jsonl)"
+  local file=$1 expect=$2 assets=${3:-} out="$D/out/$(basename "$1" .jsonl)"
   mkdir -p "$out"
-  ./target/release/engine3d apply "$file" --out "$out" --assets "$out" > "$out/responses.jsonl"
+  ./target/release/engine3d apply "$file" --out "$out" --assets "${assets:-$out}" > "$out/responses.jsonl"
   "$PY" - "$out/responses.jsonl" "$expect" <<'PYEOF'
 import json, sys
 rs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
@@ -58,6 +58,8 @@ run example_cafe example examples/cafe.jsonl INVALID_VALUE
 run example_sky example examples/sky.jsonl INVALID_VALUE
 run example_cloth example examples/cloth.jsonl INVALID_VALUE
 run example_character example examples/character.jsonl INVALID_VALUE
+run example_water example examples/water.jsonl ""
+run example_photo example examples/photo.jsonl "" examples
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

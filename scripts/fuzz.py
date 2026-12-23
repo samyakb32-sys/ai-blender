@@ -59,6 +59,7 @@ START = [
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
+    {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "to": 3, "detail": 16},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm"},
@@ -151,6 +152,9 @@ class Gen:
         schema = self.r.choice(OPS)
         name = schema["properties"]["op"]["const"]
         op = self.value(schema, "", name)
+        if name == "mesh.liquid":  # the default grid is slow in a debug build
+            op.setdefault("detail", 16)
+            op.setdefault("to", 4)
         if name == "track.set":
             width = 4 if op["path"] in ("rotation", "rotation_axis_angle_deg") else 3
             frames = sorted({self.r.randint(-5, 80) for _ in op["keys"]})

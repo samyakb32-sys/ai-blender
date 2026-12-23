@@ -118,6 +118,8 @@ pub enum Op {
     PhysicsSimulate(PhysicsSimulate),
     #[serde(rename = "mesh.drape")]
     MeshDrape(MeshDrape),
+    #[serde(rename = "mesh.liquid")]
+    MeshLiquid(MeshLiquid),
     #[serde(rename = "light.directional")]
     LightDirectional(LightDirectional),
     #[serde(rename = "light.sun")]
@@ -209,6 +211,7 @@ impl Op {
             Op::NodeScatter(_) => "node.scatter",
             Op::PhysicsSimulate(_) => "physics.simulate",
             Op::MeshDrape(_) => "mesh.drape",
+            Op::MeshLiquid(_) => "mesh.liquid",
             Op::MaterialCreate(_) => "material.create",
             Op::MaterialUpdate(_) => "material.update",
             Op::TextureCreate(_) => "texture.create",
@@ -1154,6 +1157,108 @@ pub struct MeshDrape {
     /// Metres per second, in the world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<Vec3>,
+    /// Metres per second squared, default `[0, -9.81, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<Vec3>,
+    /// An endless floor. Default: at y = 0, or under the lowest thing if that is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
+}
+
+/// Liquid that is there at the start: the inside of a vessel (`in`), a box (`at`, `size`), a
+/// ball (`at`, `radius`) or an upright cylinder (`at`, `radius`, `height`). `at` is the middle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiquidFill {
+    /// A node that can hold liquid as it stands: a cup, a bowl, a bath, or the group it is in.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub vessel: Option<String>,
+    /// How high the vessel is filled, 0..1 of its height. Default 0.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Metres per second at the start. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<Vec3>,
+}
+
+/// A stream of liquid: a tap, a jug out of the picture, a fountain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiquidPour {
+    /// Where it comes from, clear of everything.
+    pub at: Vec3,
+    /// Of the stream, in metres.
+    pub radius: f64,
+    /// Metres per second, default `[0, -0.5, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<Vec3>,
+    /// First frame, default the first of the simulation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame at which it stops, default never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+}
+
+/// A box in the world.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// Water, milk, honey: liquid that falls, splashes and fills what holds it. Makes a mesh in
+/// world coordinates that is another shape at every frame: show it with a node without a
+/// transform and a material (water: transmission 1, ior 1.33, roughness 0). Every other
+/// visible mesh is in its way; those with keyframes push and tip it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshLiquid {
+    /// The new mesh.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fill: Vec<LiquidFill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pour: Vec<LiquidPour>,
+    /// Animate (default) keeps the motion from frame `from` to `to`; settle only the shape at
+    /// rest, for a still picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<PhysicsResult>,
+    /// First frame, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 90 frames after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Settle: longest time to come to rest, default 5, at most 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// In Pa s: water 0.001 (default), oil 0.1, syrup 3, honey 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viscosity: Option<f64>,
+    /// Grid cells along the longest side of the space it is worked out in, 16 to 200, default 64.
+    /// Twice as many show finer drops and take about ten times as long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// The space it is worked out in; what leaves it is gone. Default: around the vessel, or
+    /// around the liquid and the floor below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Region>,
+    /// The sides of `within` hold the liquid in: a tank, a stretch of sea. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walls: Option<bool>,
+    /// Only these nodes (and their children) are in the way. Default: every visible one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solids: Option<Vec<String>>,
     /// Metres per second squared, default `[0, -9.81, 0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gravity: Option<Vec3>,
@@ -3035,7 +3140,7 @@ pub struct Topology {
     /// Distinct face tags, sorted (what selectors can name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// First and last frame between which it changes shape (cloth in motion).
+    /// First and last frame between which it changes shape (cloth in motion, liquid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moves: Option<[i64; 2]>,
     /// Names of the shapes the mesh can take.
@@ -3155,6 +3260,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"physics.simulate","nodes":["brick*",{"node":"ball","velocity":[4,0,0],"density":2000}],"to":90}"#
         }
         "mesh.drape" => r#"{"op":"mesh.drape","id":"cloth_on_table","node":"cloth"}"#,
+        "mesh.liquid" => {
+            r#"{"op":"mesh.liquid","id":"water","fill":[{"in":"glass","level":0.5}],"pour":[{"at":[0,1.3,0],"radius":0.008,"to":60}],"to":90}"#
+        }
         "texture.create" => {
             r#"{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}"#
         }
@@ -3191,6 +3299,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",
         "mesh.cloth" | "physics.cloth" | "cloth.simulate" | "physics.drape" => "mesh.drape",
+        "mesh.water" | "mesh.fluid" | "fluid.simulate" | "liquid.simulate" | "physics.fluid"
+        | "physics.liquid" | "physics.water" | "liquid.pour" | "mesh.pour" => "mesh.liquid",
         "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
             "mesh.sculpt"
         }

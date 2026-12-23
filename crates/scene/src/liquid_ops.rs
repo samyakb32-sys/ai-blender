@@ -1,0 +1,542 @@
+//! Water and other liquids, on `engine3d-physics`.
+
+use super::super::{finite3, new_id, require, Changes, Ctx};
+use super::physics_ops::{
+    floor, frames_per_second, gravity, in_the_way, invalid, poses, ranged, subtree, triangles,
+    vector, Around,
+};
+use super::positive;
+use crate::model::{liquid_mesh, Kind, MeshAsset, Moves, Scene, TICKS_PER_FRAME};
+use engine3d_geometry::{sculpt, Aabb};
+use engine3d_physics::liquid::{Fill, Liquid, Pour, Simulation, Solid};
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
+use glam::{DMat4, DVec3};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+const MAX_FRAMES: i64 = 1000;
+const MAX_CELLS: usize = 6_000_000;
+const MAX_PARTICLES: f64 = 2_000_000.0;
+/// Cells or particles times frames.
+const MAX_WORK: f64 = 6e8;
+/// Points kept over all frames.
+const MAX_KEPT: usize = 30_000_000;
+/// Points of moving solids over all frames.
+const MAX_LED: usize = 20_000_000;
+/// Water weighs a tonne per cubic metre, and other liquids about the same.
+const DENSITY: f64 = 1000.0;
+
+/// A node in the way.
+struct Block {
+    id: String,
+    /// Over all frames.
+    bounds: Aabb,
+    moves: bool,
+    solid: Solid,
+}
+
+struct Parts {
+    fills: Vec<(Fill, DVec3)>,
+    pours: Vec<Pour>,
+    /// Box around all of it.
+    bounds: Aabb,
+    /// Nodes that hold it.
+    vessels: Vec<String>,
+    /// About how much there is, in cubic metres.
+    amount: f64,
+}
+
+pub fn liquid(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::MeshLiquid,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    new_id(scene, cx, &o.id)?;
+    let bad = |field: &str, m: String| invalid(cx, field, &o.id, m);
+    if o.fill.is_empty() && o.pour.is_empty() {
+        let m = "there is no liquid: name fill or pour".to_owned();
+        return Err(bad("fill", m).with_hint(
+            "fill:[{\"in\":\"glass\",\"level\":0.5}] or pour:[{\"at\":[0,1,0],\"radius\":0.01}].",
+        ));
+    }
+    let settle = o.result == Some(p::PhysicsResult::Settle);
+    if o.seconds.is_some() && !settle {
+        let m = "seconds is for result \"settle\"; give to for a motion".to_owned();
+        return Err(bad("seconds", m));
+    }
+    if o.to.is_some() && settle {
+        let m = "to is for a motion, but result is \"settle\"; give seconds".to_owned();
+        return Err(bad("to", m));
+    }
+    let fps = frames_per_second(scene);
+    let from = o.from.unwrap_or(0);
+    let seconds = ranged(cx, "seconds", o.seconds.unwrap_or(5.0), 20.0, &o.id)?;
+    let to = if settle {
+        from.saturating_add((seconds * fps).ceil() as i64)
+    } else {
+        o.to.unwrap_or(from.saturating_add(90))
+    };
+    let frames = to
+        .checked_sub(from)
+        .filter(|f| (i64::from(!settle)..=MAX_FRAMES).contains(f) && from.abs() <= 1_000_000);
+    let Some(frames) = frames else {
+        let m = format!("to must be 1 to {MAX_FRAMES} frames after from ({from}), got {to}");
+        return Err(bad("to", m));
+    };
+    let detail = o.detail.unwrap_or(64);
+    if !(16..=200).contains(&detail) {
+        return Err(bad("detail", format!("must be 16 to 200, got {detail}")));
+    }
+    let viscosity = ranged(cx, "viscosity", o.viscosity.unwrap_or(0.001), 1e5, &o.id)?;
+    let pull = gravity(cx, o.gravity)?;
+    if o.walls == Some(true) && o.within.is_none() {
+        let m = "walls stand at the sides of within: name it too".to_owned();
+        return Err(bad("walls", m));
+    }
+
+    // What is in the way, and where it is at every frame.
+    let moved = BTreeSet::new();
+    let around = Around {
+        field: "solids",
+        only: o.solids.as_deref(),
+        moved: &moved,
+        friction: 0.0,
+        bounce: 0.0,
+    };
+    for (i, f) in o.fill.iter().enumerate() {
+        if let Some(v) = &f.vessel {
+            require(scene, cx, &format!("fill/{i}/in"), v, Kind::Node)?;
+        }
+    }
+    let mut blocks = in_the_way(scene, cx, &around, ch)?;
+    // A vessel holds its liquid even if `solids` leaves it out.
+    for v in o.fill.iter().filter_map(|f| f.vessel.as_ref()) {
+        for n in subtree(scene, v) {
+            let node = &scene.nodes[&n];
+            let solid = node
+                .mesh
+                .as_ref()
+                .is_some_and(|m| scene.meshes[m].moves.is_none());
+            if solid && node.skin.is_none() && !blocks.contains(&n) {
+                blocks.push(n);
+            }
+        }
+    }
+    let ids: Vec<&str> = blocks.iter().map(String::as_str).collect();
+    let poses = poses(scene, cx, (!settle).then_some((from, to)), &ids)?;
+    let mut solids: Vec<Block> = Vec::new();
+    let mut led = 0;
+    for id in &blocks {
+        let asset = &scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()];
+        let ways: Vec<_> = poses.0.iter().map(|p| p.world[id]).collect();
+        let moves = ways.windows(2).any(|w| w[0] != w[1]);
+        let ways = if moves { &ways[..] } else { &ways[..1] };
+        led += if moves {
+            ways.len() * asset.mesh.positions.len()
+        } else {
+            0
+        };
+        if led > MAX_LED {
+            let m = "the moving things in the way have too many points".to_owned();
+            return Err(bad("solids", m).with_hint("Name only the nodes that matter in solids."));
+        }
+        let points: Vec<Vec<DVec3>> = ways
+            .iter()
+            .map(|w| {
+                let at = |p: &[f64; 3]| w.transform_point3(DVec3::from_array(*p));
+                asset.mesh.positions.iter().map(at).collect()
+            })
+            .collect();
+        let mut b = Aabb::EMPTY;
+        points.iter().flatten().for_each(|p| b.include(*p));
+        if b.is_empty() || !(b.min.is_finite() && b.max.is_finite()) {
+            continue;
+        }
+        let solid = Solid {
+            triangles: Arc::new(triangles(&asset.mesh)),
+            points,
+            closed: asset.topology.closed_manifold,
+        };
+        solids.push(Block {
+            id: id.clone(),
+            bounds: b,
+            moves,
+            solid,
+        });
+    }
+
+    let parts = parts(scene, cx, o, (from, fps), &poses.at(0).world)?;
+    let lowest = solids
+        .iter()
+        .map(|s| s.bounds.min.y)
+        .fold(parts.bounds.min.y, f64::min);
+    let floor = floor(cx, o.floor, lowest)?;
+    let (min, max) = match o.within {
+        Some(r) => {
+            let min = DVec3::from_array(finite3(cx, "within/min", r.min)?);
+            let max = DVec3::from_array(finite3(cx, "within/max", r.max)?);
+            if !(max - min).cmpgt(DVec3::splat(1e-6)).all() {
+                return Err(bad(
+                    "within",
+                    "max must be above min on every axis".to_owned(),
+                ));
+            }
+            (min, max)
+        }
+        None => space(&solids, &parts, floor),
+    };
+    let mut cell = (max - min).max_element() / f64::from(detail);
+    // The walls and the floor need a cell of their own.
+    let (mut min, mut max) = (min, max);
+    if o.walls == Some(true) {
+        (min, max) = (min - cell, max + DVec3::new(cell, 0.0, cell));
+    }
+    if let Some(y) = floor.filter(|y| *y > min.y - cell && *y < max.y) {
+        min.y = min.y.max(y) - cell;
+    }
+    if (max - min).max_element() > 1e6 || (max - min).max_element() < 1e-4 {
+        return Err(bad(
+            "within",
+            "the space must measure 0.1 mm to 1000 km".to_owned(),
+        ));
+    }
+    // Thin space keeps a few cells.
+    cell = cell.min((max - min).min_element() / 4.0);
+    let world = Liquid {
+        min,
+        max,
+        cell,
+        fills: parts.fills,
+        pours: parts.pours,
+        solids: solids.into_iter().map(|s| s.solid).collect(),
+        floor,
+        walls: o.walls == Some(true),
+        gravity: pull,
+        viscosity: viscosity / DENSITY,
+        frames_per_second: fps,
+    };
+    let size = |v: DVec3| format!("[{:.3}, {:.3}, {:.3}]", v.x, v.y, v.z);
+    let space = format!("{} to {}", size(min), size(max));
+    let cells: usize = Simulation::cells(&world).iter().product();
+    if cells > MAX_CELLS || parts.amount / cell.powi(3) * 8.0 > MAX_PARTICLES {
+        let m = format!("too much for one simulation: {cells} cells over {space}");
+        return Err(bad("detail", m).with_hint("Lower detail, or name a smaller within."));
+    }
+    let (work, wet) = (
+        cells as f64 * frames as f64,
+        parts.amount / cell.powi(3) * 8.0 * frames as f64,
+    );
+    if work > MAX_WORK || wet > MAX_WORK {
+        let m = format!("{frames} frames of {cells} cells are too much for one simulation");
+        return Err(bad(if settle { "seconds" } else { "to" }, m)
+            .with_hint("Lower detail or use fewer frames."));
+    }
+
+    let mut sim = Simulation::new(&world);
+    let small = |v: DVec3| v.as_vec3().to_array();
+    let skin = |sim: &mut Simulation| -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
+        let (lo, cell, n, values) = sim.field(1.5);
+        let (mut points, quads) = sculpt::surface(lo, cell, n, values);
+        sim.touch(&mut points);
+        (points.into_iter().map(small).collect(), quads)
+    };
+    if o.pour.is_empty() && sim.count().0 == 0 {
+        let m = format!("there is no room for the liquid in the space worked out, {space}");
+        return Err(bad("fill", m).with_hint(
+            "A vessel needs an opening at the top and walls without gaps; raise level or detail.",
+        ));
+    }
+    let mut keys = Vec::new();
+    let mut skins = Vec::new();
+    let mut kept = 0;
+    let mut rest = false;
+    if settle {
+        // What still moves then is too slow to see.
+        let calm = 0.15 * (pull.length() * cell).sqrt();
+        let poured = world
+            .pours
+            .iter()
+            .map(|p| p.frames[1].min(1e9))
+            .fold(0.0, f64::max);
+        for f in 0..frames {
+            sim.frame();
+            rest = f as f64 > poured && f > 5 && sim.liveliness() < calm;
+            if rest {
+                break;
+            }
+        }
+        let (points, skin) = skin(&mut sim);
+        keys.push((0, points));
+        skins.push(skin);
+    } else {
+        for f in 0..=frames {
+            if f > 0 {
+                sim.frame();
+            }
+            let (points, skin) = skin(&mut sim);
+            kept += points.len();
+            if kept > MAX_KEPT {
+                let m = format!("over {MAX_KEPT} points by frame {}", from + f);
+                return Err(bad("to", m).with_hint("Lower detail, or use fewer frames."));
+            }
+            keys.push(((from + f) * TICKS_PER_FRAME, points));
+            skins.push(skin);
+        }
+    }
+    let Some(first) = skins.iter().position(|s| !s.is_empty()) else {
+        let m = format!("the liquid never shows in the space worked out, {space}");
+        return Err(bad("pour", m)
+            .with_hint("Check that at is clear of other things and the frames of the pour."));
+    };
+    // Where there is none (yet), a drop too small to see keeps the mesh a mesh.
+    let at = keys[first].1[0];
+    let speck = (cell * 1e-3) as f32;
+    for (key, skin) in keys.iter_mut().zip(&mut skins).filter(|k| k.1.is_empty()) {
+        let corner = |i: usize| {
+            let on = |k: usize| if i >> k & 1 == 1 { speck } else { 0.0 };
+            [at[0] + on(0), at[1] + on(1), at[2] + on(2)]
+        };
+        key.1 = (0..8).map(corner).collect();
+        *skin = vec![
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+    }
+    let (all, lost) = sim.count();
+    if lost * 50 > all {
+        ch.warnings.push(format!(
+            "mesh.liquid '{}': {}% of it left the space it is worked out in ({space}) and is gone; name a larger within if it should be seen",
+            o.id,
+            lost * 100 / all.max(1)
+        ));
+    }
+    if settle && !rest && frames > 0 {
+        ch.warnings.push(format!(
+            "mesh.liquid '{}': it still moved after {seconds} s; its shape is the one at that time",
+            o.id
+        ));
+    }
+    let last = keys.len() - 1;
+    let mesh = liquid_mesh(&keys[last].1, &skins[last]);
+    let asset = if settle {
+        MeshAsset::new(mesh)
+    } else {
+        MeshAsset::moving(mesh, Moves { keys, skins })
+    };
+    scene.meshes.insert(o.id.clone(), asset);
+    ch.create(&o.id);
+    Ok(())
+}
+
+/// The liquid named in the request, checked.
+fn parts(
+    scene: &Scene,
+    cx: &Ctx,
+    o: &p::MeshLiquid,
+    (from, fps): (i64, f64),
+    world: &BTreeMap<String, DMat4>,
+) -> Result<Parts, ErrorInfo> {
+    let mut out = Parts {
+        fills: Vec::new(),
+        pours: Vec::new(),
+        bounds: Aabb::EMPTY,
+        vessels: Vec::new(),
+        amount: 0.0,
+    };
+    for (i, f) in o.fill.iter().enumerate() {
+        let path = |k: &str| format!("fill/{i}/{k}");
+        let bad = |k: &str, m: &str| invalid(cx, &path(k), &o.id, m);
+        let velocity = vector(
+            cx,
+            &path("velocity"),
+            f.velocity.unwrap_or_default(),
+            1000.0,
+        )?;
+        let fill = if let Some(v) = &f.vessel {
+            if f.at.is_some() || f.size.is_some() || f.radius.is_some() || f.height.is_some() {
+                return Err(bad(
+                    "in",
+                    "a vessel gives the shape: use only level with in",
+                ));
+            }
+            let level = ranged(cx, &path("level"), f.level.unwrap_or(0.7), 1.0, &o.id)?;
+            let mut b = Aabb::EMPTY;
+            for n in subtree(scene, v) {
+                let mesh = scene.nodes[&n].mesh.as_ref();
+                if let (Some(m), Some(w)) = (mesh, world.get(&n)) {
+                    b = b.union(&scene.meshes[m].mesh.transformed_bounds(w));
+                    out.vessels.push(n);
+                }
+            }
+            if b.is_empty() {
+                let m = format!("node '{v}' has no mesh that could hold liquid");
+                return Err(bad("in", &m));
+            }
+            b.max.y = b.min.y + (b.max.y - b.min.y) * level;
+            Fill::Within(b.min, b.max)
+        } else {
+            let Some(at) = f.at else {
+                return Err(bad(
+                    "at",
+                    "say where: in (a vessel), or at with size or radius",
+                ));
+            };
+            let at = DVec3::from_array(finite3(cx, &path("at"), at)?);
+            if f.level.is_some() {
+                return Err(bad("level", "level goes with in"));
+            }
+            match (f.size, f.radius) {
+                (Some(s), None) if f.height.is_none() => {
+                    let s = DVec3::from_array(finite3(cx, &path("size"), s)?);
+                    if s.min_element() <= 0.0 {
+                        return Err(bad("size", "must be above 0 on every axis"));
+                    }
+                    Fill::Box(at - s / 2.0, at + s / 2.0)
+                }
+                (None, Some(r)) => {
+                    let r = positive(cx, &path("radius"), r, &o.id)?;
+                    match f.height {
+                        Some(h) => {
+                            let h = positive(cx, &path("height"), h, &o.id)?;
+                            Fill::Column(at - DVec3::Y * h / 2.0, r, h)
+                        }
+                        None => Fill::Ball(at, r),
+                    }
+                }
+                _ => {
+                    return Err(bad(
+                        "size",
+                        "give size (a box) or radius (a ball; with height a cylinder)",
+                    ))
+                }
+            }
+        };
+        let (lo, hi) = match fill {
+            Fill::Box(a, b) | Fill::Within(a, b) => (a, b),
+            Fill::Ball(c, r) => (c - r, c + r),
+            Fill::Column(c, r, h) => (c - DVec3::new(r, 0.0, r), c + DVec3::new(r, h, r)),
+        };
+        out.bounds.include(lo);
+        out.bounds.include(hi);
+        let size = hi - lo;
+        out.amount += size.x * size.y * size.z;
+        out.fills.push((fill, velocity));
+    }
+    for (i, q) in o.pour.iter().enumerate() {
+        let path = |k: &str| format!("pour/{i}/{k}");
+        let at = DVec3::from_array(finite3(cx, &path("at"), q.at)?);
+        let radius = positive(cx, &path("radius"), q.radius, &o.id)?;
+        let v = vector(
+            cx,
+            &path("velocity"),
+            q.velocity.unwrap_or([0.0, -0.5, 0.0]),
+            1000.0,
+        )?;
+        if v.length() < 1e-3 {
+            return Err(invalid(
+                cx,
+                &path("velocity"),
+                &o.id,
+                "a stream has to move",
+            ));
+        }
+        let start = q.from.unwrap_or(from);
+        let stop = q.to.unwrap_or(i64::MAX);
+        if stop <= start || start < from {
+            let m = format!("must start at frame {from} or later and stop after it starts");
+            let field = if start < from { "from" } else { "to" };
+            return Err(invalid(cx, &path(field), &o.id, m));
+        }
+        let end = match (q.to, o.to) {
+            (Some(t), _) | (None, Some(t)) => t,
+            _ => from.saturating_add((o.seconds.unwrap_or(5.0) * fps) as i64),
+        };
+        let time = end.saturating_sub(start).clamp(0, MAX_FRAMES) as f64 / fps;
+        out.amount += std::f64::consts::PI * radius * radius * v.length() * time;
+        out.bounds.include(at - radius);
+        out.bounds.include(at + radius);
+        // As far as it flies up.
+        let rise = v.y.max(0.0).powi(2) / (2.0 * 9.81);
+        out.bounds.include(at + DVec3::Y * rise.min(100.0));
+        out.pours.push(Pour {
+            at,
+            velocity: v,
+            radius,
+            frames: [
+                start.saturating_sub(from) as f64,
+                stop.saturating_sub(from) as f64,
+            ],
+        });
+    }
+    if !out.bounds.min.is_finite() || !out.bounds.max.is_finite() {
+        return Err(cx.err(ErrorCode::InvalidValue, "fill", super::OUT_OF_RANGE));
+    }
+    Ok(out)
+}
+
+/// The space the liquid is worked out in, if none is named.
+fn space(solids: &[Block], parts: &Parts, floor: Option<f64>) -> (DVec3, DVec3) {
+    let b = parts.bounds;
+    let flat = |b: &Aabb| {
+        let s = b.max - b.min;
+        s.x.max(s.z)
+    };
+    let mut hold = Aabb::EMPTY;
+    let mut moves = false;
+    for s in solids.iter().filter(|s| parts.vessels.contains(&s.id)) {
+        hold = hold.union(&s.bounds);
+        moves |= s.moves;
+    }
+    if hold.is_empty() {
+        // The smallest thing the liquid is over or in.
+        let slack = flat(&b) * 0.1;
+        let over = |s: &Aabb| {
+            s.min.x <= b.min.x + slack
+                && s.max.x >= b.max.x - slack
+                && s.min.z <= b.min.z + slack
+                && s.max.z >= b.max.z - slack
+                && s.min.y <= b.max.y
+        };
+        let under = solids.iter().filter(|s| over(&s.bounds));
+        if let Some(s) = under.min_by(|a, b| flat(&a.bounds).total_cmp(&flat(&b.bounds))) {
+            (hold, moves) = (s.bounds, s.moves);
+        }
+    }
+    let mut all = b;
+    if hold.is_empty() || moves {
+        // It falls and spreads.
+        let start = if moves { hold.union(&b) } else { b };
+        all = start;
+        let near = |s: &Aabb| {
+            flat(s) <= flat(&start) * 3.0
+                && s.min.x < start.max.x
+                && s.max.x > start.min.x
+                && s.min.z < start.max.z
+                && s.max.z > start.min.z
+                && s.min.y < start.max.y
+        };
+        for s in solids.iter().filter(|s| near(&s.bounds)) {
+            all = all.union(&s.bounds);
+        }
+        let height = floor.map_or(0.0, |y| (start.min.y - y).max(0.0));
+        if !moves || height < flat(&start) * 3.0 {
+            if let Some(y) = floor {
+                all.min.y = all.min.y.min(y);
+            }
+        }
+        let wide = 1.2 * parts.amount.cbrt() + 0.3 * height.min(3.0 * flat(&start));
+        all.min -= DVec3::new(wide, 0.0, wide);
+        all.max += DVec3::new(wide, 0.0, wide);
+    } else {
+        all = all.union(&hold);
+    }
+    let size = (all.max - all.min).max_element();
+    // Room for splashes, and for the grid around the outer walls.
+    let pad = size * 0.06;
+    (all.min - pad, all.max + DVec3::new(pad, size * 0.12, pad))
+}

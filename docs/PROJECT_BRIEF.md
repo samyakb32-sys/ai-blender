@@ -59,7 +59,7 @@ transaction: all apply or none do. Outputs run on the committed revision.
 
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace` (terrain, rocks), `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings` (defaults kept with the scene),
-`scene.import`, `node.pattern`, `node.scatter`, `physics.simulate` (falling, colliding, jointed bodies, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `node.create/update/delete/make_unique`,
+`scene.import`, `node.pattern`, `node.scatter`, `physics.simulate` (falling, colliding, jointed bodies, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `mesh.liquid` (water, honey: poured, splashing, at rest), `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`, `mesh.shapes` and `shape.set` (shape keys),
 `constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/reach/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
@@ -113,10 +113,10 @@ of juice is within 7 levels on average.
 
 Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
 colours with depth, area lights
-are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending. Physics has rigid bodies, joints and cloth, but no
-soft bodies, liquids or smoke. Not started: hair and
-particles, a material node graph, hand-made UV seams, texture baking, video
-files (GIF only), HDRI lighting and clouds, volumes, and a user interface.
+are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending. Physics has rigid bodies, joints, cloth and
+liquids, but no soft bodies or smoke, and nothing floats. Not started: hair and
+particles, a material node graph, hand-made UV seams, texture baking,
+clouds, volumes, and a user interface.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
 

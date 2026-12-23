@@ -23,6 +23,8 @@ is printed per request.
 | `cafe.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
+| `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |
+| `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI). Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
 | `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |
 | `character.jsonl` | A character sculpted, rigged and animated in one request: feet planted and hands placed by `constraint.reach`, a smile, a blink and an open mouth from `mesh.shapes`; a misspelt shape name is rejected with the right one as candidate. GIF and GLB |

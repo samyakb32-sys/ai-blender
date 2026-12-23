@@ -192,7 +192,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .filter(|c| c.on_node() && c.turns() != [false, false])
         .flat_map(|c| c.followers())
         .collect();
-    let moving = scene.meshes.values().any(|m| m.moves.is_some());
+    let moving = scene
+        .meshes
+        .values()
+        .any(|m| m.moves.as_ref().is_some_and(|m| m.skins.is_empty()));
     let animated =
         opts.animation && (moving || !scene.tracks.is_empty() || !scene.shape_tracks.is_empty());
     let baked = match (&solved, animated) {
@@ -311,7 +314,14 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             b.floats(&c, "VEC3", 3, Some(ARRAY_BUFFER), false)
         });
         mesh_attrs.insert(id, (p, n, t, i, c));
-        if let Some(moves) = asset.moves.as_ref().filter(|_| animated) {
+        let bends = asset.moves.as_ref().filter(|m| m.skins.is_empty());
+        if asset.moves.is_some() && bends.is_none() {
+            warnings.push(format!(
+                "mesh '{id}' is a liquid, which glTF cannot animate: only its last shape is in the file"
+            ));
+        }
+        let bends = bends.filter(|_| animated);
+        if let Some(moves) = bends {
             let mut times: Vec<i64> = moves.keys.iter().map(|k| k.0).filter(|t| *t > 0).collect();
             if times.len() < moves.keys.len() {
                 times.insert(0, 0); // glTF time starts at 0
@@ -906,6 +916,7 @@ fn gltf_keys(
 /// Times at which moving meshes have a shape, and shapes of nodes a key.
 fn move_ticks(scene: &Scene) -> impl Iterator<Item = i64> + '_ {
     let moves = scene.meshes.values().filter_map(|m| m.moves.as_ref());
+    let moves = moves.filter(|m| m.skins.is_empty());
     let shapes = scene.shape_tracks.values();
     let shapes = shapes.flat_map(|t| t.keys.iter().map(|k| k.0));
     moves.flat_map(|m| m.keys.iter().map(|k| k.0)).chain(shapes)

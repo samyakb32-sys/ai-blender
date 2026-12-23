@@ -39,6 +39,23 @@ pub type Shapes = BTreeMap<String, Vec<[f32; 3]>>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moves {
     pub keys: Vec<(i64, Vec<[f32; 3]>)>,
+    /// A liquid is another mesh at every time, with these faces; it stays as it is until the
+    /// next. Empty for what only bends.
+    pub skins: Vec<Vec<[u32; 4]>>,
+}
+
+/// A liquid's mesh.
+pub fn liquid_mesh(points: &[[f32; 3]], quads: &[[u32; 4]]) -> Mesh {
+    let face = |q: &[u32; 4]| engine3d_geometry::Face {
+        indices: q.to_vec(),
+        uvs: Vec::new(),
+        tag: Some("liquid".to_owned()),
+    };
+    Mesh {
+        positions: points.iter().map(|p| p.map(f64::from)).collect(),
+        faces: quads.iter().map(face).collect(),
+        colors: Vec::new(),
+    }
 }
 
 impl Moves {
@@ -48,6 +65,9 @@ impl Moves {
         if i == 0 || i == self.keys.len() {
             let k = i.saturating_sub(1);
             return (k, k, 0.0);
+        }
+        if !self.skins.is_empty() {
+            return (i - 1, i - 1, 0.0);
         }
         let (a, b) = (self.keys[i - 1].0, self.keys[i].0);
         (i - 1, i, (ticks - a as f64) / (b - a) as f64)
@@ -67,10 +87,14 @@ impl Moves {
 impl MeshAsset {
     /// A mesh that changes shape. Every key has a position for each of the mesh's.
     pub fn moving(mesh: Mesh, moves: Moves) -> Self {
-        debug_assert!(moves.keys.iter().all(|k| k.1.len() == mesh.positions.len()));
+        let same = |k: &(i64, Vec<[f32; 3]>)| k.1.len() == mesh.positions.len();
+        debug_assert!(!moves.skins.is_empty() || moves.keys.iter().all(same));
         let mut asset = Self::new(mesh);
         let mut h = blake3::Hasher::new();
         h.update(asset.hash.as_bytes());
+        for v in moves.skins.iter().flatten().flatten() {
+            h.update(&v.to_le_bytes());
+        }
         for (t, points) in &moves.keys {
             h.update(&t.to_le_bytes());
             for v in points.iter().flatten() {
@@ -139,9 +163,20 @@ impl MeshAsset {
     /// The mesh as it is at a time; None if it is always the same.
     pub fn at(&self, ticks: f64) -> Option<MeshAsset> {
         let moves = self.moves.as_ref()?;
-        let mut mesh = Mesh::clone(&self.mesh);
-        mesh.positions = moves.at(ticks);
         let (a, b, t) = moves.around(ticks);
+        let mesh = match moves.skins.get(a) {
+            Some(skin) => liquid_mesh(&moves.keys[a].1, skin),
+            None => {
+                let mut mesh = Mesh::clone(&self.mesh);
+                mesh.positions = moves.at(ticks);
+                mesh
+            }
+        };
+        let topology = if moves.skins.is_empty() {
+            self.topology
+        } else {
+            mesh.topology()
+        };
         let mut h = blake3::Hasher::new();
         h.update(self.hash.as_bytes());
         h.update(&(a as u64).to_le_bytes());
@@ -150,8 +185,8 @@ impl MeshAsset {
         Some(MeshAsset {
             hash: h.finalize().to_hex()[..32].to_owned(),
             local_bounds: mesh.local_bounds(),
-            topology: self.topology,
-            volume: self.topology.closed_manifold.then(|| mesh.volume()),
+            topology,
+            volume: topology.closed_manifold.then(|| mesh.volume()),
             tags: self.tags.clone(),
             mesh: Arc::new(mesh),
             moves: None,

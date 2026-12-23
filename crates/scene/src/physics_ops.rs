@@ -23,11 +23,11 @@ const MAX_CLOTH: usize = 5000;
 /// Most triangles all obstacles have together.
 const MAX_OBSTACLE_TRIANGLES: usize = 2_000_000;
 
-fn invalid(cx: &Ctx, field: &str, id: &str, message: impl Into<String>) -> ErrorInfo {
+pub(super) fn invalid(cx: &Ctx, field: &str, id: &str, message: impl Into<String>) -> ErrorInfo {
     cx.err(ErrorCode::InvalidValue, field, message).with_id(id)
 }
 
-fn ranged(cx: &Ctx, field: &str, v: f64, most: f64, id: &str) -> Result<f64, ErrorInfo> {
+pub(super) fn ranged(cx: &Ctx, field: &str, v: f64, most: f64, id: &str) -> Result<f64, ErrorInfo> {
     if (0.0..=most).contains(&finite(cx, field, v)?) {
         return Ok(v);
     }
@@ -35,7 +35,7 @@ fn ranged(cx: &Ctx, field: &str, v: f64, most: f64, id: &str) -> Result<f64, Err
     Err(invalid(cx, field, id, m))
 }
 
-fn vector(cx: &Ctx, field: &str, v: [f64; 3], most: f64) -> Result<DVec3, ErrorInfo> {
+pub(super) fn vector(cx: &Ctx, field: &str, v: [f64; 3], most: f64) -> Result<DVec3, ErrorInfo> {
     let v = DVec3::from_array(finite3(cx, field, v)?);
     if v.length() > most {
         let m = format!("is longer than {most}");
@@ -45,7 +45,7 @@ fn vector(cx: &Ctx, field: &str, v: [f64; 3], most: f64) -> Result<DVec3, ErrorI
 }
 
 /// The node and all below it.
-fn subtree(scene: &Scene, id: &str) -> Vec<String> {
+pub(super) fn subtree(scene: &Scene, id: &str) -> Vec<String> {
     let mut all = vec![id.to_owned()];
     let mut k = 0;
     while k < all.len() {
@@ -57,7 +57,7 @@ fn subtree(scene: &Scene, id: &str) -> Vec<String> {
     all
 }
 
-fn triangles(mesh: &Mesh) -> Vec<[u32; 3]> {
+pub(super) fn triangles(mesh: &Mesh) -> Vec<[u32; 3]> {
     let mut out = Vec::with_capacity(mesh.triangle_count());
     for (i, f) in mesh.faces.iter().enumerate() {
         match f.indices[..] {
@@ -131,10 +131,10 @@ impl Parts {
 }
 
 /// Poses at every frame, or one for all where nothing moves.
-struct Poses(Vec<Pose>);
+pub(super) struct Poses(pub(super) Vec<Pose>);
 
 impl Poses {
-    fn at(&self, i: usize) -> &Pose {
+    pub(super) fn at(&self, i: usize) -> &Pose {
         &self.0[i.min(self.0.len() - 1)]
     }
     fn places(&self, id: &str) -> Option<(Vec<Place>, DVec3)> {
@@ -148,7 +148,7 @@ impl Poses {
     }
 }
 
-fn poses(
+pub(super) fn poses(
     scene: &Scene,
     cx: &Ctx,
     frames: Option<(i64, i64)>,
@@ -198,17 +198,17 @@ struct Obstacles {
     lowest: f64,
 }
 
-struct Around<'a> {
-    field: &'static str,
-    only: Option<&'a [String]>,
+pub(super) struct Around<'a> {
+    pub(super) field: &'static str,
+    pub(super) only: Option<&'a [String]>,
     /// Nodes that are not in the way of themselves.
-    moved: &'a BTreeSet<String>,
-    friction: f64,
-    bounce: f64,
+    pub(super) moved: &'a BTreeSet<String>,
+    pub(super) friction: f64,
+    pub(super) bounce: f64,
 }
 
 /// Nodes that may be in the way, checked.
-fn in_the_way(
+pub(super) fn in_the_way(
     scene: &Scene,
     cx: &Ctx,
     a: &Around,
@@ -327,7 +327,11 @@ fn obstacles(
     out
 }
 
-fn floor(cx: &Ctx, asked: Option<p::PhysicsFloor>, lowest: f64) -> Result<Option<f64>, ErrorInfo> {
+pub(super) fn floor(
+    cx: &Ctx,
+    asked: Option<p::PhysicsFloor>,
+    lowest: f64,
+) -> Result<Option<f64>, ErrorInfo> {
     Ok(match asked {
         Some(p::PhysicsFloor::On(false)) => None,
         Some(p::PhysicsFloor::On(true)) => Some(0.0),
@@ -340,11 +344,11 @@ fn floor(cx: &Ctx, asked: Option<p::PhysicsFloor>, lowest: f64) -> Result<Option
     })
 }
 
-fn gravity(cx: &Ctx, asked: Option<[f64; 3]>) -> Result<DVec3, ErrorInfo> {
+pub(super) fn gravity(cx: &Ctx, asked: Option<[f64; 3]>) -> Result<DVec3, ErrorInfo> {
     vector(cx, "gravity", asked.unwrap_or([0.0, -9.81, 0.0]), 1000.0)
 }
 
-fn frames_per_second(scene: &Scene) -> f64 {
+pub(super) fn frames_per_second(scene: &Scene) -> f64 {
     f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1))
 }
 
@@ -1077,9 +1081,16 @@ pub fn drape(
         // Less than can be seen: a tenth of the gap to what it lies on, or so.
         let near = (b.max - b.min).max_element() / 2000.0;
         let keys = thinned(keys, near as f32);
-        scene
-            .meshes
-            .insert(o.id.clone(), MeshAsset::moving(mesh, Moves { keys }));
+        scene.meshes.insert(
+            o.id.clone(),
+            MeshAsset::moving(
+                mesh,
+                Moves {
+                    keys,
+                    skins: Vec::new(),
+                },
+            ),
+        );
         return put_on(scene, o, &node, ch);
     }
     let mut mesh = Mesh::clone(mesh);
@@ -1142,6 +1153,10 @@ pub fn carry_on(
         warn_still(scene, id, source, ch);
         return Ok(());
     };
+    if !moves.skins.is_empty() {
+        ch.warnings.push(stands_still(source, id));
+        return Ok(());
+    }
     let made = Mesh::clone(&scene.meshes[id].mesh);
     if made.positions.len() * 3 * moves.keys.len() > MAX_MOVING {
         let m = format!(
@@ -1167,7 +1182,13 @@ pub fn carry_on(
         let small = |p: &[f64; 3]| p.map(|v| v as f32);
         keys.push((*t, now.positions.iter().map(small).collect()));
     }
-    let asset = MeshAsset::moving(made, Moves { keys });
+    let asset = MeshAsset::moving(
+        made,
+        Moves {
+            keys,
+            skins: Vec::new(),
+        },
+    );
     scene.meshes.insert(id.to_owned(), asset);
     Ok(())
 }

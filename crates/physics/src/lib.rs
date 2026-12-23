@@ -1,7 +1,8 @@
-//! Rigid bodies, joints and cloth, simulated frame by frame. Plain types in and out; the
+//! Rigid bodies, joints, cloth and liquids, simulated frame by frame. Plain types in and out; the
 //! same input gives the same motion on every machine.
 
 mod hull;
+pub mod liquid;
 mod shape;
 
 use glam::{DQuat, DVec3};
