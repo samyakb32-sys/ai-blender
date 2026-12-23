@@ -18,5 +18,13 @@ is printed per request.
 | `area_lights.jsonl` | A still life lit by a window and a narrow strip (`light.area`), the strip aimed by `constraint.look_at`: soft shadows, both lights mirrored in steel, GLB with sidecar |
 | `glass.jsonl` | Bottle, vase, a tumbler with a drink, frosted pane, glass, chrome and brass balls: traced glass and reflections, tinted shadows, GLB with glass |
 | `painted_fox.jsonl` | A fox whose colours are part of its sculpt (`color` and `paint` on parts), two suns that both cast shadows, berries counted through a glass jar (`pixels_through_glass`), and `render.settings` that later renders use; then `mesh.delete`. Needs a GPU or lavapipe |
+| `smooth_shapes.jsonl` | `mesh.lathe`, `mesh.tube`, `mesh.sculpt` and `mesh.subdivide`: vases, cables and an animal |
+| `bevel_after_boolean.jsonl` | Round edges on a part after its holes are cut, the rims of the holes included |
+| `cafe.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
+| `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
+| `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
+| `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
+| `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |
+| `character.jsonl` | A character sculpted, rigged and animated in one request: feet planted and hands placed by `constraint.reach`, a smile, a blink and an open mouth from `mesh.shapes`; a misspelt shape name is rejected with the right one as candidate. GIF and GLB |
 | `reading_corner.py` | A finished room from one Python script and one request: armchair, bookcase, lamp, rug, window, plant and a sleeping cat, made of primitives, round bevels, booleans, generated OBJ cloth and leaves, and numpy textures. Shelved books are placed by `line` and `align`, table items by `rest`. Night lighting (`preset: none`, 4 lights), four views and a GLB; fails if `check` warns about anything but joints that overlap on purpose. Needs the Python wheel, numpy, pillow and a GPU or lavapipe; `--draft` renders small and fast |
 | `../docs/design/turntable.json` | The design's target request: material, floor, sun, camera, full-turn rotation track, inspect + export (add a `render` output to see it) |

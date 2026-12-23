@@ -459,8 +459,8 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
   required. `scene.import` brings in a whole glTF scene: nodes, meshes, materials and PNG
-  textures, skins and the first animation clip, under unique prefixed IDs. Anything not
-  imported (cameras, lights, morph targets, more clips, OBJ materials, ...) is listed in
+  textures, skins, shape keys and the first animation clip, under unique prefixed IDs. Anything not
+  imported (cameras, lights, more clips, OBJ materials, ...) is listed in
   `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
 
@@ -510,6 +510,47 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 - GLB export writes `JOINTS_0`/`WEIGHTS_0`, `skins` and animations. `scene.import` reads them
   back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
   warning.
+
+### Characters: hands and feet that reach (IK), faces (shape keys)
+
+![A character waves, bends its knees, smiles, blinks and says oh](docs/images/character.gif)
+*`examples/character.jsonl`: one request sculpts, rigs and animates it. Only the hips, spine, neck
+and the waving hand's mark have keys; the knees and elbows follow.*
+
+`constraint.reach` turns the joints above a node so that the node lands on a target:
+
+```json
+{"op":"constraint.reach","id":"left_leg","node":"foot_l","target":"mark_l","bend":[0,0,1],"turn":true}
+```
+
+- `bones` says how many joints turn (default 2: hip and knee, or shoulder and elbow; up to 64 for
+  tails and tentacles). The bones keep their length.
+- `bend` is where the middle of the limb points in the pose it was built in: knees `[0,0,1]`, the
+  elbow of an outstretched arm `[0,0,-1]`. It swings along with the limb. Without it the limb bends
+  the way its joints are bent already.
+- `turn: true` also gives the node the target's rotation: a foot flat on a slope.
+- A target too far away stretches the limb out towards it, and says by how much it falls short
+  (`CONSTRAINT_OUT_OF_REACH`, `satisfied: false`).
+- It is a constraint like the others: keys on the target or the hips move the limb at every frame,
+  undo takes it back, and GLB gets the resulting joint rotations.
+
+`mesh.shapes` gives a copy of a mesh named shapes, and `shape.set` turns them on, by a number or by
+keyframes:
+
+```json
+{"op":"mesh.shapes","id":"face","source":"head","shapes":{
+  "smile":[{"at":[0.1,0.11,0.17],"radius":0.1,"move":[0.01,0.045,0],"mirror":"x"}],
+  "blink":[{"at":[0.08,0.25,0.22],"radius":[0.06,0.09,0.09],"scale":[1.1,0.06,1],"mirror":"x"}]}}
+{"op":"shape.set","node":"girl","weights":{"smile":0.4},"keys":{"blink":[[18,0],[20,1],[22,0]]}}
+```
+
+- A shape is a list of pulls (`move`, `scale`, `rotation_euler_deg`) that fade out towards their
+  `radius`, or the ID of a mesh with the same points.
+- Shapes add up. A weight of 1 is the shape as made; -2 to 2 are allowed.
+- Under a skin the shapes come first, then the joints. Make shapes last: after subdividing or
+  cutting, before `skin.create`.
+- GLB holds them as morph targets with their names, and `scene.import` reads them back, also from
+  Blender's own files. Blender 4.0.2 plays the character above to within 0.01 mm of engine3d.
 
 ## Physics
 
@@ -666,6 +707,7 @@ reports). Rules that drive different axes of one node combine; two on the same a
 | `constraint.inside` | X, Y, Z | its own position, pushed back only as far as needed to keep its box `margin` m inside the target's world-axis box (a turned target's box is larger than its shape); too big to fit is `CONSTRAINT_UNREACHABLE` at `margin` |
 | `constraint.line` | its `axis` (default X), for every member | `nodes` face to face in the order given, `gap` m apart, the row centred on the target's origin |
 | `constraint.circle` | X, Z of every member | origins evenly round the target's origin at `radius`, the first at `start_deg` (0 = +X, 90 = -Z) |
+| `constraint.reach` | rotation of the joints above the node | IK: origin at the target's origin, see [characters](#characters-hands-and-feet-that-reach-ik-faces-shape-keys) |
 
 ![align, rest, mirror, inside and attach before and after the scene changes](docs/images/constraints_rules.png)
 
@@ -889,9 +931,9 @@ adds one armature node, `<skin>_rig`.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `material.create`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
-  `track.delete`, `skin.create`, `skin.delete`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
+  `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
-  `constraint.yaw`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
+  `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from
   the code.
 

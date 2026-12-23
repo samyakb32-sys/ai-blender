@@ -164,3 +164,21 @@ A full gap review against the spec, with what was run to check each item, is in
   target is `WRONG_KIND` at `target`).
 - A strict mode that fails instead of warning `CONSTRAINT_MASKED`.
 - Keeping the solved pose when a constraint is deleted (the base pose shows again).
+
+## Built (sixth slice: reach, inverse kinematics)
+
+- `constraint.reach` (node, target, bones = 2, bend, turn = false) turns the `bones` joints above
+  `node` so that its origin meets the target's. The limb is swung as a whole from the way it was
+  built to the way to its target, by the shortest turn; its joints then bend by shares of one angle,
+  the shares taken from the pose it was built in, until the ends are as far apart as they must be
+  (law of cosines for two bones, bisection for more). So there is one answer per frame, it does not
+  depend on the frame before, and it changes smoothly.
+- `bend` is where the middle of the chain points in the built pose, in the space of the top joint's
+  parent. A straight chain without it is `CONSTRAINT_UNSUPPORTED` at `bend`.
+- No other rule may move or turn a joint of the chain (`CONSTRAINT_CONFLICT`), apart from the top
+  joint's place. A target inside the chain is a `CONSTRAINT_CYCLE`.
+- Out of reach is a warning, not an error (`CONSTRAINT_OUT_OF_REACH`, `satisfied: false`), since an
+  animated target may pass through such a place; the limb points at it.
+- Not built: a pole target that moves, joint limits, and blending between a rule and keys.
+- Tests: `crates/scene/src/constrain.rs` (leg, chain of five uneven bones, zigzag, errors) and
+  `crates/runtime/tests/reach.rs`. Example: `examples/character.jsonl`.

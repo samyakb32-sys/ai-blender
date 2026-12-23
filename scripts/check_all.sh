@@ -57,6 +57,7 @@ run example_painted_fox example examples/painted_fox.jsonl ""
 run example_cafe example examples/cafe.jsonl INVALID_VALUE
 run example_sky example examples/sky.jsonl INVALID_VALUE
 run example_cloth example examples/cloth.jsonl INVALID_VALUE
+run example_character example examples/character.jsonl INVALID_VALUE
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

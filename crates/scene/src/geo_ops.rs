@@ -1102,9 +1102,13 @@ pub(super) fn scene_import(
                     base.clone()
                 },
             )?;
-            scene
-                .meshes
-                .insert(id.clone(), MeshAsset::new(pr.mesh.clone()));
+            let asset = if pr.shapes.is_empty() {
+                MeshAsset::new(pr.mesh.clone())
+            } else {
+                let names = gm.shapes.iter().map(|s| s.0.clone());
+                MeshAsset::shaped(pr.mesh.clone(), names.zip(pr.shapes.clone()).collect())
+            };
+            scene.meshes.insert(id.clone(), asset);
             ch.create(&id);
             if let Some(w) = &pr.skin_weights {
                 prim_weights.insert(id.clone(), w);
@@ -1162,6 +1166,7 @@ pub(super) fn scene_import(
             },
             visible: true,
             skin: None,
+            shapes: Default::default(),
         };
         scene.nodes.insert(id.clone(), Arc::new(node));
         attach(scene, &id, parent.as_deref());
@@ -1181,6 +1186,7 @@ pub(super) fn scene_import(
                 local: Trs::default(),
                 visible: true,
                 skin: None,
+                shapes: Default::default(),
             };
             scene.nodes.insert(cid.clone(), Arc::new(child));
             attach(scene, &cid, Some(&id));
@@ -1192,6 +1198,39 @@ pub(super) fn scene_import(
         for &c in g.children.iter().rev() {
             stack.push((c, Some(id.clone())));
         }
+    }
+
+    // How much each shape is on: the node's own word, else its mesh's.
+    let mut in_shape: HashMap<usize, Vec<String>> = HashMap::new();
+    for (i, g) in doc.nodes.iter().enumerate() {
+        let shapes = g.mesh.map(|m| &doc.meshes[m].shapes);
+        let (Some(id), Some(shapes)) = (&node_ids[i], shapes.filter(|s| !s.is_empty())) else {
+            continue;
+        };
+        let mut users = vec![id.clone()];
+        let made = |c: &&String| {
+            let mesh = scene.nodes[*c].mesh.as_ref();
+            !node_ids.contains(&Some((*c).clone()))
+                && mesh.is_some_and(|m| prim_ids[g.mesh.unwrap_or(0)].iter().any(|p| p.0 == *m))
+        };
+        users.extend(scene.nodes[id].children.iter().filter(made).cloned());
+        let weights: std::collections::BTreeMap<String, f64> = shapes
+            .iter()
+            .enumerate()
+            .map(|(k, (name, w))| {
+                let own = g.weights.as_ref().and_then(|o| o.get(k)).copied();
+                (name.clone(), own.unwrap_or(*w).clamp(-2.0, 2.0))
+            })
+            .filter(|(_, w)| *w != 0.0)
+            .collect();
+        if !weights.is_empty() {
+            for id in &users {
+                let mut node = Node::clone(&scene.nodes[id]);
+                node.shapes = weights.clone();
+                scene.nodes.insert(id.clone(), Arc::new(node));
+            }
+        }
+        in_shape.insert(i, users);
     }
 
     // Skins: one per skinned primitive (glTF shares a skin across primitives and
@@ -1278,7 +1317,39 @@ pub(super) fn scene_import(
             let Some(node) = node_ids[c.node].clone() else {
                 continue;
             };
+            if c.path == import::gltf::GPath::Weights {
+                let ok = c.times.len() <= MAX_TRACK_KEYS
+                    && c.times.iter().all(|t| t.is_finite() && t.abs() <= 1e9);
+                let mesh = doc.nodes[c.node].mesh.filter(|_| ok);
+                let shapes = mesh.map_or(&[][..], |m| &doc.meshes[m].shapes);
+                for (k, (name, _)) in shapes.iter().enumerate() {
+                    let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(c.times.len());
+                    for (t, v) in c.times.iter().zip(&c.values) {
+                        let tick = (t * ticks_per_second).round() as i64;
+                        let v = vec![v[k].clamp(-2.0, 2.0)];
+                        match keys.last_mut() {
+                            Some(last) if last.0 == tick => last.1 = v,
+                            _ => keys.push((tick, v)),
+                        }
+                    }
+                    let interpolation = if c.step {
+                        Interpolation::Step
+                    } else {
+                        Interpolation::Linear
+                    };
+                    let track = Arc::new(Track {
+                        interpolation,
+                        keys,
+                    });
+                    for id in in_shape.get(&c.node).into_iter().flatten() {
+                        let slot = (id.clone(), name.clone());
+                        scene.shape_tracks.insert(slot, track.clone());
+                    }
+                }
+                continue;
+            }
             let path = match c.path {
+                import::gltf::GPath::Weights => unreachable!("handled above"),
                 import::gltf::GPath::Translation => TrackPath::Translation,
                 import::gltf::GPath::Rotation => TrackPath::Rotation,
                 import::gltf::GPath::Scale => TrackPath::Scale,

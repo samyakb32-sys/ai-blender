@@ -28,7 +28,12 @@ pub struct MeshAsset {
     pub tags: Vec<String>,
     /// Shapes it takes over time (cloth in motion). `mesh` is its shape at rest.
     pub moves: Option<Arc<Moves>>,
+    /// How far each named shape moves every point.
+    pub shapes: Option<Arc<Shapes>>,
 }
+
+/// Offsets from the mesh at rest, by shape name.
+pub type Shapes = BTreeMap<String, Vec<[f32; 3]>>;
 
 /// Positions of a mesh at some times, in ticks, rising. Straight lines between them.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +82,60 @@ impl MeshAsset {
         asset
     }
 
+    /// A mesh with named shapes, each with an offset for every position.
+    pub fn shaped(mesh: Mesh, shapes: Shapes) -> Self {
+        debug_assert!(shapes.values().all(|s| s.len() == mesh.positions.len()));
+        let mut asset = Self::new(mesh);
+        let mut h = blake3::Hasher::new();
+        h.update(asset.hash.as_bytes());
+        for (name, by) in &shapes {
+            h.update(&(name.len() as u64).to_le_bytes());
+            h.update(name.as_bytes());
+            for v in by.iter().flatten() {
+                h.update(&v.to_le_bytes());
+            }
+        }
+        asset.hash = h.finalize().to_hex()[..32].to_owned();
+        asset.shapes = Some(Arc::new(shapes));
+        asset
+    }
+
+    /// Positions with shapes on by these weights.
+    fn with_shapes(&self, weights: &BTreeMap<&str, f64>) -> Vec<[f64; 3]> {
+        let mut points = self.mesh.positions.clone();
+        for (name, w) in weights {
+            let by = self.shapes.as_ref().and_then(|s| s.get(*name));
+            for (p, d) in points.iter_mut().zip(by.into_iter().flatten()) {
+                for k in 0..3 {
+                    p[k] += w * f64::from(d[k]);
+                }
+            }
+        }
+        points
+    }
+
+    /// The mesh with shapes on by these weights.
+    pub fn in_shape(&self, weights: &BTreeMap<&str, f64>) -> MeshAsset {
+        let mut mesh = Mesh::clone(&self.mesh);
+        mesh.positions = self.with_shapes(weights);
+        let mut h = blake3::Hasher::new();
+        h.update(self.hash.as_bytes());
+        for (name, w) in weights {
+            h.update(name.as_bytes());
+            h.update(&w.to_le_bytes());
+        }
+        MeshAsset {
+            hash: h.finalize().to_hex()[..32].to_owned(),
+            local_bounds: mesh.local_bounds(),
+            topology: self.topology,
+            volume: self.topology.closed_manifold.then(|| mesh.volume()),
+            tags: self.tags.clone(),
+            mesh: Arc::new(mesh),
+            moves: None,
+            shapes: None,
+        }
+    }
+
     /// The mesh as it is at a time; None if it is always the same.
     pub fn at(&self, ticks: f64) -> Option<MeshAsset> {
         let moves = self.moves.as_ref()?;
@@ -96,6 +155,7 @@ impl MeshAsset {
             tags: self.tags.clone(),
             mesh: Arc::new(mesh),
             moves: None,
+            shapes: None,
         })
     }
 
@@ -114,6 +174,7 @@ impl MeshAsset {
             volume,
             tags,
             moves: None,
+            shapes: None,
         }
     }
 }
@@ -258,6 +319,9 @@ pub struct Node {
     /// without skins hash as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
+    /// Weights of the mesh's shapes. Left out when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -548,6 +612,12 @@ pub enum Rule {
         normal: [f64; 3],
     },
     Yaw,
+    /// `chain` (top first) are the joints turned; `node` is the chain's end.
+    Reach {
+        chain: Vec<String>,
+        bend: Option<[f64; 3]>,
+        turn: bool,
+    },
     Frame {
         direction: [f64; 3],
         up: [f64; 3],
@@ -564,9 +634,14 @@ impl Constraint {
         &self.node
     }
 
-    /// Every follower: the members of a `line` or `circle`, else just `node`.
+    /// Every follower: the members of a `line` or `circle`, the joints of a `reach`, else
+    /// just `node`.
     pub fn followers(&self) -> Vec<&str> {
         match &self.rule {
+            Rule::Reach { chain, turn, .. } => {
+                let end = turn.then_some(&self.node);
+                chain.iter().chain(end).map(String::as_str).collect()
+            }
             Rule::Line { nodes, .. } | Rule::Circle { nodes, .. } => {
                 nodes.iter().map(String::as_str).collect()
             }
@@ -604,6 +679,7 @@ impl Constraint {
             Rule::LookAt { .. } => "constraint.look_at",
             Rule::Upright { .. } => "constraint.upright",
             Rule::Yaw => "constraint.yaw",
+            Rule::Reach { .. } => "constraint.reach",
             Rule::Frame { .. } => "constraint.frame",
         }
     }
@@ -635,9 +711,11 @@ impl Constraint {
                 w
             }
             _ if !self.on.is_node() => [false; 3],
-            Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => {
-                [false; 3]
-            }
+            Rule::LookAt { .. }
+            | Rule::Upright { .. }
+            | Rule::Yaw
+            | Rule::Reach { .. }
+            | Rule::Frame { .. } => [false; 3],
             _ => [true; 3],
         }
     }
@@ -648,7 +726,7 @@ impl Constraint {
             return [false, false];
         }
         match &self.rule {
-            Rule::LookAt { .. } => [true, true],
+            Rule::LookAt { .. } | Rule::Reach { .. } => [true, true],
             Rule::Upright { .. } => [true, false],
             Rule::Yaw => [false, true],
             _ => [false, false],
@@ -658,7 +736,10 @@ impl Constraint {
     /// True for rotation rules that read the follower's own origin (so they must run
     /// before anything that moves it from its rotated box).
     pub fn reads_origin(&self) -> bool {
-        matches!(self.rule, Rule::LookAt { .. } | Rule::Yaw)
+        matches!(
+            self.rule,
+            Rule::LookAt { .. } | Rule::Yaw | Rule::Reach { .. }
+        )
     }
 
     /// What it drives, for reports: `"xyz"`, `"y"`, `"rotation"`, `"tilt"` or `"yaw"`.
@@ -678,9 +759,9 @@ impl Constraint {
         }
     }
 
-    /// True if `id` is the follower or the target.
+    /// True if `id` is a follower, the target or the end of a chain.
     pub fn names(&self, id: &str) -> bool {
-        self.target == id || self.followers().contains(&id)
+        self.target == id || self.node == id || self.followers().contains(&id)
     }
 }
 
@@ -721,6 +802,12 @@ pub struct Scene {
     /// Keyed by `(node, path)`; path is never `RotationEulerDeg` or `RotationAxisAngleDeg` (converted on input).
     #[serde(serialize_with = "ser_tracks")]
     pub tracks: BTreeMap<(String, TrackPath), Arc<Track>>,
+    /// Shape weights over time, keyed by `(node, shape)`; left out when empty, as above.
+    #[serde(
+        serialize_with = "ser_shape_tracks",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub shape_tracks: BTreeMap<(String, String), Arc<Track>>,
     /// Left out of the canonical form when empty, so scenes without constraints hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Arc<Constraint>>,
@@ -741,6 +828,13 @@ fn ser_tracks<S: Serializer>(
     seq.end()
 }
 
+fn ser_shape_tracks<S: Serializer>(
+    tracks: &BTreeMap<(String, String), Arc<Track>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_seq(tracks.iter().map(|((node, shape), t)| (node, shape, t)))
+}
+
 impl Default for Scene {
     fn default() -> Self {
         Self {
@@ -754,6 +848,7 @@ impl Default for Scene {
             cameras: BTreeMap::new(),
             skins: BTreeMap::new(),
             tracks: BTreeMap::new(),
+            shape_tracks: BTreeMap::new(),
             constraints: BTreeMap::new(),
             render: None,
         }
@@ -824,13 +919,69 @@ impl Scene {
         }
     }
 
-    /// The scene with every moving mesh in the shape it has at `frame`.
+    /// Weights of a node's shapes at a time: those of its mesh that are not 0.
+    pub fn shape_weights(&self, node: &str, ticks: Option<f64>) -> BTreeMap<&str, f64> {
+        let n = self.nodes.get(node);
+        let mesh = n.and_then(|n| self.meshes.get(n.mesh.as_ref()?));
+        let (Some(n), Some(shapes)) = (n, mesh.and_then(|m| m.shapes.as_ref())) else {
+            return BTreeMap::new();
+        };
+        let weight = |name: &String| {
+            let track = ticks.and_then(|t| {
+                let track = self.shape_tracks.get(&(node.to_owned(), name.clone()))?;
+                crate::eval::sample(track, t).first().copied()
+            });
+            track.or_else(|| n.shapes.get(name).copied()).unwrap_or(0.0)
+        };
+        let all = shapes.keys().map(|s| (s.as_str(), weight(s)));
+        all.filter(|(_, w)| *w != 0.0).collect()
+    }
+
+    /// Positions of a node's mesh with its shapes, if any is on.
+    pub fn shaped_points(&self, node: &str, ticks: Option<f64>) -> Option<Vec<[f64; 3]>> {
+        let weights = self.shape_weights(node, ticks);
+        let mesh = self.nodes.get(node)?.mesh.as_ref()?;
+        (!weights.is_empty()).then(|| self.meshes[mesh].with_shapes(&weights))
+    }
+
+    /// The scene with every moving mesh, and every node with shapes on, as at `frame`. Such
+    /// a node gets a mesh (and skin) of its own.
     pub fn posed(&self, frame: Option<f64>) -> std::borrow::Cow<'_, Scene> {
         use std::borrow::Cow;
-        let Some(frame) = frame.filter(|_| self.meshes.values().any(|m| m.moves.is_some())) else {
+        let ticks = frame.map(Self::frame_to_ticks);
+        let has_shapes = self.meshes.values().any(|m| m.shapes.is_some());
+        let shaped: Vec<(&String, BTreeMap<&str, f64>)> = self
+            .nodes
+            .keys()
+            .filter(|_| has_shapes)
+            .map(|id| (id, self.shape_weights(id, ticks)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
+        let frame = frame.filter(|_| self.meshes.values().any(|m| m.moves.is_some()));
+        if frame.is_none() && shaped.is_empty() {
             return Cow::Borrowed(self);
-        };
+        }
         let mut scene = self.clone();
+        for (id, weights) in shaped {
+            let mut node = Node::clone(&self.nodes[id]);
+            let asset = &self.meshes[node.mesh.as_ref().expect("shaped nodes have a mesh")];
+            let now = asset.in_shape(&weights);
+            // No scene ID holds a newline.
+            let own = format!("{id}\nshape");
+            let skin = node.skin.as_ref().and_then(|s| self.skins.get(s));
+            if let Some(skin) = skin.filter(|s| s.mesh_hash == asset.hash) {
+                let mut skin = Skin::clone(skin);
+                skin.mesh_hash.clone_from(&now.hash);
+                scene.skins.insert(own.clone(), Arc::new(skin));
+                node.skin = Some(own.clone());
+            }
+            scene.meshes.insert(own.clone(), now);
+            node.mesh = Some(own);
+            scene.nodes.insert(id.clone(), Arc::new(node));
+        }
+        let Some(frame) = frame else {
+            return Cow::Owned(scene);
+        };
         for m in scene.meshes.values_mut() {
             if let Some(now) = m.at(Self::frame_to_ticks(frame)) {
                 *m = now;
@@ -839,14 +990,18 @@ impl Scene {
         Cow::Owned(scene)
     }
 
-    /// World box of a mesh drawn with `world` at a time.
-    pub fn mesh_bounds(&self, mesh: &str, world: &DMat4, ticks: Option<f64>) -> Option<Aabb> {
-        let asset = self.meshes.get(mesh)?;
-        let (Some(moves), Some(t)) = (&asset.moves, ticks) else {
+    /// World box of a node's mesh drawn with `world` at a time.
+    pub fn mesh_bounds(&self, node: &str, world: &DMat4, ticks: Option<f64>) -> Option<Aabb> {
+        let asset = self.meshes.get(self.nodes.get(node)?.mesh.as_ref()?)?;
+        let points = match (&asset.moves, ticks) {
+            (Some(moves), Some(t)) => Some(moves.at(t)),
+            _ => self.shaped_points(node, ticks),
+        };
+        let Some(points) = points else {
             return Some(asset.mesh.transformed_bounds(world));
         };
         let mut b = Aabb::EMPTY;
-        for p in moves.at(t) {
+        for p in points {
             b.include(world.transform_point3(DVec3::from_array(p)));
         }
         Some(b)

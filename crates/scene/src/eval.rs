@@ -190,8 +190,7 @@ impl Pose {
             }
             return Some(b);
         }
-        let node = scene.nodes.get(id)?;
-        scene.mesh_bounds(node.mesh.as_ref()?, self.world.get(id)?, self.ticks)
+        scene.mesh_bounds(id, self.world.get(id)?, self.ticks)
     }
 
     /// The skin a node draws with, if it has one that matches its mesh.
@@ -221,8 +220,11 @@ impl Pose {
         let skin = Self::skin_of(scene, id)?;
         let mesh = &scene.meshes[scene.nodes[id].mesh.as_deref()?].mesh;
         let mats = self.skin_matrices(skin);
+        let shaped = scene.shaped_points(id, self.ticks);
         Some(
-            mesh.positions
+            shaped
+                .as_ref()
+                .unwrap_or(&mesh.positions)
                 .iter()
                 .enumerate()
                 .map(|(v, p)| {
@@ -298,7 +300,7 @@ pub fn inspect(
         .constraints
         .values()
         .filter(|c| c.on_node() && c.turns() != [false, false])
-        .map(|c| c.follower())
+        .flat_map(|c| c.followers())
         .collect();
     let views = if scene.constraints.values().any(|c| !c.on_node()) {
         crate::constrain::solve_views(scene, &pose).map_err(|e| {
@@ -342,6 +344,7 @@ pub fn inspect(
                     let frame = |k: &(i64, _)| k.0 / crate::model::TICKS_PER_FRAME;
                     Some([frame(v.keys.first()?), frame(v.keys.last()?)])
                 }),
+                shapes: m.shapes.iter().flat_map(|s| s.keys().cloned()).collect(),
             });
         nodes.push(p::NodeReport {
             id: id.to_owned(),
@@ -351,6 +354,11 @@ pub fn inspect(
             material: node.material.clone(),
             skin: node.skin.clone(),
             visible,
+            shapes: scene
+                .shape_weights(id, pose.ticks)
+                .into_iter()
+                .map(|(name, w)| (name.to_owned(), clean(w)))
+                .collect(),
             world_translation: clean3(t),
             // One sign per rotation (W >= 0), so equal rotations read equally.
             world_rotation: clean4((if r.w < 0.0 { -r } else { r }).to_array()),
@@ -379,7 +387,7 @@ pub fn inspect(
             materials: scene.materials.len(),
             lights: scene.lights.len(),
             cameras: scene.cameras.len(),
-            tracks: scene.tracks.len(),
+            tracks: scene.tracks.len() + scene.shape_tracks.len(),
             skins: scene.skins.len(),
         },
         nodes,

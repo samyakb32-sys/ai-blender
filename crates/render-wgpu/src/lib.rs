@@ -417,13 +417,25 @@ fn render(
                 let posed = scene.posed(Some(frame as f64));
                 if let std::borrow::Cow::Owned(now) = &posed {
                     let moving = draw_ids.iter().filter_map(|id| now.nodes[id].mesh.as_ref());
-                    let moving = moving.filter(|m| scene.meshes[*m].moves.is_some());
+                    let changes =
+                        |m: &&String| scene.meshes.get(*m).is_none_or(|a| a.moves.is_some());
+                    let moving = moving.filter(changes);
                     let shapes: Vec<String> = moving.map(|m| now.meshes[m].hash.clone()).collect();
                     let old: Vec<_> = passing.iter().filter(|h| !shapes.contains(h)).collect();
                     gpu.meshes.borrow_mut().retain(|h, _| !old.contains(&h));
+                    gpu.skin_buffers
+                        .borrow_mut()
+                        .retain(|k, _| !old.iter().any(|h| k.starts_with(h.as_str())));
                     let wanted = shapes.iter().map(String::as_str);
                     gpu.upload_meshes(now, wanted, &mut CacheCounts::default());
                     passing = shapes;
+                    for id in &draw_ids {
+                        let mesh = now.nodes[id].mesh.as_ref();
+                        let own = mesh.filter(|m| !scene.meshes.contains_key(*m));
+                        if let (Some(m), Some(skin)) = (own, Pose::skin_of(now, id)) {
+                            gpu.upload_skin(&now.meshes[m].hash, skin);
+                        }
+                    }
                 }
                 let scene: &Scene = &posed;
                 let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
@@ -787,7 +799,8 @@ fn draw_skinned(
             continue;
         };
         let key = format!("{}:{}", d.mesh_hash, d.skin.weights_hash);
-        let Some(skin_buf) = gpu.skin_buffers.get(&key) else {
+        let skins = gpu.skin_buffers.borrow();
+        let Some(skin_buf) = skins.get(&key) else {
             continue;
         };
         if m.index_count == 0 || (d.clear && !materials) {

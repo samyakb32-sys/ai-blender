@@ -104,6 +104,46 @@ impl Builder {
         });
         self.accessor(view, FLOAT, data.len() / width, ty, minmax)
     }
+
+    /// VEC3 offsets of a morph target. Most shapes move few points: where it is smaller, only
+    /// those are written, as a sparse accessor over zeros.
+    fn offsets(&mut self, data: &[f32], with_minmax: bool) -> usize {
+        let count = data.len() / 3;
+        let some = |i: &u32| {
+            let i = *i as usize * 3;
+            data[i..i + 3].iter().any(|v| *v != 0.0)
+        };
+        let moved: Vec<u32> = (0..count as u32).filter(some).collect();
+        if moved.is_empty() || moved.len() * 4 >= count * 3 {
+            return self.floats(data, "VEC3", 3, None, with_minmax);
+        }
+        let values: Vec<f32> = moved
+            .iter()
+            .flat_map(|i| data[*i as usize * 3..][..3].iter().copied())
+            .collect();
+        let at: Vec<u8> = moved.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let to: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let (at, to) = (self.push_view(&at, None), self.push_view(&to, None));
+        let mut a = json!({"componentType": FLOAT, "count": count, "type": "VEC3", "sparse": {
+            "count": moved.len(),
+            "indices": {"bufferView": at, "componentType": UNSIGNED_INT},
+            "values": {"bufferView": to},
+        }});
+        if with_minmax {
+            // The points left out are at zero.
+            let mut ends = [[0.0f32; 3]; 2];
+            for v in values.chunks_exact(3) {
+                for k in 0..3 {
+                    ends[0][k] = ends[0][k].min(v[k]);
+                    ends[1][k] = ends[1][k].max(v[k]);
+                }
+            }
+            a["min"] = json!(ends[0]);
+            a["max"] = json!(ends[1]);
+        }
+        self.accessors.push(a);
+        self.accessors.len() - 1
+    }
 }
 
 /// Most frames baked per constrained export.
@@ -150,10 +190,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         .constraints
         .values()
         .filter(|c| c.on_node() && c.turns() != [false, false])
-        .map(|c| c.follower())
+        .flat_map(|c| c.followers())
         .collect();
     let moving = scene.meshes.values().any(|m| m.moves.is_some());
-    let animated = opts.animation && (moving || !scene.tracks.is_empty());
+    let animated =
+        opts.animation && (moving || !scene.tracks.is_empty() || !scene.shape_tracks.is_empty());
     let baked = match (&solved, animated) {
         (Some(_), true) => Some(bake(scene, &driven, &turned, &aimed, &mut warnings)?),
         _ => None,
@@ -251,6 +292,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     // Moving meshes: one morph target per key, full on at its time, so blending the two
     // around a time is the straight line between them.
     let mut morphs: BTreeMap<&str, (Vec<i64>, Vec<Value>)> = BTreeMap::new();
+    let mut shaped: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for (id, asset) in &scene.meshes {
         let mut d = asset.mesh.to_draw_mesh();
         let kept = d.weld();
@@ -288,6 +330,27 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 targets.push(json!({"POSITION": p, "NORMAL": n}));
             }
             morphs.insert(id, (times, targets));
+        }
+        if let Some(named) = &asset.shapes {
+            let less = |a: &[[f32; 3]], b: &[[f32; 3]]| -> Vec<f32> {
+                let pairs = a.iter().flatten().zip(b.iter().flatten());
+                pairs.map(|(a, b)| a - b).collect()
+            };
+            let mut targets = Vec::with_capacity(named.len());
+            for (name, by) in named.iter() {
+                let on = asset.in_shape(&BTreeMap::from([(name.as_str(), 1.0)]));
+                let mut on = on.mesh.to_draw_mesh();
+                on.pick(&kept);
+                let moved: Vec<f32> = on
+                    .source_vertex
+                    .iter()
+                    .flat_map(|v| by[*v as usize])
+                    .collect();
+                let p = b.offsets(&moved, true);
+                let n = b.offsets(&less(&on.normals, &d.normals), false);
+                targets.push(json!({"POSITION": p, "NORMAL": n}));
+            }
+            shaped.insert(id, targets);
         }
         if let Some(tags) = face_tag_runs(&asset.mesh, &d.triangle_face) {
             mesh_tags.insert(id, tags);
@@ -388,10 +451,28 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                         made["extras"] =
                             json!({"targetNames": times.iter().map(name).collect::<Vec<_>>()});
                     }
+                    if let Some(targets) = shaped.get(mesh_id.as_str()) {
+                        prim["targets"] = json!(targets);
+                        made["weights"] = json!(vec![0.0; targets.len()]);
+                        let named = scene.meshes[mesh_id.as_str()].shapes.as_ref();
+                        let names: Vec<&String> = named.iter().flat_map(|s| s.keys()).collect();
+                        made["extras"] = json!({ "targetNames": names });
+                    }
                     made["primitives"] = json!([prim]);
                     gltf_meshes.push(made);
                 }
                 n["mesh"] = json!(idx);
+                let on = scene.shape_weights(id, None);
+                if let Some(named) = scene.meshes[mesh_id]
+                    .shapes
+                    .as_ref()
+                    .filter(|_| !on.is_empty())
+                {
+                    let all = named
+                        .keys()
+                        .map(|s| on.get(s.as_str()).copied().unwrap_or(0.0));
+                    n["weights"] = json!(all.collect::<Vec<f64>>());
+                }
                 if let Some(sid) = skin {
                     let next = skin_index.len();
                     n["skin"] = json!(*skin_index.entry(sid.as_str()).or_insert(next));
@@ -422,6 +503,15 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             "inverseBindMatrices": a,
         }));
     }
+
+    // Do the joints stand as they did when their mesh was bound? Then all move it alike.
+    let still = rest_world(scene);
+    let bound = skin_index.keys().all(|sid| {
+        let sk = &scene.skins[*sid];
+        let mut by = (0..sk.joints.len()).map(|j| still[&sk.joints[j]] * sk.inverse_bind(j));
+        let first = by.next();
+        by.all(|m| first.is_some_and(|f| m.abs_diff_eq(f, 1e-6)))
+    });
 
     // Sidecar node table: every scene node, with its engine parent and whether it is a joint.
     let joints: std::collections::BTreeSet<&str> = scene
@@ -626,6 +716,61 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 json!({"sampler": sampler, "target": {"node": node_index[id], "path": "weights"}}),
             );
         }
+        // Shape weights, all of a node's together at every time any of them has a key.
+        for id in &order {
+            let tracks: Vec<_> = scene
+                .shape_tracks
+                .range((id.to_string(), String::new())..)
+                .take_while(|((node, _), _)| node == id)
+                .map(|(_, t)| t.as_ref())
+                .collect();
+            let mesh = scene.nodes[*id].mesh.as_deref();
+            let named = mesh.and_then(|m| scene.meshes[m].shapes.as_ref());
+            let Some(named) = named.filter(|_| !tracks.is_empty()) else {
+                continue;
+            };
+            if nodes[node_index[id]].get("mesh").is_none() {
+                continue;
+            }
+            let steps = |t: &&engine3d_scene::model::Track| {
+                t.interpolation == engine3d_protocol::Interpolation::Step
+            };
+            let mut ticks: std::collections::BTreeSet<i64> = tracks
+                .iter()
+                .flat_map(|t| t.keys.iter().map(|k| k.0.max(0)))
+                .collect();
+            let all_step = tracks.iter().all(&steps);
+            if !all_step {
+                // A jump among straight lines: the value just before it, one tick earlier.
+                let jumps = tracks.iter().filter(|t| steps(t));
+                let before: Vec<i64> = jumps
+                    .flat_map(|t| t.keys.iter().map(|k| k.0 - 1))
+                    .filter(|t| *t >= 0)
+                    .collect();
+                ticks.extend(before);
+            }
+            let mut at: Vec<f32> = Vec::with_capacity(ticks.len());
+            let mut on: Vec<f32> = Vec::with_capacity(ticks.len() * named.len());
+            for t in ticks {
+                let s = scene.ticks_to_seconds(t) as f32;
+                if at.last().is_some_and(|l| *l >= s) {
+                    on.truncate(on.len() - named.len());
+                } else {
+                    at.push(s);
+                }
+                let w = scene.shape_weights(id, Some(t as f64));
+                on.extend(
+                    named
+                        .keys()
+                        .map(|n| w.get(n.as_str()).copied().unwrap_or(0.0) as f32),
+                );
+            }
+            let input = b.floats(&at, "SCALAR", 1, None, true);
+            let output = b.floats(&on, "SCALAR", 1, None, false);
+            let how = if all_step { "STEP" } else { "LINEAR" };
+            samplers.push(json!({"input": input, "output": output, "interpolation": how}));
+            channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[id], "path": "weights"}}));
+        }
         animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
     }
 
@@ -650,7 +795,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         "nodes": side_nodes,
         "skins": skin_index.iter().map(|(id, i)| json!({"gltf_skin": i, "id": id})).collect::<Vec<_>>(),
         "materials": material_index.iter().map(|(id, i)| json!({"gltf_material": i, "id": id})).collect::<Vec<_>>(),
-        "rest_is_bind_pose": true,
+        "rest_is_bind_pose": bound,
         "dropped": warnings.clone(),
     });
 
@@ -758,10 +903,12 @@ fn gltf_keys(
     (out, (!notes.is_empty()).then(|| notes.join("; ")))
 }
 
-/// Times at which moving meshes have a shape.
+/// Times at which moving meshes have a shape, and shapes of nodes a key.
 fn move_ticks(scene: &Scene) -> impl Iterator<Item = i64> + '_ {
     let moves = scene.meshes.values().filter_map(|m| m.moves.as_ref());
-    moves.flat_map(|m| m.keys.iter().map(|k| k.0))
+    let shapes = scene.shape_tracks.values();
+    let shapes = shapes.flat_map(|t| t.keys.iter().map(|k| k.0));
+    moves.flat_map(|m| m.keys.iter().map(|k| k.0)).chain(shapes)
 }
 
 /// The first whole frame at or after `ticks`, without overflowing near `i64::MAX`.

@@ -164,7 +164,11 @@ fn poses(
     let Some((from, to)) = frames else {
         return Ok(Poses(vec![at(None)?]));
     };
-    let to = if scene.tracks.is_empty() { from } else { to };
+    let to = if scene.tracks.is_empty() && scene.shape_tracks.is_empty() {
+        from
+    } else {
+        to
+    };
     let all: Result<Vec<Pose>, _> = (from..=to).map(|f| at(Some(f as f64))).collect();
     Ok(Poses(all?))
 }
@@ -1135,6 +1139,7 @@ pub fn carry_on(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let Some(moves) = scene.meshes[source].moves.clone() else {
+        warn_still(scene, id, source, ch);
         return Ok(());
     };
     let made = Mesh::clone(&scene.meshes[id].mesh);
@@ -1176,6 +1181,11 @@ pub fn warn_still(scene: &Scene, id: &str, source: &str, ch: &mut Changes) {
     let moves = scene.meshes.get(source).is_some_and(|m| m.moves.is_some());
     if moves {
         ch.warnings.push(stands_still(source, id));
+    }
+    if scene.meshes.get(source).is_some_and(|m| m.shapes.is_some()) {
+        ch.warnings.push(format!(
+            "mesh '{source}' has shapes, but '{id}' is made of it at rest and has none: do this first and mesh.shapes last"
+        ));
     }
 }
 

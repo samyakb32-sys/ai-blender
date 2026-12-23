@@ -65,6 +65,13 @@ START = [
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
     {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0]}]},
+    {"op": "mesh.shapes", "id": "m_k", "source": "m_s", "shapes": {"up": [{"at": [0, 0.5, 0], "radius": 0.4, "move": [0, 0.2, 0]}], "wide": [{"at": [0, 0, 0], "radius": 2, "scale": [1.5, 1, 1]}]}},
+    {"op": "node.create", "id": "face", "mesh": "m_k", "translation": [0, 0, 4]},
+    {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"wide": [[0, 0], [10, 1]]}},
+    {"op": "node.create", "id": "hip", "translation": [0, 3, 3]},
+    {"op": "node.create", "id": "knee", "parent": "hip", "translation": [0, -1, 0]},
+    {"op": "node.create", "id": "foot", "parent": "knee", "translation": [0, -1, 0]},
+    {"op": "constraint.reach", "id": "leg", "node": "foot", "target": "n_0", "bend": [0, 0, 1]},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
@@ -80,6 +87,9 @@ SOURCE = [
     {"op": "skin.create", "id": "sk", "node": "s", "joints": ["j0", "j1"]},
     {"op": "track.set", "node": "j1", "path": "rotation_euler_deg", "keys": [[0, [0, 0, 0]], [20, [90, 0, 0]]]},
     {"op": "track.set", "node": "n", "path": "translation", "keys": [[0, [0, 0, 0]], [20, [1, 0, 0]]]},
+    {"op": "mesh.shapes", "id": "f", "source": "b", "shapes": {"up": [{"at": [0.5, 0.5, 0.5], "radius": 0.4, "move": [0, 0.2, 0]}], "all": [{"at": [0, 0, 0], "radius": 9, "scale": [2, 1, 1]}]}},
+    {"op": "node.create", "id": "face", "mesh": "f"},
+    {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"all": [[0, 0], [10, 1]]}},
 ]  # fmt: skip
 OBJ = b"o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nf 1/1 3/1 2/1\nf 1 2 4\nf -4 -1 -2\nf 2 3 4\n"
 STL = bytes(80) + struct.pack("<I", 2) + (struct.pack("<12f", 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + b"\0\0") * 2
@@ -147,6 +157,9 @@ class Gen:
             if self.r.random() < self.extreme:
                 frames[-1] = self.r.choice(INTEGERS)
             op["keys"] = [[f, [self.number() for _ in range(width)]] for f in frames]
+        if name == "shape.set" and self.r.random() < 0.9:
+            for keys in (op.get("keys") or {}).values():
+                keys.sort(key=lambda k: k[0])
         return op
 
     def note(self, ops):
@@ -197,6 +210,9 @@ class Gen:
         if isinstance(t, list):
             t = "null" if self.r.random() < 0.05 else next(x for x in t if x != "null")
         if t == "object":
+            if isinstance(s.get("additionalProperties"), dict):
+                names = self.r.sample(["up", "wide", "in", "out"], self.r.randint(1, 2))
+                return {k: self.value(s["additionalProperties"], k, name, depth + 1) for k in names}
             need = s.get("required", [])
             return {
                 k: self.value(v, k, name, depth + 1)

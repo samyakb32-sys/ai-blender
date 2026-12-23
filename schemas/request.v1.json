@@ -3204,6 +3204,101 @@
         },
         {
           "additionalProperties": false,
+          "description": "Copy a mesh and give the copy named shapes it can take (Blender's shape keys, glTF's\nmorph targets): a smile, a blink, a flexed muscle. `shape.set` turns them on by a\nweight, alone or together, per node and over time. Make shapes last, after subdividing\nor cutting, and before `skin.create`.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.shapes",
+              "type": "string"
+            },
+            "shapes": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ShapeDef"
+              },
+              "description": "Shape name to how the mesh looks with it fully on. At most 256.",
+              "type": "object"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "source",
+            "shapes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.",
+          "properties": {
+            "interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Interpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Between these keys: `linear` (default) or `step`."
+            },
+            "keys": {
+              "additionalProperties": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "format": "double",
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "description": "Shape name to `[frame, weight]` keys, rising; they replace earlier keys and take over\nfrom the weight. An empty list deletes the keys.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "shape.set",
+              "type": "string"
+            },
+            "weights": {
+              "additionalProperties": {
+                "format": "double",
+                "type": "number"
+              },
+              "description": "Shape name to weight. Shapes not named keep theirs.",
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose\nbecomes the bind pose (inverse bind matrices are computed so the mesh does not move at\nrest), and `node` gets the skin. Animate the joints with `track.set`.\n\nAs in glTF, a skinned mesh follows its joints only: moving the skinned node itself\nafterwards does not move the mesh. Joint nodes cannot be deleted while a skin uses them.",
           "properties": {
             "id": {
@@ -3839,6 +3934,62 @@
             },
             "target": {
               "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Inverse kinematics: turn the joints above `node` (a hand, a foot, a tail tip) so that\nits origin meets `target`'s origin. Bone lengths never change; a target too far away is\npointed at with the chain straight, and reported (`CONSTRAINT_OUT_OF_REACH`). Drives\nthe rotation of the chain's joints. The target must not hang from the chain.",
+          "properties": {
+            "bend": {
+              "description": "Which way the middle of the chain points as the chain was built (knees forward, elbows\nback), in the space of the top joint's parent; it swings along as the limb does.\nDefault: the way the joints are already bent, so a chain built straight needs it.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "bones": {
+              "description": "Bones that bend: this many joints above `node` are turned. Default 2 (an arm or a\nleg: shoulder and elbow, hip and knee), at most 64.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "node": {
+              "description": "The end of the chain.",
+              "type": "string"
+            },
+            "op": {
+              "const": "constraint.reach",
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "turn": {
+              "description": "Also turn `node` as `target` is turned (a foot flat on the floor, a hand on a\nhandle). Default false: it keeps its own rotation and follows the last bone.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [
@@ -4716,6 +4867,93 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "radius"
+      ],
+      "type": "object"
+    },
+    "ShapeDef": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ShapePull"
+          },
+          "type": "array"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "Soft pulls on the mesh, or the ID of a mesh with the same points in other places."
+    },
+    "ShapePull": {
+      "additionalProperties": false,
+      "description": "Moves the points near `at` (mesh space): all the way at `at`, fading smoothly to nothing\nat `radius`. Pulls of one shape add up, each measured on the mesh at rest. A `move` over\ntwo thirds of `radius`, or a `scale` over 2.4, folds the surface over itself.",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "mirror": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Axis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Do the same on the other side of the plane through the origin across this axis\n(`\"x\"` for the other corner of a mouth)."
+        },
+        "move": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "radius": {
+          "$ref": "#/$defs/PartRadius",
+          "description": "A number, or `[x, y, z]` half extents."
+        },
+        "rotation_euler_deg": {
+          "description": "Turn about `at`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Factors about `at`: under 1 draws together, over 1 swells. `[1,0.1,1]` flattens.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
             "null"
           ]
         }

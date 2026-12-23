@@ -263,7 +263,7 @@ pub struct Gpu {
     pub shadow_skin_pipeline: wgpu::RenderPipeline,
     pub palette_layout: wgpu::BindGroupLayout,
     /// Skin vertex buffers by `mesh hash:weights hash`.
-    pub skin_buffers: HashMap<String, wgpu::Buffer>,
+    pub skin_buffers: std::cell::RefCell<HashMap<String, wgpu::Buffer>>,
     pub uniform_align: u64,
     pub frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
@@ -844,7 +844,7 @@ impl Gpu {
             id_skin_pipeline,
             shadow_skin_pipeline,
             palette_layout,
-            skin_buffers: HashMap::new(),
+            skin_buffers: Default::default(),
             uniform_align: limits.min_uniform_buffer_offset_alignment as u64,
             frame_layout,
             material_layout,
@@ -1037,9 +1037,9 @@ impl Gpu {
 
     /// Upload the per-draw-vertex joints and weights of `skin` on `mesh_hash` (the mesh
     /// must be uploaded already). Returns the cache key.
-    pub fn upload_skin(&mut self, mesh_hash: &str, skin: &engine3d_scene::Skin) -> String {
+    pub fn upload_skin(&self, mesh_hash: &str, skin: &engine3d_scene::Skin) -> String {
         let key = format!("{mesh_hash}:{}", skin.weights_hash);
-        if self.skin_buffers.contains_key(&key) {
+        if self.skin_buffers.borrow().contains_key(&key) {
             return key;
         }
         let Some(mesh) = self.mesh(mesh_hash) else {
@@ -1056,7 +1056,7 @@ impl Gpu {
                 contents: bytemuck::cast_slice(&data),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-        self.skin_buffers.insert(key.clone(), buf);
+        self.skin_buffers.borrow_mut().insert(key.clone(), buf);
         key
     }
 
@@ -1166,13 +1166,14 @@ impl Gpu {
                 .borrow_mut()
                 .retain(|k, _| live.contains(k.as_str()));
         }
-        if self.skin_buffers.len() > CACHE_SOFT_LIMIT {
+        if self.skin_buffers.borrow().len() > CACHE_SOFT_LIMIT {
             let live: HashSet<&str> = scene
                 .skins
                 .values()
                 .map(|s| s.weights_hash.as_str())
                 .collect();
             self.skin_buffers
+                .borrow_mut()
                 .retain(|k, _| k.split(':').nth(1).is_some_and(|w| live.contains(w)));
         }
         if self.textures.len() > CACHE_SOFT_LIMIT || self.materials.len() > CACHE_SOFT_LIMIT {

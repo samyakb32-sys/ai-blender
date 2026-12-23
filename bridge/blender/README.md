@@ -58,7 +58,7 @@ It carries what the GLB cannot:
 | `nodes[].parent` | Blender's importer re-parents scene roots under the armature when a skin's joints include a root; the bridge restores the original parents of plain nodes. |
 | `fps`, `frame_range` | Blender's importer converts key times with the scene's current frame rate (24 by default), so the bridge sets it first. |
 | `unit_scale` | glTF is always metres; Blender's `scale_length` is recorded. |
-| `rest_is_bind_pose` | Always true for engine3d. Picks the importer's bind-pose mode (`guess_original_bind_pose = False`) so bones sit at the real joint positions. |
+| `rest_is_bind_pose` | True while the joints rest where they were when the mesh was bound. Then the importer's bind-pose mode is `guess_original_bind_pose = False`, so bones sit at the real joint positions; a rig posed since (moved joints, `constraint.reach`) is bound in its first pose. |
 | `nodes[].area` | `size` and `lumens` of an area light, which glTF can only hold as a wide spot; the bridge turns it back into a Blender area light. |
 | `dropped` | What the writer could not carry: Blender modifiers (applied), constraints (baked), shape keys, curves (converted). |
 

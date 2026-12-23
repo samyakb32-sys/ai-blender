@@ -132,6 +132,10 @@ pub enum Op {
     CameraLookAt(CameraLookAt),
     #[serde(rename = "camera.frame")]
     CameraFrame(CameraFrame),
+    #[serde(rename = "mesh.shapes")]
+    MeshShapes(MeshShapes),
+    #[serde(rename = "shape.set")]
+    ShapeSet(ShapeSet),
     #[serde(rename = "skin.create")]
     SkinCreate(SkinCreate),
     #[serde(rename = "skin.delete")]
@@ -162,6 +166,8 @@ pub enum Op {
     ConstraintUpright(ConstraintUpright),
     #[serde(rename = "constraint.yaw")]
     ConstraintYaw(ConstraintYaw),
+    #[serde(rename = "constraint.reach")]
+    ConstraintReach(ConstraintReach),
     #[serde(rename = "constraint.frame")]
     ConstraintFrame(ConstraintFrame),
     #[serde(rename = "constraint.delete")]
@@ -219,6 +225,8 @@ impl Op {
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
             Op::TrackDelete(_) => "track.delete",
+            Op::MeshShapes(_) => "mesh.shapes",
+            Op::ShapeSet(_) => "shape.set",
             Op::SkinCreate(_) => "skin.create",
             Op::SkinDelete(_) => "skin.delete",
             Op::ConstraintRest(_) => "constraint.rest",
@@ -230,6 +238,7 @@ impl Op {
             Op::ConstraintLookAt(_) => "constraint.look_at",
             Op::ConstraintUpright(_) => "constraint.upright",
             Op::ConstraintYaw(_) => "constraint.yaw",
+            Op::ConstraintReach(_) => "constraint.reach",
             Op::ConstraintFrame(_) => "constraint.frame",
             Op::ConstraintLine(_) => "constraint.line",
             Op::ConstraintCircle(_) => "constraint.circle",
@@ -1848,6 +1857,32 @@ pub struct ConstraintYaw {
     pub target: String,
 }
 
+/// Inverse kinematics: turn the joints above `node` (a hand, a foot, a tail tip) so that
+/// its origin meets `target`'s origin. Bone lengths never change; a target too far away is
+/// pointed at with the chain straight, and reported (`CONSTRAINT_OUT_OF_REACH`). Drives
+/// the rotation of the chain's joints. The target must not hang from the chain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintReach {
+    pub id: String,
+    /// The end of the chain.
+    pub node: String,
+    pub target: String,
+    /// Bones that bend: this many joints above `node` are turned. Default 2 (an arm or a
+    /// leg: shoulder and elbow, hip and knee), at most 64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bones: Option<u32>,
+    /// Which way the middle of the chain points as the chain was built (knees forward, elbows
+    /// back), in the space of the top joint's parent; it swings along as the limb does.
+    /// Default: the way the joints are already bent, so a chain built straight needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<Vec3>,
+    /// Also turn `node` as `target` is turned (a foot flat on the floor, a hand on a
+    /// handle). Default false: it keeps its own rotation and follows the last bone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<bool>,
+}
+
 /// Keep `target` (and, by `bounds`, its children) in view of `camera` from a fixed
 /// direction, as `camera.frame` does once, at every frame. Uses the camera's own field of
 /// view and near and far clips; drives its eye and aim.
@@ -1975,6 +2010,67 @@ pub enum Interpolation {
     Linear,
     /// Shortest-path quaternion interpolation (rotation only).
     Slerp,
+}
+
+/// Copy a mesh and give the copy named shapes it can take (Blender's shape keys, glTF's
+/// morph targets): a smile, a blink, a flexed muscle. `shape.set` turns them on by a
+/// weight, alone or together, per node and over time. Make shapes last, after subdividing
+/// or cutting, and before `skin.create`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshShapes {
+    pub id: String,
+    pub source: String,
+    /// Shape name to how the mesh looks with it fully on. At most 256.
+    pub shapes: std::collections::BTreeMap<String, ShapeDef>,
+}
+
+/// Soft pulls on the mesh, or the ID of a mesh with the same points in other places.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ShapeDef {
+    Pulls(Vec<ShapePull>),
+    Mesh(String),
+}
+
+/// Moves the points near `at` (mesh space): all the way at `at`, fading smoothly to nothing
+/// at `radius`. Pulls of one shape add up, each measured on the mesh at rest. A `move` over
+/// two thirds of `radius`, or a `scale` over 2.4, folds the surface over itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapePull {
+    pub at: Vec3,
+    /// A number, or `[x, y, z]` half extents.
+    pub radius: PartRadius,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<Vec3>,
+    /// Factors about `at`: under 1 draws together, over 1 swells. `[1,0.1,1]` flattens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+    /// Turn about `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    /// Do the same on the other side of the plane through the origin across this axis
+    /// (`"x"` for the other corner of a mouth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Axis>,
+}
+
+/// Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeSet {
+    pub node: String,
+    /// Shape name to weight. Shapes not named keep theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<std::collections::BTreeMap<String, f64>>,
+    /// Shape name to `[frame, weight]` keys, rising; they replace earlier keys and take over
+    /// from the weight. An empty list deletes the keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<std::collections::BTreeMap<String, Vec<(i64, f64)>>>,
+    /// Between these keys: `linear` (default) or `step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<Interpolation>,
 }
 
 /// Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose
@@ -2843,6 +2939,9 @@ pub struct NodeReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
     pub visible: bool,
+    /// Weights of the mesh's shapes at this frame, those that are not 0.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shapes: std::collections::BTreeMap<String, f64>,
     pub world_translation: Vec3,
     pub world_rotation: Quat,
     pub world_scale: Vec3,
@@ -2888,6 +2987,9 @@ pub struct Topology {
     /// First and last frame between which it changes shape (cloth in motion).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moves: Option<[i64; 2]>,
+    /// Names of the shapes the mesh can take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

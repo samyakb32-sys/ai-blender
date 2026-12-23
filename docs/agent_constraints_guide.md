@@ -1,6 +1,6 @@
 # Placing objects that follow edits
 
-Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror, line, circle, look_at, upright, yaw, frame and delete (see the tool schema for fields). Forward is local −Z, top +Y. Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
+Use metres, Y up and integer frames. Available: rest, align, offset, attach, inside, mirror, line, circle, look_at, upright, yaw, reach, frame and delete (see the tool schema for fields). Forward is local −Z, top +Y. Create endpoints first. Give the relation its own unique ID. Resending that ID replaces the entire definition.
 
 | Intent | Choose | Frequent mistake and repair |
 |---|---|---|
@@ -15,6 +15,7 @@ Use metres, Y up and integer frames. Available: rest, align, offset, attach, ins
 | Arrange round a centre | constraint.circle | Drives X and Z of each origin; add constraint.yaw per member to face the centre. Chord s needs radius s/(2 sin(π/n)). |
 | Aim at something | constraint.look_at | Owns the whole rotation. Not with upright or yaw. Not with rest, align or inside on the same node: place a parent and aim a child. |
 | Stand square to a surface | constraint.upright | normal is in the target's local space. Combine with yaw to set heading too. |
+| Put a hand or foot on something (IK) | constraint.reach | Turns the joints above node, so nothing else may move or turn those joints. The target is an empty node outside the limb: key that, not the joints. Give bend when the limb is built straight. CONSTRAINT_OUT_OF_REACH: move the target or the top joint closer. |
 | Keep a subject in shot | constraint.frame | Uses the camera's own FOV and near/far: recreate the camera with a larger far if it reports UNREACHABLE. Set aspect to the render's width/height (narrower renders warn CONSTRAINT_ASPECT). |
 | Aim a camera, spot light or area light | constraint.look_at with camera or light | Give exactly one of node, camera, light. Only spot and area lights can be aimed; point and directional lights are WRONG_KIND. |
 | Face something while level | constraint.yaw | Turns about world +Y. Works with a sliding rest (chairs on a floor), not with X or Z box rules. |

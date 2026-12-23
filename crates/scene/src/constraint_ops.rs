@@ -20,6 +20,7 @@ pub(super) fn constraint_op_id(op: &Op) -> Option<&str> {
         Op::ConstraintLookAt(o) => &o.id,
         Op::ConstraintUpright(o) => &o.id,
         Op::ConstraintYaw(o) => &o.id,
+        Op::ConstraintReach(o) => &o.id,
         Op::ConstraintFrame(o) => &o.id,
         Op::ConstraintLine(o) => &o.id,
         Op::ConstraintCircle(o) => &o.id,
@@ -246,6 +247,15 @@ pub(super) fn constraint_op(
             (&o.id, &o.node, &o.target, rule)
         }
         Op::ConstraintYaw(o) => (&o.id, &o.node, &o.target, Rule::Yaw),
+        Op::ConstraintReach(o) => {
+            require(scene, cx, "node", &o.node, Kind::Node)?;
+            let rule = Rule::Reach {
+                chain: chain_above(scene, cx, &o.node, o.bones.unwrap_or(2))?,
+                bend: o.bend.map(|b| direction(cx, "bend", b)).transpose()?,
+                turn: o.turn.unwrap_or(false),
+            };
+            (&o.id, &o.node, &o.target, rule)
+        }
         _ => unreachable!("constraint_op called with {}", op.name()),
     };
     let existed = upsert_id(scene, cx, id, Kind::Constraint)?;
@@ -274,6 +284,36 @@ pub(super) fn constraint_op(
         ch.create(id);
     }
     Ok(())
+}
+
+/// The `bones` nodes above `node`, top first.
+fn chain_above(scene: &Scene, cx: &Ctx, node: &str, bones: u32) -> Result<Vec<String>, ErrorInfo> {
+    if !(1..=64).contains(&bones) {
+        return Err(cx.err(
+            ErrorCode::InvalidValue,
+            "bones",
+            "bones must be within 1..64",
+        ));
+    }
+    let mut chain = Vec::new();
+    let mut at = node;
+    while chain.len() < bones as usize {
+        let Some(up) = scene.nodes[at].parent.as_deref() else {
+            let found = chain.len();
+            return Err(cx
+                .err(
+                    ErrorCode::InvalidValue,
+                    "bones",
+                    format!("'{node}' has {found} node(s) above it, but {bones} bones were asked for"),
+                )
+                .with_id(node)
+                .with_hint("The joints of a limb are nodes, each the child of the one before (hip, knee, foot). Parent them so, or give a smaller bones."));
+        };
+        chain.push(up.to_owned());
+        at = up;
+    }
+    chain.reverse();
+    Ok(chain)
 }
 
 /// The members of a `line` or `circle`: two or more distinct existing nodes.
@@ -401,6 +441,8 @@ pub fn finish_batch(
     let pose = solve(after, None).map_err(|e| blame(e, ops, after))?;
     crate::constrain::solve_views(after, &pose).map_err(|e| blame(e, ops, after))?;
     masked_views(before, after, ch);
+    ch.warnings
+        .extend(crate::constrain::out_of_reach(after, &pose));
     // One warning per driven node, in ID order.
     let mut driven: std::collections::BTreeMap<&str, ([bool; 3], Vec<&str>)> = Default::default();
     masked_rotations(before, after, ch);
@@ -479,14 +521,20 @@ fn masked_rotations(before: &Scene, after: &Scene, ch: &mut Changes) {
     for (id, c) in &after.constraints {
         let t = c.turns();
         if t != [false, false] {
-            let d = turned.entry(c.follower()).or_default();
-            d.0 = [d.0[0] || t[0], d.0[1] || t[1]];
-            d.1.push(id);
+            for f in c.followers() {
+                let d = turned.entry(f).or_default();
+                d.0 = [d.0[0] || t[0], d.0[1] || t[1]];
+                d.1.push(id);
+            }
         }
     }
     let fully = |s: &Scene, node: &str| {
         let mut t = [false; 2];
-        for c in s.constraints.values().filter(|c| c.follower() == node) {
+        for c in s
+            .constraints
+            .values()
+            .filter(|c| c.followers().contains(&node))
+        {
             t = [t[0] || c.turns()[0], t[1] || c.turns()[1]];
         }
         t == [true, true]
@@ -619,6 +667,7 @@ fn nearest_edit(cids: &[String], ops: &[Op], scene: &Scene) -> Option<(usize, St
         .flat_map(|c| {
             let mut v = c.followers();
             v.push(c.target());
+            v.push(c.follower());
             v
         })
         .collect();

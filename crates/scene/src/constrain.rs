@@ -133,6 +133,9 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         if let Rule::Line { nodes, .. } = &c.rule {
             line_members(scene, cid, nodes, &mut edges)?;
         }
+        if let Rule::Reach { chain, .. } = &c.rule {
+            chain_holds(scene, cid, &c.node, chain)?;
+        }
         let t = c.target();
         let mode = c.bounds();
         // A row is centred on its target's origin: only its members are measured.
@@ -217,6 +220,7 @@ fn plan(scene: &Scene) -> Result<Plan<'_>, SolveError> {
         }
     }
     unturned_rows(scene, &driven)?;
+    still_chains(scene, &driven)?;
     aim_box_cycles(scene, &driven)?;
 
     // Kahn's algorithm, smallest ID first, so the order never depends on hashing.
@@ -283,6 +287,70 @@ fn line_members<'a>(
         if let Some(p) = scene.nodes[n.as_str()].parent.as_deref() {
             for m in nodes {
                 edges.entry((p, m.as_str())).or_insert(Some(cid));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The joints of a `reach` are still the ones above its end, and the end is not skinned.
+fn chain_holds(scene: &Scene, cid: &str, end: &str, chain: &[String]) -> Result<(), SolveError> {
+    if scene.nodes[end].skin.is_some() {
+        return Err(SolveError::new(
+            ErrorCode::ConstraintUnsupported,
+            cid,
+            "node",
+            format!("'{end}' is skinned: its mesh is drawn from its joints, so it is not the end of a chain"),
+        )
+        .id(end)
+        .hint("Name the last joint (the hand, the foot) as node."));
+    }
+    let mut at = end;
+    for want in chain.iter().rev() {
+        let up = scene.nodes[at].parent.as_deref();
+        if up != Some(want) {
+            return Err(SolveError::new(
+                ErrorCode::ConstraintUnsupported,
+                cid,
+                "node",
+                format!("'{at}' no longer hangs from '{want}', a joint of '{cid}'"),
+            )
+            .id(at)
+            .cause(at, "parent")
+            .hint(format!(
+                "Send constraint.reach '{cid}' again after changing parents, or delete it first."
+            )));
+        }
+        at = want;
+    }
+    Ok(())
+}
+
+/// A `reach` turns its joints knowing where each hangs, so no other rule may move one
+/// below the top.
+fn still_chains(scene: &Scene, driven: &BTreeMap<&str, Vec<&str>>) -> Result<(), SolveError> {
+    for (cid, c) in &scene.constraints {
+        let Rule::Reach { chain, .. } = &c.rule else {
+            continue;
+        };
+        for n in chain[1..].iter().chain([&c.node]) {
+            let mover = driven.get(n.as_str()).and_then(|cs| {
+                cs.iter()
+                    .find(|m| scene.constraints[**m].writes() != [false; 3])
+            });
+            if let Some(m) = mover {
+                let late = if *m > cid.as_str() { m } else { cid.as_str() };
+                let mut e = SolveError::new(
+                    ErrorCode::ConstraintUnsupported,
+                    late,
+                    "node",
+                    format!("'{m}' moves '{n}', which hangs on the chain that '{cid}' turns"),
+                )
+                .id(n)
+                .hint("A chain keeps its bone lengths, so only its top joint can be moved. Move the reach's target instead.");
+                e.info.constraints = vec![cid.clone(), (*m).to_owned()];
+                e.info.constraints.sort();
+                return Err(e);
             }
         }
     }
@@ -445,6 +513,8 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
         local: BTreeMap::new(),
         world: BTreeMap::new(),
     };
+    // Rotations of chain joints, found when each chain's top is.
+    let mut chains: BTreeMap<&str, DQuat> = BTreeMap::new();
     for &id in &plan.order {
         let node = &scene.nodes[id];
         let parent_world = node
@@ -497,7 +567,19 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
                     return Err(e);
                 }
                 let q0 = (prot * DQuat::from_array(trs.rotation)).normalize();
-                let q = orient(scene, &pose, &turns, p, q0)?;
+                let reach = turns
+                    .iter()
+                    .find(|c| matches!(scene.constraints[**c].rule, Rule::Reach { .. }));
+                if let Some(cid) = reach {
+                    let c = scene.constraints[*cid].as_ref();
+                    if matches!(&c.rule, Rule::Reach { chain, .. } if chain[0] == id) {
+                        chains.extend(bend_chain(scene, &pose, cid, c, p, parent_world, ticks)?);
+                    }
+                }
+                let q = match chains.get(id) {
+                    Some(q) => *q,
+                    None => orient(scene, &pose, &turns, p, q0)?,
+                };
                 trs.rotation = canon((prot.inverse() * q).normalize()).to_array();
                 m_box = parent_world * trs.matrix();
                 want_rot = Some(q);
@@ -566,6 +648,204 @@ pub fn solve(scene: &Scene, ticks: Option<f64>) -> Result<Pose, SolveError> {
         pose.local.insert(id.to_owned(), trs);
     }
     Ok(pose)
+}
+
+/// The world rotations that make a chain's end meet its target.
+///
+/// The chain's base pose gives where it points and which way it bends. That frame takes the
+/// shortest turn to point at the target; in it, every joint bends by its share (as in the
+/// base pose, or evenly) of one angle, found so that the end is as far away as the target.
+/// With two bones this is the triangle of the law of cosines.
+fn bend_chain<'a>(
+    scene: &'a Scene,
+    pose: &Pose,
+    cid: &str,
+    c: &'a Constraint,
+    top: DVec3,
+    parent_world: DMat4,
+    ticks: Option<f64>,
+) -> Result<Vec<(&'a str, DQuat)>, SolveError> {
+    let Rule::Reach { chain, bend, turn } = &c.rule else {
+        unreachable!("only a reach bends a chain")
+    };
+    let body = similarity(&scene.nodes[&chain[0]], &chain[0], parent_world, &[cid])?;
+    let mut size = parent_world.x_axis.truncate().length();
+    // Each joint's base rotation, and its bone (to the next node) as the base pose has it,
+    // all in the space of the body.
+    let mut turned = DQuat::IDENTITY;
+    let mut base: Vec<(DQuat, DVec3)> = Vec::with_capacity(chain.len());
+    for (i, id) in chain.iter().enumerate() {
+        let next = chain.get(i + 1).unwrap_or(&c.node);
+        let node = &scene.nodes[id];
+        let own = local_at(scene, id, node.local, ticks);
+        let to = local_at(scene, next, scene.nodes[next].local, ticks).translation;
+        turned = (turned * DQuat::from_array(node.local.rotation)).normalize();
+        let bone = turned * (DVec3::from_array(own.scale) * DVec3::from_array(to)) * size;
+        if bone.length().is_nan() || bone.length() < 1e-9 {
+            return Err(SolveError::new(
+                ErrorCode::ConstraintUnsupported,
+                cid,
+                "node",
+                format!("'{next}' is at the origin of '{id}', so there is no bone between them to turn"),
+            )
+            .id(next)
+            .cause(next, "translation")
+            .hint("Give every joint of the chain a translation from the one above it, or a smaller bones."));
+        }
+        size *= own.scale[0];
+        base.push((turned, bone));
+    }
+    let span: DVec3 = base.iter().map(|b| b.1).sum();
+    let along = match span.try_normalize() {
+        Some(d) if span.length() > 1e-9 => d,
+        _ => base[0].1.normalize(),
+    };
+    // How far the base pose's joints stand off the straight line, on their side of it.
+    let mut at = DVec3::ZERO;
+    let mut off = DVec3::ZERO;
+    for (_, bone) in &base[..base.len() - 1] {
+        at += *bone;
+        let out = project(at, along);
+        if out.length() > off.length() {
+            off = out;
+        }
+    }
+    let total: f64 = base.iter().map(|b| b.1.length()).sum();
+    let straight = off.length() < 1e-4 * total;
+    let side = match bend {
+        Some(b) => project(DVec3::from_array(*b).normalize(), along),
+        None => off,
+    };
+    let side = if side.length() > 1e-6 && (bend.is_some() || !straight) {
+        side.normalize()
+    } else if chain.len() == 1 {
+        along.any_orthonormal_vector() // one bone does not bend
+    } else {
+        let msg = match bend {
+            Some(_) => format!(
+                "bend points along the chain from '{}' to '{}'",
+                chain[0], c.node
+            ),
+            None => format!(
+                "the chain from '{}' to '{}' is straight, so it is not known which way to bend it",
+                chain[0], c.node
+            ),
+        };
+        return Err(SolveError::new(ErrorCode::ConstraintUnsupported, cid, "bend", msg)
+            .id(&c.node)
+            .hint("Give bend: the way the middle joint should point, e.g. [0,0,1] for a knee or [0,0,-1] for an elbow of a character that faces +Z."));
+    };
+    // Each joint's share of the bending, in the plane of `along` and `side`.
+    let flat = |v: DVec3| v.dot(side).atan2(v.dot(along));
+    let mut share: Vec<f64> = base
+        .windows(2)
+        .map(|w| {
+            (flat(w[0].1) - flat(w[1].1))
+                .sin()
+                .atan2((flat(w[0].1) - flat(w[1].1)).cos())
+        })
+        .collect();
+    let most = share.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+    if straight || bend.is_some_and(|_| off.dot(side) <= 0.0) || most < 1e-3 {
+        share.fill(1.0);
+    } else {
+        share.iter_mut().for_each(|s| *s /= most);
+    }
+    let lengths: Vec<f64> = base.iter().map(|b| b.1.length()).collect();
+    // The end, and the direction of each bone, when the joints bend by their share of `a`.
+    let curl = |a: f64| -> (glam::DVec2, Vec<f64>) {
+        let (mut end, mut dir) = (glam::DVec2::ZERO, 0.0);
+        let mut dirs = Vec::with_capacity(lengths.len());
+        for (i, l) in lengths.iter().enumerate() {
+            if i > 0 {
+                dir -= a * share[i - 1];
+            }
+            dirs.push(dir);
+            end += glam::DVec2::from_angle(dir) * *l;
+        }
+        (end, dirs)
+    };
+    let goal = body.inverse() * (pose.world[c.target.as_str()].w_axis.truncate() - top);
+    let far = goal.length();
+    let a = if far >= total || share.is_empty() {
+        0.0
+    } else {
+        // The first angle that brings the end near enough, then halving.
+        const STEPS: u32 = 180;
+        let step = |k: u32| std::f64::consts::PI * f64::from(k) / f64::from(STEPS);
+        let near = |a: f64| curl(a).0.length();
+        match (1..=STEPS).find(|k| near(step(*k)) <= far) {
+            Some(k) => {
+                let (mut lo, mut hi) = (step(k - 1), step(k));
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    if near(mid) > far {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                0.5 * (lo + hi)
+            }
+            // Too close for these bones: as near as they come.
+            None => (0..=STEPS)
+                .map(step)
+                .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+                .unwrap_or(0.0),
+        }
+    };
+    let (end, dirs) = curl(a);
+    let lean = if end.length() > 1e-12 {
+        end.to_angle()
+    } else {
+        0.0
+    };
+    // The whole chain swings the short way to point at the target.
+    let aim = if far > 1e-9 { goal / far } else { along };
+    let swing = if along.dot(aim) < -1.0 + 1e-12 {
+        DQuat::from_axis_angle(along.cross(side), std::f64::consts::PI)
+    } else {
+        DQuat::from_rotation_arc(along, aim)
+    };
+    let out = chain
+        .iter()
+        .zip(&base)
+        .zip(&dirs)
+        .map(|((id, (q, bone)), dir)| {
+            let (s, co) = (dir - lean).sin_cos();
+            let want = swing * (along * co + side * s);
+            let had = swing * bone.normalize();
+            let arc = if had.dot(want) < -1.0 + 1e-12 {
+                DQuat::from_axis_angle(swing * along.cross(side), std::f64::consts::PI)
+            } else {
+                DQuat::from_rotation_arc(had, want)
+            };
+            (id.as_str(), (body * arc * swing * *q).normalize())
+        });
+    let mut out: Vec<_> = out.collect();
+    if *turn {
+        let (_, q, _) = pose.world[c.target.as_str()].to_scale_rotation_translation();
+        out.push((c.node.as_str(), q.normalize()));
+    }
+    Ok(out)
+}
+
+/// A line for every chain whose end does not meet its target at `pose`.
+pub fn out_of_reach(scene: &Scene, pose: &Pose) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, c) in &scene.constraints {
+        let Rule::Reach { .. } = &c.rule else {
+            continue;
+        };
+        let (gap, _, _) = measure(scene, pose, c);
+        if gap > EPS {
+            out.push(format!(
+                "CONSTRAINT_OUT_OF_REACH: '{}' stops {gap:.3} m from '{}' ({id}): the target is too far for the bones, or closer than they can fold. Move the target or the body, or lengthen the bones.",
+                c.node, c.target
+            ));
+        }
+    }
+    out
 }
 
 /// Rotation part of a parent that turned children can be solved under: equal positive
@@ -1097,8 +1377,7 @@ fn bounds_at(scene: &Scene, nodes: &[&str], root: DMat4, ticks: Option<f64>) -> 
             pw * local_at(scene, n, node.local, ticks).matrix()
         };
         world.insert(n, m);
-        let nb = node.mesh.as_ref();
-        if let Some(nb) = nb.and_then(|id| scene.mesh_bounds(id, &m, ticks)) {
+        if let Some(nb) = scene.mesh_bounds(n, &m, ticks) {
             if !nb.is_empty() {
                 b = b.union(&nb);
             }
@@ -1326,9 +1605,11 @@ fn rule_delta(
             );
             Ok(DVec3::new(want.x - p0.x, 0.0, want.z - p0.z))
         }
-        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => {
-            Ok(DVec3::ZERO)
-        }
+        Rule::LookAt { .. }
+        | Rule::Upright { .. }
+        | Rule::Yaw
+        | Rule::Reach { .. }
+        | Rule::Frame { .. } => Ok(DVec3::ZERO),
     }
 }
 
@@ -1373,6 +1654,13 @@ fn ring_point(centre: DVec3, radius: f64, start_deg: f64, k: usize, n: usize) ->
 pub fn measure(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>, Option<f64>) {
     if !c.on_node() {
         return (0.0, None, None);
+    }
+    if let Rule::Reach { turn, .. } = &c.rule {
+        let at = |id: &str| pose.world.get(id).copied().unwrap_or(DMat4::IDENTITY);
+        let (end, goal) = (at(&c.node), at(&c.target));
+        let gap = (end.w_axis - goal.w_axis).truncate().length();
+        let (_, q, _) = goal.to_scale_rotation_translation();
+        return (gap, None, turn.then(|| rot_error(end, q.normalize())));
     }
     if c.turns() != [false, false] {
         return (0.0, None, Some(measure_turn(scene, pose, c)));
@@ -1552,7 +1840,11 @@ fn measure_move(scene: &Scene, pose: &Pose, c: &Constraint) -> (f64, Option<f64>
                 .fold(0.0, f64::max);
             (err, None)
         }
-        Rule::LookAt { .. } | Rule::Upright { .. } | Rule::Yaw | Rule::Frame { .. } => (0.0, None),
+        Rule::LookAt { .. }
+        | Rule::Upright { .. }
+        | Rule::Yaw
+        | Rule::Reach { .. }
+        | Rule::Frame { .. } => (0.0, None),
     }
 }
 
@@ -1638,6 +1930,17 @@ pub fn to_op(id: &str, c: &Constraint) -> serde_json::Value {
             }
         }
         Rule::Yaw => {}
+        Rule::Reach { chain, bend, turn } => {
+            if chain.len() != 2 {
+                o["bones"] = json!(chain.len());
+            }
+            if let Some(b) = bend {
+                o["bend"] = json!(b);
+            }
+            if *turn {
+                o["turn"] = json!(true);
+            }
+        }
         Rule::Line {
             axis, gap, bounds, ..
         } => {
@@ -1715,6 +2018,174 @@ mod tests {
             let pose = Pose::try_evaluate_nodes(&s, Some(frame), &["ball"]).unwrap();
             let got = pose.world["ball"].w_axis.x;
             assert!((got - x).abs() < 1e-6, "frame {frame}: {got} != {x}");
+        }
+    }
+
+    fn scene(ops: &[&str]) -> Scene {
+        let mut s = Scene::default();
+        let mut ch = Changes::default();
+        for (i, op) in ops.iter().enumerate() {
+            apply_op(&mut s, &serde_json::from_str(op).unwrap(), i, &mut ch).unwrap();
+        }
+        s
+    }
+
+    fn at(pose: &Pose, id: &str) -> glam::DVec3 {
+        pose.world[id].w_axis.truncate()
+    }
+
+    const LEG: [&str; 5] = [
+        r#"{"op":"node.create","id":"body","translation":[0,1,0],"rotation_euler_deg":[0,90,0]}"#,
+        r#"{"op":"node.create","id":"hip","parent":"body"}"#,
+        r#"{"op":"node.create","id":"knee","parent":"hip","translation":[0,-0.5,0]}"#,
+        r#"{"op":"node.create","id":"foot","parent":"knee","translation":[0,-0.4,0]}"#,
+        r#"{"op":"node.create","id":"mark","translation":[0.3,0.4,0.1],"rotation_euler_deg":[0,30,10]}"#,
+    ];
+
+    /// Two bones: the end meets the target, bones keep their length, and the knee is where
+    /// the law of cosines puts it, on the side asked for.
+    #[test]
+    fn a_leg_reaches_its_mark() {
+        let mut ops = LEG.to_vec();
+        ops.push(r#"{"op":"constraint.reach","id":"step","node":"foot","target":"mark","bend":[0,0,1],"turn":true}"#);
+        let s = scene(&ops);
+        let pose = super::solve(&s, None).unwrap();
+        let (hip, knee, foot) = (at(&pose, "hip"), at(&pose, "knee"), at(&pose, "foot"));
+        let mark = at(&pose, "mark");
+        assert!((foot - mark).length() < 1e-9, "{foot} {mark}");
+        assert!((knee.distance(hip) - 0.5).abs() < 1e-12);
+        assert!((knee.distance(foot) - 0.4).abs() < 1e-12);
+        let d = hip.distance(mark);
+        let along = (0.25 + d * d - 0.16) / (2.0 * d);
+        let dir = (mark - hip) / d;
+        assert!(((knee - hip).dot(dir) - along).abs() < 1e-9);
+        // The body is turned a quarter: its +Z is the world's +X.
+        let out = (knee - hip) - dir * along;
+        assert!(out.x > 0.1 && out.x > 2.0 * out.z.abs(), "{out}");
+        let (e, _, rad) = super::measure(&s, &pose, &s.constraints["step"]);
+        assert!(e < 1e-9 && rad.unwrap() < 1e-9, "{e} {rad:?}");
+        assert!(super::out_of_reach(&s, &pose).is_empty());
+    }
+
+    /// A target too far away is pointed at, and reported.
+    #[test]
+    fn too_far_is_straight_and_said() {
+        let mut ops = LEG.to_vec();
+        ops.push(r#"{"op":"node.update","id":"mark","translation":[0,1,3]}"#);
+        ops.push(
+            r#"{"op":"constraint.reach","id":"step","node":"foot","target":"mark","bend":[0,0,1]}"#,
+        );
+        let s = scene(&ops);
+        let pose = super::solve(&s, None).unwrap();
+        assert!((at(&pose, "foot") - glam::DVec3::new(0.0, 1.0, 0.9)).length() < 1e-9);
+        let said = super::out_of_reach(&s, &pose);
+        assert!(
+            said.len() == 1 && said[0].contains("stops 2.100 m"),
+            "{said:?}"
+        );
+    }
+
+    /// A chain built straight does not say which way it bends; one built bent does.
+    #[test]
+    fn the_bend_comes_from_the_pose_or_is_asked_for() {
+        let mut ops = LEG.to_vec();
+        ops.push(r#"{"op":"constraint.reach","id":"step","node":"foot","target":"mark"}"#);
+        let e = super::solve(&scene(&ops), None).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("bend"));
+        ops.push(r#"{"op":"node.update","id":"knee","rotation_euler_deg":[20,0,0]}"#);
+        let bent = super::solve(&scene(&ops), None).unwrap();
+        // Shin turned +20 about X: the foot goes back (-Z), so the knee is in front (+Z).
+        ops.pop();
+        ops[5] =
+            r#"{"op":"constraint.reach","id":"step","node":"foot","target":"mark","bend":[0,0,1]}"#;
+        let asked = super::solve(&scene(&ops), None).unwrap();
+        let gap = at(&bent, "knee").distance(at(&asked, "knee"));
+        assert!(at(&bent, "foot").distance(at(&bent, "mark")) < 1e-9);
+        assert!(gap < 0.08, "{gap}");
+    }
+
+    /// Long chains of uneven bones, all over the place: always the end on the target, bones
+    /// their own length, and a small step of the target a small step of every joint.
+    #[test]
+    fn long_chains_reach_everywhere_and_move_smoothly() {
+        let mut ops: Vec<String> = vec![r#"{"op":"node.create","id":"j0","scale":[2,2,2]}"#.into()];
+        let lengths = [0.5, 0.4, 0.45, 0.3, 0.2];
+        for (i, l) in lengths.iter().enumerate() {
+            ops.push(format!(
+                r#"{{"op":"node.create","id":"j{}","parent":"j{i}","translation":[{l},0,0]}}"#,
+                i + 1
+            ));
+        }
+        ops.push(r#"{"op":"node.create","id":"mark"}"#.into());
+        ops.push(r#"{"op":"track.set","node":"mark","path":"translation","keys":[[0,[3,0.5,0]],[60,[-1,2,1]],[120,[0.4,0.3,-1.2]],[180,[3,-1,0.5]]]}"#.into());
+        ops.push(r#"{"op":"constraint.reach","id":"r","node":"j5","target":"mark","bones":5,"bend":[0,1,0]}"#.into());
+        let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+        let s = scene(&refs);
+        let mut last: Option<Vec<glam::DVec3>> = None;
+        for k in 0..=1800 {
+            let pose = super::solve(&s, Some(Scene::frame_to_ticks(f64::from(k) * 0.1))).unwrap();
+            let p: Vec<_> = (0..6).map(|i| at(&pose, &format!("j{i}"))).collect();
+            assert!(p[5].distance(at(&pose, "mark")) < 1e-9, "step {k}");
+            for (i, l) in lengths.iter().enumerate() {
+                assert!((p[i].distance(p[i + 1]) - 2.0 * l).abs() < 1e-9);
+            }
+            if let Some(q) = &last {
+                let jump = p
+                    .iter()
+                    .zip(q)
+                    .map(|(a, b)| a.distance(*b))
+                    .fold(0.0, f64::max);
+                assert!(jump < 0.08, "step {k}: {jump}");
+            }
+            last = Some(p);
+        }
+    }
+
+    /// A dog's hind leg folds as it was built: hock back, knee forward.
+    #[test]
+    fn a_zigzag_leg_folds_as_a_zigzag() {
+        let s = scene(&[
+            r#"{"op":"node.create","id":"a","translation":[0,1,0]}"#,
+            r#"{"op":"node.create","id":"b","parent":"a","translation":[0,-0.3,0.15]}"#,
+            r#"{"op":"node.create","id":"c","parent":"b","translation":[0,-0.3,-0.25]}"#,
+            r#"{"op":"node.create","id":"d","parent":"c","translation":[0,-0.3,0.1]}"#,
+            r#"{"op":"node.create","id":"mark","translation":[0,0.5,0]}"#,
+            r#"{"op":"constraint.reach","id":"r","node":"d","target":"mark","bones":3}"#,
+        ]);
+        let pose = super::solve(&s, None).unwrap();
+        assert!(at(&pose, "d").distance(at(&pose, "mark")) < 1e-9);
+        let (b, c) = (at(&pose, "b"), at(&pose, "c"));
+        assert!(b.z > 0.1 && c.z < -0.1, "{b} {c}");
+    }
+
+    #[test]
+    fn a_chain_is_not_pulled_two_ways() {
+        let mut ops = LEG.to_vec();
+        ops.push(
+            r#"{"op":"constraint.reach","id":"step","node":"foot","target":"mark","bend":[0,0,1]}"#,
+        );
+        for (more, word) in [
+            (
+                r#"{"op":"constraint.look_at","id":"z","node":"knee","target":"mark"}"#,
+                "both drive knee",
+            ),
+            (
+                r#"{"op":"constraint.offset","id":"z","node":"foot","target":"mark","offset":[0,0,0]}"#,
+                "moves 'foot'",
+            ),
+            (
+                r#"{"op":"node.update","id":"foot","parent":"hip"}"#,
+                "no longer hangs",
+            ),
+            (
+                r#"{"op":"node.update","id":"mark","parent":"foot"}"#,
+                "form a loop",
+            ),
+        ] {
+            ops.push(more);
+            let e = super::solve(&scene(&ops), None).unwrap_err();
+            assert!(e.info.message.contains(word), "{:?}", e.info);
+            ops.pop();
         }
     }
 }

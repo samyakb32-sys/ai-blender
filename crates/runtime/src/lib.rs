@@ -692,6 +692,7 @@ impl Runtime {
         // no partial set of images. Constrained cameras and spot lights are kept per frame.
         let aims = scene.constraints.values().any(|c| !c.on_node());
         let mut views = Vec::new();
+        let mut short: Vec<(String, i64, usize)> = Vec::new();
         if !scene.constraints.is_empty() {
             for (j, &f) in frames.iter().enumerate() {
                 let at = |mut e: ErrorInfo| {
@@ -705,6 +706,13 @@ impl Runtime {
                 };
                 let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(f as f64), &[])
                     .map_err(at)?;
+                for line in engine3d_scene::constrain::out_of_reach(scene, &pose) {
+                    let same = |l: &str| l.split(" stops").next().map(str::to_owned);
+                    match short.iter_mut().find(|s| same(&s.0) == same(&line)) {
+                        Some(s) => s.2 += 1,
+                        None => short.push((line, f, 1)),
+                    }
+                }
                 if aims {
                     views.push(
                         engine3d_scene::constrain::solve_views(scene, &pose)
@@ -712,6 +720,16 @@ impl Runtime {
                     );
                 }
             }
+        }
+        for (line, first, n) in short {
+            let more = if n > 1 {
+                format!(" and {} more", n - 1)
+            } else {
+                String::new()
+            };
+            result
+                .warnings
+                .push(format!("{line} (frame {first}{more})"));
         }
         // A framed camera fits its subject at the constraint's aspect; a narrower image cuts
         // the sides off.
@@ -980,6 +998,12 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
             ch.updated.insert(key.0.clone());
         }
         let _ = t;
+    }
+    for key in a.shape_tracks.keys().chain(b.shape_tracks.keys()) {
+        let same = a.shape_tracks.get(key) == b.shape_tracks.get(key);
+        if !same && b.nodes.contains_key(&key.0) && a.nodes.contains_key(&key.0) {
+            ch.updated.insert(key.0.clone());
+        }
     }
     ch
 }

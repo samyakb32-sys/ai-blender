@@ -61,12 +61,12 @@ Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace` (terrain, rocks), `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings` (defaults kept with the scene),
 `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate` (falling, colliding, jointed bodies, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `node.create/update/delete/make_unique`,
 `material.create/update`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
-`camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`,
-`constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
+`camera.frame` (auto-fits nodes in view), `track.set/delete` (keyframes), `skin.create/delete`, `mesh.shapes` and `shape.set` (shape keys),
+`constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/reach/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
 
 Constraints: `constraint.rest` keeps a node on top of another through moves, scaling,
 animation, undo and export; `align`, `offset`, `attach`, `inside`, `mirror`, `line` and `circle` cover the other
-translation rules, `look_at`, `upright` and `yaw` turn nodes, and `frame` and `look_at` also drive cameras and spot or area lights. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
+translation rules, `look_at`, `upright` and `yaw` turn nodes, `reach` is IK for limbs, and `frame` and `look_at` also drive cameras and spot or area lights. One pass, no iterative solver, exact to 1e-6 m. They follow ChatGPT's
 constraints design, with the owner-approved changes in
 `docs/design/CONSTRAINTS.md`.
 
@@ -115,7 +115,7 @@ Known gaps against Blender: no caustics (light focused by glass or mirrors), no 
 colours with depth, area lights
 are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending. Physics has rigid bodies, joints and cloth, but no
 soft bodies, liquids or smoke. Not started: hair and
-particles, a material node graph, hand-made UV seams, texture baking, shape keys, inverse kinematics, video
+particles, a material node graph, hand-made UV seams, texture baking, video
 files (GIF only), HDRI lighting and clouds, volumes, and a user interface.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)

@@ -18,6 +18,8 @@ mod geo;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
 #[path = "constraint_ops.rs"]
 mod constraint_ops;
+#[path = "shape_keys.rs"]
+mod shape_keys;
 #[path = "skin_ops.rs"]
 mod skin_ops;
 pub use constraint_ops::finish_batch;
@@ -214,6 +216,8 @@ pub fn apply_op_with(
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,
         Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
+        Op::MeshShapes(o) => shape_keys::mesh_shapes(scene, &cx, o, ch)?,
+        Op::ShapeSet(o) => shape_keys::shape_set(scene, &cx, o, ch)?,
         Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
         Op::SkinDelete(o) => skin_ops::skin_delete(scene, &cx, o, ch)?,
         Op::ConstraintRest(_)
@@ -225,6 +229,7 @@ pub fn apply_op_with(
         | Op::ConstraintLookAt(_)
         | Op::ConstraintUpright(_)
         | Op::ConstraintYaw(_)
+        | Op::ConstraintReach(_)
         | Op::ConstraintFrame(_)
         | Op::ConstraintLine(_)
         | Op::ConstraintCircle(_) => constraint_ops::constraint_op(scene, &cx, op, ch)?,
@@ -331,6 +336,7 @@ pub fn apply_op_with(
                 local,
                 visible: o.visible.unwrap_or(true),
                 skin: o.skin.clone(),
+                shapes: Default::default(),
             };
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
@@ -517,6 +523,7 @@ pub fn apply_op_with(
                     stack.extend(n.children.iter().cloned());
                 }
                 scene.tracks.retain(|(node, _), _| node != &id);
+                scene.shape_tracks.retain(|(node, _), _| node != &id);
                 ch.delete(&id);
             }
         }

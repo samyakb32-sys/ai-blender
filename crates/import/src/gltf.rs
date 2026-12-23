@@ -33,6 +33,8 @@ pub struct Document {
 #[derive(Debug, Clone, Default)]
 pub struct GMesh {
     pub name: Option<String>,
+    /// Names of the morph targets, and how much each is on.
+    pub shapes: Vec<(String, f64)>,
     pub primitives: Vec<GPrim>,
 }
 
@@ -43,6 +45,8 @@ pub struct GPrim {
     /// Per mesh vertex (after welding): `(joint slot in the node's skin, weight)` pairs
     /// with non-zero weight, if the primitive has JOINTS_0 and WEIGHTS_0.
     pub skin_weights: Option<Vec<Vec<(u32, f64)>>>,
+    /// Offsets of the welded vertices, for each morph target.
+    pub shapes: Vec<Vec<[f32; 3]>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -59,6 +63,8 @@ pub enum GPath {
     Translation,
     Rotation,
     Scale,
+    /// One value per morph target.
+    Weights,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +115,8 @@ pub struct GNode {
     pub translation: [f64; 3],
     pub rotation: [f64; 4],
     pub scale: [f64; 3],
+    /// Morph weights, if the node has its own.
+    pub weights: Option<Vec<f64>>,
 }
 
 impl GNode {
@@ -306,10 +314,11 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
 
     let mut meshes = Vec::new();
-    let (mut skipped_modes, mut morphs) = (0, false);
+    let mut skipped_modes = 0;
     for (mi, m) in arr(&doc, "meshes").iter().enumerate() {
         let mut out = GMesh {
             name: m["name"].as_str().map(str::to_owned),
+            shapes: Vec::new(),
             primitives: Vec::new(),
         };
         for p in m["primitives"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
@@ -317,19 +326,34 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                 skipped_modes += 1;
                 continue;
             }
-            morphs |= p["targets"].as_array().is_some_and(|t| !t.is_empty());
             let mesh = r.primitive(p).map_err(|e| format!("mesh {mi}: {e}"))?;
             if !p["attributes"]["JOINTS_1"].is_null() {
                 warnings.push(format!(
                     "mesh {mi}: more than 4 joint influences per vertex; only JOINTS_0/WEIGHTS_0 imported"
                 ));
             }
-            let (mesh, skin_weights) = mesh;
+            let (mesh, skin_weights, shapes) = mesh;
             out.primitives.push(GPrim {
                 mesh,
                 material: p["material"].as_u64().map(|v| v as usize),
                 skin_weights,
+                shapes,
             });
+        }
+        let count = out.primitives.first().map_or(0, |p| p.shapes.len());
+        if out.primitives.iter().any(|p| p.shapes.len() != count) {
+            return Err(format!("mesh {mi}: its primitives differ in morph targets"));
+        }
+        let mut used = std::collections::HashSet::new();
+        for i in 0..count {
+            let name = m["extras"]["targetNames"][i].as_str().unwrap_or("");
+            let mut name: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
+            if name.is_empty() || !used.insert(name.clone()) {
+                name = format!("{name}shape{i}");
+                used.insert(name.clone());
+            }
+            out.shapes
+                .push((name, m["weights"][i].as_f64().unwrap_or(0.0)));
         }
         meshes.push(out);
     }
@@ -337,9 +361,6 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         warnings.push(format!(
             "{skipped_modes} non-triangle primitives (points/lines/strips) skipped"
         ));
-    }
-    if morphs {
-        warnings.push("morph targets are not imported".into());
     }
 
     let mut nodes = Vec::new();
@@ -361,6 +382,9 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             translation: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
+            weights: n["weights"]
+                .as_array()
+                .map(|w| w.iter().filter_map(Value::as_f64).collect()),
         };
         if let Some(m) = n["matrix"].as_array() {
             let v: Vec<f64> = m.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
@@ -431,7 +455,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
 
     let mut animations = Vec::new();
-    let (mut morph_channels, mut cubic) = (0, 0);
+    let (mut other_channels, mut cubic) = (0, 0);
     for (ai, an) in arr(&doc, "animations").iter().enumerate() {
         let samplers = arr(an, "samplers");
         let mut out = GAnimation {
@@ -443,8 +467,9 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                 Some("translation") => GPath::Translation,
                 Some("rotation") => GPath::Rotation,
                 Some("scale") => GPath::Scale,
+                Some("weights") => GPath::Weights,
                 _ => {
-                    morph_channels += 1;
+                    other_channels += 1;
                     continue;
                 }
             };
@@ -471,9 +496,21 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                     .ok_or(format!("animation {ai}: sampler without output"))?
                     as usize,
             )?;
-            let want = if path == GPath::Rotation { 4 } else { 3 };
+            let want = match path {
+                GPath::Rotation => 4,
+                GPath::Weights => {
+                    let mesh = nodes[node].mesh.and_then(|m| meshes.get(m));
+                    mesh.map_or(0, |m| m.shapes.len())
+                }
+                _ => 3,
+            };
+            if want == 0 {
+                other_channels += 1;
+                continue;
+            }
             let per_key = if interp == "CUBICSPLINE" { 3 } else { 1 };
-            if comps != want || vals.len() != times.len() * want * per_key || times.is_empty() {
+            let width = if path == GPath::Weights { 1 } else { want };
+            if comps != width || vals.len() != times.len() * want * per_key || times.is_empty() {
                 return Err(format!(
                     "animation {ai}: sampler output does not match its input"
                 ));
@@ -499,9 +536,9 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         }
         animations.push(out);
     }
-    if morph_channels > 0 {
+    if other_channels > 0 {
         warnings.push(format!(
-            "{morph_channels} morph-weight animation channel(s) not imported"
+            "{other_channels} animation channel(s) that move nothing here not imported"
         ));
     }
     if cubic > 0 {
@@ -629,6 +666,9 @@ pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
     if doc.materials.len() > 1 {
         warnings.push("mesh.import merges all primitives into one mesh and drops materials; use scene.import to keep them".into());
     }
+    if doc.meshes.iter().any(|m| !m.shapes.is_empty()) {
+        warnings.push("mesh.import leaves out the shapes (morph targets) of the file; use scene.import to keep them".into());
+    }
     crate::check_solid(&mesh, &mut warnings);
     Imported { mesh, warnings }
 }
@@ -692,9 +732,6 @@ impl Reader<'_> {
         if a.is_null() {
             return Err(format!("accessor {i} missing"));
         }
-        if !a["sparse"].is_null() {
-            return Err(format!("accessor {i}: sparse accessors are not supported"));
-        }
         let count = a["count"].as_u64().unwrap_or(0) as usize;
         let comps = match a["type"].as_str().unwrap_or("") {
             "SCALAR" => 1,
@@ -712,15 +749,52 @@ impl Reader<'_> {
             _ => return Err(format!("accessor {i}: unsupported componentType {ct}")),
         };
         let norm = a["normalized"].as_bool().unwrap_or(false);
-        let Some(vi) = a["bufferView"].as_u64() else {
+        let mut all = match a["bufferView"].as_u64() {
+            Some(_) => self.numbers(i, a, count, comps, (ct, size, norm))?,
             // Zeros by definition, with no bytes in the file to bound the count.
-            if count > MAX_ZERO_ELEMENTS {
+            None if count > MAX_ZERO_ELEMENTS => {
                 return Err(format!(
                     "accessor {i} has no bufferView and {count} elements"
                 ));
             }
-            return Ok((vec![0.0; count * comps], comps));
+            None => vec![0.0; count * comps],
         };
+        // A sparse accessor lists the elements that differ.
+        let sparse = &a["sparse"];
+        if !sparse.is_null() {
+            let n = sparse["count"].as_u64().unwrap_or(0) as usize;
+            let kind = sparse["indices"]["componentType"].as_u64().unwrap_or(0);
+            let bytes = match kind {
+                5121 => 1,
+                5123 => 2,
+                5125 => 4,
+                _ => return Err(format!("accessor {i}: bad sparse indices")),
+            };
+            let at = self.numbers(i, &sparse["indices"], n, 1, (kind, bytes, false))?;
+            let to = self.numbers(i, &sparse["values"], n, comps, (ct, size, norm))?;
+            for (e, v) in at.iter().zip(to.chunks_exact(comps)) {
+                let o = *e as usize * comps;
+                all.get_mut(o..o + comps)
+                    .ok_or(format!("accessor {i}: a sparse index is out of range"))?
+                    .copy_from_slice(v);
+            }
+        }
+        Ok((all, comps))
+    }
+
+    /// `count` elements of `comps` numbers from the bufferView that `a` names; `ct` is
+    /// their type, of `size` bytes.
+    fn numbers(
+        &self,
+        i: usize,
+        a: &Value,
+        count: usize,
+        comps: usize,
+        (ct, size, norm): (u64, usize, bool),
+    ) -> Result<Vec<f64>, String> {
+        let vi = a["bufferView"]
+            .as_u64()
+            .ok_or(format!("accessor {i} missing its bufferView"))?;
         let view = self.view(vi as usize)?;
         let stride = self.doc["bufferViews"][vi as usize]["byteStride"]
             .as_u64()
@@ -787,11 +861,14 @@ impl Reader<'_> {
                 out.push(v);
             }
         }
-        Ok((out, comps))
+        Ok(out)
     }
 
     #[allow(clippy::type_complexity)]
-    fn primitive(&self, p: &Value) -> Result<(Mesh, Option<Vec<Vec<(u32, f64)>>>), String> {
+    fn primitive(
+        &self,
+        p: &Value,
+    ) -> Result<(Mesh, Option<Vec<Vec<(u32, f64)>>>, Vec<Vec<[f32; 3]>>), String> {
         let pos_i = p["attributes"]["POSITION"]
             .as_u64()
             .ok_or("primitive without POSITION")? as usize;
@@ -887,6 +964,21 @@ impl Reader<'_> {
             }
             out.into_iter().map(Option::unwrap_or_default).collect()
         });
+        let mut shapes = Vec::new();
+        for target in p["targets"].as_array().into_iter().flatten() {
+            let mut by = vec![[0.0f32; 3]; weld.positions.len()];
+            if let Some(a) = target["POSITION"].as_u64() {
+                let (d, c) = self.accessor(a as usize)?;
+                if c != 3 || d.len() != pos.len() {
+                    return Err("a morph target does not match its mesh".into());
+                }
+                for &v in idx.chunks_exact(3).flatten() {
+                    let at = weld.index([pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]]) as usize;
+                    by[at] = [0, 1, 2].map(|k| d[3 * v + k] as f32);
+                }
+            }
+            shapes.push(by);
+        }
         Ok((
             Mesh {
                 positions: weld.positions,
@@ -894,6 +986,7 @@ impl Reader<'_> {
                 colors,
             },
             skin_weights,
+            shapes,
         ))
     }
 }

@@ -229,7 +229,9 @@ pub(super) fn normalise(entry: &[(u32, f64)]) -> Option<([u16; 4], [f32; 4], boo
     Some((j, w, dropped))
 }
 
-/// Automatic weights: inverse distance (power 4) to each joint's bone segment, in bind space.
+/// Automatic weights: inverse distance (power 4) to each joint's bones, in bind space. A
+/// joint has a bone to each joint that hangs from it (a pelvis to both hips and the spine);
+/// the last of a chain has one that goes on as long again.
 fn envelope(
     scene: &Scene,
     joints: &[String],
@@ -251,15 +253,15 @@ fn envelope(
             None
         })
         .collect();
-    let tails: Vec<DVec3> = (0..joints.len())
+    let tails: Vec<Vec<DVec3>> = (0..joints.len())
         .map(|i| {
-            if let Some(c) = joint_parent.iter().position(|p| *p == Some(i)) {
-                heads[c]
-            } else if let Some(p) = joint_parent[i] {
-                heads[i] + (heads[i] - heads[p])
-            } else {
-                heads[i]
+            let children = (0..joints.len()).filter(|c| joint_parent[*c] == Some(i));
+            let mut to: Vec<DVec3> = children.map(|c| heads[c]).collect();
+            if to.is_empty() {
+                let on = joint_parent[i].map_or(DVec3::ZERO, |p| heads[i] - heads[p]);
+                to.push(heads[i] + on);
             }
+            to
         })
         .collect();
     positions
@@ -267,12 +269,20 @@ fn envelope(
         .map(|v| {
             let mut e: Vec<(u32, f64)> = (0..joints.len())
                 .map(|i| {
-                    let d = segment_distance(*v, heads[i], tails[i]);
+                    let to = tails[i].iter();
+                    let d = to.map(|t| segment_distance(*v, heads[i], *t));
+                    let d = d.fold(f64::INFINITY, f64::min);
                     (i as u32, 1.0 / (d + 1e-9).powi(ENVELOPE_POWER))
                 })
                 .collect();
             e.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            // Four influences are kept. Measured from the fifth, the last of them has faded
+            // to nothing where another takes its place, so no step shows in the mesh.
+            let fifth = e.get(4).map_or(0.0, |f| f.1);
             e.truncate(4);
+            if e[0].1 > fifth {
+                e.iter_mut().for_each(|w| w.1 -= fifth);
+            }
             e
         })
         .collect()
