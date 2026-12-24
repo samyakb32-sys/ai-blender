@@ -1,6 +1,7 @@
-//! Rigid and soft bodies, joints, cloth, liquids and smoke, simulated frame by frame. Plain types in and out; the
+//! Rigid and soft bodies, things that break, joints, cloth, liquids and smoke, simulated frame by frame. Plain types in and out; the
 //! same input gives the same motion on every machine.
 
+mod glue;
 mod hull;
 pub mod liquid;
 mod pressure;
@@ -12,7 +13,9 @@ mod soft;
 use glam::{DQuat, DVec3};
 use rapier3d_f64::prelude as r;
 use rapier3d_f64::prelude::PhysicsWorld;
+use std::collections::HashMap;
 
+pub use glue::{Burst, Glue, Held};
 pub use shape::{Form, Part};
 pub use soft::Soft;
 
@@ -106,6 +109,9 @@ pub struct Cloth {
 pub struct World {
     pub bodies: Vec<Body>,
     pub joints: Vec<Joint>,
+    /// What holds together until it is hit.
+    pub glued: Vec<Glue>,
+    pub bursts: Vec<Burst>,
     pub cloths: Vec<Cloth>,
     pub softs: Vec<Soft>,
     pub gravity: DVec3,
@@ -131,6 +137,8 @@ pub struct Outcome {
     pub softs: Vec<Vec<Vec<DVec3>>>,
     /// Pairs that start inside each other, and how deep; `None` is the floor.
     pub overlaps: Vec<(usize, Option<usize>, f64)>,
+    /// What each glue came to.
+    pub glued: Vec<Held>,
     /// Whether everything had come to rest by the last frame.
     pub at_rest: bool,
 }
@@ -180,10 +188,42 @@ struct Stage {
     steps: usize,
     unit: f64,
     floor: Option<r::ColliderHandle>,
+    /// The body each one moves with: several share one while they are stuck together.
     handles: Vec<r::RigidBodyHandle>,
+    /// Where each is on that body.
+    local: Vec<r::Pose>,
+    colliders: Vec<Vec<r::ColliderHandle>>,
+    of: HashMap<r::ColliderHandle, usize>,
+    sleeps: bool,
 }
 
-fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
+impl Stage {
+    fn place(&self, i: usize) -> Place {
+        place(&(*self.sim.bodies[self.handles[i]].position() * self.local[i]))
+    }
+
+    /// Those that move with a body.
+    fn together(&self, h: r::RigidBodyHandle) -> Vec<usize> {
+        let all = self.handles.iter().enumerate();
+        all.filter(|(_, o)| **o == h).map(|(i, _)| i).collect()
+    }
+
+    /// Where the middle of one is, and its mass.
+    fn weight(&self, i: usize) -> (DVec3, f64) {
+        let (mut at, mut sum) = (DVec3::ZERO, 0.0);
+        for c in self.colliders[i]
+            .iter()
+            .filter_map(|c| self.sim.colliders.get(*c))
+        {
+            let m = c.mass_properties();
+            at += w(*c.position() * m.local_com) * m.mass();
+            sum += m.mass();
+        }
+        (at / f64::max(sum, 1e-300), sum)
+    }
+}
+
+fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
     let mut sim = PhysicsWorld {
         gravity: v(world.gravity),
         ..Default::default()
@@ -233,6 +273,7 @@ fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
         )
         .1
     });
+    let mut colliders = Vec::with_capacity(world.bodies.len());
     let handles: Vec<r::RigidBodyHandle> = world
         .bodies
         .iter()
@@ -275,13 +316,14 @@ fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
                 Some(m) if volume > 0.0 => m / volume,
                 _ => b.density,
             };
-            for s in shapes {
+            let made = shapes.into_iter().map(|s| {
                 let c = r::ColliderBuilder::new(s)
                     .density(if free { density } else { 0.0 })
                     .friction(b.friction)
                     .restitution(b.bounce);
-                sim.insert_collider(c, Some(body));
-            }
+                sim.insert_collider(c, Some(body))
+            });
+            colliders.push(made.collect::<Vec<_>>());
             body
         })
         .collect();
@@ -343,35 +385,44 @@ fn stage(world: &World, cache: &mut shape::Cache) -> Stage {
         }
     }
 
-    Stage {
+    let of = colliders.iter().enumerate();
+    let of = of
+        .flat_map(|(i, c)| c.iter().map(move |c| (*c, i)))
+        .collect();
+    let mut stage = Stage {
         sim,
         steps,
         unit,
         floor,
+        local: vec![r::Pose::IDENTITY; handles.len()],
         handles,
-    }
+        colliders,
+        of,
+        sleeps: world.softs.is_empty(),
+    };
+    let glued = glue::Glued::new(world, &mut stage);
+    (stage, glued)
 }
 
 /// Pairs that start inside each other. Looked for in a world of its own: the search uses up
 /// what the first real step needs.
 fn overlaps(world: &World, cache: &mut shape::Cache) -> Vec<(usize, Option<usize>, f64)> {
-    let Stage {
-        mut sim,
-        floor,
-        handles,
-        ..
-    } = stage(world, cache);
+    let (
+        Stage {
+            mut sim, floor, of, ..
+        },
+        _,
+    ) = stage(world, cache);
     let mut out: Vec<(usize, Option<usize>, f64)> = Vec::new();
     sim.detect_collisions(&(), &());
-    let owner = |sim: &PhysicsWorld, c: r::ColliderHandle| {
+    let owner = |c: r::ColliderHandle| {
         if Some(c) == floor {
             return Some(None);
         }
-        let body = sim.colliders.get(c)?.parent()?;
-        handles.iter().position(|h| *h == body).map(Some)
+        of.get(&c).copied().map(Some)
     };
     for pair in sim.contact_pairs() {
-        let (Some(a), Some(b)) = (owner(&sim, pair.collider1), owner(&sim, pair.collider2)) else {
+        let (Some(a), Some(b)) = (owner(pair.collider1), owner(pair.collider2)) else {
             continue;
         };
         let deep = pair.manifolds().iter().flat_map(|m| &m.points);
@@ -394,30 +445,27 @@ fn overlaps(world: &World, cache: &mut shape::Cache) -> Vec<(usize, Option<usize
 pub fn run(world: &World) -> Outcome {
     let mut cache = shape::Cache::default();
     let overlaps = overlaps(world, &mut cache);
-    let Stage {
-        mut sim,
-        steps,
-        unit,
-        handles,
-        ..
-    } = stage(world, &mut cache);
+    let (mut stage, mut glued) = stage(world, &mut cache);
+    let (steps, unit) = (stage.steps, stage.unit);
     let mut cloth_handles = Vec::new();
     for c in &world.cloths {
-        cloth_handles.push(insert_cloth(&mut sim, c));
+        cloth_handles.push(insert_cloth(&mut stage.sim, c));
     }
 
     let mut softs = soft::Softs::new(&world.softs);
 
     let mut out = Outcome {
-        bodies: vec![Vec::with_capacity(world.frames + 1); handles.len()],
+        bodies: vec![Vec::with_capacity(world.frames + 1); world.bodies.len()],
         cloths: vec![Vec::new(); world.cloths.len()],
         softs: vec![Vec::new(); world.softs.len()],
         overlaps,
+        glued: Vec::new(),
         at_rest: false,
     };
-    let record = |sim: &PhysicsWorld, softs: &soft::Softs, out: &mut Outcome| {
-        for (h, o) in handles.iter().zip(&mut out.bodies) {
-            o.push(place(sim.bodies[*h].position()));
+    let record = |stage: &Stage, softs: &soft::Softs, out: &mut Outcome| {
+        let sim = &stage.sim;
+        for (i, o) in out.bodies.iter_mut().enumerate() {
+            o.push(stage.place(i));
         }
         for (h, o) in cloth_handles.iter().zip(&mut out.cloths) {
             let points = h.and_then(|h| sim.soft_bodies.get(h));
@@ -427,7 +475,7 @@ pub fn run(world: &World) -> Outcome {
             o.extend(s.as_ref().map(soft::Jelly::points));
         }
     };
-    record(&sim, &softs, &mut out);
+    record(&stage, &softs, &mut out);
     let mut calm = 0;
     let long = 1.0 / (world.frames_per_second * steps as f64);
     let draped: Vec<f64> = world
@@ -436,8 +484,13 @@ pub fn run(world: &World) -> Outcome {
         .map(|c| shape::extent(&c.points) * 1e-3)
         .chain(world.softs.iter().map(|s| shape::extent(&s.points) * 3e-4))
         .collect();
+    // Bodies stuck to another go where that one is led.
+    let leads: Vec<usize> = (0..world.bodies.len())
+        .filter(|i| stage.handles[..*i].iter().all(|h| *h != stage.handles[*i]))
+        .collect();
     for frame in 0..world.frames {
-        for (b, h) in world.bodies.iter().zip(&handles) {
+        for &i in &leads {
+            let (b, h) = (&world.bodies[i], stage.handles[i]);
             if let Motion::Free {
                 held,
                 velocity,
@@ -445,13 +498,13 @@ pub fn run(world: &World) -> Outcome {
             } = &b.motion
             {
                 if held.len() > 1 && held.len() == frame + 1 {
-                    release(&mut sim.bodies[*h], *velocity, *spin);
+                    release(&mut stage.sim.bodies[h], *velocity, *spin);
                 }
             }
         }
         for (c, h) in world.cloths.iter().zip(&cloth_handles) {
             if c.release == Some(frame) {
-                if let Some(s) = h.and_then(|h| sim.soft_bodies.get_mut(h)) {
+                if let Some(s) = h.and_then(|h| stage.sim.soft_bodies.get_mut(h)) {
                     for i in &c.pins {
                         s.set_particle_pinned(*i as usize, false);
                     }
@@ -463,22 +516,24 @@ pub fn run(world: &World) -> Outcome {
                 j.let_go(s);
             }
         }
+        glued.burst(world, &mut stage, frame);
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
             let time = (frame as f64 + t) / world.frames_per_second;
-            for (b, h) in world.bodies.iter().zip(&handles) {
+            for &i in &leads {
+                let (b, h) = (&world.bodies[i], stage.handles[i]);
                 let led = match &b.motion {
                     Motion::Led(p) => p,
                     Motion::Free { held, .. } => held,
                     Motion::Still(_) => continue,
                 };
                 if let Some([from, to]) = led.get(frame..frame + 2) {
-                    let next = pose(between(*from, *to, t));
-                    sim.bodies[*h].set_next_kinematic_position(next);
+                    let next = pose(between(*from, *to, t)) * stage.local[i].inverse();
+                    stage.sim.bodies[h].set_next_kinematic_position(next);
                 }
             }
             for (c, h) in world.cloths.iter().zip(&cloth_handles) {
-                if let Some(s) = h.and_then(|h| sim.soft_bodies.get_mut(h)) {
+                if let Some(s) = h.and_then(|h| stage.sim.soft_bodies.get_mut(h)) {
                     if let Some([from, to]) = c.led.get(frame..frame + 2) {
                         for ((i, a), b) in c.pins.iter().zip(from).zip(to) {
                             s.set_particle_kinematic_target(*i as usize, v(a.lerp(*b, t)));
@@ -488,10 +543,14 @@ pub fn run(world: &World) -> Outcome {
                 }
             }
             let now = (frame, (step - 1) as f64 / steps as f64, t);
-            softs.advance(&mut sim, &world.softs, long, now);
-            sim.step();
+            softs.advance(&mut stage.sim, &world.softs, long, now);
+            let before = (!world.glued.is_empty()).then(|| glue::speeds(&stage.sim));
+            stage.sim.step();
+            if let Some(before) = before {
+                glued.after(world, &mut stage, &before, frame);
+            }
         }
-        record(&sim, &softs, &mut out);
+        record(&stage, &softs, &mut out);
         // Nothing has moved for a third of a second: it is over.
         calm = if still(&out, 1e-4 * unit, &draped) {
             calm + 1
@@ -503,6 +562,7 @@ pub fn run(world: &World) -> Outcome {
             break;
         }
     }
+    out.glued = glued.held();
     out
 }
 

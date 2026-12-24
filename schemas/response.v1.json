@@ -75,6 +75,13 @@
       "additionalProperties": false,
       "description": "A node that falls, with settings of its own.",
       "properties": {
+        "anchored": {
+          "description": "With strength: also stuck to the floor and to still things they touch, as a window in\nits frame. Default false: it stands or falls as one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "bounce": {
           "description": "0 stops dead, 1 bounces back up. Default: that of the op.",
           "format": "double",
@@ -179,6 +186,14 @@
           "minItems": 3,
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "strength": {
+          "description": "For the pieces of a `node.break` (name the broken node) or bricks (`\"brick*\"`): those\nthat touch stay stuck together until something hits them hard enough, and then break\nfrom there. 1 is pottery, 0.3 glass, 5 mortar, 20 concrete. Above 0.",
+          "format": "double",
+          "type": [
+            "number",
             "null"
           ]
         },
@@ -4109,6 +4124,16 @@
                 "null"
               ]
             },
+            "bursts": {
+              "description": "Explosions: each throws what is near away, and breaks what is held by `strength`.",
+              "items": {
+                "$ref": "#/$defs/PhysicsBurst"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "floor": {
               "anyOf": [
                 {
@@ -4203,6 +4228,74 @@
           "required": [
             "op",
             "nodes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cut a node's mesh (a solid) into pieces that fit together: nodes `<id>_1`, `<id>_2`, ..\nbelow it, each with a mesh `<id>_1_mesh`. The node itself stays as their group. Then let\nthem fall with `physics.simulate`: `{\"node\":\"<id>\",\"strength\":1}` holds them together\nuntil they are hit.",
+          "properties": {
+            "around": {
+              "description": "Where it is hit, in the world: pieces are smaller there.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "grain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Long splinters along this axis of the mesh: wood."
+            },
+            "id": {
+              "description": "The node to break.",
+              "type": "string"
+            },
+            "inside": {
+              "description": "Material of the faces where it broke. Default: that of the node. They have the tag\n`inside`; with a material they are nodes of their own, `in_<id>_1`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "node.break",
+              "type": "string"
+            },
+            "pieces": {
+              "description": "About how many, 2 to 500, default 30. Hollow things give some more.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number breaks it another way. Default 0.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -7305,6 +7398,50 @@
         "roughness"
       ],
       "type": "string"
+    },
+    "PhysicsBurst": {
+      "additionalProperties": false,
+      "description": "A sudden push away from a point.",
+      "properties": {
+        "at": {
+          "description": "In the world. A little below what should fly up.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "frame": {
+          "description": "Default `from`.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "radius": {
+          "description": "Metres it reaches, default 3.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "speed": {
+          "description": "Metres per second given to things right beside it, default 10; less farther off.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
     },
     "PhysicsFloor": {
       "anyOf": [

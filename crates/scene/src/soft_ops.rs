@@ -59,7 +59,12 @@ pub(super) fn check(
 ) -> Result<(), ErrorInfo> {
     let (wrong, why): (&[(&str, bool)], &str) = if s.soft.is_some() {
         (
-            &[("bounce", s.bounce.is_some()), ("shape", s.shape.is_some())],
+            &[
+                ("bounce", s.bounce.is_some()),
+                ("shape", s.shape.is_some()),
+                ("strength", s.strength.is_some()),
+                ("anchored", s.anchored.is_some()),
+            ],
             "is for what is hard: how a soft thing bounces comes from its material and firmness",
         )
     } else {

@@ -250,6 +250,8 @@ pub fn liquid(
     let raft = (!floats.is_empty()).then(|| World {
         bodies: rafts.into_iter().chain(hard).collect(),
         joints: Vec::new(),
+        glued: Vec::new(),
+        bursts: Vec::new(),
         cloths: Vec::new(),
         softs: Vec::new(),
         gravity: pull,

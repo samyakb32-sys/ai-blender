@@ -74,7 +74,7 @@ impl<'a> Raft<'a> {
     /// `fine`: how far apart the places on their surfaces are.
     pub fn new(world: &'a World, sides: &[(DVec3, DVec3)], fine: f64) -> Self {
         let mut cache = shape::Cache::default();
-        let made = stage(world, &mut cache);
+        let made = stage(world, &mut cache).0;
         let mut sim = made.sim;
         for (at, way) in sides {
             let wall = r::ColliderBuilder::new(r::SharedShape::halfspace(v(*way)));

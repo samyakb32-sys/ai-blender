@@ -16,6 +16,7 @@ pub mod bvh;
 pub mod csg;
 pub mod expr;
 pub mod extrude;
+pub mod fracture;
 pub mod hair;
 pub mod modify;
 pub mod noise;

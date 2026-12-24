@@ -357,6 +357,16 @@ pub struct Node {
     /// Weights of the mesh's shapes. Left out when empty, as above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shapes: BTreeMap<String, f64>,
+    /// What it was before it broke into the nodes below it. Left out when unset, as above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole: Option<Whole>,
+}
+
+/// The mesh a broken node had.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Whole {
+    pub mesh: String,
+    pub scale: [f64; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

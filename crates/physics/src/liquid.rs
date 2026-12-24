@@ -2154,6 +2154,8 @@ mod tests {
         of.floats = Some(World {
             bodies: vec![body],
             joints: Vec::new(),
+            glued: Vec::new(),
+            bursts: Vec::new(),
             cloths: Vec::new(),
             softs: Vec::new(),
             gravity: of.gravity,

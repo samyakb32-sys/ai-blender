@@ -209,6 +209,7 @@ pub fn apply_op_with(
         Op::MeshDisplace(o) => geo::make_ops::mesh_displace(scene, &cx, o, ch)?,
         Op::MeshModify(o) => geo::modify_ops::mesh_modify(scene, &cx, o, ch)?,
         Op::MeshUnwrap(o) => geo::make_ops::mesh_unwrap(scene, &cx, o, ch)?,
+        Op::NodeBreak(o) => geo::break_ops::node_break(scene, &cx, o, ch)?,
         Op::PhysicsSimulate(o) => geo::physics_ops::simulate(scene, &cx, o, ch)?,
         Op::MeshDrape(o) => geo::physics_ops::drape(scene, &cx, o, ch)?,
         Op::MeshHair(o) => geo::hair_ops::hair(scene, &cx, o, ch)?,
@@ -345,6 +346,7 @@ pub fn apply_op_with(
                 visible: o.visible.unwrap_or(true),
                 skin: o.skin.clone(),
                 shapes: Default::default(),
+                whole: None,
             };
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
@@ -447,7 +449,10 @@ pub fn apply_op_with(
             }
             let nodes = scene.nodes.iter();
             let users: Vec<&str> = nodes
-                .filter(|(_, n)| n.mesh.as_deref() == Some(o.id.as_str()))
+                .filter(|(_, n)| {
+                    let was = n.whole.as_ref().map(|w| &w.mesh);
+                    n.mesh.as_ref().or(was) == Some(&o.id)
+                })
                 .map(|(id, _)| id.as_str())
                 .collect();
             if let Some(first) = users.first() {

@@ -13,6 +13,9 @@ use glam::{DMat3, DMat4, DQuat, DVec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[path = "glue_ops.rs"]
+mod glue_ops;
+
 const MAX_BODIES: usize = 1000;
 const MAX_FRAMES: i64 = 3000;
 /// Falling bodies times frames.
@@ -374,6 +377,8 @@ pub(super) fn falling(
                     spin_deg: None,
                     shape: None,
                     release: None,
+                    strength: None,
+                    anchored: None,
                     soft: None,
                     firmness: None,
                     pin_side: None,
@@ -386,6 +391,14 @@ pub(super) fn falling(
         let start = start.filter(|_| !scene.nodes.contains_key(&s.node));
         let Some(start) = start else {
             require(scene, cx, &field, &s.node, Kind::Node)?;
+            // What is held together until it breaks is what lies below the node.
+            let pieces = pieces_of(scene, &s.node);
+            if s.strength.is_some() && !pieces.is_empty() {
+                for id in pieces {
+                    out.insert(id, (true, i, field.clone(), s.clone()));
+                }
+                continue;
+            }
             let was = out.insert(s.node.clone(), (true, i, field.clone(), s.clone()));
             if was.is_some_and(|w| w.0) {
                 let m = format!("node '{}' is listed twice", s.node);
@@ -403,6 +416,14 @@ pub(super) fn falling(
                 continue;
             }
             any = true;
+            // Parts of another that matches go with it.
+            let mut up = scene.nodes[id].parent.as_ref();
+            while let Some(p) = up.filter(|p| !p.starts_with(start)) {
+                up = scene.nodes[p].parent.as_ref();
+            }
+            if up.is_some() {
+                continue;
+            }
             // One named by itself keeps its own settings.
             if !out.get(id).is_some_and(|w| w.0) {
                 out.insert(id.clone(), (false, i, field.clone(), s.clone()));
@@ -419,6 +440,19 @@ pub(super) fn falling(
         .collect())
 }
 
+/// Nodes below one that has no mesh of its own.
+fn pieces_of(scene: &Scene, id: &str) -> Vec<String> {
+    let n = &scene.nodes[id];
+    if n.mesh.is_some() {
+        return Vec::new();
+    }
+    let solid = |id: &&String| {
+        let below = subtree(scene, id);
+        below.iter().any(|n| scene.nodes[n].mesh.is_some())
+    };
+    n.children.iter().filter(solid).cloned().collect()
+}
+
 /// A falling node: its ID, where it is named, and its settings.
 pub(super) type Named = (String, String, p::BodySettings);
 
@@ -427,9 +461,15 @@ pub(super) fn soft_free(cx: &Ctx, list: &[Named]) -> Result<(), ErrorInfo> {
     for (id, field, s) in list {
         let base = field.trim_end_matches("/node");
         let at = |f: &str| format!("{base}/{f}");
-        if s.soft.is_some() {
-            let m = "soft things cannot float: leave soft out".to_owned();
-            return Err(invalid(cx, &at("soft"), id, m));
+        for (field, given) in [
+            ("soft", s.soft.is_some()),
+            ("strength", s.strength.is_some()),
+            ("anchored", s.anchored.is_some()),
+        ] {
+            if given {
+                let m = format!("things that float are hard and whole: leave {field} out");
+                return Err(invalid(cx, &at(field), id, m));
+            }
         }
         soft_ops::check(cx, &at, s)?;
     }
@@ -496,6 +536,21 @@ pub(super) fn can_fall(
     Ok(carried)
 }
 
+/// Parts of a body as a single one: the skin of a piece and its broken faces.
+fn as_one(parts: &[Part]) -> Part {
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    for p in parts {
+        let first = points.len() as u32;
+        points.extend_from_slice(&p.points);
+        triangles.extend(p.triangles.iter().map(|t| t.map(|i| i + first)));
+    }
+    Part {
+        points: Arc::new(points),
+        triangles: Arc::new(triangles),
+        form: parts[0].form,
+    }
+}
+
 /// Falling nodes as rigid bodies, how each is scaled, and the lowest point of all.
 pub(super) fn rigid_bodies(
     scene: &Scene,
@@ -528,7 +583,11 @@ pub(super) fn rigid_bodies(
                     .with_hint("Give its parents the same positive scale along all axes."));
             }
         }
+        // Pieces lie on their own side of each crack, and so do their hulls.
+        let of = scene.nodes[id].parent.as_ref();
+        let piece = of.is_some_and(|p| scene.nodes[p].whole.is_some());
         let form = match s.shape.unwrap_or(p::CollisionShape::Auto) {
+            p::CollisionShape::Auto if piece => Form::Hull,
             p::CollisionShape::Auto => Form::Auto,
             p::CollisionShape::Box => Form::Box,
             p::CollisionShape::Sphere => Form::Sphere,
@@ -552,6 +611,9 @@ pub(super) fn rigid_bodies(
                 lowest = lowest.min(b.min.y);
                 own.push(parts.part(scene, mesh, local, form));
             }
+        }
+        if (piece || s.strength.is_some()) && own.len() > 1 {
+            own = vec![as_one(&own)];
         }
         if own.is_empty() {
             let m = format!("node '{id}' has no mesh, so nothing to fall");
@@ -662,6 +724,7 @@ pub fn simulate(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let settle = o.result == Some(p::PhysicsResult::Settle);
+    glue_ops::mend(scene, &o.nodes, ch);
     let mut all = falling(scene, cx, &o.nodes, "nodes")?;
     count(cx, "nodes", all.len(), 1)?;
     for (_, field, s) in &all {
@@ -678,6 +741,7 @@ pub fn simulate(
             (true, false) => 240,
             _ => 120,
         }));
+    let glued = glue_ops::glued(scene, cx, &all)?;
     let frames = to
         .checked_sub(from)
         .filter(|n| (1..=MAX_FRAMES).contains(n));
@@ -734,6 +798,8 @@ pub fn simulate(
     }
     let first_block = world.len();
     world.extend(around.bodies);
+    glue_ops::share_mass(scene, &all, &glued, &mut world);
+    let bursts = glue_ops::bursts(cx, o, (from, to))?;
 
     let mut joints = Vec::new();
     for (i, j) in o.joints.iter().flatten().enumerate() {
@@ -750,6 +816,14 @@ pub fn simulate(
         };
         if is_soft(a) {
             return Err(no_joint("a", &j.a));
+        }
+        let stuck = |k: usize| glued.iter().any(|g| g.bodies.contains(&k));
+        let ends = [("a", Some(&j.a)), ("b", j.b.as_ref())];
+        for (f, id) in ends.into_iter().filter_map(|(f, id)| Some((f, id?))) {
+            if carried.get(id).is_some_and(|k| stuck(*k)) {
+                let m = format!("node '{id}' has a strength: joints hold what cannot break");
+                return Err(invalid(cx, &at(f), id, m));
+            }
         }
         let b = match &j.b {
             None => None,
@@ -804,6 +878,8 @@ pub fn simulate(
     let world = World {
         bodies: world,
         joints,
+        glued,
+        bursts,
         cloths: Vec::new(),
         softs,
         gravity: pull,
@@ -836,6 +912,15 @@ pub fn simulate(
         (from, settle),
         ch,
     )?;
+    glue_ops::store(
+        scene,
+        bodies,
+        &world.glued,
+        &poses,
+        &done,
+        (from, settle),
+        ch,
+    );
     for (m, shapes) in made.into_iter().zip(&done.softs) {
         soft_ops::store(scene, cx, m, shapes, (from, settle), ch)?;
     }
@@ -1145,6 +1230,8 @@ pub fn drape(
     let world = World {
         bodies: around.bodies,
         joints: Vec::new(),
+        glued: Vec::new(),
+        bursts: Vec::new(),
         cloths: vec![Cloth {
             points,
             triangles: cut,

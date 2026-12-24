@@ -488,7 +488,7 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - Patterns: `linear` (`count`, `step`), `grid` (`count:[x,y,z]`, `spacing`, `centered`) and
   `radial` (`count`, `axis`, `center`, `total_deg`). They apply to boolean tools and to
   nodes: `node.pattern` replaces a node with copies named `{prefix}_{i}`.
-- `node.scatter`: spreads up to 5000 copies at random `on` another node: `count`, `seed`,
+- `node.scatter`, `node.break`: spreads up to 5000 copies at random `on` another node: `count`, `seed`,
   `scale` range, `min_distance`, `max_slope_deg` (60), `align` to the surface, `sink`.
 - `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
@@ -774,8 +774,34 @@ check whether the result runs into itself.
   one jelly take about 3 s here.
 - Needs a closed mesh. It does not touch itself, cloth or liquid.
 
-Not there yet: cloth that pushes other things or meets a skinned body, breaking objects.
+Not there yet: cloth that pushes other things or meets a skinned body.
 A falling node cannot be skinned or driven by a constraint.
+
+### Things that break
+
+![An iron ball knocks a hole in a wall, a vase shatters, a stone flies through a window](docs/images/breaking.gif)
+*`examples/breaking.jsonl`*
+
+```json
+{"op":"node.break","id":"wall","pieces":110,"around":[-1.75,0.85,-0.5],"inside":"brick"},
+{"op":"physics.simulate","nodes":[{"node":"wall","strength":12,"anchored":true},
+ {"node":"ball","density":5000,"velocity":[0,1.4,-11]}],"to":75}
+```
+
+- `node.break` cuts a solid into pieces that fit together, nodes `wall_1`, `wall_2`, .. below it.
+  `around` makes them smaller near the blow, `grain:"y"` makes splinters, `inside` is the material
+  of the broken faces, `seed` breaks it another way.
+- `strength` holds them together until something hits them hard enough: 0.3 glass, 1 pottery,
+  5 mortar, 20 concrete. A small blow makes a hole, a large one brings it all down. It also
+  works for `"brick*"`. `anchored` sticks it to the floor and to still things it touches, as a
+  pane in its frame.
+- A blow brings energy, half of which may open cracks, from the blow outwards; a square metre
+  takes 300 J at strength 1. Breaking never adds energy, which is tested.
+- `bursts:[{"at":[0,0.1,0],"frame":10,"speed":9,"radius":2}]` are explosions.
+- Until it breaks the uncut mesh is shown (`whole_wall`), so glass has no cracks and smooth
+  things no seams. All of it is keyframes, also in GLB files.
+- Pieces do not break again into smaller ones, and a wall does not give way under its own
+  weight. Pieces collide as if wrapped tightly. There is no dust; add `mesh.particles`.
 
 ### Smoke, fire, clouds and fog
 

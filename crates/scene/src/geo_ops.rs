@@ -19,6 +19,8 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "break_ops.rs"]
+pub(super) mod break_ops;
 #[path = "hair_ops.rs"]
 pub(super) mod hair_ops;
 #[path = "liquid_ops.rs"]
@@ -1181,6 +1183,7 @@ pub(super) fn scene_import(
             visible: true,
             skin: None,
             shapes: Default::default(),
+            whole: None,
         };
         scene.nodes.insert(id.clone(), Arc::new(node));
         attach(scene, &id, parent.as_deref());
@@ -1201,6 +1204,7 @@ pub(super) fn scene_import(
                 visible: true,
                 skin: None,
                 shapes: Default::default(),
+                whole: None,
             };
             scene.nodes.insert(cid.clone(), Arc::new(child));
             attach(scene, &cid, Some(&id));

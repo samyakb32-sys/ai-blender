@@ -54,6 +54,8 @@ fn world(bodies: Vec<Body>, frames: usize) -> World {
     World {
         bodies,
         joints: Vec::new(),
+        glued: Vec::new(),
+        bursts: Vec::new(),
         cloths: Vec::new(),
         softs: Vec::new(),
         gravity: DVec3::new(0.0, -9.81, 0.0),
@@ -477,4 +479,150 @@ fn a_fast_ball_does_not_slip_through_a_curtain() {
         near.count() > 0 && behind == 0,
         "{behind} points went through"
     );
+}
+
+/// A wall of blocks standing on the floor.
+fn blocks() -> Vec<Body> {
+    let one = cuboid(DVec3::new(0.5, 0.5, 0.2));
+    let spots = (0..24).map(|i| {
+        at(
+            (i % 6) as f64 * 0.5 - 1.25,
+            (i / 6) as f64 * 0.5 + 0.25,
+            0.0,
+        )
+    });
+    spots.map(|p| free(one.clone(), p)).collect()
+}
+
+fn thrown(z: f64, speed: f64, density: f64) -> Body {
+    Body {
+        density,
+        motion: Motion::Free {
+            held: vec![at(0.0, 1.0, z)],
+            velocity: DVec3::new(0.0, 0.0, -speed),
+            spin: DVec3::ZERO,
+        },
+        ..free(cuboid(DVec3::splat(0.4)), at(0.0, 1.0, z))
+    }
+}
+
+fn glue(n: usize, hold: f64, anchored: bool) -> Vec<Glue> {
+    vec![Glue {
+        bodies: (0..n).collect(),
+        hold,
+        anchored,
+    }]
+}
+
+fn moved(o: &Outcome, n: usize) -> usize {
+    let far = |b: &Vec<Place>| b[0].at.distance(b[b.len() - 1].at) > 0.1;
+    o.bodies[..n].iter().filter(|b| far(b)).count()
+}
+
+#[test]
+fn a_wall_holds_until_it_is_hit_hard_enough() {
+    let hit = |speed: f64, hold: f64| {
+        let mut all = blocks();
+        all.push(thrown(1.5, speed, 2000.0));
+        let mut w = world(all, 60);
+        w.glued = glue(24, hold, true);
+        run(&w)
+    };
+    // 128 kg at 2 m/s bring 256 J, at 12 m/s 9216 J; each crack is a tenth of a square metre.
+    let soft = hit(2.0, 3000.0);
+    assert_eq!(soft.glued[0].parts, 1);
+    assert_eq!(soft.glued[0].anchors, 6);
+    assert_eq!((soft.glued[0].broke, moved(&soft, 24)), (None, 0));
+    let hole = hit(12.0, 3000.0);
+    let out = moved(&hole, 24);
+    assert!(
+        hole.glued[0].broke.is_some_and(|f| (3..12).contains(&f)),
+        "{:?}",
+        hole.glued
+    );
+    assert!((2..20).contains(&out), "{out} of 24 moved");
+    let all = hit(12.0, 30.0);
+    assert!(moved(&all, 24) > out);
+    // What is thrown goes through, slower.
+    let end = all.bodies[24].last().unwrap().at.z;
+    assert!(end < -0.5, "{end}");
+}
+
+#[test]
+fn glued_things_fall_as_one_and_break_on_the_floor() {
+    let drop = |height: f64, hold: f64| {
+        let mut all = blocks();
+        for b in &mut all {
+            let Motion::Free { held, .. } = &mut b.motion else {
+                continue;
+            };
+            held[0].at.y += height;
+        }
+        let mut w = world(all, 90);
+        w.glued = glue(24, hold, false);
+        run(&w)
+    };
+    let whole = drop(1.0, 1e9);
+    assert_eq!(whole.glued[0].broke, None);
+    for f in 0..=90 {
+        let gap = whole.bodies[0][f].at.distance(whole.bodies[23][f].at);
+        assert!(
+            (gap - (2.5f64 * 2.5 + 1.5 * 1.5).sqrt()).abs() < 1e-6,
+            "{gap}"
+        );
+    }
+    let broken = drop(3.0, 100.0);
+    // 3 m take 23.5 frames.
+    assert!(
+        broken.glued[0]
+            .broke
+            .is_some_and(|f| (23..=25).contains(&f)),
+        "{:?}",
+        broken.glued
+    );
+    assert!(broken.bodies[..24].iter().all(|b| b[90].at.y > 0.05));
+    assert_eq!(broken, drop(3.0, 100.0));
+}
+
+#[test]
+fn a_burst_throws_things_outwards() {
+    let mut w = world(blocks(), 40);
+    w.glued = glue(24, 200.0, false);
+    w.bursts = vec![Burst {
+        at: DVec3::new(0.0, 0.5, 0.5),
+        frame: 10,
+        speed: 15.0,
+        radius: 3.0,
+    }];
+    let o = run(&w);
+    assert_eq!(o.glued[0].broke, Some(11));
+    assert!(o.bodies.iter().all(|b| b[10].at.distance(b[0].at) < 1e-3));
+    let near = o.bodies[2].last().unwrap().at.z;
+    assert!(near < -1.0, "{near}");
+}
+
+#[test]
+fn breaking_gives_no_energy() {
+    for (hold, seed) in [(30.0, 0.0), (300.0, 0.03), (2000.0, 0.07)] {
+        let mut all = blocks();
+        let mut ball = thrown(1.5, 12.0, 2000.0);
+        if let Motion::Free { held, .. } = &mut ball.motion {
+            held[0].at.x = seed;
+        }
+        all.push(ball);
+        let mut w = world(all, 12);
+        w.glued = glue(24, hold, true);
+        w.gravity = DVec3::ZERO;
+        let o = run(&w);
+        let energy = |f: usize| -> f64 {
+            let of = |(i, b): (usize, &Vec<Place>)| {
+                let mass = if i == 24 { 128.0 } else { 25.0 };
+                let v = (b[f + 1].at - b[f].at) * w.frames_per_second;
+                mass * v.length_squared() / 2.0
+            };
+            o.bodies.iter().enumerate().map(of).sum()
+        };
+        let list: Vec<i64> = (0..12).map(|f| energy(f) as i64).collect();
+        assert!((1..12).all(|f| energy(f) <= energy(0) * 1.001), "{list:?}");
+    }
 }

@@ -77,6 +77,9 @@ START = [
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0},
     {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0]}]},
     {"op": "physics.simulate", "nodes": [{"node": "pudding", "soft": "jelly", "detail": 4}], "to": 4},
+    {"op": "node.create", "id": "pot", "mesh": "m_c", "translation": [3, 2, 0]},
+    {"op": "node.break", "id": "pot", "pieces": 6, "around": [3, 2, 0], "grain": "y", "inside": "mm"},
+    {"op": "physics.simulate", "nodes": [{"node": "pot", "strength": 1}], "to": 5, "bursts": [{"at": [3, 1, 0], "frame": 2}]},
     {"op": "mesh.shapes", "id": "m_k", "source": "m_s", "shapes": {"up": [{"at": [0, 0.5, 0], "radius": 0.4, "move": [0, 0.2, 0]}], "wide": [{"at": [0, 0, 0], "radius": 2, "scale": [1.5, 1, 1]}]}},
     {"op": "node.create", "id": "face", "mesh": "m_k", "translation": [0, 0, 4]},
     {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"wide": [[0, 0], [10, 1]]}},
@@ -180,6 +183,8 @@ class Gen:
                 op.setdefault("lead_in", 0.1)
         if name == "material.nodes":
             op["size"] = 64
+        if name == "node.break":
+            op["pieces"] = self.r.randint(1, 12)
         if name == "mesh.modify":
             for step in op["steps"]:
                 if step.get("kind") == "remesh" and self.r.random() < 0.9:  # slow in a debug build
@@ -245,7 +250,7 @@ class Gen:
         if field in ("tag", "between", "edges"):
             return self.r.choice(TAGS)
         if field == "id":
-            if verb in ("update", "delete", "make_unique", "pattern", "scatter"):
+            if verb in ("update", "delete", "make_unique", "pattern", "scatter", "break"):
                 return pick(kind)
             if kind in ("light", "camera", "constraint") and self.r.random() < 0.5:
                 return pick(kind)

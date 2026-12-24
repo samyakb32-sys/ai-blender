@@ -120,6 +120,8 @@ pub enum Op {
     NodeScatter(NodeScatter),
     #[serde(rename = "physics.simulate")]
     PhysicsSimulate(PhysicsSimulate),
+    #[serde(rename = "node.break")]
+    NodeBreak(NodeBreak),
     #[serde(rename = "mesh.drape")]
     MeshDrape(MeshDrape),
     #[serde(rename = "mesh.hair")]
@@ -227,6 +229,7 @@ impl Op {
             Op::NodePattern(_) => "node.pattern",
             Op::NodeScatter(_) => "node.scatter",
             Op::PhysicsSimulate(_) => "physics.simulate",
+            Op::NodeBreak(_) => "node.break",
             Op::MeshDrape(_) => "mesh.drape",
             Op::MeshHair(_) => "mesh.hair",
             Op::MeshLiquid(_) => "mesh.liquid",
@@ -1170,6 +1173,15 @@ pub struct BodySettings {
     /// Frame it is let go at; until then it stays, or follows its keyframes. Default `from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<i64>,
+    /// For the pieces of a `node.break` (name the broken node) or bricks (`"brick*"`): those
+    /// that touch stay stuck together until something hits them hard enough, and then break
+    /// from there. 1 is pottery, 0.3 glass, 5 mortar, 20 concrete. Above 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// With strength: also stuck to the floor and to still things they touch, as a window in
+    /// its frame. Default false: it stands or falls as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored: Option<bool>,
     /// It squashes, wobbles and springs back (clay keeps its dents). Needs a closed mesh; the
     /// node gets a new mesh `<node>_soft` that changes shape and stays where it is itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1292,6 +1304,53 @@ pub struct PhysicsSimulate {
     /// What holds together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joints: Option<Vec<PhysicsJoint>>,
+    /// Explosions: each throws what is near away, and breaks what is held by `strength`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bursts: Option<Vec<PhysicsBurst>>,
+}
+
+/// A sudden push away from a point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsBurst {
+    /// In the world. A little below what should fly up.
+    pub at: Vec3,
+    /// Default `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// Metres per second given to things right beside it, default 10; less farther off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Metres it reaches, default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+}
+
+/// Cut a node's mesh (a solid) into pieces that fit together: nodes `<id>_1`, `<id>_2`, ..
+/// below it, each with a mesh `<id>_1_mesh`. The node itself stays as their group. Then let
+/// them fall with `physics.simulate`: `{"node":"<id>","strength":1}` holds them together
+/// until they are hit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeBreak {
+    /// The node to break.
+    pub id: String,
+    /// About how many, 2 to 500, default 30. Hollow things give some more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<u32>,
+    /// Another number breaks it another way. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Where it is hit, in the world: pieces are smaller there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub around: Option<Vec3>,
+    /// Long splinters along this axis of the mesh: wood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<Axis>,
+    /// Material of the faces where it broke. Default: that of the node. They have the tag
+    /// `inside`; with a material they are nodes of their own, `in_<id>_1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
 }
 
 /// Side of the world a cloth is held at.
@@ -4032,6 +4091,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"mesh.modify","id":"vase","source":"box","steps":[{"kind":"twist","axis":"y","deg":90},{"kind":"taper","axis":"y","scale":0.6},{"kind":"delete","faces":"top"},{"kind":"shell","thickness":0.02}]}"#
         }
         "mesh.unwrap" => r#"{"op":"mesh.unwrap","id":"wall_uv","source":"wall","tile":1}"#,
+        "node.break" => r#"{"op":"node.break","id":"vase","pieces":40,"around":[0,0.1,0]}"#,
         "node.scatter" => {
             r#"{"op":"node.scatter","id":"tree","on":"hill","count":50,"scale":[0.7,1.3],"min_distance":0.5}"#
         }
@@ -4097,6 +4157,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.decimate" | "mesh.simplify" | "mesh.remesh" | "mesh.inset" | "mesh.shrinkwrap"
         | "mesh.weld" | "mesh.lattice" | "mesh.modifier" | "mesh.modifiers"
         | "mesh.extrude_faces" => "mesh.modify",
+        "node.fracture" | "node.shatter" | "mesh.fracture" | "mesh.shatter" | "mesh.break"
+        | "physics.fracture" | "physics.break" | "physics.shatter" | "cell_fracture"
+        | "fracture" => "node.break",
+        "physics.explode" | "physics.explosion" | "physics.burst" => "physics.simulate",
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",
