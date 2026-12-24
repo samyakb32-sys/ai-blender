@@ -42,6 +42,8 @@ pub struct Changes {
     pub updated: BTreeSet<String>,
     pub deleted: Vec<String>,
     pub warnings: Vec<String>,
+    /// What the caller may want to know, though nothing is wrong.
+    pub notes: Vec<String>,
 }
 
 impl Changes {
@@ -790,6 +792,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::CharacterMove(o) => geo::move_ops::character_move(scene, &cx, o, ch)?,
         Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;

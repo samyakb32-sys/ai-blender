@@ -986,10 +986,24 @@ fn write_tracks(scene: &mut Scene, id: &str, from: i64, places: &[Place], size: 
         .collect();
     let spots: Vec<Vec<f64>> = places.iter().map(|p| p.at.to_array().to_vec()).collect();
     let near = (size * 1e-5).clamp(1e-9, 1e-4);
-    for (path, interpolation, values, near) in [
-        (TrackPath::Translation, Interpolation::Linear, spots, near),
-        (TrackPath::Rotation, Interpolation::Slerp, turns, 1e-5),
-    ] {
+    write_track(scene, id, TrackPath::Translation, from, &spots, near);
+    write_track(scene, id, TrackPath::Rotation, from, &turns, 1e-5);
+}
+
+/// One value per frame from a frame on; keys before that stay.
+pub(super) fn write_track(
+    scene: &mut Scene,
+    id: &str,
+    path: TrackPath,
+    from: i64,
+    values: &[Vec<f64>],
+    near: f64,
+) {
+    let interpolation = match path {
+        TrackPath::Rotation => Interpolation::Slerp,
+        _ => Interpolation::Linear,
+    };
+    {
         let key = (id.to_owned(), path);
         let mut keys: Vec<(i64, Vec<f64>)> = Vec::new();
         let start = from * TICKS_PER_FRAME;

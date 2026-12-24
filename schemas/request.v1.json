@@ -245,6 +245,43 @@
       ],
       "type": "object"
     },
+    "CharacterJoints": {
+      "additionalProperties": false,
+      "description": "The ends of the limbs. The two joints above each are its knee and hip, or elbow and shoulder.",
+      "properties": {
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "left_foot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "left_hand": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right_foot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right_hand": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "CollisionShape": {
       "description": "What stands in for a mesh when things collide.",
       "oneOf": [
@@ -1186,6 +1223,158 @@
           "type": "object"
         }
       ]
+    },
+    "MoveArms": {
+      "oneOf": [
+        {
+          "enum": [
+            "swing"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "wave",
+          "description": "With the right hand.",
+          "type": "string"
+        },
+        {
+          "const": "cheer",
+          "description": "Both up in the air.",
+          "type": "string"
+        },
+        {
+          "const": "carry",
+          "description": "Both held in front, as with a box or a tray.",
+          "type": "string"
+        }
+      ]
+    },
+    "MoveKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "run"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stand",
+          "description": "For `seconds` (default 1), breathing.",
+          "type": "string"
+        },
+        {
+          "const": "walk",
+          "description": "To a point or through several, or straight ahead for `seconds`.",
+          "type": "string"
+        },
+        {
+          "const": "jump",
+          "description": "To a point, or on the spot, `height` high.",
+          "type": "string"
+        },
+        {
+          "const": "sit",
+          "description": "On a `seat` for `seconds` (default 2), and up again for the next step.",
+          "type": "string"
+        }
+      ]
+    },
+    "MoveStep": {
+      "additionalProperties": false,
+      "description": "One thing a character does.",
+      "properties": {
+        "arms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveArms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `swing`: as they go."
+        },
+        "face": {
+          "description": "Stand, jump, sit: turn towards this point first.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Of a jump, in metres. Default a third of the leg, more for a long one.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MoveKind"
+        },
+        "look": {
+          "description": "Point the head looks at.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "seat": {
+          "description": "Middle of the top of what it sits on. Walk to just in front of it first; it turns its\nback to it. Default: right behind it, at the height of a chair.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "speed": {
+          "description": "Metres per second. Default for a grown-up: 1.35 walking, 3.5 running; less for small ones.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Places"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Walk, run, jump: a point on the ground `[x,y,z]`, or a list of them to go through in a\nsmooth curve."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
     },
     "NoiseKind": {
       "description": "Shape of the noise in `mesh.displace`.",
@@ -5100,6 +5289,69 @@
         },
         {
           "additionalProperties": false,
+          "description": "Make a two-legged character walk, run, jump, sit, stand and wave: whole-body keyframes from\na list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow\nfrom its legs. It goes on from where the character is at `from`. The response `notes` tell\nthe frames of each step.",
+          "properties": {
+            "character": {
+              "description": "The skinned mesh node, its hips joint, or a group that holds either.",
+              "type": "string"
+            },
+            "from": {
+              "description": "Frame it begins at, default 0. What the character does later than that is replaced.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "in_place": {
+              "description": "Walks on the spot, as games want it: the hips do not travel.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "joints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterJoints"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which joints are the feet and hands, where that is not found by itself."
+            },
+            "on": {
+              "description": "Nodes to walk on, with what is below them: stairs, hills. Default: the height of the\npoints in `to`.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "character.move",
+              "type": "string"
+            },
+            "steps": {
+              "description": "One after the other.",
+              "items": {
+                "$ref": "#/$defs/MoveStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "character",
+            "steps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Lets a camera move: past `keys`, or in an `orbit`. Replaces its earlier way; no keys: it\nstands still again, as after another `camera.look_at` or `camera.frame`. To follow a moving\nnode, use `constraint.look_at` or `constraint.frame` with it.",
           "properties": {
             "camera": {
@@ -7041,6 +7293,32 @@
           "type": "string"
         }
       ]
+    },
+    "Places": {
+      "anyOf": [
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A point, or several to go through."
     },
     "Region": {
       "additionalProperties": false,

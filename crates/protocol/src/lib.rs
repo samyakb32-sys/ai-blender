@@ -148,6 +148,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "character.move")]
+    CharacterMove(CharacterMove),
     #[serde(rename = "camera.move")]
     CameraMove(CameraMove),
     #[serde(rename = "camera.frame")]
@@ -251,6 +253,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::CharacterMove(_) => "character.move",
             Op::CameraMove(_) => "camera.move",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
@@ -2793,6 +2796,114 @@ pub struct CameraMove {
     pub linear: Option<bool>,
 }
 
+/// Make a two-legged character walk, run, jump, sit, stand and wave: whole-body keyframes from
+/// a list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow
+/// from its legs. It goes on from where the character is at `from`. The response `notes` tell
+/// the frames of each step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterMove {
+    /// The skinned mesh node, its hips joint, or a group that holds either.
+    pub character: String,
+    /// One after the other.
+    pub steps: Vec<MoveStep>,
+    /// Frame it begins at, default 0. What the character does later than that is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Nodes to walk on, with what is below them: stairs, hills. Default: the height of the
+    /// points in `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Vec<String>>,
+    /// Walks on the spot, as games want it: the hips do not travel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place: Option<bool>,
+    /// Which joints are the feet and hands, where that is not found by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<CharacterJoints>,
+}
+
+/// The ends of the limbs. The two joints above each are its knee and hip, or elbow and shoulder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterJoints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_foot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_foot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveKind {
+    /// For `seconds` (default 1), breathing.
+    Stand,
+    /// To a point or through several, or straight ahead for `seconds`.
+    Walk,
+    Run,
+    /// To a point, or on the spot, `height` high.
+    Jump,
+    /// On a `seat` for `seconds` (default 2), and up again for the next step.
+    Sit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveArms {
+    Swing,
+    /// With the right hand.
+    Wave,
+    /// Both up in the air.
+    Cheer,
+    /// Both held in front, as with a box or a tray.
+    Carry,
+}
+
+/// A point, or several to go through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Places {
+    One(Vec3),
+    Many(Vec<Vec3>),
+}
+
+/// One thing a character does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveStep {
+    pub kind: MoveKind,
+    /// Walk, run, jump: a point on the ground `[x,y,z]`, or a list of them to go through in a
+    /// smooth curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Places>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// Metres per second. Default for a grown-up: 1.35 walking, 3.5 running; less for small ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Of a jump, in metres. Default a third of the leg, more for a long one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Stand, jump, sit: turn towards this point first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Vec3>,
+    /// Point the head looks at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Vec3>,
+    /// Default `swing`: as they go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arms: Option<MoveArms>,
+    /// Middle of the top of what it sits on. Walk to just in front of it first; it turns its
+    /// back to it. Default: right behind it, at the height of a chair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Vec3>,
+}
+
 /// Perspective camera aimed at the centre of some nodes and pulled back until every
 /// one of them is in view: no need to guess an eye position or render to check.
 /// Creates or replaces the camera; the result is an ordinary look-at camera.
@@ -3532,6 +3643,9 @@ pub struct Response {
     pub outputs: Vec<OutputResult>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Facts to go on with, such as the frames of each step of a `character.move`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
     /// Server-side wall time for this request in milliseconds.
@@ -4111,6 +4225,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "character.move" => {
+            r#"{"op":"character.move","character":"body","steps":[{"kind":"walk","to":[0,0,3]},{"kind":"stand","seconds":2,"arms":"wave"}]}"#
+        }
         "camera.move" => {
             r#"{"op":"camera.move","camera":"cam","keys":[{"frame":0},{"frame":60,"eye":[2,1,3],"target":[0,0.5,0]}]}"#
         }
@@ -4179,6 +4296,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"
         | "mesh.snow" | "physics.particles" | "node.particles" | "particles.simulate"
         | "weather.rain" | "weather.snow" | "mesh.confetti" => "mesh.particles",
+        "character.walk" | "character.run" | "character.jump" | "character.sit"
+        | "character.animate" | "motion.walk" | "motion.play" | "motion.create"
+        | "animation.walk" | "animation.play" | "node.walk" | "skin.animate"
+        | "character.motion" | "walk" | "run" => "character.move",
         "camera.animate" | "camera.orbit" | "camera.track" | "camera.path" | "camera.dolly"
         | "camera.keyframes" | "camera.fly" => "camera.move",
         "volume.fire" | "fire.create" | "smoke.create" | "smoke.simulate" | "fire.simulate"

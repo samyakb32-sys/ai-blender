@@ -586,6 +586,40 @@ keyframes:
 - GLB holds them as morph targets with their names, and `scene.import` reads them back, also from
   Blender's own files. Blender 4.0.2 plays the character above to within 0.01 mm of engine3d.
 
+### Characters that move by themselves
+
+![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)
+*`examples/walk.jsonl`: the whole performance is the one operation below. No key pose is set by hand.*
+
+`character.move` makes a two-legged character act out a list of steps:
+
+```json
+{"op":"character.move","character":"body","on":["lawn","steps"],"steps":[
+  {"kind":"sit","seat":[-3.2,0.42,0],"seconds":1},
+  {"kind":"run","to":[-0.3,0,0]},
+  {"kind":"jump","to":[1.3,0,0],"height":0.5},
+  {"kind":"walk","to":[4.2,0.48,0]},
+  {"kind":"stand","face":[4.2,0,9],"arms":"cheer","seconds":1.3},
+  {"kind":"stand","arms":"wave","seconds":2,"look":[4.6,1.6,6]}]}
+```
+
+- `character` is the skinned mesh, its hips joint or a group around it. The skeleton is found by
+  itself: by names (`foot_l`, `mixamorig:LeftFoot`, `foot.L` ...), else by its shape. Where that
+  fails, `joints` names the feet and hands. It must stand upright along +Y in the pose it was built in.
+- Kinds: `stand`, `walk`, `run`, `jump`, `sit`. `to` is a point on the ground, or a list of points
+  to go through in a curve. Without `to`, `walk` and `run` go straight ahead for `seconds`.
+- `arms`: `swing` (default), `wave`, `cheer`, `carry`. `look` turns the head to a point.
+- A foot on the ground stays where it is. Step length, speed and the height of a jump follow from the
+  length of the legs, so a small character takes small steps; `speed` and `height` change them.
+- `on` names what to walk on (stairs, hills). Otherwise the ground is at the height of the points.
+- The response's `notes` give the frames of each step and where it ends, to time a camera or a
+  ball by: `walk 186-277`.
+- It goes on from where the character is at frame `from`, and blends out of what it was doing.
+  Keys of other joints (fingers, faces) stay. `in_place: true` walks on the spot, for games.
+- The result is ordinary joint keyframes: undo takes them back, GLB carries them.
+- Not covered: animals, recorded motion (motion capture files), hands that grip, and walking
+  around obstacles by itself. Plan the way with the points in `to`.
+
 ## Physics
 
 ![A wrecking ball goes through a brick wall](docs/images/wall.gif)

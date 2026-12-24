@@ -368,6 +368,7 @@ impl Runtime {
             deleted: vec![],
             outputs: vec![],
             warnings: vec![],
+            notes: vec![],
             error: Some(error),
             elapsed_ms: start.elapsed().as_secs_f64() * 1e3,
         }
@@ -1077,6 +1078,7 @@ fn finish(
     result: Result<(), ErrorInfo>,
     start: Instant,
 ) -> Response {
+    let notes = changes.notes.clone();
     let (created, updated, deleted, warnings) = changes.finish();
     let error = result.err();
     Response {
@@ -1090,6 +1092,7 @@ fn finish(
         deleted,
         outputs,
         warnings,
+        notes,
         error,
         elapsed_ms: start.elapsed().as_secs_f64() * 1e3,
     }

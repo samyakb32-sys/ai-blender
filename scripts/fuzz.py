@@ -87,6 +87,9 @@ START = [
     {"op": "node.create", "id": "knee", "parent": "hip", "translation": [0, -1, 0]},
     {"op": "node.create", "id": "foot", "parent": "knee", "translation": [0, -1, 0]},
     {"op": "constraint.reach", "id": "leg", "node": "foot", "target": "n_0", "bend": [0, 0, 1]},
+    {"op": "node.create", "id": "w_hips", "translation": [6, 1, 3]},
+    *({"op": "node.create", "id": f"w_{j}_{s}", "parent": p + e, "translation": t} for s, x in (("l", 0.1), ("r", -0.1)) for j, p, e, t in (("hip", "w_hips", "", [x, 0, 0]), ("knee", "w_hip_", s, [0, -0.45, 0]), ("foot", "w_knee_", s, [0, -0.45, 0]))),
+    {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
@@ -193,6 +196,8 @@ class Gen:
             op["levels"] = 3
         if name == "mesh.particles":
             op.setdefault("to", 4)
+        if name == "character.move" and self.r.random() < 0.8:
+            op["character"] = "w_hips"
         if name == "camera.move" and self.r.random() < 0.9:
             (op.get("keys") or []).sort(key=lambda k: k["frame"])
         if name == "track.set":

@@ -14,6 +14,7 @@ pub mod framing;
 pub mod model;
 pub mod ops;
 pub mod sky;
+pub mod stride;
 
 pub use check::check;
 pub use eval::{inspect, sample, Pose};

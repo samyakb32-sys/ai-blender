@@ -29,6 +29,8 @@ pub(super) mod liquid_ops;
 pub(super) mod make_ops;
 #[path = "modify_ops.rs"]
 pub(super) mod modify_ops;
+#[path = "move_ops.rs"]
+pub(super) mod move_ops;
 #[path = "node_ops.rs"]
 pub(super) mod node_ops;
 #[path = "particle_ops.rs"]
