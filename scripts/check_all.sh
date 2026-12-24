@@ -40,7 +40,9 @@ example() {
   "$PY" - "$out/responses.jsonl" "$expect" <<'PYEOF'
 import json, sys
 rs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-codes = [(r.get("error") or {}).get("code") for r in rs if not r.get("ok")]
+# A refused request, or an output that failed.
+bad = [x for r in rs for x in ([r] if not r.get("ok") else r.get("outputs", [])) if not x.get("ok")]
+codes = [(x.get("error") or {}).get("code") for x in bad]
 want = [c for c in sys.argv[2].split(",") if c]
 print(len(rs), "responses; rejected:", codes)
 assert rs and codes == want, f"rejections {codes}, want {want}"
@@ -69,8 +71,8 @@ run example_materials example examples/materials.jsonl ""
 run example_hair example examples/hair.jsonl INVALID_VALUE
 run example_fire example examples/fire.jsonl INVALID_VALUE
 run example_particles example examples/particles.jsonl INVALID_VALUE
-run example_camera example examples/camera.jsonl ""
-run example_photo example examples/photo.jsonl "" examples
+run example_camera example examples/camera.jsonl UNKNOWN_NODE
+run example_photo example examples/photo.jsonl IO examples
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

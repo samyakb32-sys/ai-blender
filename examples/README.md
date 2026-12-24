@@ -33,7 +33,7 @@ is printed per request.
 | `fire.jsonl` | A campfire at night, still and GIF (`volume.smoke`), sun shafts in a hazy hall and a cloud (`volume.create`); one rejected request |
 | `particles.jsonl` | Sparks from a grinder, a cabin in the snow, a burst of confetti (`mesh.particles`); one rejected request |
 | `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
-| `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI). Run with `--assets examples` |
+| `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI); a missing photo is rejected. Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
 | `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |
 | `character.jsonl` | A character sculpted, rigged and animated in one request: feet planted and hands placed by `constraint.reach`, a smile, a blink and an open mouth from `mesh.shapes`; a misspelt shape name is rejected with the right one as candidate. GIF and GLB |
