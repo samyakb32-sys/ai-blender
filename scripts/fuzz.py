@@ -19,15 +19,18 @@ and prints the request behind each distinct finding. Same seed, same requests.
 import argparse
 import base64
 import copy
+import io
 import json
 import os
 import random
+import re
 import select
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +113,9 @@ SOURCE = [
     {"op": "mesh.shapes", "id": "f", "source": "b", "shapes": {"up": [{"at": [0.5, 0.5, 0.5], "radius": 0.4, "move": [0, 0.2, 0]}], "all": [{"at": [0, 0, 0], "radius": 9, "scale": [2, 1, 1]}]}},
     {"op": "node.create", "id": "face", "mesh": "f"},
     {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"all": [[0, 0], [10, 1]]}},
+    {"op": "camera.look_at", "id": "eye", "eye": [2, 1, 3], "target": [0, 0, 0]},
+    {"op": "light.spot", "id": "spot", "position": [0, 3, 0], "direction": [0, -1, 0], "lumens": 900},
+    {"op": "light.area", "id": "panel", "position": [1, 3, 0], "direction": [0, -1, 0], "size": [1, 2], "lumens": 900},
 ]  # fmt: skip
 OBJ = b"o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nf 1/1 3/1 2/1\nf 1 2 4\nf -4 -1 -2\nf 2 3 4\n"
 STL = bytes(80) + struct.pack("<I", 2) + (struct.pack("<12f", 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + b"\0\0") * 2
@@ -427,16 +433,56 @@ def damage_bytes(rng, data):
     return bytes(data)
 
 
+def damage_text(rng, text):
+    """Numbers, words and lines of a text file out of place."""
+    lines = text.split("\n")
+    for _ in range(rng.randint(1, 4)):
+        i = rng.randrange(len(lines))
+        how = rng.random()
+        if how < 0.5:
+            odd = ["-1", "0", "1e39", "nan", "inf", "-7", "99999999999", "0.5", "[]", "()", "None"]
+            hits = list(re.finditer(r"-?\d+(\.\d+)?|true|false", lines[i]))
+            if hits:
+                m = rng.choice(hits)
+                lines[i] = lines[i][: m.start()] + rng.choice(odd) + lines[i][m.end() :]
+        elif how < 0.7:
+            del lines[i]
+        elif how < 0.85:
+            lines.insert(i, rng.choice(lines))
+        else:
+            words = lines[i].split(" ")
+            words[rng.randrange(len(words))] = rng.choice(rng.choice(lines).split(" "))
+            lines[i] = " ".join(words)
+        if not lines:
+            break
+    return "\n".join(lines)
+
+
 def fuzz_files(server, rng, end):
     made = server.apply("source", SOURCE, [GLB])
     glb = base64.b64decode(made["outputs"][0]["artifacts"][0]["data_base64"])
     size = struct.unpack("<I", glb[12:16])[0]
     doc, bin_chunk = json.loads(glb[20 : 20 + size]), glb[28 + size :]
+    # The other formats, from the same scene. Text is damaged as text too.
+    others = {}
+    for fmt in ("fbx", "usda", "usdz"):
+        r = server.apply("source", [], [{"kind": "export", "format": fmt, "inline": True}])
+        out = r["outputs"][0]
+        if not out["ok"]:
+            finding("export", json.dumps(out["error"]), SOURCE)
+            continue
+        others[fmt] = base64.b64decode(out["artifacts"][0]["data_base64"])
+    if "usdz" in others:
+        package = zipfile.ZipFile(io.BytesIO(others["usdz"]))
+        others["usdc"] = package.read(package.namelist()[0])
+    text = others.get("usda", b"").decode()
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl"])
+        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", *others])
         data = {
+            "text": lambda: damage_text(rng, text).encode(),
+            **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in others.items()},
             "json": lambda: pack(damage_json(rng, doc), bin_chunk),
             "bin": lambda: pack(doc, damage_bytes(rng, bin_chunk)),
             "glb": lambda: damage_bytes(rng, glb),
@@ -444,9 +490,10 @@ def fuzz_files(server, rng, end):
             "stl": lambda: damage_bytes(rng, STL),
         }[kind]()
         data = base64.b64encode(data).decode()
-        fmt = kind if kind in ("obj", "stl") else "glb"
-        if fmt == "glb" and rng.random() < 0.7:
-            ops = [{"op": "scene.import", "format": "glb", "data_base64": data}]
+        fmt = {"text": "usda"}.get(kind, kind if kind in ("obj", "stl", *others) else "glb")
+        if fmt not in ("obj", "stl") and rng.random() < 0.7:
+            views = rng.random() < 0.5
+            ops = [{"op": "scene.import", "format": fmt, "data_base64": data, "lights_and_cameras": views}]
         else:
             scale = rng.choice([1, 0.001, 1e12])
             ops = [

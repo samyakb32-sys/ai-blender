@@ -11,7 +11,19 @@ use glam::DMat4;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+pub mod fbx;
+mod gather;
 pub mod glb;
+pub mod usd;
+
+/// A file with what lies beside it.
+#[derive(Debug, Clone)]
+pub struct Files {
+    pub bytes: Vec<u8>,
+    /// Pictures, by their path from the file's folder.
+    pub beside: Vec<(String, Vec<u8>)>,
+    pub warnings: Vec<String>,
+}
 
 /// Export options.
 #[derive(Debug, Clone, Copy)]

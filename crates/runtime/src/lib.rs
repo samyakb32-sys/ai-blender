@@ -577,7 +577,9 @@ impl Runtime {
         req: &p::ExportRequest,
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
-        let p::ExportFormat::Glb = req.format;
+        if req.format != p::ExportFormat::Glb {
+            return self.export_other(scene, req, result);
+        }
         let out = engine3d_formats::export_glb(
             scene,
             engine3d_formats::GlbOptions {
@@ -601,6 +603,51 @@ impl Runtime {
             });
             let bytes = serde_json::to_vec_pretty(&side).unwrap_or_default();
             let art = self.store(bytes, "application/json", path.as_deref(), req.inline)?;
+            result.artifacts.push(art);
+        }
+        Ok(())
+    }
+
+    /// FBX and USD.
+    fn export_other(
+        &self,
+        scene: &Scene,
+        req: &p::ExportRequest,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        if req.sidecar {
+            let m = "the sidecar goes with glb; other formats have none";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/sidecar"));
+        }
+        let animation = req.animation.unwrap_or(true);
+        let path = req.path.as_deref();
+        let name = path
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .unwrap_or("");
+        let stem = name.rsplit_once('.').map_or(name, |s| s.0);
+        let stem = if stem.is_empty() { "scene" } else { stem };
+        let (out, mime) = match req.format {
+            p::ExportFormat::Fbx => (
+                engine3d_formats::fbx::export(scene, animation)?,
+                "application/octet-stream",
+            ),
+            p::ExportFormat::Usda => (
+                engine3d_formats::usd::export(scene, animation, false, stem)?,
+                "model/vnd.usda",
+            ),
+            _ => (
+                engine3d_formats::usd::export(scene, animation, true, stem)?,
+                "model/vnd.usdz+zip",
+            ),
+        };
+        result.warnings.extend(out.warnings);
+        let art = self.store(out.bytes, mime, path, req.inline)?;
+        result.artifacts.push(art);
+        // Pictures go where the file looks for them.
+        let folder = path.and_then(|p| p.rfind(['/', '\\']).map(|i| &p[..=i]));
+        for (name, bytes) in out.beside {
+            let to = path.map(|_| format!("{}{name}", folder.unwrap_or("")));
+            let art = self.store(bytes, "image/png", to.as_deref(), req.inline)?;
             result.artifacts.push(art);
         }
         Ok(())
@@ -1197,7 +1244,7 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
                          {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb\",\"path\"?}, {\"kind\":\"check\"}."
+                         {\"kind\":\"export\",\"format\":\"glb|fbx|usdz|usda\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);

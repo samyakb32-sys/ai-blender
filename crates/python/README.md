@@ -33,7 +33,7 @@ print(s.inspect(["case"])["nodes"][0]["world_bounds"])
 for rec in s.render(camera="cam", size=[256, 256]):
     png = eng.artifact(rec["id"])
     print(rec["pass"], len(png), rec["objects"])
-glb = s.export_glb()
+glb = s.export_glb()                   # or s.export("fbx"), s.export("usdz")
 ```
 
 - `Engine.apply(request)` takes the protocol request (dict or JSON text; `version` and
@@ -41,7 +41,7 @@ glb = s.export_glb()
   back with `ok: false`. They do not raise.
 - `Scene.apply(ops, outputs, **extra)` raises `engine3d.EngineError` on failure, with
   `.code`, `.error` (code, message, JSON pointer `path`, `hint`, `candidates`) and `.response`.
-- `Scene.inspect`, `render`, `export_glb`, `undo`, `redo`; `Engine.artifact(id)`,
+- `Scene.inspect`, `render`, `export`, `export_glb`, `undo`, `redo`; `Engine.artifact(id)`,
   `artifact_mime`, `scenes`, `close`, `log(scene)`; `Engine.replay(log)` rebuilds a session
   in a fresh scratch engine and returns `(computed_hash, recorded_hash)`.
 - `engine3d.request_schema()` and `response_schema()` return the JSON Schemas.

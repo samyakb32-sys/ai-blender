@@ -361,10 +361,29 @@
       "description": "Which edges of a mesh to act on, resolved against the mesh's face tags.\n\n- `\"all\"`: every edge.\n- `\"top\"` (any tag): the edges around the faces with that tag, e.g. the top rim.\n- `{\"between\": [\"top\", \"side\"]}`: edges shared by a face of each tag.\n- `{\"parallel\": \"y\"}`: edges parallel to an axis (within 0.01°).\n- `\"convex\"` or `\"concave\"`: sharp edges that stick out, or those of inside corners.\n- an array: the union of its selectors. Inside one, a pair of tags is the edge between\n  them: `[[\"top\", \"front\"], [\"top\", \"back\"]]`.\n\nA tag that no face has is `UNKNOWN_TAG` (with the mesh's tags as candidates); a\nselector that matches nothing is `EMPTY_SELECTION`."
     },
     "ExportFormat": {
-      "enum": [
-        "glb"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "glb"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "fbx",
+          "description": "Binary FBX 7.4, in centimetres.",
+          "type": "string"
+        },
+        {
+          "const": "usdz",
+          "description": "USD in one file with its textures.",
+          "type": "string"
+        },
+        {
+          "const": "usda",
+          "description": "USD as text; textures are written beside it.",
+          "type": "string"
+        }
+      ]
     },
     "Face": {
       "description": "A face of a bounding box along one axis.",
@@ -2495,7 +2514,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node\ntransforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
+          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB, FBX or USD (all of the file's meshes\nmerged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
           "properties": {
             "data_base64": {
               "type": [
@@ -2504,7 +2523,7 @@
               ]
             },
             "format": {
-              "description": "`obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.",
+              "description": "`obj`, `stl`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.",
               "type": [
                 "string",
                 "null"
@@ -2704,7 +2723,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs\nare `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,\ncameras and lights are skipped with a warning.",
+          "description": "Import a glTF/GLB, FBX or USD scene: meshes, materials, textures, the node hierarchy,\nskins, shapes and the first animation. Units and the up axis are turned to metres and Y\nup. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.",
           "properties": {
             "data_base64": {
               "type": [
@@ -2713,9 +2732,16 @@
               ]
             },
             "format": {
-              "description": "`gltf` or `glb`. Default: from the path's extension, else `glb`.",
+              "description": "`gltf`, `glb`, `fbx` or `usd` (any kind of USD). Default: from the path's extension,\nelse `glb`.",
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "lights_and_cameras": {
+              "description": "Bring in the file's cameras and lights too. Default false, so a prop does not\nchange how the scene is lit.",
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -6843,7 +6869,7 @@
           "additionalProperties": false,
           "properties": {
             "animation": {
-              "description": "Include keyframe tracks as glTF animations. Default true.",
+              "description": "Include the animation. Default true.",
               "type": [
                 "boolean",
                 "null"
@@ -6870,7 +6896,7 @@
             },
             "sidecar": {
               "default": false,
-              "description": "Also produce the bridge sidecar (JSON) as a second artifact, written next to\n`path` as `<stem>.sidecar.json`.",
+              "description": "GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to\n`path` as `<stem>.sidecar.json`.",
               "type": "boolean"
             }
           },

@@ -390,7 +390,7 @@ objects with ready-to-apply fix ops; fix error and warning issues, info is advis
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?, gif?:{from,to,step?} (one moving picture), video?:{from,to} (.mp4: smaller and in full colour), hdri?:{path,turn_deg?} (photo surroundings)}, \
 {kind:film, path, shots:[{camera, from, to, seconds? (longer than its frames is slow motion; without to a still), dissolve?, fade_in?, fade_out?, titles?:[{text, place:top|middle|bottom, from?, to?}], look?:{motion_blur, ...}} or {color, seconds, titles}], \
 sound:[{make:\"wind\"}, {make:\"step\", hits:[\"foot_*\"]} (each time these nodes land: footsteps, thud, crash, splash), {make:\"whoosh\", frame:141}, {tune:\"C4 E4 G4:2 - A3+C4:4\", instrument:piano|guitar|strings|pad|flute|organ|bass|bells, bpm, loop:true}, {file:\"voice.mp3\", at:2}]} joins shots into one .mp4 with sound and returns a sheet of pictures, one per shot; look at stills of each camera first, films take long; volume 0.3..0.5 for music under voices, \
-{kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
+{kind:export, format:glb|fbx|usdz|usda, path?} (under the output root). scene.import reads the same formats back from under the asset root.";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
     args.remove("preview_edge")
@@ -609,7 +609,7 @@ fn tools() -> Value {
         },
         {
             "name": "artifact",
-            "description": "Fetch a rendered image or export by artifact ID. PNGs come back as images (max_edge downsizes them); other artifacts (GLB) as embedded resources. With `path`, writes it under the output root instead.",
+            "description": "Fetch a rendered image or export by artifact ID. PNGs come back as images (max_edge downsizes them); other artifacts (GLB, FBX, USD) as embedded resources. With `path`, writes it under the output root instead.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string"},
                 "max_edge": {"type": "integer"},

@@ -2,132 +2,21 @@
 //!
 //! Read: triangle primitives (POSITION, TEXCOORD_0, COLOR_0 without its alpha, indices, JOINTS_0/WEIGHTS_0),
 //! metal/roughness materials with their five texture slots, PNG images, the node tree
-//! with TRS or matrix transforms, skins and node TRS animations. Dropped with a warning:
-//! morph targets and their animations, cameras, punctual lights, non-triangle
-//! primitives, non-PNG images, second UV sets, a second set of joint influences.
+//! with TRS or matrix transforms, skins, morph targets, animations, cameras and punctual
+//! lights. Dropped with a warning: non-triangle primitives, non-PNG images, second UV sets, a second set of joint influences.
 //! Cubic-spline animation keys are read as linear (their in/out tangents are dropped).
 //! Face tags written by engine3d's own exporter (primitive `extras`) are restored.
 
-use crate::{Imported, Welder};
+use crate::{image, Welder};
 use base64::Engine as _;
-use engine3d_geometry::{Face, Mesh};
-use glam::{DMat4, DQuat, DVec3};
+use engine3d_geometry::Mesh;
+use glam::{DMat4, DQuat};
 use serde_json::Value;
 
 /// Key in a primitive's `extras` holding engine3d face tags (see `engine3d-formats`).
 pub const TAGS_EXTRA: &str = "engine3d_face_tags";
 
-#[derive(Debug, Clone, Default)]
-pub struct Document {
-    pub skins: Vec<GSkin>,
-    pub animations: Vec<GAnimation>,
-    pub meshes: Vec<GMesh>,
-    pub materials: Vec<GMaterial>,
-    /// PNG bytes per glTF image; `None` where the image was skipped.
-    pub images: Vec<GImage>,
-    pub nodes: Vec<GNode>,
-    pub roots: Vec<usize>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GMesh {
-    pub name: Option<String>,
-    /// Names of the morph targets, and how much each is on.
-    pub shapes: Vec<(String, f64)>,
-    pub primitives: Vec<GPrim>,
-}
-
-#[derive(Debug, Clone)]
-pub struct GPrim {
-    pub mesh: Mesh,
-    pub material: Option<usize>,
-    /// Per mesh vertex (after welding): `(joint slot in the node's skin, weight)` pairs
-    /// with non-zero weight, if the primitive has JOINTS_0 and WEIGHTS_0.
-    pub skin_weights: Option<Vec<Vec<(u32, f64)>>>,
-    /// Offsets of the welded vertices, for each morph target.
-    pub shapes: Vec<Vec<[f32; 3]>>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GSkin {
-    pub name: Option<String>,
-    /// Node indices.
-    pub joints: Vec<usize>,
-    /// Column-major, one per joint (identity when the file has none).
-    pub inverse_bind: Vec<[f64; 16]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GPath {
-    Translation,
-    Rotation,
-    Scale,
-    /// One value per morph target.
-    Weights,
-}
-
-#[derive(Debug, Clone)]
-pub struct GChannel {
-    pub node: usize,
-    pub path: GPath,
-    /// True for STEP, false for LINEAR (and CUBICSPLINE, read as linear).
-    pub step: bool,
-    /// Key times in seconds.
-    pub times: Vec<f64>,
-    /// 3 or 4 values per key.
-    pub values: Vec<Vec<f64>>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GAnimation {
-    pub name: Option<String>,
-    pub channels: Vec<GChannel>,
-}
-
-#[derive(Debug, Clone)]
-pub struct GMaterial {
-    pub name: Option<String>,
-    pub base_color: [f64; 4],
-    pub metallic: f64,
-    pub roughness: f64,
-    pub emissive: [f64; 3],
-    pub alpha_cutoff: Option<f64>,
-    pub transmission: f64,
-    pub ior: f64,
-    pub double_sided: bool,
-    /// (engine slot name, image index)
-    pub textures: Vec<(String, usize)>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GImage {
-    pub name: Option<String>,
-    pub png: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GNode {
-    pub name: Option<String>,
-    pub mesh: Option<usize>,
-    pub skin: Option<usize>,
-    pub children: Vec<usize>,
-    pub translation: [f64; 3],
-    pub rotation: [f64; 4],
-    pub scale: [f64; 3],
-    /// Morph weights, if the node has its own.
-    pub weights: Option<Vec<f64>>,
-}
-
-impl GNode {
-    pub fn matrix(&self) -> DMat4 {
-        DMat4::from_scale_rotation_translation(
-            DVec3::from_array(self.scale),
-            DQuat::from_array(self.rotation),
-            DVec3::from_array(self.translation),
-        )
-    }
-}
+pub use crate::document::*;
 
 /// Split GLB bytes into its JSON chunk and BIN chunk (empty if absent).
 pub fn split_glb(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
@@ -219,11 +108,11 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             Err("no data".into())
         };
         let png = match bytes {
-            Ok(b) if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some(b),
-            Ok(_) => {
-                warnings.push(format!("image {i}: only PNG is supported; skipped"));
-                None
-            }
+            Ok(b) => image::to_png(b, im["uri"].as_str().unwrap_or("")),
+            Err(e) => Err(e),
+        };
+        let png = match png {
+            Ok(b) => Some(b),
             Err(e) => {
                 warnings.push(format!("image {i}: {e}; skipped"));
                 None
@@ -338,20 +227,15 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                 material: p["material"].as_u64().map(|v| v as usize),
                 skin_weights,
                 shapes,
+                moves: Vec::new(),
             });
         }
         let count = out.primitives.first().map_or(0, |p| p.shapes.len());
         if out.primitives.iter().any(|p| p.shapes.len() != count) {
             return Err(format!("mesh {mi}: its primitives differ in morph targets"));
         }
-        let mut used = std::collections::HashSet::new();
-        for i in 0..count {
-            let name = m["extras"]["targetNames"][i].as_str().unwrap_or("");
-            let mut name: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
-            if name.is_empty() || !used.insert(name.clone()) {
-                name = format!("{name}shape{i}");
-                used.insert(name.clone());
-            }
+        let names = (0..count).map(|i| m["extras"]["targetNames"][i].as_str().unwrap_or(""));
+        for (i, name) in shape_names(names).into_iter().enumerate() {
             out.shapes
                 .push((name, m["weights"][i].as_f64().unwrap_or(0.0)));
         }
@@ -364,7 +248,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
 
     let mut nodes = Vec::new();
-    let (mut cams, mut lights) = (0, 0);
+    let (cameras, camera_of) = read_cameras(&doc, &mut warnings);
+    let (lights, light_of) = read_lights(&doc);
     for n in arr(&doc, "nodes") {
         let mut g = GNode {
             name: n["name"].as_str().map(str::to_owned),
@@ -385,6 +270,12 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             weights: n["weights"]
                 .as_array()
                 .map(|w| w.iter().filter_map(Value::as_f64).collect()),
+            camera: n["camera"]
+                .as_u64()
+                .and_then(|v| *camera_of.get(v as usize)?),
+            light: n["extensions"]["KHR_lights_punctual"]["light"]
+                .as_u64()
+                .and_then(|v| *light_of.get(v as usize)?),
         };
         if let Some(m) = n["matrix"].as_array() {
             let v: Vec<f64> = m.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
@@ -404,16 +295,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             }
             g.scale = vec3(&n["scale"]).unwrap_or([1.0; 3]);
         }
-        cams += n.get("camera").is_some() as usize;
-        lights += n["extensions"]["KHR_lights_punctual"].is_object() as usize;
         nodes.push(g);
     }
-    for (what, k) in [("camera", cams), ("light", lights)] {
-        if k > 0 {
-            warnings.push(format!("{k} {what} reference(s) not imported"));
-        }
-    }
-
     let mut skins = Vec::new();
     for (si, sk) in arr(&doc, "skins").iter().enumerate() {
         let joints: Vec<usize> = sk["joints"]
@@ -594,6 +477,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
     roots.dedup();
     Ok(Document {
+        cameras,
+        lights,
         skins,
         animations,
         meshes,
@@ -605,72 +490,64 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     })
 }
 
-/// Merge every drawn primitive into one mesh in world space (transformed by `m`).
-pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
-    let mut weld = Welder::default();
-    let mut faces: Vec<Face> = Vec::new();
-    let mut colors: Vec<[f32; 3]> = Vec::new();
-    let mut stack: Vec<(usize, DMat4)> = doc.roots.iter().map(|&r| (r, *m)).collect();
-    while let Some((i, parent)) = stack.pop() {
-        let node = &doc.nodes[i];
-        let world = parent * node.matrix();
-        if let Some(mi) = node.mesh {
-            let flip = world.determinant() < 0.0;
-            for p in &doc.meshes[mi].primitives {
-                for f in &p.mesh.faces {
-                    let mut corners: Vec<([f64; 3], [f32; 2])> = f
-                        .indices
-                        .iter()
-                        .zip(&f.uvs)
-                        .map(|(&v, uv)| {
-                            (
-                                world
-                                    .transform_point3(DVec3::from_array(
-                                        p.mesh.positions[v as usize],
-                                    ))
-                                    .to_array(),
-                                *uv,
-                            )
-                        })
-                        .collect();
-                    if flip {
-                        corners.reverse();
-                    }
-                    weld.face(&mut faces, &corners, f.tag.as_deref());
-                    if !p.mesh.colors.is_empty() {
-                        for &v in &f.indices {
-                            let at = DVec3::from_array(p.mesh.positions[v as usize]);
-                            let i = weld.index(world.transform_point3(at).to_array()) as usize;
-                            if i >= colors.len() {
-                                colors.resize(i + 1, [1.0; 3]);
-                            }
-                            colors[i] = p.mesh.colors[v as usize];
-                        }
-                    }
+/// The perspective cameras, and which of them each camera of the file is.
+fn read_cameras(doc: &Value, warnings: &mut Vec<String>) -> (Vec<GCamera>, Vec<Option<usize>>) {
+    let (mut out, mut index) = (Vec::new(), Vec::new());
+    for (i, c) in arr(doc, "cameras").iter().enumerate() {
+        let lens = &c["perspective"];
+        let Some(fov) = lens["yfov"].as_f64() else {
+            warnings.push(format!("camera {i} has no perspective; left out"));
+            index.push(None);
+            continue;
+        };
+        let near = lens["znear"].as_f64().unwrap_or(0.1);
+        index.push(Some(out.len()));
+        out.push(GCamera {
+            name: c["name"].as_str().map(str::to_owned),
+            fov_y_deg: fov.to_degrees(),
+            near,
+            far: lens["zfar"].as_f64().unwrap_or(near.max(0.1) * 1e4),
+        });
+    }
+    (out, index)
+}
+
+/// The lights of `KHR_lights_punctual`: lux, and candela, which are lumens / 4 pi.
+fn read_lights(doc: &Value) -> (Vec<GLight>, Vec<Option<usize>>) {
+    let (mut out, mut index) = (Vec::new(), Vec::new());
+    for l in arr(&doc["extensions"]["KHR_lights_punctual"], "lights") {
+        let intensity = l["intensity"].as_f64().unwrap_or(1.0);
+        let lumens = intensity * 4.0 * std::f64::consts::PI;
+        let kind = match l["type"].as_str() {
+            Some("directional") => GLightKind::Directional { lux: intensity },
+            Some("point") => GLightKind::Point { lumens },
+            Some("spot") => {
+                let outer = l["spot"]["outerConeAngle"]
+                    .as_f64()
+                    .unwrap_or(std::f64::consts::FRAC_PI_4);
+                let inner = l["spot"]["innerConeAngle"].as_f64().unwrap_or(0.0);
+                GLightKind::Spot {
+                    lumens,
+                    angle_deg: outer.to_degrees() * 2.0,
+                    blend: 1.0 - inner / outer.max(1e-6),
                 }
             }
-        }
-        stack.extend(node.children.iter().map(|&c| (c, world)));
+            _ => {
+                index.push(None);
+                continue;
+            }
+        };
+        index.push(Some(out.len()));
+        out.push(GLight {
+            name: l["name"].as_str().map(str::to_owned),
+            color: vec3(&l["color"]).unwrap_or([1.0; 3]),
+            range: l["range"].as_f64(),
+            radius: None,
+            shadows: true,
+            kind,
+        });
     }
-    // White where a primitive has no colours, if another has.
-    colors.resize(weld.positions.len(), [1.0; 3]);
-    if colors.iter().all(|c| *c == [1.0; 3]) {
-        colors.clear();
-    }
-    let mesh = Mesh {
-        positions: weld.positions,
-        faces,
-        colors,
-    };
-    let mut warnings = doc.warnings.clone();
-    if doc.materials.len() > 1 {
-        warnings.push("mesh.import merges all primitives into one mesh and drops materials; use scene.import to keep them".into());
-    }
-    if doc.meshes.iter().any(|m| !m.shapes.is_empty()) {
-        warnings.push("mesh.import leaves out the shapes (morph targets) of the file; use scene.import to keep them".into());
-    }
-    crate::check_solid(&mesh, &mut warnings);
-    Imported { mesh, warnings }
+    (out, index)
 }
 
 fn arr<'a>(doc: &'a Value, key: &str) -> &'a [Value] {

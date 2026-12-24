@@ -81,6 +81,9 @@ def test_export_and_schema():
     s.apply(BOX)
     glb = s.export_glb()
     assert glb[:4] == b"glTF"
+    assert s.export("fbx").startswith(b"Kaydara FBX Binary")
+    assert s.export("usdz")[:4] == b"PK\x03\x04"
+    assert s.export("usda").startswith(b"#usda 1.0")
     schema = engine3d.request_schema()
     names = [v["properties"]["op"]["const"] for v in schema["$defs"]["Op"]["oneOf"]]
     assert "skin.create" in names and "mesh.boolean" in names

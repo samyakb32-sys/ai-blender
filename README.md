@@ -492,10 +492,9 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   `scale` range, `min_distance`, `max_slope_deg` (60), `align` to the surface, `sink`.
 - `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
-  required. `scene.import` brings in a whole glTF scene: nodes, meshes, materials and PNG
-  textures, skins, shape keys and the first animation clip, under unique prefixed IDs. Anything not
-  imported (cameras, lights, more clips, OBJ materials, ...) is listed in
-  `warnings`. Open meshes import with a warning, and a
+  required. FBX and USD files work too, flattened to one mesh. `scene.import` brings in a whole
+  scene from glTF, FBX or USD: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
+  Anything not imported is listed in `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
 
 Boolean kernels (REVIEW.md, decision A4):
@@ -1222,7 +1221,7 @@ imgs = s.render(camera="cam", size=[256, 256])  # needs a camera op first
 
 `Engine.apply` takes the protocol's request as a dict (or JSON text) and returns the response
 dict. `Scene` wraps one scene: `apply` (raises `EngineError` with `.code` and the structured
-`.error`), `inspect`, `render`, `export_glb`, `undo` and `redo`. `Engine.log`, `Engine.replay`
+`.error`), `inspect`, `render`, `export`, `export_glb`, `undo` and `redo`. `Engine.log`, `Engine.replay`
 and `Engine.artifact` cover history and outputs. The GIL is released while the
 engine works, so threads can drive separate scenes. Tests: `pytest crates/python/tests`
 (set `ENGINE3D_BIN` for the cross-front-end test, `E3_REQUIRE_GPU=1` to fail instead of
@@ -1233,6 +1232,48 @@ runs one transaction (meshes, materials, an animated skinned arm and a boolean) 
 Python, `engine3d apply`, `engine3d serve`, `engine3d mcp` and `engine3d replay`. All five
 give the same scene hash, and the rendered frame is byte-identical between Python, the CLI
 and the MCP preview.
+
+### Files for other programs: FBX and USD
+
+![The same toy robot from three files](docs/images/exchange.jpg)
+*`examples/exchange.jsonl`: one robot, written as `.fbx`, `.usdz` and `.usda`, and read back from each*
+
+```json
+{"kind":"export","format":"fbx","path":"robot.fbx"}
+{"op":"scene.import","path":"robot.usdz","prefix":"r_","parent":"shelf","lights_and_cameras":true}
+```
+
+| Format | What it is for | Pictures |
+|---|---|---|
+| `glb` | The web, Godot, Blender | inside |
+| `fbx` | Unity, Unreal, Maya, 3ds Max, Blender (binary 7.4, centimetres, Y up) | inside |
+| `usdz` | One file to pass on: Apple devices, Omniverse, Houdini | inside |
+| `usda` | USD as text, to read or change by hand | beside it, in `<name>_textures/` |
+
+- Export writes the tree of nodes, polygons as they are (not cut into triangles), corner normals,
+  UVs, painted colours, materials with their pictures, skins, shape keys, keyframes, solved
+  constraints, cameras and all four kinds of light. `"animation": false` leaves the motion out.
+- Import reads the same from FBX (binary and text, 6.1 and later) and USD (`.usda`, `.usdc`,
+  `.usd`, `.usdz`), and from USD also references between files, variants as the file has them set,
+  instances, boxes, balls, cylinders, cones and capsules. Any unit and up axis is turned into
+  metres and Y up. Parts are read from under the asset root only.
+- `lights_and_cameras: true` brings the file's cameras and lights along; otherwise a warning counts them,
+  since a prop should not change how a scene is lit. Moving cameras keep their way; a light
+  stays where it is when the animation starts.
+- Moving cloth: moving points in USD, one shape key for each kept shape in FBX and GLB. Moving
+  liquids: only USD can hold them; on import they come as their first shape.
+  Something as heavy as a whole coat of fur moving in every frame is refused with a hint; `"animation": false` writes it still.
+- Glass in FBX is only see-through (other programs do not get the bending of light). The exact values are in
+  the file too, and this engine reads them back. Skies, smoke, fire and physics settings are in no
+  format; `warnings` says what a file lacks.
+- Files with several animations: animations of different things run together; of several for the same
+  thing the first is read.
+- Tested against other programs: Blender 4.0.2 opens our FBX of 32 example scenes and Pixar's USD
+  library (26.11, all 30 of its validators without a finding) our USD, with every mesh, camera and light within 0.2 mm of
+  where it is here, at three frames (liquids in FBX aside). A scene Blender wrote as FBX is a test fixture. Not tested:
+  Autodesk's own library, Unity, Unreal and Apple devices, none of which run here.
+- FBX is read with ufbx (C code, compiled in) and USD with openusd (Rust). Both can be left out:
+  see [Requirements and licences](#requirements-and-licences).
 
 ### Blender bridge
 
@@ -1314,9 +1355,9 @@ kept) and says so in `warnings`.
 | `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
 | `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
-| `crates/import` | OBJ, STL and glTF/GLB readers (no scene types) |
+| `crates/import` | OBJ, STL, glTF/GLB, FBX and USD readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
-| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`) |
+| `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`), FBX and USD writers |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |
 | `crates/render-wgpu` | Headless wgpu renderer: lazy device, mesh cache by content hash, instanced draws, color/ID/depth readback, PNG |
 | `crates/mcp` | MCP stdio server: four tools, inline PNG previews, schema resources |
@@ -1416,7 +1457,8 @@ Caveats:
 
 ## Requirements and licences
 
-- Rust 1.90+ (developed on 1.97); the physics solver needs 1.90.
+- Rust 1.96+ (developed on 1.97), for USD. Without it 1.90 will do, which the physics solver needs:
+  `cargo build --release -p engine3d-cli --no-default-features --features manifold,fbx`.
 - Rendering needs a Vulkan, Metal or DX12 adapter. On machines without a GPU (and in CI)
   Mesa lavapipe works: `apt install mesa-vulkan-drivers`. Without any adapter, render
   outputs fail with `GPU_UNAVAILABLE` and everything else still works. The render tests
@@ -1424,15 +1466,16 @@ Caveats:
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
   bytemuck, boolmesh, manifold3d, rapier3d-f64, image (HDRI photos), rav1e and muxide (video), ropus,
-  nanomp3 and lewton (sound)
+  nanomp3 and lewton (sound), ufbx (reading FBX), openusd (reading USD and its binary
+  kind), miniz_oxide
   and their transitive crates. All but one are permissive: MIT, Apache-2.0, Zlib, ISC,
   BSD-2-Clause, BSD-3-Clause, NCSA, CC0, Unlicense, Unicode-3.0 (checked with
   `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own
   files must stay MPL, but it does not affect the licence of our code. Manifold itself
   is Apache-2.0. `manifold-parallel` adds oneTBB (Apache-2.0). The static libstdc++ is
   allowed by the GCC Runtime Library Exception.
-- A C++17 compiler, cmake and network access for the default build (Manifold); none of
-  them for the pure-Rust build.
+- A C++17 compiler, cmake and network access for the default build (Manifold; ufbx needs a C
+  compiler); none of them for the pure-Rust build, which writes FBX and USD but reads neither.
   No GPL code: Sculta is only run as an external process by the benchmark harness.
 - engine3d is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
   [MIT](LICENSE-MIT), at your option (decision A1 in REVIEW.md). Unless you state otherwise,

@@ -141,7 +141,12 @@ class Scene:
         return self.apply(outputs=[{"kind": "render", **options}])["outputs"][0]["artifacts"]
 
     def export_glb(self, animation: bool = True, path: str | None = None) -> bytes:
-        out: Json = {"kind": "export", "format": "glb", "animation": animation}
+        return self.export("glb", animation, path)
+
+    def export(self, format: str = "glb", animation: bool = True, path: str | None = None) -> bytes:
+        """The scene as a file: ``glb``, ``fbx``, ``usdz`` or ``usda`` (whose pictures are
+        written beside ``path``)."""
+        out: Json = {"kind": "export", "format": format, "animation": animation}
         if path is not None:
             out["path"] = path
         art = self.apply(outputs=[out])["outputs"][0]["artifacts"][0]

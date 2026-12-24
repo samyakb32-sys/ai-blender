@@ -17,7 +17,9 @@ doctest = false
 
 [features]
 # Boolean kernels, as in crates/cli.
-default = ["manifold", "boolmesh"]
+default = ["manifold", "boolmesh", "fbx", "usd"]
+fbx = ["engine3d-runtime/fbx"]
+usd = ["engine3d-runtime/usd"]
 manifold = ["engine3d-geometry/csg-manifold"]
 boolmesh = ["engine3d-geometry/csg-boolmesh"]
 

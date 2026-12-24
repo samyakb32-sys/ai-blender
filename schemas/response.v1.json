@@ -3228,7 +3228,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node\ntransforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
+          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB, FBX or USD (all of the file's meshes\nmerged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
           "properties": {
             "data_base64": {
               "type": [
@@ -3237,7 +3237,7 @@
               ]
             },
             "format": {
-              "description": "`obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.",
+              "description": "`obj`, `stl`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.",
               "type": [
                 "string",
                 "null"
@@ -3437,7 +3437,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs\nare `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,\ncameras and lights are skipped with a warning.",
+          "description": "Import a glTF/GLB, FBX or USD scene: meshes, materials, textures, the node hierarchy,\nskins, shapes and the first animation. Units and the up axis are turned to metres and Y\nup. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.",
           "properties": {
             "data_base64": {
               "type": [
@@ -3446,9 +3446,16 @@
               ]
             },
             "format": {
-              "description": "`gltf` or `glb`. Default: from the path's extension, else `glb`.",
+              "description": "`gltf`, `glb`, `fbx` or `usd` (any kind of USD). Default: from the path's extension,\nelse `glb`.",
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "lights_and_cameras": {
+              "description": "Bring in the file's cameras and lights too. Default false, so a prop does not\nchange how the scene is lit.",
+              "type": [
+                "boolean",
                 "null"
               ]
             },

@@ -1,7 +1,8 @@
 //! Readers for interchange formats.
 //!
-//! [`obj`] and [`stl`] give one [`Mesh`]; [`gltf`] gives a neutral [`gltf::Document`]
-//! (meshes, materials, images, node tree) that the scene turns into resources. Every
+//! [`obj`] and [`stl`] give one [`Mesh`]; [`gltf`], `fbx` and `usd` give a neutral
+//! [`document::Document`] (meshes, materials, images, node tree, cameras, lights,
+//! animation) that the scene turns into resources. Every
 //! reader welds corners with bit-identical positions so closed models come out closed,
 //! and returns warnings for data it drops instead of failing. None of them do file
 //! I/O: external files (glTF buffers and images) come through a loader callback.
@@ -10,9 +11,15 @@ use engine3d_geometry::{Face, Mesh};
 use glam::{DMat4, DVec3};
 use std::collections::HashMap;
 
+pub mod document;
+#[cfg(feature = "fbx")]
+pub mod fbx;
 pub mod gltf;
+pub mod image;
 pub mod obj;
 pub mod stl;
+#[cfg(feature = "usd")]
+pub mod usd;
 
 /// A mesh plus warnings about anything the reader dropped.
 #[derive(Debug, Clone)]
@@ -28,6 +35,8 @@ pub enum Format {
     Stl,
     Gltf,
     Glb,
+    Fbx,
+    Usd,
 }
 
 impl Format {
@@ -37,6 +46,8 @@ impl Format {
             "stl" => Some(Format::Stl),
             "gltf" => Some(Format::Gltf),
             "glb" => Some(Format::Glb),
+            "fbx" => Some(Format::Fbx),
+            "usd" | "usda" | "usdc" | "usdz" => Some(Format::Usd),
             _ => None,
         }
     }
@@ -53,8 +64,48 @@ impl Format {
             Format::Stl => "stl",
             Format::Gltf => "gltf",
             Format::Glb => "glb",
+            Format::Fbx => "fbx",
+            Format::Usd => "usd",
         }
     }
+}
+
+/// How files begin that this engine wrote to name their maker.
+pub const WRITTEN_BY: &str = "engine3d";
+/// Properties of FBX materials that only this engine writes and reads: how much light
+/// passes through, and how strongly it is bent.
+pub const GLASS: &str = "engine3d|Transmission";
+pub const IOR: &str = "engine3d|IOR";
+/// And whether both sides are drawn.
+pub const TWO_SIDED: &str = "engine3d|TwoSided";
+
+/// Reads a file of a format that holds a whole scene. `name` is the file's own name, for
+/// what it refers to.
+pub fn read_scene(
+    format: Format,
+    bytes: &[u8],
+    name: &str,
+    load: gltf::Loader,
+) -> Result<document::Document, String> {
+    let _ = name;
+    let mut doc = match format {
+        Format::Gltf | Format::Glb => gltf::parse(bytes, format == Format::Glb, load)?,
+        #[cfg(feature = "fbx")]
+        Format::Fbx => fbx::parse(bytes, load)?,
+        #[cfg(feature = "usd")]
+        Format::Usd => usd::parse(bytes, name, load)?,
+        Format::Obj | Format::Stl => return Err("holds one mesh, not a scene".into()),
+        #[allow(unreachable_patterns)]
+        other => return Err(format!("this build was made without {}", other.name())),
+    };
+    doc.check()?;
+    doc.clean()?;
+    doc.merge_animations();
+    if !matches!(format, Format::Gltf | Format::Glb) {
+        doc.fold_geometry();
+        doc.name_meshes();
+    }
+    Ok(doc)
 }
 
 /// Builds a mesh from corner positions, merging bit-identical positions.

@@ -4,7 +4,7 @@ use super::skin_ops::normalise;
 use super::MAX_TRACK_KEYS;
 use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, unknown, Changes, Ctx};
 use crate::model::{
-    Kind, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Track, Trs, MAX_JOINTS,
+    Kind, Material, MeshAsset, Moves, Node, Scene, Skin, TextureAsset, Track, Trs, MAX_JOINTS,
     TICKS_PER_FRAME,
 };
 use crate::ops::{attach, AssetLoader};
@@ -41,6 +41,8 @@ pub(super) mod physics_ops;
 pub(super) mod shape_ops;
 #[path = "soft_ops.rs"]
 pub(super) mod soft_ops;
+#[path = "view_import.rs"]
+mod view_import;
 #[path = "volume_ops.rs"]
 pub(super) mod volume_ops;
 
@@ -781,7 +783,7 @@ fn import_format(
                 "format",
                 format!("unknown format {f:?}"),
             )
-            .with_hint("Use obj, stl, gltf or glb.")
+            .with_hint("Use obj, stl, gltf, glb, fbx or usd (also usda, usdc, usdz).")
         });
     }
     path.as_deref()
@@ -807,7 +809,7 @@ fn relative_loader<'a>(
     move |uri: &str| {
         if inline {
             return Err(format!(
-                "'{uri}' is an external file; inline glTF must embed its buffers and images"
+                "'{uri}' is another file; a file given inline must hold all it needs"
             ));
         }
         let full = match &dir {
@@ -846,11 +848,12 @@ pub(super) fn mesh_import(
     }
     let bytes = source_bytes(cx, &o.path, &o.data_base64, assets, Some(&o.id))?;
     let loader = relative_loader(assets, &o.path);
+    let name = o.path.as_deref().unwrap_or("");
     let parsed = match format {
         Format::Obj => import::obj::parse(&bytes, &m),
         Format::Stl => import::stl::parse(&bytes, &m),
-        Format::Gltf | Format::Glb => import::gltf::parse(&bytes, format == Format::Glb, &loader)
-            .map(|d| import::gltf::flatten(&d, &m)),
+        _ => import::read_scene(format, &bytes, name, &loader)
+            .map(|d| import::document::flatten(&d, &m)),
     }
     .map_err(|e| {
         let field = if o.path.is_some() {
@@ -912,11 +915,11 @@ pub(super) fn scene_import(
     assets: &dyn AssetLoader,
 ) -> Result<(), ErrorInfo> {
     let format = import_format(cx, &o.format, &o.path, Some(Format::Glb))?;
-    if !matches!(format, Format::Gltf | Format::Glb) {
+    if matches!(format, Format::Obj | Format::Stl) {
         return Err(cx.err(
             ErrorCode::InvalidValue,
             "format",
-            "scene.import reads glTF/GLB; use mesh.import for OBJ and STL",
+            "scene.import reads glTF/GLB, FBX and USD; use mesh.import for OBJ and STL",
         ));
     }
     if let Some(parent) = &o.parent {
@@ -924,7 +927,8 @@ pub(super) fn scene_import(
     }
     let bytes = source_bytes(cx, &o.path, &o.data_base64, assets, None)?;
     let loader = relative_loader(assets, &o.path);
-    let doc = import::gltf::parse(&bytes, format == Format::Glb, &loader).map_err(|e| {
+    let name = o.path.as_deref().unwrap_or("");
+    let doc = import::read_scene(format, &bytes, name, &loader).map_err(|e| {
         let field = if o.path.is_some() {
             "path"
         } else {
@@ -1120,7 +1124,32 @@ pub(super) fn scene_import(
                     base.clone()
                 },
             )?;
-            let asset = if pr.shapes.is_empty() {
+            let asset = if !pr.moves.is_empty() {
+                let rate = TICKS_PER_FRAME as f64 * scene.fps.0 as f64 / scene.fps.1 as f64;
+                let mut keys: Vec<(i64, Vec<[f32; 3]>)> = Vec::with_capacity(pr.moves.len());
+                for (t, points) in &pr.moves {
+                    let tick = (t.clamp(-1e9, 1e9) * rate).round() as i64;
+                    if keys.last().is_none_or(|k| k.0 < tick) {
+                        keys.push((tick, points.clone()));
+                    }
+                }
+                if keys
+                    .iter()
+                    .any(|k| k.1.iter().any(|p| !super::in_range(&p.map(f64::from))))
+                {
+                    return Err(cx.err(
+                        ErrorCode::InvalidValue,
+                        if o.path.is_some() {
+                            "path"
+                        } else {
+                            "data_base64"
+                        },
+                        format!("mesh {i} ('{base}'): {OUT_OF_RANGE}"),
+                    ));
+                }
+                let skins = Vec::new();
+                MeshAsset::moving(pr.mesh.clone(), Moves { keys, skins })
+            } else if pr.shapes.is_empty() {
                 MeshAsset::new(pr.mesh.clone())
             } else {
                 let names = gm.shapes.iter().map(|s| s.0.clone());
@@ -1139,6 +1168,20 @@ pub(super) fn scene_import(
     let mut node_ids: Vec<Option<String>> = vec![None; doc.nodes.len()];
     // (scene node, glTF skin, mesh id) for every skinned primitive.
     let mut skinned: Vec<(String, usize, String)> = Vec::new();
+    let views = o.lights_and_cameras == Some(true);
+    let apart = if views {
+        view_import::only_views(&doc)
+    } else {
+        vec![false; doc.nodes.len()]
+    };
+    if !views && !(doc.cameras.is_empty() && doc.lights.is_empty()) {
+        warnings.push(format!(
+            "{} camera(s) and {} light(s) of the file left out; \"lights_and_cameras\": true \
+             brings them in",
+            doc.cameras.len(),
+            doc.lights.len()
+        ));
+    }
     let mut stack: Vec<(usize, Option<String>)> = doc
         .roots
         .iter()
@@ -1147,6 +1190,9 @@ pub(super) fn scene_import(
         .collect();
     while let Some((i, parent)) = stack.pop() {
         let g = &doc.nodes[i];
+        if apart[i] {
+            continue;
+        }
         let base = side_node
             .get(&i)
             .cloned()
@@ -1217,6 +1263,47 @@ pub(super) fn scene_import(
         }
         for &c in g.children.iter().rev() {
             stack.push((c, Some(id.clone())));
+        }
+    }
+
+    if views {
+        let under = match &o.parent {
+            Some(p) => crate::Pose::try_evaluate_nodes(scene, None, &[p])?.world[p],
+            None => DMat4::IDENTITY,
+        };
+        // Lights cannot move here: they stand where the animation starts.
+        let channels = doc.animations.iter().flat_map(|a| &a.channels);
+        let start = channels.filter_map(|c| c.times.first().copied());
+        let start = start.min_by(f64::total_cmp);
+        let worlds = doc.worlds(&doc.places(start));
+        let mut hung = vec![false; doc.nodes.len()];
+        let mut stack = doc.roots.clone();
+        while let Some(i) = stack.pop() {
+            hung[i] = true;
+            stack.extend(&doc.nodes[i].children);
+        }
+        let moving = doc.moving();
+        for (i, g) in doc.nodes.iter().enumerate().filter(|(i, _)| hung[*i]) {
+            let base = || {
+                let own = side_node.get(&i).cloned().or_else(|| g.name.clone());
+                own.unwrap_or_else(|| format!("view{i}"))
+            };
+            if let Some(cam) = view_import::camera(scene, &doc, i, &under) {
+                let id = fresh(scene, base())?;
+                scene.cameras.insert(id.clone(), Arc::new(cam));
+                ch.create(&id);
+            }
+            if let Some(light) = view_import::light(&doc, i, &(under * worlds[i])) {
+                let id = fresh(scene, base())?;
+                if moving.contains(&i) {
+                    warnings.push(format!(
+                        "light '{id}' moves in the file; here it stays where it is at the \
+                         start"
+                    ));
+                }
+                scene.lights.insert(id.clone(), Arc::new(light));
+                ch.create(&id);
+            }
         }
     }
 

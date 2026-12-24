@@ -690,8 +690,8 @@ pub struct MeshBoolean {
     pub tools: Vec<Operand>,
 }
 
-/// Import one mesh from a file: OBJ, STL, or glTF/GLB (all primitives merged with node
-/// transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
+/// Import one mesh from a file: OBJ, STL, or glTF/GLB, FBX or USD (all of the file's meshes
+/// merged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshImport {
@@ -700,7 +700,7 @@ pub struct MeshImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `obj`, `stl`, `gltf` or `glb`. Default: from the path's extension.
+    /// `obj`, `stl`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);
@@ -712,9 +712,9 @@ pub struct MeshImport {
     pub up: Option<Axis>,
 }
 
-/// Import a glTF/GLB scene: meshes, materials, textures and the node hierarchy. New IDs
-/// are `prefix` + the glTF name (or `mesh3`, `node7`, ...), made unique. Skins, animations,
-/// cameras and lights are skipped with a warning.
+/// Import a glTF/GLB, FBX or USD scene: meshes, materials, textures, the node hierarchy,
+/// skins, shapes and the first animation. Units and the up axis are turned to metres and Y
+/// up. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SceneImport {
@@ -722,7 +722,8 @@ pub struct SceneImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `gltf` or `glb`. Default: from the path's extension, else `glb`.
+    /// `gltf`, `glb`, `fbx` or `usd` (any kind of USD). Default: from the path's extension,
+    /// else `glb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Prefix for every new ID, default empty.
@@ -731,6 +732,10 @@ pub struct SceneImport {
     /// Existing node to parent the imported roots under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Bring in the file's cameras and lights too. Default false, so a prop does not
+    /// change how the scene is lit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lights_and_cameras: Option<bool>,
     /// Bridge sidecar for this file (as written by `export` with `sidecar: true` or by the
     /// Blender bridge): its node and skin IDs replace the glTF names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3793,13 +3798,19 @@ pub struct FilmShot {
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     Glb,
+    /// Binary FBX 7.4, in centimetres.
+    Fbx,
+    /// USD in one file with its textures.
+    Usdz,
+    /// USD as text; textures are written beside it.
+    Usda,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportRequest {
     pub format: ExportFormat,
-    /// Include keyframe tracks as glTF animations. Default true.
+    /// Include the animation. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<bool>,
     /// File path relative to the output root. Without it the artifact is kept in memory only.
@@ -3808,7 +3819,7 @@ pub struct ExportRequest {
     /// Include the bytes as base64 in the response.
     #[serde(default)]
     pub inline: bool,
-    /// Also produce the bridge sidecar (JSON) as a second artifact, written next to
+    /// GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to
     /// `path` as `<stem>.sidecar.json`.
     #[serde(default)]
     pub sidecar: bool,
