@@ -3234,6 +3234,7 @@ pub enum OutputRequest {
     Render(RenderRequest),
     Export(ExportRequest),
     Check(CheckRequest),
+    Film(FilmRequest),
 }
 
 impl OutputRequest {
@@ -3243,6 +3244,7 @@ impl OutputRequest {
             OutputRequest::Render(_) => "render",
             OutputRequest::Export(_) => "export",
             OutputRequest::Check(_) => "check",
+            OutputRequest::Film(_) => "film",
         }
     }
 }
@@ -3342,6 +3344,11 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    /// A render that asks for just this.
+    pub fn request(&self) -> RenderRequest {
+        self.fill(&RenderRequest::default())
+    }
+
     /// `r` with the fields it leaves out filled in from here.
     pub fn fill(&self, r: &RenderRequest) -> RenderRequest {
         let mut r = r.clone();
@@ -3594,6 +3601,194 @@ pub struct RenderRequest {
     pub path: Option<String>,
 }
 
+/// Several shots, one after the other, as one video (.mp4) with sound. Every shot looks through
+/// a camera at a range of the scene's frames; shots may show the same frames from different
+/// sides, or jump in time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilmRequest {
+    /// In the order they are seen; together at most 5 minutes.
+    pub shots: Vec<Shot>,
+    /// Noises, music and sound files. Without any the film is silent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sound: Vec<Sound>,
+    /// Width and height in pixels, default the scene's, else `[640,360]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// How every shot looks (`preset`, `quality`, `tonemap`, `motion_blur`...), as in
+    /// `render.settings`, which fills in the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<RenderSettings>,
+    /// Also give the sound by itself, as a `.wav`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wav: bool,
+    /// Include the bytes as base64 in the response.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
+    /// File name under the output root, e.g. `story` or `story.mp4`. One picture of every shot,
+    /// side by side, is written next to it as `story_shots.png`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// One piece of a film without a cut in it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shot {
+    /// Default the scene's camera (`render.settings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    /// First frame of the scene, default 0.
+    #[serde(default)]
+    pub from: i64,
+    /// Last frame, shown too. Left out: a still picture of `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// How long it lasts. Default as long as its frames take; more is slow motion, less is
+    /// time lapse. Stills last 3 seconds unless told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// Instead of the scene, this colour all over (linear RGB 0..1), for a title or the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Seconds in which the shot before melts into this one; the two overlap. Default 0, a cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dissolve: Option<f64>,
+    /// Seconds in which it comes out of black.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in: Option<f64>,
+    /// Seconds in which it goes to black at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<f64>,
+    /// Words over the picture: titles, names, subtitles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<FilmTitle>,
+    /// How this shot looks, where it differs from the film's `look`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<RenderSettings>,
+}
+
+/// Words over a shot, with a soft shadow so that they can be read on anything.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilmTitle {
+    /// `\n` starts a new line; long lines are broken by themselves.
+    pub text: String,
+    /// `middle` (default), `top` or `bottom` (subtitles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// Height of a capital letter as a share of the picture's height: default 0.1, at the top or
+    /// bottom 0.045.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Linear RGB 0..1, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Seconds into the shot at which it appears, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    /// Seconds into the shot at which it is gone, default the shot's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+    /// Seconds it takes to come and to go, default 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<f64>,
+}
+
+/// One sound of a film. What is heard: one of `make`, `tune` and `file`. When: `at`, `frame`,
+/// or `hits` (each time something lands); by default from the start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sound {
+    /// A noise made from scratch. Once: `step`, `thud`, `knock` (wood), `clang` (metal), `glass`,
+    /// `crash` (stones, bricks), `pop`, `click`, `beep`, `bell`, `whoosh`, `splash`, `boom`. Going
+    /// on: `wind`, `rain`, `fire`, `water`, `engine`, `night` (crickets), `birds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make: Option<String>,
+    /// Music as notes: `"C4 E4 G4:2 - A3+C4+E4:4"`: note and octave (C4 is middle C, `F#3`,
+    /// `Bb4`), beats after a colon (default 1), `-` a rest, `+` a chord, `|` ignored; drums:
+    /// `kick snare hat tom clap`. Several voices are several sounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tune: Option<String>,
+    /// For a tune: `piano` (default), `guitar`, `strings`, `pad`, `flute`, `organ`, `bass`,
+    /// `bells`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<String>,
+    /// For a tune: beats a minute, default 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    /// A sound file (.wav, .mp3 or .ogg) under the asset root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Seconds of the file to leave out at its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<f64>,
+    /// Plays a tune or file over and over.
+    #[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+    /// Start in seconds: of the film, or with `shot` of that shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    /// Belongs to this shot (0 is the first): starts with it, and a sound that goes on ends with
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<usize>,
+    /// Starts when this frame of the scene is seen (in the first shot that shows it, or in
+    /// `shot`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// Plays each time one of these nodes lands or hits something in a shot, found from how it
+    /// moves; harder hits are louder. `brick*` stands for all that start so. For footsteps name
+    /// the foot joints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<String>,
+    /// Longest it lasts. A sound that goes on and has none lasts to the end of the film (or of
+    /// its `shot`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// 1 (default) is as made; 0.5 half as loud; at most 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    /// Seconds in which it comes up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in: Option<f64>,
+    /// Seconds in which it dies away at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<f64>,
+    /// -1 left to 1 right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f64>,
+    /// Plays faster and higher (2 is an octave up) or slower and lower (0.5), 0.25 to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f64>,
+    /// Comes from this node: from its side of the picture, and quieter the farther it is from
+    /// the camera (as loud as given up to 4 m, half at 8 m). Sounds of `hits` do so by
+    /// themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+}
+
+/// What a film turned out to be.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FilmReport {
+    pub seconds: f64,
+    pub pictures: usize,
+    pub shots: Vec<FilmShot>,
+    /// Seconds at which the sounds start, in the order they were given; for `hits` every one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FilmShot {
+    /// Seconds into the film.
+    pub start: f64,
+    pub seconds: f64,
+    /// How loud it is: about -20 is normal, below -50 hardly heard. Left out if silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_db: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
@@ -3794,6 +3989,8 @@ pub struct OutputResult {
     /// For renders: what the renderer did and reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film: Option<FilmReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

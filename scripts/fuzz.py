@@ -3,13 +3,14 @@
 
     python3 scripts/fuzz.py [--seconds 20] [--seed 1] [--exe target/debug/engine3d]
 
-Use a debug build: it stops on integer overflow. Two parts share the time:
+Use a debug build: it stops on integer overflow. Three parts share the time:
 
 - ops: random edits drawn from the request schema, some with extreme numbers. After each,
   a refused request must leave the scene hash alone and name a path; an accepted one must
   undo and redo to the same hashes and be reported; inspect must hold no null (a
   non-finite number); a GLB export must import again.
 - files: a valid GLB, OBJ and STL with random damage, imported and inspected.
+- films: random cards, titles and sounds from the schema, joined to a small video.
 
 A crash, a reply slower than 15 s or more than 6 GB of memory is a failure too. Exits 1
 and prints the request behind each distinct finding. Same seed, same requests.
@@ -465,6 +466,48 @@ def fuzz_files(server, rng, end):
     return n
 
 
+def fuzz_films(server, rng, end):
+    """Good films in which now and then one value comes from the schema."""
+    n, gen = 0, Gen(rng, 0.1)
+    ops = START[:20]
+    server.apply("film", ops)
+
+    def bent(good, kind):
+        good = {k: v for k, v in good.items() if k in ("text", "color", "make", "tune") or rng.random() < 0.4}
+        if rng.random() < 0.15:
+            field, schema = rng.choice(list(DEFS[kind]["properties"].items()))
+            good[field] = gen.value(schema, field, "film.any")
+        return good
+
+    while time.time() < end:
+        n += 1
+        shots, sounds = [], []
+        for _ in range(rng.randint(1, 3)):
+            text = rng.choice(["Hi", "A b " * 30, "a\nb"])
+            title = {"text": text, "place": "top", "size": rng.uniform(0.02, 0.4), "from": 0.02, "fade": 0.1}
+            shot = {"seconds": rng.uniform(0.1, 0.5), "fade_in": 0.1, "fade_out": 0.05, "titles": [bent(title, "FilmTitle")]}
+            shots.append({"color": [rng.random() for _ in "rgb"], **bent(shot, "Shot")})
+            shots[-1].setdefault("seconds", 0.2)
+        for _ in range(rng.randint(0, 2)):
+            tune = " ".join(rng.choice(["C4", "E4+G4:2", "-", "kick", "A3:0.5"]) for _ in range(5))
+            kind = rng.choice([{"make": rng.choice(["step", "wind", "bell", "rain"])}, {"tune": tune, "instrument": "piano", "bpm": 200}])
+            more = {"at": 0.1, "volume": rng.uniform(0, 2), "fade_in": 0.1, "fade_out": 0.1, "pan": rng.uniform(-1, 1), "pitch": rng.uniform(0.5, 2)}
+            sounds.append(bent({**kind, **more}, "Sound"))
+        film = {"kind": "film", "size": [32, 32], "inline": True, "wav": True, "shots": shots, "sound": sounds}
+        try:
+            r = server.apply("film", [], [film])
+            for out in r["outputs"] or [r]:
+                if out["ok"]:
+                    for at in nulls(out["film"]):
+                        finding("null", at, film)
+                elif not out["error"].get("path") or out["error"]["code"] == "INTERNAL":
+                    finding("error", json.dumps(out["error"]), film)
+        except Dead as e:
+            finding("dead", str(e), film)
+            server.apply("film", ops)
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--seconds", type=float, default=20)
@@ -474,9 +517,10 @@ def main():
     server = Server(a.exe)
     start = time.time()
     edits = fuzz_ops(server, random.Random(a.seed), start + a.seconds * 0.6)
-    files = fuzz_files(server, random.Random(a.seed), start + a.seconds)
+    files = fuzz_files(server, random.Random(a.seed), start + a.seconds * 0.85)
+    films = fuzz_films(server, random.Random(a.seed), start + a.seconds)
     server.stop()
-    print(f"fuzz: seed {a.seed}, {edits} edit requests, {files} damaged files, {len(FOUND)} findings")
+    print(f"fuzz: seed {a.seed}, {edits} edit requests, {files} damaged files, {films} films, {len(FOUND)} findings")
     return 1 if FOUND else 0
 
 

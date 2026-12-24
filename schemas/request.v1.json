@@ -431,6 +431,72 @@
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
     },
+    "FilmTitle": {
+      "additionalProperties": false,
+      "description": "Words over a shot, with a soft shadow so that they can be read on anything.",
+      "properties": {
+        "color": {
+          "description": "Linear RGB 0..1, default white.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "fade": {
+          "description": "Seconds it takes to come and to go, default 0.4.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Seconds into the shot at which it appears, default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "place": {
+          "description": "`middle` (default), `top` or `bottom` (subtitles).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Height of a capital letter as a share of the picture's height: default 0.1, at the top or\nbottom 0.045.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "`\\n` starts a new line; long lines are broken by themselves.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Seconds into the shot at which it is gone, default the shot's end.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
     "Focus": {
       "additionalProperties": false,
       "description": "What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm\nlens too, a cup half a metre away blurs its background, a house does not.",
@@ -6845,6 +6911,75 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Several shots, one after the other, as one video (.mp4) with sound. Every shot looks through\na camera at a range of the scene's frames; shots may show the same frames from different\nsides, or jump in time.",
+          "properties": {
+            "inline": {
+              "description": "Include the bytes as base64 in the response.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "film",
+              "type": "string"
+            },
+            "look": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RenderSettings"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How every shot looks (`preset`, `quality`, `tonemap`, `motion_blur`...), as in\n`render.settings`, which fills in the rest."
+            },
+            "path": {
+              "description": "File name under the output root, e.g. `story` or `story.mp4`. One picture of every shot,\nside by side, is written next to it as `story_shots.png`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "shots": {
+              "description": "In the order they are seen; together at most 5 minutes.",
+              "items": {
+                "$ref": "#/$defs/Shot"
+              },
+              "type": "array"
+            },
+            "size": {
+              "description": "Width and height in pixels, default the scene's, else `[640,360]`.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sound": {
+              "description": "Noises, music and sound files. Without any the film is silent.",
+              "items": {
+                "$ref": "#/$defs/Sound"
+              },
+              "type": "array"
+            },
+            "wav": {
+              "description": "Also give the sound by itself, as a `.wav`.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "shots"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7349,6 +7484,134 @@
       ],
       "type": "object"
     },
+    "RenderSettings": {
+      "additionalProperties": false,
+      "description": "The look every render of this scene has unless the request says otherwise: fields left out\nof a `render` output come from here. Kept with the scene, so undo and replay know it.\nSending it again replaces all of it; without any field it is cleared. Fields mean what\nthey do in a render.",
+      "properties": {
+        "ao": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "background": {
+          "description": "Linear RGB 0..1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "bounce": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "camera": {
+          "description": "Used by renders that name no camera.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exposure_ev100": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Depth of field."
+        },
+        "glow": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ground": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hdri": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hdri"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+        },
+        "motion_blur": {
+          "description": "0 to 4; 0.5 is a film camera's.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "preset": {
+          "description": "`studio`, `sky`, `flat` or `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "`standard` or `high`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reflections": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "size": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tonemap": {
+          "description": "`aces`, `neutral` or `agx`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "SculptPart": {
       "additionalProperties": false,
       "description": "A ball or ellipsoid at `at`, or a limb from `at` to `to`.",
@@ -7531,6 +7794,97 @@
         "middle"
       ],
       "type": "string"
+    },
+    "Shot": {
+      "additionalProperties": false,
+      "description": "One piece of a film without a cut in it.",
+      "properties": {
+        "camera": {
+          "description": "Default the scene's camera (`render.settings`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "color": {
+          "description": "Instead of the scene, this colour all over (linear RGB 0..1), for a title or the end.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "dissolve": {
+          "description": "Seconds in which the shot before melts into this one; the two overlap. Default 0, a cut.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fade_in": {
+          "description": "Seconds in which it comes out of black.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fade_out": {
+          "description": "Seconds in which it goes to black at its end.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "default": 0,
+          "description": "First frame of the scene, default 0.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenderSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How this shot looks, where it differs from the film's `look`."
+        },
+        "seconds": {
+          "description": "How long it lasts. Default as long as its frames take; more is slow motion, less is\ntime lapse. Stills last 3 seconds unless told.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "titles": {
+          "description": "Words over the picture: titles, names, subtitles.",
+          "items": {
+            "$ref": "#/$defs/FilmTitle"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "Last frame, shown too. Left out: a still picture of `from`.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Side": {
       "description": "Side of the world a cloth is held at.",
@@ -7816,6 +8170,148 @@
           "type": "string"
         }
       ]
+    },
+    "Sound": {
+      "additionalProperties": false,
+      "description": "One sound of a film. What is heard: one of `make`, `tune` and `file`. When: `at`, `frame`,\nor `hits` (each time something lands); by default from the start.",
+      "properties": {
+        "at": {
+          "description": "Start in seconds: of the film, or with `shot` of that shot.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "bpm": {
+          "description": "For a tune: beats a minute, default 100.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fade_in": {
+          "description": "Seconds in which it comes up.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fade_out": {
+          "description": "Seconds in which it dies away at its end.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "A sound file (.wav, .mp3 or .ogg) under the asset root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frame": {
+          "description": "Starts when this frame of the scene is seen (in the first shot that shows it, or in\n`shot`).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hits": {
+          "description": "Plays each time one of these nodes lands or hits something in a shot, found from how it\nmoves; harder hits are louder. `brick*` stands for all that start so. For footsteps name\nthe foot joints.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "instrument": {
+          "description": "For a tune: `piano` (default), `guitar`, `strings`, `pad`, `flute`, `organ`, `bass`,\n`bells`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loop": {
+          "description": "Plays a tune or file over and over.",
+          "type": "boolean"
+        },
+        "make": {
+          "description": "A noise made from scratch. Once: `step`, `thud`, `knock` (wood), `clang` (metal), `glass`,\n`crash` (stones, bricks), `pop`, `click`, `beep`, `bell`, `whoosh`, `splash`, `boom`. Going\non: `wind`, `rain`, `fire`, `water`, `engine`, `night` (crickets), `birds`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Comes from this node: from its side of the picture, and quieter the farther it is from\nthe camera (as loud as given up to 4 m, half at 8 m). Sounds of `hits` do so by\nthemselves.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pan": {
+          "description": "-1 left to 1 right.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pitch": {
+          "description": "Plays faster and higher (2 is an octave up) or slower and lower (0.5), 0.25 to 4.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "seconds": {
+          "description": "Longest it lasts. A sound that goes on and has none lasts to the end of the film (or of\nits `shot`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "shot": {
+          "description": "Belongs to this shot (0 is the first): starts with it, and a sound that goes on ends with\nit.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "skip": {
+          "description": "Seconds of the file to leave out at its start.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tune": {
+          "description": "Music as notes: `\"C4 E4 G4:2 - A3+C4+E4:4\"`: note and octave (C4 is middle C, `F#3`,\n`Bb4`), beats after a colon (default 1), `-` a rest, `+` a chord, `|` ignored; drums:\n`kick snare hat tom clap`. Several voices are several sounds.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volume": {
+          "description": "1 (default) is as made; 0.5 half as loud; at most 10.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "TextAlign": {
       "description": "How lines of text line up.",

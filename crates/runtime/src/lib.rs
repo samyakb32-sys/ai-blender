@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 pub mod artifacts;
+mod film;
 mod moving;
+mod titles;
 mod video;
 pub use artifacts::{Artifact, ArtifactStore};
 
@@ -65,6 +67,10 @@ impl Default for Config {
 pub struct RenderJob {
     pub cameras: Vec<String>,
     pub frames: Vec<i64>,
+    /// The times shown, in frames, if they lie between the `frames` (slow motion).
+    pub times: Vec<f64>,
+    /// Cameras that move, as they are at each frame. Those not in it stand still.
+    pub moved: Vec<BTreeMap<String, engine3d_scene::model::Camera>>,
     pub size: [u32; 2],
     pub preset: String,
     /// A photo all around instead, with the bytes of its file.
@@ -92,6 +98,14 @@ pub struct RenderJob {
     pub focus: Option<p::Focus>,
     /// Share of a frame during which things that move smear.
     pub motion_blur: f64,
+}
+
+impl RenderJob {
+    /// When picture `i` is, in frames.
+    pub fn time(&self, i: usize) -> f64 {
+        let frame = || self.frames.get(i).map_or(0.0, |f| *f as f64);
+        self.times.get(i).copied().unwrap_or_else(frame)
+    }
 }
 
 /// Tone mapper for the colour pass.
@@ -529,6 +543,7 @@ impl Runtime {
             check: None,
             artifacts: vec![],
             render: None,
+            film: None,
             error: None,
             warnings: vec![],
         };
@@ -543,6 +558,7 @@ impl Runtime {
             }),
             OutputRequest::Export(req) => self.export(scene, req, &mut result),
             OutputRequest::Render(req) => self.render(scene, req, &mut result),
+            OutputRequest::Film(req) => self.film(scene, req, &mut result),
         };
         if let Err(mut e) = r {
             e.path = Some(format!(
@@ -604,42 +620,7 @@ impl Runtime {
             }
             None => req,
         };
-        let mut cameras: Vec<String> = req.cameras.clone().unwrap_or_default();
-        if let Some(c) = &req.camera {
-            cameras.insert(0, c.clone());
-        }
-        if cameras.is_empty() {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidValue,
-                "render needs `camera` or `cameras`",
-            )
-            .with_path("/camera")
-            .with_hint("Name one here, or set a default with render.settings."));
-        }
-        for (i, c) in cameras.iter().enumerate() {
-            if !scene.cameras.contains_key(c) {
-                let mut e =
-                    ErrorInfo::new(ErrorCode::UnknownCamera, format!("no camera named '{c}'"))
-                        .with_path(match (&req.camera, i) {
-                            (Some(_), 0) => "/camera".to_owned(),
-                            (Some(_), i) => format!("/cameras/{}", i - 1),
-                            (None, i) => format!("/cameras/{i}"),
-                        })
-                        .with_id(c)
-                        .with_hint("Create it with camera.look_at first.");
-                e.candidates = engine3d_scene::ops::suggest(c, scene.ids_of(Kind::Camera));
-                return Err(e);
-            }
-        }
         let size = req.size.unwrap_or([512, 512]);
-        let max = self.config.max_render_size;
-        if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
-            return Err(ErrorInfo::new(
-                ErrorCode::InvalidValue,
-                format!("size must be 1..{max} per side"),
-            )
-            .with_path("/size"));
-        }
         let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
         // (field, range, step, most pictures)
         let most = self.config.max_images_per_request;
@@ -683,6 +664,93 @@ impl Runtime {
                 return Err(bad("", m));
             };
             frames = (0..n).map(|i| g.from + i * step).collect();
+        }
+        let out = self.pictures(scene, req, &frames, &[], result)?;
+        result.render = Some(out.stats);
+        result.warnings.extend(out.warnings);
+        if let Some((name, _, step, _)) = clip {
+            let (num, den) = scene.fps;
+            let mut names: Vec<String> = out.images.iter().map(|i| i.camera.clone()).collect();
+            names.dedup();
+            let seconds = f64::from(step) * f64::from(den) / f64::from(num.max(1));
+            for camera in &names {
+                let shots = out.images.iter().filter(|i| i.camera == *camera);
+                let shots: Vec<&[u8]> = shots.map(|i| &i.png[..]).collect();
+                let (made, mime, ending) = match name {
+                    "gif" => (moving::gif(&shots, size, seconds), "image/gif", "gif"),
+                    _ => (video::mp4(&shots, size, seconds), "video/mp4", "mp4"),
+                };
+                let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+                let path = req
+                    .path
+                    .as_ref()
+                    .map(|prefix| format!("{prefix}_{camera}.{ending}"));
+                let mut art = self.store(bytes, mime, path.as_deref(), req.inline)?;
+                art.camera = Some(camera.clone());
+                result.artifacts.push(art);
+            }
+            return Ok(());
+        }
+        for img in out.images {
+            let path = req.path.as_ref().map(|prefix| {
+                format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)
+            });
+            let mut art = self.store(img.png, "image/png", path.as_deref(), req.inline)?;
+            art.camera = Some(img.camera);
+            art.frame = Some(img.frame);
+            art.pass = Some(img.pass);
+            art.objects = img.objects;
+            result.artifacts.push(art);
+        }
+        Ok(())
+    }
+
+    /// Render `req` at `frames`, or at `times` close to them. `req` has the scene's settings
+    /// filled in.
+    fn pictures(
+        &self,
+        scene: &Scene,
+        req: &p::RenderRequest,
+        frames: &[i64],
+        times: &[f64],
+        result: &mut OutputResult,
+    ) -> Result<RenderOutput, ErrorInfo> {
+        let time = |j: usize| times.get(j).copied().unwrap_or(frames[j] as f64);
+        let mut cameras: Vec<String> = req.cameras.clone().unwrap_or_default();
+        if let Some(c) = &req.camera {
+            cameras.insert(0, c.clone());
+        }
+        if cameras.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                "render needs `camera` or `cameras`",
+            )
+            .with_path("/camera")
+            .with_hint("Name one here, or set a default with render.settings."));
+        }
+        for (i, c) in cameras.iter().enumerate() {
+            if !scene.cameras.contains_key(c) {
+                let mut e =
+                    ErrorInfo::new(ErrorCode::UnknownCamera, format!("no camera named '{c}'"))
+                        .with_path(match (&req.camera, i) {
+                            (Some(_), 0) => "/camera".to_owned(),
+                            (Some(_), i) => format!("/cameras/{}", i - 1),
+                            (None, i) => format!("/cameras/{i}"),
+                        })
+                        .with_id(c)
+                        .with_hint("Create it with camera.look_at first.");
+                e.candidates = engine3d_scene::ops::suggest(c, scene.ids_of(Kind::Camera));
+                return Err(e);
+            }
+        }
+        let size = req.size.unwrap_or([512, 512]);
+        let max = self.config.max_render_size;
+        if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
+            return Err(ErrorInfo::new(
+                ErrorCode::InvalidValue,
+                format!("size must be 1..{max} per side"),
+            )
+            .with_path("/size"));
         }
         let passes = req
             .passes
@@ -739,10 +807,10 @@ impl Runtime {
                     } else {
                         String::new()
                     });
-                    e.frame = Some(f as f64);
+                    e.frame = Some(time(j));
                     e
                 };
-                let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(f as f64), &[])
+                let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(time(j)), &[])
                     .map_err(at)?;
                 for line in engine3d_scene::constrain::out_of_reach(scene, &pose) {
                     let same = |l: &str| l.split(" stops").next().map(str::to_owned);
@@ -806,7 +874,9 @@ impl Runtime {
         let bounce = req.bounce.unwrap_or(high_quality);
         let job = RenderJob {
             cameras,
-            frames,
+            frames: frames.to_vec(),
+            times: times.to_vec(),
+            moved: vec![],
             size,
             preset,
             hdri,
@@ -823,8 +893,9 @@ impl Runtime {
             focus: req.focus.clone(),
             motion_blur: req.motion_blur.unwrap_or(0.0),
         };
-        let out = if views.is_empty() {
-            renderer.render(scene, &job)?
+        let out = if views.iter().all(|v| v.lights.is_empty()) {
+            let moved = views.into_iter().map(|v| v.cameras).collect();
+            renderer.render(scene, &RenderJob { moved, ..job })?
         } else {
             // One render per frame, each with its frame's cameras and lights.
             let mut all: Option<RenderOutput> = None;
@@ -833,6 +904,7 @@ impl Runtime {
             for (j, (&f, v)) in job.frames.iter().zip(&views).enumerate() {
                 let one = RenderJob {
                     frames: vec![f],
+                    times: vec![job.time(j)],
                     ..job.clone()
                 };
                 let out = renderer.render(&v.apply(scene), &one)?;
@@ -859,43 +931,7 @@ impl Runtime {
             all.images = tagged.into_iter().map(|(_, i)| i).collect();
             all
         };
-        result.render = Some(out.stats);
-        result.warnings.extend(out.warnings);
-        if let Some((name, _, step, _)) = clip {
-            let (num, den) = scene.fps;
-            let mut names: Vec<String> = out.images.iter().map(|i| i.camera.clone()).collect();
-            names.dedup();
-            let seconds = f64::from(step) * f64::from(den) / f64::from(num.max(1));
-            for camera in &names {
-                let shots = out.images.iter().filter(|i| i.camera == *camera);
-                let shots: Vec<&[u8]> = shots.map(|i| &i.png[..]).collect();
-                let (made, mime, ending) = match name {
-                    "gif" => (moving::gif(&shots, size, seconds), "image/gif", "gif"),
-                    _ => (video::mp4(&shots, size, seconds), "video/mp4", "mp4"),
-                };
-                let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
-                let path = req
-                    .path
-                    .as_ref()
-                    .map(|prefix| format!("{prefix}_{camera}.{ending}"));
-                let mut art = self.store(bytes, mime, path.as_deref(), req.inline)?;
-                art.camera = Some(camera.clone());
-                result.artifacts.push(art);
-            }
-            return Ok(());
-        }
-        for img in out.images {
-            let path = req.path.as_ref().map(|prefix| {
-                format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)
-            });
-            let mut art = self.store(img.png, "image/png", path.as_deref(), req.inline)?;
-            art.camera = Some(img.camera);
-            art.frame = Some(img.frame);
-            art.pass = Some(img.pass);
-            art.objects = img.objects;
-            result.artifacts.push(art);
-        }
-        Ok(())
+        Ok(out)
     }
 
     /// Keep bytes in the artifact store and optionally write them under the output root.
@@ -1160,6 +1196,7 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                     } else {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
+                         {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
                          {\"kind\":\"export\",\"format\":\"glb\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });

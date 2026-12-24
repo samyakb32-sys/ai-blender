@@ -41,9 +41,10 @@ same scene hash through each.
 | `protocol` | Request and response types, JSON Schemas (`schemas/*.json`), op catalogue, parse hints |
 | `geometry` | f64 polygon meshes with face tags, primitives, bevel, selectors, booleans (Manifold or boolmesh), topology (closed, genus, volume) |
 | `import` | OBJ, STL, glTF/GLB readers |
+| `sound` | Made noises, tunes from notes, WAV/MP3/Ogg reading, mixing, Opus |
 | `scene` | Scene graph, transactional ops, undo/redo history, BLAKE3 scene hash, animation evaluation, inspect, scene check |
 | `formats` | GLB export, including animation and skins |
-| `runtime` | Applies requests, validates, dispatches outputs (inspect, check, render, export) |
+| `runtime` | Applies requests, validates, dispatches outputs (inspect, check, render, film, export) |
 | `render-wgpu` | Headless GPU renderer (wgpu): colour, object-ID and depth passes |
 | `mcp` | MCP stdio server: tools `apply`, `inspect`, `render`, `artifact` |
 | `python` | PyO3 module `engine3d` with type stubs |
@@ -72,7 +73,8 @@ constraints design, with the owner-approved changes in
 
 Outputs: `inspect` (nodes, world bounds, topology, cameras, lights), `check` (scene problems with
 ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`, `pixels_through_glass`,
-`projected_bounds`, `clipped`), `export` (GLB/OBJ/STL, optional Blender sidecar).
+`projected_bounds`, `clipped`), `film` (shots joined to one .mp4 with dissolves, titles, slow
+motion, music, noises and footsteps timed by the motion), `export` (GLB/OBJ/STL, optional Blender sidecar).
 
 Conventions: metres, Y up, 30 fps, linear RGBA colours, primitives centred on their origin.
 Meshes carry semantic face tags (`top`, `side`, ...) so edges are selected by meaning
@@ -134,7 +136,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 18 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 49 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

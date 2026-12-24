@@ -298,7 +298,21 @@ pub struct CacheCounts {
     pub texture_hits: usize,
 }
 
+/// A sky, and the sun that was in it if it is a photo.
+type SkyAndSun = (crate::sky::SkyMap, Option<crate::prep::RenderLight>);
+
+/// A sky or photo that was worked out, for the pictures that follow.
+pub struct KeptSky {
+    key: blake3::Hash,
+    pub map: crate::sky::SkyMap,
+    /// The sun that was in a photo.
+    pub sun: Option<crate::prep::RenderLight>,
+    pub view: wgpu::TextureView,
+}
+
 pub struct Gpu {
+    /// The last one used.
+    sky: Option<Arc<KeptSky>>,
     pub adapter: AdapterSummary,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -895,6 +909,7 @@ impl Gpu {
         let n = crate::area::TABLE as u32;
         let area_table = float_image(&device, &queue, [n, n * 2], &crate::area::table());
         let mut gpu = Gpu {
+            sky: None,
             adapter: AdapterSummary {
                 name: info.name.clone(),
                 backend: format!("{:?}", info.backend),
@@ -1239,6 +1254,28 @@ impl Gpu {
 
     pub fn material(&self, key: &str) -> Option<&wgpu::BindGroup> {
         self.materials.get(key)
+    }
+
+    /// The sky of `key`, made if it is not the last one.
+    pub fn sky(
+        &mut self,
+        key: blake3::Hash,
+        make: impl FnOnce(usize) -> Result<SkyAndSun, engine3d_protocol::ErrorInfo>,
+    ) -> Result<Arc<KeptSky>, engine3d_protocol::ErrorInfo> {
+        if let Some(kept) = self.sky.as_ref().filter(|k| k.key == key) {
+            return Ok(Arc::clone(kept));
+        }
+        let (map, sun) = make(self.max_dim as usize)?;
+        let size = map.size().map(|n| n as u32);
+        let view = float_image(&self.device, &self.queue, size, &map.data);
+        let kept = Arc::new(KeptSky {
+            key,
+            map,
+            sun,
+            view,
+        });
+        self.sky = Some(Arc::clone(&kept));
+        Ok(kept)
     }
 
     /// Drop cached resources the current scene no longer uses, once caches grow large.

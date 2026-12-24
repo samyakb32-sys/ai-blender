@@ -388,6 +388,8 @@ Faces: mesh.shapes {id, source, shapes:{smile:[{at, radius, move:[x,y,z] or scal
 For final images render with quality:\"high\" (adds soft contact-hardening shadows, scene reflections, traced bounced light (one lamp fills a room; emissive materials light it too, so add no fill lamps) and a glow round emissive materials), ground:true, and tonemap:\"agx\" (Blender's look) or \"neutral\" (exact colours); check work at the defaults. Before finishing, add output {kind:check}: it lists floating, sunk, intersecting and duplicate \
 objects with ready-to-apply fix ops; fix error and warning issues, info is advisory (for parts sunk into each other on purpose, make one the parent of the other). \
 Outputs: {kind:inspect, nodes?, frame?}, {kind:check, nodes?, frame?}, {kind:render, camera, frames?, size?, gif?:{from,to,step?} (one moving picture), video?:{from,to} (.mp4: smaller and in full colour), hdri?:{path,turn_deg?} (photo surroundings)}, \
+{kind:film, path, shots:[{camera, from, to, seconds? (longer than its frames is slow motion; without to a still), dissolve?, fade_in?, fade_out?, titles?:[{text, place:top|middle|bottom, from?, to?}], look?:{motion_blur, ...}} or {color, seconds, titles}], \
+sound:[{make:\"wind\"}, {make:\"step\", hits:[\"foot_*\"]} (each time these nodes land: footsteps, thud, crash, splash), {make:\"whoosh\", frame:141}, {tune:\"C4 E4 G4:2 - A3+C4:4\", instrument:piano|guitar|strings|pad|flute|organ|bass|bells, bpm, loop:true}, {file:\"voice.mp3\", at:2}]} joins shots into one .mp4 with sound and returns a sheet of pictures, one per shot; look at stills of each camera first, films take long; volume 0.3..0.5 for music under voices, \
 {kind:export, format:glb, path?} (under the output root; import paths are under the asset root).";
 
 fn take_preview(args: &mut Map<String, Value>) -> u32 {
@@ -573,14 +575,14 @@ fn tools() -> Value {
             "name": "apply",
             "description": format!(
                 "Apply one transaction to a scene: ops run in order and commit together or not at all; \
-                 outputs (inspect, render, export) then run on the new revision. Colour renders come back \
+                 outputs (inspect, render, film, export) then run on the new revision. Colour renders come back \
                  as inline previews.\n{CONVENTIONS}\nOps (`?` = optional):\n{}",
                 op_catalogue()),
             "inputSchema": {"type": "object", "properties": {
                 "scene": {"type": "string", "description": "Scene name (default `default`); created on first use."},
                 "ops": {"type": "array", "items": {"type": "object"}, "description": "Edits, e.g. {\"op\":\"mesh.box\",\"id\":\"b\",\"size\":[1,1,1]}."},
                 "outputs": {"type": "array", "items": {"type": "object"},
-                            "description": "{\"kind\":\"inspect\"|\"check\"|\"render\"|\"export\", ...}."},
+                            "description": "{\"kind\":\"inspect\"|\"check\"|\"render\"|\"film\"|\"export\", ...}."},
                 "request_id": {"type": "string", "description": "Makes retries safe."},
                 "base_revision": {"type": "integer", "description": "Fail with REVISION_CONFLICT if the scene moved on."},
                 "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},

@@ -74,7 +74,7 @@ camera × frame × pass, in that order:
 picture per camera, at the scene's speed (GIF, so at most 256 colours a frame). `"video"` with
 the same fields writes an `.mp4` instead: every frame, full colour, a tenth of the size (AV1,
 which current browsers, phones and VLC play; iPhones and Macs only from the A17 and M3 chip on;
-no sound). 70 frames of 480 x 480 take 17 s here, drawing included.
+no sound: see [Films](#films-several-shots-with-sound)). 70 frames of 480 x 480 take 17 s here, drawing included.
 
 ![Two turning gears](docs/images/gears.gif)
 *`examples/gears.jsonl`*
@@ -904,6 +904,54 @@ A falling node cannot be skinned or driven by a constraint.
   guessed from their surroundings, glass is blurred as its front surface, and mirrors as the mirror.
 - Liquids and smoke have no motion blur; bent paths within one frame count as straight.
 
+## Films: several shots with sound
+
+![A title, a run, a slow-motion jump, feet on stairs, a cheer and an end card](docs/images/film.gif)
+*`examples/film.jsonl`: six shots, 13 seconds, with music, birds and a step for every footfall (a
+GIF is silent; the film is not).*
+
+One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
+
+```json
+{"kind":"film","path":"walk","shots":[
+  {"camera":"far","from":60,"seconds":2.4,"fade_in":0.8,"titles":[{"text":"A SMALL WALK","place":"top"}]},
+  {"camera":"side","from":60,"to":104,"dissolve":0.5},
+  {"camera":"front","from":105,"to":172,"seconds":3.4,"look":{"motion_blur":0.5}},
+  {"color":[0,0,0],"seconds":2,"titles":[{"text":"The end"}]}],
+ "sound":[
+  {"tune":"C3+G3+E4:4 A2+E3+C4:4","instrument":"pad","loop":true,"volume":0.5,"fade_out":2},
+  {"make":"birds","volume":0.4},
+  {"make":"step","hits":["foot_*"]},
+  {"make":"whoosh","frame":141},
+  {"file":"voice.mp3","shot":3,"at":0.5}]}
+```
+
+- A shot shows frames `from` to `to` through its camera. `seconds` stretches it: longer than the
+  frames take is slow motion (new pictures between the frames, not repeated ones), shorter is time
+  lapse. Without `to` it is a still, with `color` a plain card. Shots may show the same frames
+  again from another side.
+- `dissolve` melts the shot before into this one, `fade_in` and `fade_out` go from and to black.
+- `look` takes what `render.settings` takes (quality, preset, tonemap, focus...), for the film or
+  one shot. Exposure is chosen once per shot, so it does not flicker.
+- Titles have a soft shadow, break long lines by themselves and stay inside the picture. The
+  built-in font has Latin, Greek and Cyrillic letters, but not e.g. Hindi, Arabic or Chinese.
+- A sound is one of `make`, `tune` and `file` (.wav, .mp3, .ogg under the asset root).
+  - `make`, once: step, thud, knock, clang, glass, crash, pop, click, beep, bell, whoosh, splash,
+    boom; going on: wind, rain, fire, water, engine, night, birds. They are worked out from
+    filtered noise and dying tones: clear enough to tell what happens, but a recording sounds
+    better. There are no voices.
+  - `tune` is music as notes, for piano, guitar, strings, pad, flute, organ, bass and bells, and
+    `kick snare hat tom clap`. Layers are several sounds.
+- When: `at` seconds, the scene's `frame`, or `hits`: every time one of these nodes lands or hits
+  something, found from how it moves, so it works for keyframes, characters and physics alike.
+  Harder hits are louder. The answer lists the seconds. A thing that is only pushed while it
+  stands still is not found: give it a `frame`. Hits are looked for in at most 36000 frames.
+- `node` makes a sound come from a thing in the scene: from its side, and quieter with distance.
+- The answer has the start, length and loudness of every shot, and a sheet of pictures
+  (`walk_shots.png`), because agents cannot watch a video. `wav: true` gives the sound alone.
+- At most 5 minutes. Drawing takes the time: the example's 403 pictures of 480 x 270 take 50 s on
+  this machine without a graphics card.
+
 ## Sky
 
 ![The same hills with a low sun and at noon](docs/images/sky.jpg)
@@ -1265,6 +1313,7 @@ kept) and says so in `warnings`.
 | `crates/protocol` | Request/response types, error codes, JSON Schema |
 | `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
+| `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
 | `crates/import` | OBJ, STL and glTF/GLB readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`) |
@@ -1374,7 +1423,8 @@ Caveats:
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,
-  bytemuck, boolmesh, manifold3d, rapier3d-f64, image (HDRI photos), rav1e and muxide (video)
+  bytemuck, boolmesh, manifold3d, rapier3d-f64, image (HDRI photos), rav1e and muxide (video), ropus,
+  nanomp3 and lewton (sound)
   and their transitive crates. All but one are permissive: MIT, Apache-2.0, Zlib, ISC,
   BSD-2-Clause, BSD-3-Clause, NCSA, CC0, Unlicense, Unicode-3.0 (checked with
   `cargo metadata`). boolmesh is MPL-2.0, a file-level weak copyleft: changes to its own

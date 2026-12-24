@@ -1,0 +1,17 @@
+[package]
+name = "engine3d-sound"
+description = "Sound for films: made noises, tunes, sound files, mixing and Opus. Knows nothing of scenes or pictures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Opus (royalty-free), MP3 and Ogg Vorbis, all in Rust.
+ropus = "0.14"
+nanomp3 = "0.2"
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
+
+[lints]
+workspace = true

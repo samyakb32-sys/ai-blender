@@ -283,19 +283,22 @@ fn render(
     // Scene extent at the first frame, to rank point lights by the light they give it.
     let extent = {
         let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
-        let first = job.frames.first().copied().unwrap_or(0);
-        let pose = Pose::evaluate_nodes(scene, Some(first as f64), &ids);
-        prep::frame_draw(&scene.posed(Some(first as f64)), &pose, &draw_ids).bounds
+        let first = job.time(0);
+        let pose = Pose::evaluate_nodes(scene, Some(first), &ids);
+        prep::frame_draw(&scene.posed(Some(first)), &pose, &draw_ids).bounds
     };
     let photo = match &job.hdri {
         None => None,
         Some((h, bytes)) => {
-            let photo = photo::Photo::read(bytes, h.sun.unwrap_or(true))
-                .map_err(|e| e.with_path("/hdri/path"))?;
-            Some(sky::SkyMap::of_photo(&photo, h, gpu.max_dim as usize))
+            let key = blake3::hash(format!("{h:?} {}", blake3::hash(bytes)).as_bytes());
+            Some(gpu.sky(key, |max| {
+                let photo = photo::Photo::read(bytes, h.sun.unwrap_or(true))
+                    .map_err(|e| e.with_path("/hdri/path"))?;
+                Ok(sky::SkyMap::of_photo(&photo, h, max))
+            })?)
         }
     };
-    let photo_sun = photo.as_ref().map(|(_, sun)| *sun);
+    let photo_sun = photo.as_ref().map(|kept| kept.sun);
     let surround = match (&photo_sun, job.preset.as_str()) {
         (Some(sun), _) => prep::Surround::Photo(*sun),
         (_, "sky") => prep::Surround::Sky,
@@ -338,23 +341,31 @@ fn render(
         .collect();
     gpu.reserve_sun_shadows(suns.len());
     // The sky belongs to the strongest sun.
-    let sky = match photo {
-        Some((map, _)) => Some(map),
-        None => lights
-            .iter()
-            .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
-            .max_by(|a, b| a.intensity.total_cmp(&b.intensity))
-            .map(|sun| sky::SkyMap::new(sun, Vec3::from_slice(&prep::GROUND_COLOR[..3]))),
+    let kept = match photo {
+        Some(kept) => Some(kept),
+        None => {
+            let sun = lights
+                .iter()
+                .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
+                .max_by(|a, b| a.intensity.total_cmp(&b.intensity));
+            match sun {
+                Some(sun) => {
+                    let of = (sun.sun_dir(), sun.color, sun.intensity);
+                    let key = blake3::hash(format!("{of:?}").as_bytes());
+                    let ground = Vec3::from_slice(&prep::GROUND_COLOR[..3]);
+                    Some(gpu.sky(key, |_| Ok((sky::SkyMap::new(sun, ground), None)))?)
+                }
+                None => None,
+            }
+        }
     };
-    let sky_view = sky.as_ref().map(|s| {
-        let size = s.size().map(|n| n as u32);
-        gpu::float_image(&gpu.device, &gpu.queue, size, &s.data)
-    });
+    let sky = kept.as_ref().map(|k| &k.map);
+    let sky_view = kept.as_ref().map(|k| k.view.clone());
     let ev100 = job
         .exposure_ev100
-        .unwrap_or_else(|| prep::auto_ev100(&lights, sky.as_ref().map(|s| s.key)));
+        .unwrap_or_else(|| prep::auto_ev100(&lights, sky.map(|s| s.key)));
     let exposure = prep::exposure(ev100);
-    let around = match (&sky, job.preset.as_str()) {
+    let around = match (sky, job.preset.as_str()) {
         (Some(sky), _) => sky::Around::Sky(sky),
         (_, "none") => sky::Around::None,
         (_, "flat") => sky::Around::Flat,
@@ -511,8 +522,15 @@ fn render(
         let mut run = || -> Result<(), ErrorInfo> {
             let mut passing: Vec<String> = Vec::new();
             for (fi, &frame) in job.frames.iter().enumerate() {
+                let time = job.time(fi);
+                let moved = job.moved.get(fi);
+                let cameras: Vec<&engine3d_scene::Camera> = cameras
+                    .iter()
+                    .zip(&job.cameras)
+                    .map(|(still, id)| moved.and_then(|m| m.get(id)).unwrap_or(still))
+                    .collect();
                 // Moving meshes as they are now; the shapes of the last frame are let go.
-                let posed = scene.posed(Some(frame as f64));
+                let posed = scene.posed(Some(time));
                 if let std::borrow::Cow::Owned(now) = &posed {
                     let moving = draw_ids.iter().filter_map(|id| now.nodes[id].mesh.as_ref());
                     let changes =
@@ -539,7 +557,7 @@ fn render(
                 let scene: &Scene = &posed;
                 let mut ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
                 ids.extend(job.focus.iter().filter_map(|f| f.node.as_deref()));
-                let pose = Pose::evaluate_nodes(scene, Some(frame as f64), &ids);
+                let pose = Pose::evaluate_nodes(scene, Some(time), &ids);
                 let mut draw = prep::frame_draw(scene, &pose, &draw_ids);
                 let mut medium = volume::Medium::new(scene.volumes.values().map(|v| &**v), frame);
                 let (mut lights, mut lamps) = (lights.clone(), lamps.clone());
@@ -693,7 +711,7 @@ fn render(
                 // Where everything is when the shutter opens and when it closes.
                 let shutter = (job.motion_blur > 0.0).then(|| {
                     [-0.5, 0.5].map(|end| {
-                        let at = frame as f64 + end * job.motion_blur;
+                        let at = time + end * job.motion_blur;
                         let scene = whole.posed(Some(at));
                         let pose = Pose::evaluate_nodes(&scene, Some(at), &ids);
                         let views = engine3d_scene::constrain::solve_views(&scene, &pose);

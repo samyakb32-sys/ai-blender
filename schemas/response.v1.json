@@ -868,6 +868,69 @@
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
     },
+    "FilmReport": {
+      "description": "What a film turned out to be.",
+      "properties": {
+        "pictures": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "shots": {
+          "items": {
+            "$ref": "#/$defs/FilmShot"
+          },
+          "type": "array"
+        },
+        "sounds": {
+          "description": "Seconds at which the sounds start, in the order they were given; for `hits` every one.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seconds",
+        "pictures",
+        "shots"
+      ],
+      "type": "object"
+    },
+    "FilmShot": {
+      "properties": {
+        "seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "sound_db": {
+          "description": "How loud it is: about -20 is normal, below -50 hardly heard. Left out if silent.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "Seconds into the film.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start",
+        "seconds"
+      ],
+      "type": "object"
+    },
     "Focus": {
       "additionalProperties": false,
       "description": "What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm\nlens too, a cup half a metre away blurs its background, a house does not.",
@@ -7292,6 +7355,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "film": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilmReport"
             },
             {
               "type": "null"
