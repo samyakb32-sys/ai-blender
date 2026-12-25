@@ -27,12 +27,13 @@ pub mod select;
 pub mod subdivide;
 pub mod sweep;
 pub mod text;
+pub mod tree;
 mod triangulate;
 
 pub use triangulate::triangulate_polygon;
 
 /// Faces meeting at less than this angle are shaded smooth across their shared vertex.
-/// Those tagged `cloth` always are: a fold is tight, but never a crease.
+/// Those tagged `cloth` always are: a fold is tight, but never a crease. So is the bark of trees.
 pub const AUTO_SMOOTH_DEG: f64 = 40.0;
 
 /// One polygon. Vertices wind counter-clockwise seen from outside.
@@ -46,7 +47,7 @@ pub struct Face {
     pub tag: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub positions: Vec<[f64; 3]>,
     pub faces: Vec<Face>,
@@ -618,7 +619,7 @@ impl Mesh {
         let cloth = |f: usize| {
             matches!(
                 self.faces[f].tag.as_deref(),
-                Some("cloth" | "liquid" | "hair")
+                Some("cloth" | "liquid" | "hair" | "bark")
             )
         };
         let mut out = DrawMesh::default();

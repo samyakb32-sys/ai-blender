@@ -228,3 +228,51 @@ fn thin_things_glow_with_a_light_behind() {
         "{seen:?}"
     );
 }
+
+/// Lit from behind, a leaf glows green, lit from the front it looks like any other sheet, and
+/// what a leaf stands in the shadow of leaves it dark.
+#[test]
+fn light_shines_through_leaves() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let sheet = |id: &str, x: f64, tag: &str| {
+        json!({"op":"mesh.polygons","id":id,"faces":[[0,1,2,3]],"tags":[tag],
+            "vertices":[[x-0.4,0.6,0],[x+0.4,0.6,0],[x+0.4,1.4,0],[x-0.4,1.4,0]]})
+    };
+    let look = |scene: &str, front: bool, wall: bool| {
+        let mut ops = vec![
+            sheet("leaf_m", -0.5, "leaf"),
+            sheet("card_m", 0.5, "card"),
+            json!({"op":"material.create","id":"green","base_color":[0.15,0.4,0.1,1],"roughness":1}),
+            json!({"op":"node.create","id":"leaf","mesh":"leaf_m","material":"green"}),
+            json!({"op":"node.create","id":"card","mesh":"card_m","material":"green"}),
+            json!({"op":"light.directional","id":"sun","direction":[0,-0.3,if front { -1 } else { 1 }],"lux":5,"shadows":true}),
+            json!({"op":"camera.look_at","id":"cam","eye":[0,1,3],"target":[0,1,0],"vertical_fov_deg":40}),
+        ];
+        if wall {
+            ops.push(json!({"op":"mesh.box","id":"wall_m","size":[3,3,0.1]}));
+            ops.push(
+                json!({"op":"node.create","id":"wall","mesh":"wall_m","translation":[0,1.2,-0.8]}),
+            );
+        }
+        apply(&rt, json!({"version":1,"scene":scene,"ops":ops}));
+        let shot = json!({"camera":"cam","size":[200,100],"exposure_ev100":1.5});
+        let (_, png) = render(&rt, scene, shot);
+        // The sheets are 37 pixels wide, 23 left and right of the middle.
+        (
+            mean(&png[0], [68, 40, 88, 60]),
+            mean(&png[0], [112, 40, 132, 60]),
+        )
+    };
+    let (leaf, card) = look("behind", false, false);
+    assert!(leaf[1] > card[1] + 30.0, "{leaf:?} {card:?}");
+    assert!(
+        leaf[1] > leaf[0] + 15.0 && leaf[1] > leaf[2] + 30.0,
+        "{leaf:?}"
+    );
+    let (leaf, card) = look("front", true, false);
+    assert!((leaf[1] - card[1]).abs() < 2.0, "{leaf:?} {card:?}");
+    let (leaf, card) = look("shade", false, true);
+    assert!((leaf[1] - card[1]).abs() < 2.0, "{leaf:?} {card:?}");
+}

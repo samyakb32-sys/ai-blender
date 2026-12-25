@@ -53,6 +53,8 @@ pub(super) mod shape_ops;
 pub(super) mod soft_ops;
 #[path = "swing_ops.rs"]
 pub(super) mod swing_ops;
+#[path = "tree_ops.rs"]
+pub(super) mod tree_ops;
 #[path = "view_import.rs"]
 mod view_import;
 #[path = "volume_ops.rs"]

@@ -126,6 +126,8 @@ pub enum Op {
     MeshDrape(MeshDrape),
     #[serde(rename = "mesh.hair")]
     MeshHair(MeshHair),
+    #[serde(rename = "mesh.tree")]
+    MeshTree(MeshTree),
     #[serde(rename = "mesh.liquid")]
     MeshLiquid(MeshLiquid),
     #[serde(rename = "volume.smoke")]
@@ -244,6 +246,7 @@ impl Op {
             Op::NodeBreak(_) => "node.break",
             Op::MeshDrape(_) => "mesh.drape",
             Op::MeshHair(_) => "mesh.hair",
+            Op::MeshTree(_) => "mesh.tree",
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::VolumeSmoke(_) => "volume.smoke",
             Op::MeshParticles(_) => "mesh.particles",
@@ -1942,6 +1945,70 @@ pub struct MeshHair {
     pub to: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeKind {
+    /// Wide and round. With a `leaf_color` also a maple in autumn or a cherry in blossom.
+    Oak,
+    /// Slender, white bark with dark marks.
+    Birch,
+    /// A pointed evergreen with needles: spruce, fir, a Christmas tree.
+    Pine,
+    /// A narrow dark column.
+    Cypress,
+    /// Twigs hang down to near the ground.
+    Willow,
+    Palm,
+    /// No trunk, many stems. 1.2 m unless `height` says otherwise.
+    Bush,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TreePart {
+    Wood,
+    Leaves,
+}
+
+/// A tree or bush, grown from a seed: one mesh that stands on Y = 0 round the origin, bark and
+/// leaves in their own colours (use a white material; its `base_color` tints all). For a wood make
+/// two or three and spread them with `node.scatter`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshTree {
+    pub id: String,
+    pub kind: TreeKind,
+    /// Metres, about. Default as the kind grows: 8 to 12, a bush 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Each seed grows another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Share of the leaves, 0 (bare, winter) to 1. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<f64>,
+    /// Linear RGB. Default the green of the kind; autumn `[0.6,0.18,0.02]`, blossom `[0.8,0.4,0.5]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_color: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bark_color: Option<Vec3>,
+    /// How many leaves and twigs: 0.05 (few and larger: far away, or a wood of them) to 1.5.
+    /// Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<f64>,
+    /// Only the wood or only the leaves, to give each a material of its own. Same seed: they fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<TreePart>,
+    /// Sways in this wind (m/s) from frame `from` to `to`; without `to` it is bent once. A breeze
+    /// is 3, a storm 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
 }
 
 /// What flies: each kind sets the numbers below that are not named.
@@ -5130,6 +5197,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.hair" => {
             r##"{"op":"mesh.hair","id":"fur","source":"body","count":30000,"length":"0.04 + 0.03 * noise(p * 5)","comb":[0,-1.5,0],"color":"mix(#3a2110, #b98a55, along)","clump":0.4}"##
         }
+        "mesh.tree" => {
+            r#"{"op":"mesh.tree","id":"oak","kind":"oak","height":8,"seed":3,"wind":[5,0,0],"to":120}"#
+        }
         "mesh.liquid" => {
             r#"{"op":"mesh.liquid","id":"water","fill":[{"in":"glass","level":0.5}],"pour":[{"at":[0,1.3,0],"radius":0.008,"to":60}],"to":90}"#
         }
@@ -5218,6 +5288,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "material.procedural"
         | "texture.bake"
         | "material.bake" => "material.nodes",
+        "mesh.plant" | "mesh.bush" | "tree.create" | "plant.create" | "node.tree" | "mesh.palm"
+        | "mesh.leaves" | "mesh.sapling" | "mesh.forest" => "mesh.tree",
         "mesh.fur" | "mesh.grass" | "hair.create" | "node.hair" | "mesh.strands"
         | "particles.hair" | "mesh.fibers" => "mesh.hair",
         "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"

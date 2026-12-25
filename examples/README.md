@@ -36,6 +36,7 @@ is printed per request.
 | `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
 | `follow.jsonl` | A camera that goes along behind a man who walks between columns (`camera.move` with `follow`), as a GIF; `follow` together with `orbit` is rejected |
 | `scripts.jsonl` | "Hello world" in Hindi as gold letters, eight more Indian scripts, Arabic and Hebrew, and a film with a Hindi title; Chinese without a font is rejected |
+| `trees.jsonl` | An autumn park in the wind with a wood of firs behind it, and all seven kinds of `mesh.tree`; only the leaves of a bare tree are rejected. GIF, GLB |
 | `grade.jsonl` | The café in black and white, faded, in orange and teal, and in a grade of its own (`grade`); too much contrast is rejected |
 | `cartoon.jsonl` | A woman and a dog walk through a meadow, as a cartoon (GIF), in ink, in pencil and as a poster with thick violet lines (`drawn`); an unknown style is rejected |
 | `finishes.jsonl` | A lacquered toy car, a velvet cushion, a jade rabbit and a burning wax candle on a varnished table (`coat`, `sheen`, `subsurface`), exported as GLB, FBX and USDZ; light travelling 3 m under a surface is rejected. PNG |

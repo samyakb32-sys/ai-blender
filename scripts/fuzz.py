@@ -69,6 +69,7 @@ START = [
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
     {"op": "mesh.liquid", "id": "m_qf", "fill": [{"at": [0, 6, 0], "size": [1, 0.5, 1]}], "within": {"min": [-0.6, 5.6, -0.6], "max": [0.6, 7, 0.6]}, "walls": True, "foam": 2, "floats": [{"node": "cork", "density": 300}], "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
+    {"op": "mesh.tree", "id": "m_tr", "kind": "willow", "detail": 0.05, "wind": [3, 0, 1], "to": 6},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
     {"op": "mesh.particles", "id": "m_zz", "kind": "confetti", "source": {"node": "sheet"}, "burst": 20, "mesh": "m_b", "to": 3},

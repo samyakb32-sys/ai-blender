@@ -5395,6 +5395,124 @@
         },
         {
           "additionalProperties": false,
+          "description": "A tree or bush, grown from a seed: one mesh that stands on Y = 0 round the origin, bark and\nleaves in their own colours (use a white material; its `base_color` tints all). For a wood make\ntwo or three and spread them with `node.scatter`.",
+          "properties": {
+            "bark_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "How many leaves and twigs: 0.05 (few and larger: far away, or a wood of them) to 1.5.\nDefault 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres, about. Default as the kind grows: 8 to 12, a bush 1.2.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/TreeKind"
+            },
+            "leaf_color": {
+              "description": "Linear RGB. Default the green of the kind; autumn `[0.6,0.18,0.02]`, blossom `[0.8,0.4,0.5]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "leaves": {
+              "description": "Share of the leaves, 0 (bare, winter) to 1. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TreePart"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the wood or only the leaves, to give each a material of its own. Same seed: they fit."
+            },
+            "op": {
+              "const": "mesh.tree",
+              "type": "string"
+            },
+            "seed": {
+              "description": "Each seed grows another one.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "to": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Sways in this wind (m/s) from frame `from` to `to`; without `to` it is bent once. A breeze\nis 3, a storm 20.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Water, milk, honey: liquid that falls, splashes and fills what holds it. Makes a mesh in\nworld coordinates that is another shape at every frame: show it with a node without a\ntransform and a material (water: transmission 1, ior 1.33, roughness 0). Every other\nvisible mesh is in its way; those with keyframes push and tip it.",
           "properties": {
             "detail": {
@@ -10156,6 +10274,53 @@
           "type": "string"
         }
       ]
+    },
+    "TreeKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "palm"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "oak",
+          "description": "Wide and round. With a `leaf_color` also a maple in autumn or a cherry in blossom.",
+          "type": "string"
+        },
+        {
+          "const": "birch",
+          "description": "Slender, white bark with dark marks.",
+          "type": "string"
+        },
+        {
+          "const": "pine",
+          "description": "A pointed evergreen with needles: spruce, fir, a Christmas tree.",
+          "type": "string"
+        },
+        {
+          "const": "cypress",
+          "description": "A narrow dark column.",
+          "type": "string"
+        },
+        {
+          "const": "willow",
+          "description": "Twigs hang down to near the ground.",
+          "type": "string"
+        },
+        {
+          "const": "bush",
+          "description": "No trunk, many stems. 1.2 m unless `height` says otherwise.",
+          "type": "string"
+        }
+      ]
+    },
+    "TreePart": {
+      "enum": [
+        "wood",
+        "leaves"
+      ],
+      "type": "string"
     },
     "TubeEnds": {
       "description": "Shape of a tube's two ends.",

@@ -1108,11 +1108,19 @@ impl Gpu {
             }
             counts.mesh_uploads += 1;
             let dm = asset.mesh.to_draw_mesh();
+            // Leaves let light through; the shader knows them by the sign.
+            let mut leaf = vec![false; dm.positions.len()];
+            for (t, f) in dm.indices.chunks_exact(3).zip(&dm.triangle_face) {
+                if asset.mesh.faces[*f as usize].tag.as_deref() == Some("leaf") {
+                    t.iter().for_each(|i| leaf[*i as usize] = true);
+                }
+            }
+            let side = |i: usize, c: f32| if leaf[i] { -c.max(1.0) } else { c };
             let verts: Vec<Vertex> = (0..dm.positions.len())
                 .map(|i| Vertex {
                     position: dm.positions[i],
                     normal: dm.normals[i],
-                    color: dm.colors.get(i).map_or(WHITE, |c| pack_color(*c)),
+                    color: side(i, dm.colors.get(i).map_or(WHITE, |c| pack_color(*c))),
                     uv: dm.uvs[i],
                 })
                 .collect();

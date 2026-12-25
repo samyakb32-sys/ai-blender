@@ -224,6 +224,7 @@ pub fn apply_op_with(
         Op::PhysicsSimulate(o) => geo::physics_ops::simulate(scene, &cx, o, ch)?,
         Op::MeshDrape(o) => geo::physics_ops::drape(scene, &cx, o, ch)?,
         Op::MeshHair(o) => geo::hair_ops::hair(scene, &cx, o, ch)?,
+        Op::MeshTree(o) => geo::tree_ops::tree(scene, &cx, o, ch)?,
         Op::MeshLiquid(o) => geo::liquid_ops::liquid(scene, &cx, o, ch)?,
         Op::VolumeSmoke(o) => geo::volume_ops::smoke(scene, &cx, o, ch)?,
         Op::MeshParticles(o) => geo::particle_ops::particles(scene, &cx, o, ch)?,

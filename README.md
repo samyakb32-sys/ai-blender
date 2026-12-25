@@ -885,6 +885,31 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
 
+### Trees and bushes
+
+![An autumn park in the wind: a woman in a long skirt walks between an orange and a yellow tree](docs/images/trees.gif)
+*`examples/trees.jsonl`: each tree is one `mesh.tree`; the firs behind are two, spread by `node.scatter`.*
+
+![Birch, oak, pine, bush, cypress, willow and palm](docs/images/tree_kinds.jpg)
+
+```json
+{"op":"mesh.tree","id":"oak_m","kind":"oak","height":8,"seed":7,"leaf_color":[0.5,0.13,0.012],"wind":[5,0,1.5],"to":90}
+{"op":"material.create","id":"plant","base_color":[1,1,1,1],"roughness":0.75}
+{"op":"node.create","id":"oak","mesh":"oak_m","material":"plant"}
+```
+
+- `kind`: `oak`, `birch`, `pine`, `cypress`, `willow`, `palm`, `bush`. Each `seed` grows another one.
+  `height` is met within a quarter. It stands on Y = 0.
+- `leaves` 0 to 1: 0 is winter. `leaf_color` makes an oak a maple in autumn or a cherry in blossom.
+- Bark and leaves have their own colours in the mesh, so give the node a white material. `only`
+  (`wood` or `leaves`) with the same seed makes two meshes that fit, for two materials.
+- Sunlight shines through the leaves in our pictures; other programs show them as plain surfaces.
+- `wind` with `to` lets it sway: the crown bends, limbs swing and leaves flutter, each in its own time.
+- About 100,000 to 200,000 corners and 4 to 8 MB each in a GLB. For a wood make two or three with
+  `detail` 0.25 and spread them. Above 3 million triangles in view there is no bounced light.
+- Not covered: likeness to a certain species, flowers, fruit, falling leaves (use `mesh.particles`),
+  and things that push the leaves.
+
 ### Hair, fur and grass
 
 ![A furry animal on a lawn in the wind](docs/images/hair.gif)
@@ -1560,7 +1585,7 @@ adds one armature node, `<skin>_rig`.
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
+  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,

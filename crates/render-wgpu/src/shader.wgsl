@@ -98,7 +98,7 @@ struct Frame {
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    // w: sRGB colour, 8 bits a channel (red lowest), as a whole number
+    // w: sRGB colour, 8 bits a channel (red lowest), as a whole number; below 0 on leaves
     @location(1) normal: vec4<f32>,
     @location(2) uv: vec2<f32>,
 };
@@ -131,7 +131,8 @@ struct VertexOut {
     // 1 for the ground floor (fades into the background at its edge), else 0.
     @location(8) @interpolate(flat) ground: f32,
     // The fourth numbers of the normal matrix: see `Instance` in gpu.rs.
-    @location(9) @interpolate(flat) finish: vec3<f32>,
+    // w: 1 for leaves, which let light through.
+    @location(9) @interpolate(flat) finish: vec4<f32>,
 };
 
 // Joint palette of one skinned draw, in mesh-local space:
@@ -172,7 +173,7 @@ fn vs_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> VertexOut {
 }
 
 fn vertex_color(packed: f32) -> vec3<f32> {
-    let c = unpack4x8unorm(u32(packed)).rgb;
+    let c = unpack4x8unorm(u32(abs(packed))).rgb;
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
@@ -193,7 +194,7 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     out.object_id = inst.object_id;
     out.view_depth = -(frame.view * world).z;
     out.ground = inst.emissive.w;
-    out.finish = vec3<f32>(inst.n0.w, inst.n1.w, inst.n2.w);
+    out.finish = vec4<f32>(inst.n0.w, inst.n1.w, inst.n2.w, select(0.0, 1.0, normal.w < 0.0));
     return out;
 }
 
@@ -885,6 +886,23 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             }
         }
         let n_dot_l = dot(n, l);
+        if (n_dot_l < 0.0 && in.finish.w > 0.5 && atten > 0.0) {
+            // From behind through a leaf: what comes out is a brighter, yellower green.
+            let lit = flat_n * select(-1.0, 1.0, dot(flat_n, l) > 0.0);
+            var shade = atten;
+            if (ld.w < 0.5) {
+                let layer = i32(frame.light_shadow[i].w) - 1;
+                if (layer >= 0) {
+                    shade = shadow_factor(layer, in.world_pos, lit, in.clip);
+                }
+            } else if (frame.light_shadow[i].w > 0.5) {
+                shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, lit, ld.xyz, in.clip, 8);
+            }
+            let sent = -n_dot_l / PI * shade * frame.light_color[i].rgb;
+            direct = direct + solid_color * vec3<f32>(1.1, 0.95, 0.4) * sent;
+            white = white + 0.8 * sent;
+            continue;
+        }
         // Facing away, or outside the lamp's cone or range.
         if (n_dot_l <= 0.0 || atten <= 0.0) {
             continue;

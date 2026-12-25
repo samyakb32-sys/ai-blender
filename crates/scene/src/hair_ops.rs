@@ -14,9 +14,9 @@ const MAX_STRANDS: u32 = 100_000;
 /// Points of all strands together, before they get their thickness.
 const MAX_POINTS: usize = 800_000;
 /// Corners kept over all frames.
-const MAX_KEPT: usize = 30_000_000;
+pub(super) const MAX_KEPT: usize = 30_000_000;
 /// Frames between two shapes that sway.
-const STRIDE: i64 = 3;
+pub(super) const STRIDE: i64 = 3;
 
 pub fn hair(
     scene: &mut Scene,
@@ -124,25 +124,8 @@ pub fn hair(
         Some(w) => vector(cx, "wind", w, 100.0)?,
         None => DVec3::ZERO,
     };
+    let motion = blowing(cx, &o.id, o.wind.is_some(), o.from, o.to)?;
     let from = o.from.unwrap_or(0);
-    let motion = match (o.wind, o.to) {
-        (None, None) if o.from.is_none() => None,
-        (Some(_), Some(to)) => {
-            let frames = to
-                .checked_sub(from)
-                .filter(|f| (1..=3000).contains(f) && from.unsigned_abs() <= 1_000_000);
-            let Some(frames) = frames else {
-                let m = format!("to must be 1 to 3000 frames after from ({from}), got {to}");
-                return Err(bad("to", m));
-            };
-            Some(frames)
-        }
-        (Some(_), None) => None,
-        (None, _) => {
-            let m = "from and to are for wind: name it too".to_owned();
-            return Err(bad("wind", m));
-        }
-    };
     let Some(strands) = grow(&source.mesh, &of, &program) else {
         return Err(bad("source", format!("mesh '{}' has no surface", o.source)));
     };
@@ -202,4 +185,35 @@ pub fn hair(
     scene.meshes.insert(o.id.clone(), asset);
     ch.create(&o.id);
     Ok(())
+}
+
+/// How many frames something sways in the wind; `None` for what stands still.
+pub(super) fn blowing(
+    cx: &Ctx,
+    id: &str,
+    wind: bool,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Result<Option<i64>, ErrorInfo> {
+    let bad = |field: &str, m: String| invalid(cx, field, id, m);
+    let start = from;
+    let from = start.unwrap_or(0);
+    match (wind, to) {
+        (false, None) if start.is_none() => Ok(None),
+        (true, Some(to)) => {
+            let frames = to
+                .checked_sub(from)
+                .filter(|f| (1..=3000).contains(f) && from.unsigned_abs() <= 1_000_000);
+            let Some(frames) = frames else {
+                let m = format!("to must be 1 to 3000 frames after from ({from}), got {to}");
+                return Err(bad("to", m));
+            };
+            Ok(Some(frames))
+        }
+        (true, None) => Ok(None),
+        (false, _) => {
+            let m = "from and to are for wind: name it too".to_owned();
+            Err(bad("wind", m))
+        }
+    }
 }
