@@ -126,6 +126,9 @@ pub(in crate::ops) fn model_create(
         names.push(own(&format!("{}_mat", paint.name)));
         names.push(own(&format!("{}_color", paint.name)));
         names.push(own(&format!("{}_bump", paint.name)));
+        if paint.gleam.is_some() {
+            names.push(own(&format!("{}_glow", paint.name)));
+        }
     }
     if lamp.is_some() {
         names.push(own("light"));
@@ -156,6 +159,15 @@ pub(in crate::ops) fn model_create(
             if pic.bump > 0.0 {
                 add("normal", "bump", noise::Map::Normal(pic.bump))?;
             }
+        }
+        if let Some(g) = &paint.gleam {
+            let id = own(&format!("{}_glow", paint.name));
+            let png = noise::picture_png(&g.picture(), engine3d_things::kit::GLEAM);
+            let made =
+                TextureAsset::from_png(png).map_err(|m| cx.err(ErrorCode::Internal, "", m))?;
+            scene.textures.insert(id.clone(), made);
+            ch.create_quietly(&id);
+            textures.insert("emissive".to_owned(), id);
         }
         let id = own(&format!("{}_mat", paint.name));
         scene

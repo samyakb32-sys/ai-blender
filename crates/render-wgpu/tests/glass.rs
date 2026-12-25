@@ -484,3 +484,58 @@ fn what_shows_through_glass_is_counted_apart_from_what_is_in_front() {
     let sum = left.1 + of(&a, "right").1 + through;
     assert!(sum.abs_diff(pane.0) * 20 < pane.0, "{sum} of {}", pane.0);
 }
+
+/// A small thing in a large room: what lights it differs from one side of it to the other, and
+/// that is the same with a pane of glass before it.
+#[test]
+fn small_things_are_lit_the_same_seen_through_glass() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    for (scene, under) in [("solid", 0.0), ("soft", 0.02)] {
+        let color = |c: [f64; 3]| json!([c[0], c[1], c[2], 1.0]);
+        apply(
+            &rt,
+            json!({"version": 1, "scene": scene, "ops": [
+                {"op": "material.create", "id": "grey", "base_color": color([0.6; 3]), "roughness": 1},
+                {"op": "material.create", "id": "red", "base_color": color([0.8, 0.05, 0.03]), "roughness": 1},
+                {"op": "material.create", "id": "thing_m", "base_color": color([0.7; 3]), "roughness": 1, "subsurface": under},
+                {"op": "mesh.plane", "id": "floor_m", "size": [6, 6]},
+                {"op": "node.create", "id": "floor", "mesh": "floor_m", "material": "grey"},
+                {"op": "mesh.box", "id": "wall_m", "size": [6, 3, 0.1]},
+                {"op": "node.create", "id": "wall", "mesh": "wall_m", "material": "grey", "translation": [0, 1.5, -3]},
+                {"op": "mesh.box", "id": "side_m", "size": [0.02, 0.2, 0.2]},
+                {"op": "node.create", "id": "side", "mesh": "side_m", "material": "red", "translation": [-0.09, 0.1, 0]},
+                {"op": "mesh.sphere", "id": "thing_mesh", "radius": 0.05, "segments": 48, "rings": 24},
+                {"op": "node.create", "id": "thing", "mesh": "thing_mesh", "material": "thing_m", "translation": [0, 0.06, 0]},
+                {"op": "light.sun", "id": "sun", "elevation_deg": 60, "azimuth_deg": 60},
+                {"op": "camera.look_at", "id": "cam", "eye": [0, 0.08, 0.6], "target": [0, 0.06, 0], "vertical_fov_deg": 12}
+            ]}),
+        );
+        let out = json!({"kind": "render", "camera": "cam", "size": [384, 384], "quality": "high",
+            "ground": false, "preset": "sky"});
+        let (_, bare) = render(&rt, scene, out.clone());
+        apply(
+            &rt,
+            json!({"version": 1, "scene": scene, "ops": [
+                {"op": "material.create", "id": "clear", "base_color": color([1.0; 3]), "roughness": 0, "transmission": 1, "ior": 1.0},
+                {"op": "mesh.plane", "id": "pane_m", "size": [0.5, 0.5]},
+                {"op": "node.create", "id": "pane", "mesh": "pane_m", "material": "clear", "translation": [0, 0.08, 0.3], "rotation_euler_deg": [90, 0, 0]}
+            ]}),
+        );
+        let (_, behind) = render(&rt, scene, out);
+        // Across the ball, from its red side to its other one, high up and low down.
+        for y in [120, 192, 248] {
+            for x in [96, 128, 160, 192, 224, 256] {
+                let at = [x, y, x + 24, y + 24];
+                let (a, b) = (mean(&bare[0], at), mean(&behind[0], at));
+                for c in 0..3 {
+                    assert!(
+                        (a[c] - b[c]).abs() < 5.0,
+                        "{scene} at {x}, {y}: {a:.0?} bare, {b:.0?} behind glass"
+                    );
+                }
+            }
+        }
+    }
+}

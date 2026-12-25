@@ -410,6 +410,11 @@ pub fn inspect(
             tracks: scene.tracks.len() + scene.shape_tracks.len(),
             skins: scene.skins.len(),
             volumes: scene.volumes.len(),
+            triangles: (scene.nodes.iter())
+                .filter(|(id, _)| scene.effectively_visible(id))
+                .filter_map(|(_, n)| scene.meshes.get(n.mesh.as_ref()?))
+                .map(|m| m.topology.triangles)
+                .sum(),
         },
         nodes,
         world_bounds: to_bounds(&total),

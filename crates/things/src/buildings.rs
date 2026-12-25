@@ -1314,5 +1314,5 @@ pub fn room(k: &mut Kit, o: &Look, notes: &mut Notes) {
     own.door(k, &p, "door", trim, brass, q, 0.0, door);
     skirting(k, [w / 2.0 - 0.008, -d / 2.0], [w / 2.0 - 0.008, q - 0.52]);
     skirting(k, [w / 2.0 - 0.008, q + 0.52], [w / 2.0 - 0.008, d / 2.0]);
-    notes.moves.push("the floor is y = 0; open at the front, its window on the side of -X; `{}_door` opens into the room by turning about Y to -90 degrees".into());
+    notes.moves.push(format!("the floor is y = 0; no ceiling, and open at the front (+Z); on the side of -X a window {ww:.2} m wide and {wh:.2} m high from y = {y0:.2} m, centred at z = 0; `{{}}_door` on the side of +X opens into the room by turning about Y to -90 degrees"));
 }

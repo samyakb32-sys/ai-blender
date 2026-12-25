@@ -899,8 +899,8 @@ pub fn apply_op_with(
                 ));
             }
             let fov = finite(&cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
-            let near = finite(&cx, "near", o.near.unwrap_or(0.05))?;
-            let far = finite(&cx, "far", o.far.unwrap_or(1000.0))?;
+            let near = finite(&cx, "near", o.near.unwrap_or(crate::model::DEFAULT_NEAR))?;
+            let far = finite(&cx, "far", o.far.unwrap_or(crate::model::DEFAULT_FAR))?;
             let mut cam = make_camera(&cx, &o.id, eye, target, o.up, fov, near, far)?;
             if let Some(v) = o.ortho_height {
                 if o.vertical_fov_deg.is_some() {
@@ -1052,6 +1052,8 @@ fn valid_id(cx: &Ctx, field: &str, id: &str) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
+const SHARED_IDS: &str = "All kinds share their IDs: a mesh, its material and the node that shows it need three names, such as cup_mesh, cup_mat and cup.";
+
 fn new_id(scene: &Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
     new_id_at(scene, cx, "id", id)
 }
@@ -1069,7 +1071,7 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
             .with_hint(if k == Kind::Mesh {
                 "Meshes are not edited in place: make one under a new ID and set it with node.update, or scale the node."
             } else {
-                "IDs are unique across meshes, textures, materials, nodes, lights, cameras and volumes."
+                SHARED_IDS
             }));
     }
     Ok(())
@@ -1494,7 +1496,8 @@ fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, Erro
                 "id",
                 format!("ID '{id}' is already used by a {}", k.name()),
             )
-            .with_id(id)),
+            .with_id(id)
+            .with_hint(SHARED_IDS)),
     }
 }
 

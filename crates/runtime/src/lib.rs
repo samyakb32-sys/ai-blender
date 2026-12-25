@@ -123,6 +123,23 @@ pub struct Clouds {
     /// Metres above the ground.
     pub height: f64,
     pub seed: u64,
+    /// They shade the land.
+    pub shadows: bool,
+    /// Metres a second along x and z.
+    pub wind: [f64; 2],
+    /// How far it has blown them by now.
+    pub shift: [f64; 2],
+}
+
+impl Clouds {
+    /// As they are at a frame.
+    fn at(self, frame: f64) -> Clouds {
+        let seconds = frame / 30.0;
+        Clouds {
+            shift: self.wind.map(|w| w * seconds),
+            ..self
+        }
+    }
 }
 
 /// Air that is not quite clear.
@@ -1154,7 +1171,7 @@ impl Runtime {
         });
         // Traced light darkens corners and contacts by itself.
         let bounce = req.bounce.unwrap_or(high_quality);
-        let job = RenderJob {
+        let mut job = RenderJob {
             cameras,
             frames: frames.to_vec(),
             times: times.to_vec(),
@@ -1175,6 +1192,9 @@ impl Runtime {
                     cover: l.cover.unwrap_or(0.4),
                     height: l.height.unwrap_or(high),
                     seed: l.seed.unwrap_or(1),
+                    shadows: l.shadows.unwrap_or(false),
+                    wind: l.wind.unwrap_or([0.0; 2]),
+                    shift: [0.0; 2],
                 }
             }),
             haze: req.haze.map(|h| h.look()),
@@ -1206,7 +1226,12 @@ impl Runtime {
                 fringe: l.fringe.unwrap_or(0.0),
             }),
         };
-        let out = if views.iter().all(|v| v.lights.is_empty()) {
+        job.clouds = job.clouds.map(|c| c.at(job.time(0)));
+        let drifts = job.clouds.is_some_and(|c| c.wind != [0.0; 2]) && job.frames.len() > 1;
+        if drifts {
+            views.resize_with(job.frames.len(), Default::default);
+        }
+        let out = if views.iter().all(|v| v.lights.is_empty()) && !drifts {
             let moved = views.into_iter().map(|v| v.cameras).collect();
             renderer.render(scene, &RenderJob { moved, ..job })?
         } else {
@@ -1220,6 +1245,7 @@ impl Runtime {
                 let one = RenderJob {
                     frames: vec![f],
                     times: vec![job.time(j)],
+                    clouds: job.clouds.map(|c| c.at(job.time(j))),
                     brightest: brightest.clone().map(|b| {
                         let ticks = Scene::frame_to_ticks(job.time(j));
                         [b, Arc::new(scene.brightest(Some(ticks)))]

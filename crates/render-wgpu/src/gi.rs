@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use engine3d_geometry::DrawMesh;
 use glam::{DMat4, DVec3, Mat3, Mat4, Vec3};
@@ -60,6 +60,10 @@ const BRIGHT_RAYS: usize = 36;
 const BRIGHT_RAYS_HIDDEN: usize = 400;
 /// Coarse cells there can be in one place, with walls between them.
 const ROOMS: usize = 32;
+/// Rays from a corner of a patch for the light in just that place.
+const CORNER_RAYS: usize = 144;
+/// Locks the corners known so far are shared among.
+const SHELVES: usize = 256;
 /// Triangles beyond this are too many to trace.
 pub const MAX_TRIANGLES: usize = 3_000_000;
 
@@ -81,6 +85,9 @@ pub struct Source {
     pub absorbs: Option<Vec3>,
     /// What it fades together with (0: nothing), and how solid all of that still is.
     pub fade: (u32, f32),
+    /// Seen in a mirror or through glass, it is worth finding the light at its very corners:
+    /// not for the thousand leaves of a tree.
+    pub fine: bool,
 }
 
 /// The textures of a material, for surfaces seen in reflections and glass.
@@ -150,6 +157,8 @@ pub struct Lighting<'a> {
     pub near: &'a [f32],
     /// Per light: the rectangle of an area light.
     pub panels: &'a [Option<Panel>],
+    /// Shadows of clouds.
+    pub clouds: Option<&'a crate::clouds::Shade>,
 }
 
 /// Angular radius of the sun, as in shader.wgsl.
@@ -196,7 +205,11 @@ impl Lighting<'_> {
         let (dir, max, mut k) = match light.kind {
             LightKind::Directional(d) => {
                 let d = -d.as_vec3();
-                ((d + spread(d, SUN_ANGLE)).normalize(), f32::INFINITY, 1.0)
+                let k = self
+                    .clouds
+                    .filter(|c| c.light == i)
+                    .map_or(1.0, |c| c.at(pos));
+                ((d + spread(d, SUN_ANGLE)).normalize(), f32::INFINITY, k)
             }
             LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
                 let near = self.near.get(i).copied().unwrap_or(1e-3);
@@ -327,7 +340,16 @@ pub struct Around {
     /// Whether there is no wall between two cells, for some already asked about: both numbers
     /// and the answer in one, at a place that follows from them.
     open: Vec<AtomicU64>,
+    /// Light each side of a patch sends out, and the brightest points besides.
+    radiance: Vec<Vec3>,
+    bright: Vec<Bright>,
+    /// Light at corners of patches, found when first asked for.
+    corners: Vec<Mutex<HashMap<Corner, Option<[f32; 4]>>>>,
 }
+
+/// A place, which way the surface faces there, both in small steps, and what is asked. What is
+/// found follows from this alone, whoever asks first.
+type Corner = ([i32; 3], [i16; 3], u32);
 
 /// Pairs of cells remembered: a power of two.
 const OPEN: usize = 1 << 18;
@@ -399,6 +421,113 @@ impl Around {
             self.mean
         };
         (Vec3::from_slice(&c), c[3])
+    }
+
+    /// The same as [`Around::at`] in just this place, for things smaller than a coarse cell:
+    /// between the corners of the patch. `None` where that is not worth it or cannot be told.
+    pub fn near(
+        &self,
+        scene: &Scene,
+        l: &Lighting,
+        at: (u32, f32, f32),
+        front: bool,
+    ) -> Option<(Vec3, f32)> {
+        if !scene.object(at.0).source.fine {
+            return None;
+        }
+        let c = self.between(scene, at, front, 0, |pos, n| self.gather(scene, l, pos, n))?;
+        Some((Vec3::from_slice(&c), c[3]))
+    }
+
+    /// How long the sides of the patches of a triangle are.
+    pub fn patch_size(scene: &Scene, tri: u32) -> f32 {
+        let t = &scene.tris[tri as usize];
+        t.e1.length().max(t.e2.length()) / scene.info[tri as usize].2 as f32
+    }
+
+    /// What `find` gives for the corners of a patch, asked once for each, blended for a place
+    /// in it. `kind` keeps apart what is not the same everywhere.
+    pub fn between(
+        &self,
+        scene: &Scene,
+        (tri, u, v): (u32, f32, f32),
+        front: bool,
+        kind: u32,
+        find: impl Fn(Vec3, Vec3) -> Option<[f32; 4]>,
+    ) -> Option<[f32; 4]> {
+        if self.corners.is_empty() {
+            return None;
+        }
+        let n = scene.info[tri as usize].2 as f32;
+        let (a, b) = (u * n, v * n);
+        let i = a.floor().min(n - 1.0);
+        let j = b.floor().min(n - 1.0 - i).max(0.0);
+        let (a, b) = (a - i, b - j);
+        let corners = if a + b > 1.0 && i + j + 1.0 < n {
+            [
+                (1.0, 1.0, a + b - 1.0),
+                (1.0, 0.0, 1.0 - b),
+                (0.0, 1.0, 1.0 - a),
+            ]
+        } else {
+            [(0.0, 0.0, 1.0 - a - b), (1.0, 0.0, a), (0.0, 1.0, b)]
+        };
+        let side = if front { 1.0 } else { -1.0 };
+        let t = &scene.tris[tri as usize];
+        let (mut sum, mut total) = ([0.0f32; 4], 0.0);
+        for (di, dj, w) in corners {
+            if w <= 0.0 {
+                continue;
+            }
+            let (u, v) = ((i + di) / n, (j + dj) / n);
+            let pos = t.v0 + t.e1 * u + t.e2 * v;
+            let n = scene.smooth(tri, u, v) * side;
+            if let Some(c) = self.corner(scene, kind, pos, n, &find) {
+                sum.iter_mut().zip(c).for_each(|(s, c)| *s += c * w);
+                total += w;
+            }
+        }
+        (total > 0.05).then(|| sum.map(|c| c / total))
+    }
+
+    fn corner(
+        &self,
+        scene: &Scene,
+        kind: u32,
+        pos: Vec3,
+        n: Vec3,
+        find: impl Fn(Vec3, Vec3) -> Option<[f32; 4]>,
+    ) -> Option<[f32; 4]> {
+        let step = scene.radius * 1e-5;
+        let at = (pos / step).round().as_ivec3().to_array();
+        let to = (n * 500.0).round().to_array().map(|v| v as i16);
+        let mix = |h: u32, v: i32| (h ^ v as u32).wrapping_mul(0x9e37_79b1).rotate_left(13);
+        let shelf = at.iter().copied().chain(to.map(i32::from)).fold(7, mix);
+        let shelf = &self.corners[shelf as usize % self.corners.len()];
+        let key = (at, to, kind);
+        if let Some(c) = shelf.lock().expect("whole").get(&key) {
+            return *c;
+        }
+        let pos = Vec3::from_array(at.map(|v| v as f32)) * step;
+        let c = find(pos, Vec3::from_array(to.map(f32::from)).normalize_or(n));
+        shelf.lock().expect("whole").insert(key, c);
+        c
+    }
+
+    /// Light from other surfaces and share of the environment's at one place; `None` if that is
+    /// inside something.
+    fn gather(&self, scene: &Scene, l: &Lighting, pos: Vec3, n: Vec3) -> Option<[f32; 4]> {
+        let mut hits = [MISS; CORNER_RAYS];
+        // The same rays everywhere: what they miss changes slowly from one corner to the next.
+        let f = scene.fan(pos, n, n, (0.5, 0.5), l.around, &mut hits);
+        let met = || hits.iter().filter(|h| **h != MISS);
+        let within = met().filter(|h| **h % 2 == 1).count();
+        (within * 2 < CORNER_RAYS && f.rays > 0.0).then(|| {
+            let sum: Vec3 = met().map(|h| self.radiance[*h as usize]).sum();
+            let glow = scene.bright_light(&self.bright, pos, n, 0.5, BRIGHT_RAYS).0;
+            let sky = luminance(f.sky) / luminance(f.open).max(1e-6);
+            (sum / f.rays + glow).extend(sky).to_array()
+        })
     }
 
     /// The coarse cell of a side of a patch. Patches no ray hit find theirs when first asked for.
@@ -1018,11 +1147,16 @@ impl Scene {
     /// Light every view: solve the light between patches, then fill the views' images. With
     /// `everywhere`, also find the light in places no view shows.
     pub fn solve(&self, views: &[View], l: &Lighting, everywhere: bool) -> (Vec<Image>, Around) {
-        let (radiance, bright, around) = self.radiance(views, l, everywhere);
+        let (radiance, bright, mut around) = self.radiance(views, l, everywhere);
         let images = views
             .iter()
             .map(|v| v.image(self, &radiance, &bright, l))
             .collect();
+        if everywhere {
+            around.radiance = radiance;
+            around.bright = bright;
+            around.corners = (0..SHELVES).map(|_| Mutex::default()).collect();
+        }
         (images, around)
     }
 
@@ -1895,6 +2029,7 @@ mod tests {
             maps: Maps::default(),
             absorbs: None,
             fade: (0, 1.0),
+            fine: true,
         }
     }
 
@@ -1937,6 +2072,7 @@ mod tests {
         },
         near: &[],
         panels: &[],
+        clouds: None,
     };
 
     /// Inside a sphere every patch lights every point equally, so the exact answer is

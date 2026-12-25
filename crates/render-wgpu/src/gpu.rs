@@ -156,6 +156,8 @@ pub struct FrameUniform {
     /// Smoke and fire: nearest and farthest depth, and one over the size of the picture in
     /// pixels (0: none).
     pub volume: [f32; 4],
+    /// Shadows of clouds (`clouds::Shade::uniform`).
+    pub clouds: [[f32; 4]; 2],
     /// Hazy air (`haze::Air`): share of light a metre takes, one over the height that thins it.
     pub haze: [f32; 4],
     /// Its colour (w 1), or that of the horizon.
@@ -312,6 +314,15 @@ pub fn veil(
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Numbers for the shader to read.
+pub fn numbers(device: &wgpu::Device, data: &[f32]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("numbers"),
+        contents: bytemuck::cast_slice(data),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
 /// Upload RGBA floats as a texture.
 pub fn float_image(
     device: &wgpu::Device,
@@ -463,6 +474,7 @@ pub struct Gpu {
     shine_dummy: wgpu::TextureView,
     smooth_sampler: wgpu::Sampler,
     veil_dummy: wgpu::TextureView,
+    clouds_dummy: wgpu::Buffer,
     /// How surfaces mirror area lights (`area::table`).
     area_table: wgpu::TextureView,
 }
@@ -729,6 +741,16 @@ impl Gpu {
                     count: None,
                 },
                 sampler(13, wgpu::SamplerBindingType::Filtering),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 14,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1004,6 +1026,7 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let clouds_dummy = numbers(&device, &[1.0; 4]);
         let veil_dummy = veil(&device, &queue, [1, 1], &[[1.0; 4]]);
         let sun_shadows = SunShadows::new(&device, SHADOW_SIZE, 1);
         let sun_shadows_dummy = SunShadows::new(&device, 1, 1);
@@ -1108,6 +1131,7 @@ impl Gpu {
             shine_dummy,
             smooth_sampler,
             veil_dummy,
+            clouds_dummy,
             area_table,
         };
         // Warm the default material so the first draw does not pay for it.
@@ -1130,6 +1154,7 @@ impl Gpu {
         shine: Option<&wgpu::TextureView>,
         sky: Option<&wgpu::TextureView>,
         veil: Option<&wgpu::TextureView>,
+        clouds: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
         let buf = self
@@ -1208,6 +1233,10 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 13,
                     resource: wgpu::BindingResource::Sampler(&self.smooth_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: clouds.unwrap_or(&self.clouds_dummy).as_entire_binding(),
                 },
             ],
         })

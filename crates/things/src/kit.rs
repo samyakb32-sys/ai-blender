@@ -45,6 +45,48 @@ pub struct Paint {
     pub transmission: f64,
     pub double_sided: bool,
     pub picture: Option<Picture>,
+    pub gleam: Option<Gleam>,
+}
+
+/// Glow that is strongest at one height, as of a shade with a bulb in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gleam {
+    /// Lowest and highest point of the solid.
+    pub from: f64,
+    pub to: f64,
+    /// Height of the bulb and its distance from the solid.
+    pub bulb: f64,
+    pub off: f64,
+}
+
+/// Pixels along each side of its picture.
+pub const GLEAM: u32 = 64;
+
+impl Gleam {
+    /// From top to bottom, sRGB. What gets there by many bounces only is redder.
+    pub fn picture(&self) -> Vec<u8> {
+        let rows = (0..GLEAM).flat_map(|i| {
+            let share = (f64::from(i) + 0.5) / f64::from(GLEAM);
+            let y = self.to + (self.from - self.to) * share;
+            let far = ((y - self.bulb) / self.off).powi(2);
+            let b = 0.12 + 0.88 * (1.0 + far).powf(-1.5);
+            let c = [1.0, 1.12, 1.35].map(|k| (b.powf(k).powf(1.0 / 2.2) * 255.0) as u8);
+            std::iter::repeat_n(c, GLEAM as usize)
+        });
+        rows.flatten().collect()
+    }
+
+    fn lay(&self, m: &mut Mesh) {
+        let half = 0.5 / f64::from(GLEAM);
+        for f in &mut m.faces {
+            let of = |i: &u32| {
+                let y = m.positions[*i as usize][1];
+                let v = (self.to - y) / (self.to - self.from);
+                [0.5, v.clamp(half, 1.0 - half) as f32]
+            };
+            f.uvs = f.indices.iter().map(of).collect();
+        }
+    }
 }
 
 impl Paint {
@@ -60,6 +102,7 @@ impl Paint {
             transmission: 0.0,
             double_sided: false,
             picture: None,
+            gleam: None,
         }
     }
 
@@ -188,6 +231,9 @@ impl Kit {
             Some(p) if !p.grain => lay(&mut solid, 1, p.metres, [0.0; 2]),
             Some(_) => {}
             None => solid.faces.iter_mut().for_each(|f| f.uvs.clear()),
+        }
+        if let Some(g) = self.paints[paint].gleam {
+            g.lay(&mut solid);
         }
         self.join(group, paint, solid, color);
     }
@@ -436,4 +482,43 @@ pub fn quarter(steps: usize) -> impl Iterator<Item = (f64, f64)> {
 
 pub fn ring_places(count: usize) -> impl Iterator<Item = f64> {
     (0..count).map(move |k| k as f64 / count as f64 * TAU)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shade_glows_most_where_its_bulb_is() {
+        let g = Gleam {
+            from: 1.3,
+            to: 1.6,
+            bulb: 1.4,
+            off: 0.1,
+        };
+        let png = g.picture();
+        let row = |i: u32| {
+            let at = (i * GLEAM * 3) as usize;
+            [png[at], png[at + 1], png[at + 2]].map(i32::from)
+        };
+        assert_eq!(png.len() as u32, GLEAM * GLEAM * 3);
+        // A third of the way up from the bottom.
+        let (top, bulb) = (row(0), row(GLEAM * 2 / 3));
+        assert!(bulb[0] > 250 && top[0] < 130, "{top:?} {bulb:?}");
+        // Redder at the edge.
+        assert!(top[0] - top[2] > bulb[0] - bulb[2] + 10);
+        let mut kit = Kit::new(1);
+        let shade = kit.paint(Paint {
+            gleam: Some(g),
+            ..Paint::cloth("shade", [0.8; 3])
+        });
+        kit.add(0, shade, block([0.2, 0.3, 0.2], 0.0), at(0.0, 1.45, 0.0));
+        for f in &kit.solids[&(0, shade)].faces {
+            for (i, uv) in f.indices.iter().zip(&f.uvs) {
+                let y = kit.solids[&(0, shade)].positions[*i as usize][1];
+                assert!((f64::from(uv[1]) - (1.6 - y) / 0.3).abs() < 0.01);
+            }
+            assert_eq!(f.uvs.len(), f.indices.len());
+        }
+    }
 }

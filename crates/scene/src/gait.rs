@@ -1108,6 +1108,10 @@ fn pose(plan: &Plan, frame: usize, clock: f64, lower: [f64; 2]) -> (Pose, [f64; 
         let most = if long > 0.0 { (drop / long).asin() } else { PI };
         // Pitched by a, a bone that points back rises by a.
         pitch = pitch.max(built - most);
+        // Lying down it sinks to the ground and curls round the paws.
+        pitch = mix(pitch, built - most.min(0.75), n.lie);
+        let curl = if b.hoofed() { 0.0 } else { 0.38 };
+        let side = side * (1.0 - 0.8 * n.lie) - n.lie * curl * k;
         let q = facing * DQuat::from_rotation_y(behind + side) * pitched(pitch);
         joint_at += q * bone;
         tail.push(q);

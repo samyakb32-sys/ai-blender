@@ -227,6 +227,57 @@ fn a_closed_sky_leaves_hardly_any_shadow() {
 }
 
 #[test]
+fn clouds_shade_the_land_and_drift() {
+    let Some(rt) = renderer() else { return };
+    // From 2 km up: farther than cameras see by default, but land is there.
+    let ops = json!([
+        sun(50.0, 90.0),
+        {"op":"material.create","id":"m","base_color":[0.3,0.3,0.3,1],"roughness":1},
+        {"op":"mesh.plane","id":"p","size":[1600,1600]},
+        {"op":"node.create","id":"n","mesh":"p","material":"m"},
+        look([0.0, 2000.0, 0.5], [0.0, 0.0, 0.0])
+    ]);
+    let of = |clouds: Value, extra: Value| {
+        let mut out = json!({"clouds":clouds,"exposure_ev100":14.5});
+        out.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        shot(&rt, ops.clone(), out)
+    };
+    let sum = |s: &Shot, x: usize, y: usize| s.at(x, y).iter().sum::<i32>();
+    let plain = of(json!({"cover":0.4}), json!({}));
+    let shaded = of(json!({"cover":0.4,"shadows":true}), json!({}));
+    let places: Vec<(usize, usize)> = (0..144)
+        .map(|i| (12 + i % 12 * 6, 12 + i / 12 * 6))
+        .collect();
+    let share: Vec<f64> = (places.iter())
+        .map(|&(x, y)| f64::from(sum(&shaded, x, y)) / f64::from(sum(&plain, x, y)))
+        .collect();
+    let dark = share.iter().filter(|s| **s < 0.7).count();
+    let light = share.iter().filter(|s| **s > 0.93).count();
+    assert!(dark > 14 && light > 14, "{dark} dark, {light} light");
+    assert!(share.iter().all(|s| *s < 1.04 && *s > 0.1), "{share:?}");
+    // Bounced light knows of them.
+    let traced = of(json!({"cover":0.4,"shadows":true}), json!({"bounce":true}));
+    let apart = places
+        .iter()
+        .filter(|&&(x, y)| (sum(&traced, x, y) - sum(&shaded, x, y)).abs() > 60);
+    assert!(apart.count() < 14);
+    // Wind: other land lies in the shade after two seconds.
+    let wind = json!({"cover":0.4,"shadows":true,"wind":[150,0]});
+    let start = of(wind.clone(), json!({"frames":[0]}));
+    let later = of(wind, json!({"frames":[60]}));
+    let moved = |a: &Shot, b: &Shot| {
+        let far = places
+            .iter()
+            .filter(|&&(x, y)| (sum(a, x, y) - sum(b, x, y)).abs() > 60);
+        far.count()
+    };
+    assert_eq!(moved(&start, &shaded), 0);
+    assert!(moved(&start, &later) > 14, "{}", moved(&start, &later));
+}
+
+#[test]
 fn far_things_pale_in_haze() {
     let Some(rt) = renderer() else { return };
     // Two black walls that look equally large, one ten times as far away.
@@ -278,6 +329,7 @@ fn mistakes_with_clouds_and_haze_are_named() {
         (json!({"clouds":0.3,"preset":"studio"}), "clouds"),
         (json!({"clouds":{"cover":-1}}), "clouds/cover"),
         (json!({"clouds":{"height":9}}), "clouds/height"),
+        (json!({"clouds":{"wind":[2000,0]}}), "clouds/wind"),
         (json!({"haze":0}), "haze"),
         (json!({"haze":{"visibility":0}}), "haze/visibility"),
         (json!({"haze":{"visibility":50,"top":0}}), "haze/top"),

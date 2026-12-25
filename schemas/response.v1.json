@@ -633,6 +633,26 @@
             "integer",
             "null"
           ]
+        },
+        "shadows": {
+          "description": "`heaps` throw shadows on the land: patches of light and shade hundreds of metres wide.\nFor landscapes; a small scene may lie in the shade as a whole. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "wind": {
+          "description": "Metres a second they drift along x and z, up to 1000: `[10, 0]` a breeze, `[150, 40]` as in\na clip that runs fast. Default they stand still.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -8497,7 +8517,7 @@
               "type": "array"
             },
             "far": {
-              "description": "Default 1000 m.",
+              "description": "Default 1000 m, and in pictures as far as there is something to see.",
               "format": "double",
               "type": [
                 "number",
@@ -12210,6 +12230,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "triangles": {
+          "default": 0,
+          "description": "Of all visible nodes together: how heavy pictures and files get. Above a few million\nboth take long.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "volumes": {
           "format": "uint",
           "minimum": 0,
@@ -12979,7 +13006,7 @@
           "description": "`color` (default; for `base_color_texture`), `normal` (bumps, for `normal_texture`) or\n`roughness` (for `roughness_texture`)."
         },
         "repeat": {
-          "description": "How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1).",
+          "description": "How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1). A picture\nis square: `planks` are `repeat` boards wide and two boards long, so 8 make boards four\ntimes as long as wide; the mesh's UVs (`mesh.unwrap` with `tile`) say how many metres it\ncovers.",
           "format": "uint32",
           "minimum": 0,
           "type": [

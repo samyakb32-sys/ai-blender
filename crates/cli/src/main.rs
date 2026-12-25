@@ -4,7 +4,7 @@
 //! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE]   apply request(s)
 //! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
 //! engine3d mcp [--out DIR] [--assets DIR]             MCP server (JSON-RPC over stdio)
-//! engine3d schema [--write DIR]                       print or write the JSON Schemas
+//! engine3d schema [OP | --write DIR]                  print or write the JSON Schemas, or one op's
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
 //! engine3d kernels                                    list the boolean kernels in this build
@@ -35,7 +35,7 @@ const USAGE: &str = "usage:
   engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu]
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
   engine3d mcp [--out DIR] [--assets DIR] [--no-gpu]
-  engine3d schema [--write DIR]
+  engine3d schema [OP | --write DIR]    all of it, or one operation with its fields: schema mesh.box
   engine3d replay LOG
   engine3d gpu
   engine3d kernels
@@ -98,6 +98,10 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if raw.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) || cmd == "help" {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let args = match parse_args(rest) {
         Ok(a) => a,
         Err(e) => {
@@ -279,9 +283,59 @@ fn control(rt: &Runtime, v: &Value) -> Value {
     }
 }
 
+/// The schema of one operation with all it refers to.
+fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
+    let ops = all["$defs"]["Op"]["oneOf"].as_array();
+    let named = |o: &&Value| o["properties"]["op"]["const"] == op;
+    let ops = ops.ok_or("the schema has no operations")?;
+    let Some(own) = ops.iter().find(named) else {
+        let names: Vec<&str> = (ops.iter())
+            .filter_map(|o| o["properties"]["op"]["const"].as_str())
+            .collect();
+        return Err(format!(
+            "no operation '{op}'. There are: {}",
+            names.join(", ")
+        ));
+    };
+    let mut out = own.clone();
+    let mut defs = serde_json::Map::new();
+    let mut open = vec![own.clone()];
+    while let Some(v) = open.pop() {
+        match v {
+            Value::Object(m) => {
+                if let Some(name) = m.get("$ref").and_then(|r| r.as_str()?.rsplit('/').next()) {
+                    if !defs.contains_key(name) {
+                        let d = all["$defs"][name].clone();
+                        defs.insert(name.to_owned(), d.clone());
+                        open.push(d);
+                    }
+                }
+                open.extend(m.into_iter().map(|(_, v)| v));
+            }
+            Value::Array(a) => open.extend(a),
+            _ => {}
+        }
+    }
+    if !defs.is_empty() {
+        out["$defs"] = Value::Object(defs);
+    }
+    Ok(out)
+}
+
+/// Long answers are often cut by `head`, which is no failure.
+fn print_json(v: &Value) {
+    let text = serde_json::to_string_pretty(v).unwrap_or_default();
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
 fn cmd_schema(args: Args) -> Result<bool, String> {
     let req = engine3d_protocol::request_schema();
     let resp = engine3d_protocol::response_schema();
+    if let Some(op) = args.positional.first() {
+        let one = op_schema(&serde_json::to_value(&req).map_err(|e| e.to_string())?, op)?;
+        print_json(&one);
+        return Ok(true);
+    }
     match args.write {
         Some(dir) => {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -290,11 +344,7 @@ fn cmd_schema(args: Args) -> Result<bool, String> {
                 std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
             }
         }
-        None => println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({"request": req, "response": resp}))
-                .unwrap_or_default()
-        ),
+        None => print_json(&json!({"request": req, "response": resp})),
     }
     Ok(true)
 }

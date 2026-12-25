@@ -2138,7 +2138,10 @@ pub struct TexturePattern {
     /// the joints'. Default: natural colours for the kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<[f64; 3]>>,
-    /// How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1).
+    /// How many across the picture, 1..=64, default 4 (wood, marble, noise and cells 1). A picture
+    /// is square: `planks` are `repeat` boards wide and two boards long, so 8 make boards four
+    /// times as long as wide; the mesh's UVs (`mesh.unwrap` with `tile`) say how many metres it
+    /// covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<u32>,
     /// Default 0.
@@ -3617,7 +3620,7 @@ pub struct CameraLookAt {
     /// house from above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<f64>,
-    /// Default 1000 m.
+    /// Default 1000 m, and in pictures as far as there is something to see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far: Option<f64>,
     /// The heights of `eye` and `target` are above these nodes, such as a terrain: 1.7 is how one
@@ -5033,6 +5036,14 @@ pub struct CloudLook {
     /// Another number, another sky.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// `heaps` throw shadows on the land: patches of light and shade hundreds of metres wide.
+    /// For landscapes; a small scene may lie in the shade as a whole. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+    /// Metres a second they drift along x and z, up to 1000: `[10, 0]` a breeze, `[150, 40]` as in
+    /// a clip that runs fast. Default they stand still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -5426,6 +5437,12 @@ impl RenderRequest {
             if l.height.is_some_and(|v| !(200.0..=15000.0).contains(&v)) {
                 return Err(bad(&own("height"), "must be 200 to 15000 metres".into()));
             }
+            if (l.wind).is_some_and(|w| !w.iter().all(|v| v.abs() <= 1000.0)) {
+                return Err(
+                    bad(&own("wind"), "must be -1000 to 1000 metres a second".into())
+                        .with_hint("[10, 0] is a breeze, [150, 40] a sky that rushes by."),
+                );
+            }
         }
         if let Some(h) = &self.haze {
             let own = |field: &str| match h {
@@ -5672,8 +5689,9 @@ pub struct RenderRequest {
     pub hdri: Option<Hdri>,
     /// Clouds in the sky (`preset: "sky"`, taken when no preset is named): `0.4`, or an object with
     /// `kind` (`heaps`, `wisps`), `cover`, `height` and `seed`. Seen behind everything, in
-    /// reflections and as light. They stand still and leave the sun free; with
-    /// `cover` near 1 they hide it, and there are hardly any shadows.
+    /// reflections and as light. With `cover` near 1 they hide the sun, and there are hardly any
+    /// shadows; with less they leave it free, unless `shadows` has them shade the land. `wind`
+    /// lets them drift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clouds: Option<Clouds>,
     /// Air that is not quite clear, so that far things pale and turn blue, and pictures get
@@ -6439,6 +6457,10 @@ pub struct SceneCounts {
     pub skins: usize,
     #[serde(default, skip_serializing_if = "is_none")]
     pub volumes: usize,
+    /// Of all visible nodes together: how heavy pictures and files get. Above a few million
+    /// both take long.
+    #[serde(default)]
+    pub triangles: usize,
 }
 
 fn is_none(n: &usize) -> bool {

@@ -1,7 +1,7 @@
 //! Clouds in the sky: heaps with flat bottoms and thin veils of ice high up.
 
 use engine3d_runtime::{CloudKind, Clouds};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 /// Radius of the earth in metres: far clouds sink towards the horizon.
 const EARTH: f64 = 6_371_000.0;
@@ -11,6 +11,111 @@ const THICK: f64 = 0.028;
 const PALE: f64 = 26_000.0;
 /// Lattice of random numbers, repeated.
 const SIDE: usize = 64;
+/// Places in a map of their shadows along each side.
+const SHADES: usize = 512;
+/// Share of the sun's light that still falls on the ground below the thickest cloud.
+const LEFT: f64 = 0.1;
+
+/// Shadows of clouds on the land: how much of the light of one lamp, the sun or the moon, gets
+/// down to a place. As a map of the level y = 0, and other heights along the light.
+pub struct Shade {
+    /// The lamp among all.
+    pub light: usize,
+    /// Smallest x and z of the map, and one over its size.
+    from: [f32; 2],
+    per: f32,
+    /// Metres the light goes aside for each metre down.
+    lean: [f32; 2],
+    /// Beyond the map.
+    mean: f32,
+    /// Rows along x.
+    pub share: Vec<f32>,
+}
+
+impl Shade {
+    /// Around `middle` (x and z), at least `reach` metres to all sides. Real shadows are as wide
+    /// as the clouds, a kilometre and more: a valley would lie in one as a whole, or in none.
+    /// Nobody can tell which cloud a shadow belongs to, so they are made to fit the land, and
+    /// lie so that its middle has sun and shade is near.
+    pub fn new(of: &Clouds, light: usize, to_light: DVec3, middle: [f64; 2], reach: f64) -> Shade {
+        let field = Field::new(of, to_light, DVec3::ZERO, DVec3::ZERO);
+        let half = (reach * 1.1).clamp(2500.0, 12_000.0);
+        let from = middle.map(|m| m - half);
+        let lean = [to_light.x / to_light.y, to_light.z / to_light.y];
+        let texel = 2.0 * half / SHADES as f64;
+        let small = (reach / 4500.0).clamp(0.06, 1.0);
+        let near = (reach * 0.1).max(20.0);
+        let ring = |off: [f64; 2], r: f64, n: usize| {
+            let at = (0..n).map(|i| {
+                let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+                field.shade(off[0] + c * r / small, off[1] + s * r / small, lean)
+            });
+            at.sum::<f64>() / n as f64
+        };
+        let tries = crate::par::map(256, |i| {
+            let wide = of.height * 1.25;
+            let off = [(i % 16) as f64 * 0.83 * wide, (i / 16) as f64 * 0.83 * wide];
+            let lit = 0.5 * ring(off, 0.0, 1) + 0.5 * ring(off, near, 6);
+            let shade = ring(off, near * 3.0, 12);
+            (2.0 * lit - (shade - (1.0 - 0.6 * of.cover)).abs(), off)
+        });
+        let best = tries.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
+        let off = best.map_or([0.0; 2], |b| b.1);
+        let rows = crate::par::map(SHADES, |j| {
+            (0..SHADES)
+                .map(|i| {
+                    let x = from[0] + (i as f64 + 0.5) * texel;
+                    let z = from[1] + (j as f64 + 0.5) * texel;
+                    // Where that is among the clouds.
+                    let among = |v: f64, k: usize| (v - middle[k] - of.shift[k]) / small + off[k];
+                    field.shade(among(x, 0), among(z, 1), lean) as f32
+                })
+                .collect::<Vec<_>>()
+        });
+        let share: Vec<f32> = rows.into_iter().flatten().collect();
+        Shade {
+            light,
+            from: from.map(|v| v as f32),
+            per: (0.5 / half) as f32,
+            lean: lean.map(|v| v as f32),
+            mean: share.iter().sum::<f32>() / share.len() as f32,
+            share,
+        }
+    }
+
+    /// For the shader: [`Self::at`] there is `cloud_share`.
+    pub fn uniform(&self) -> [[f32; 4]; 2] {
+        [
+            [
+                self.from[0],
+                self.from[1],
+                self.per,
+                self.light as f32 + 1.0,
+            ],
+            [self.lean[0], self.lean[1], self.mean, SHADES as f32],
+        ]
+    }
+
+    /// Share of the light at a place.
+    pub fn at(&self, p: Vec3) -> f32 {
+        let u = (p.x - self.lean[0] * p.y - self.from[0]) * self.per;
+        let v = (p.z - self.lean[1] * p.y - self.from[1]) * self.per;
+        let edge = u.min(v).min(1.0 - u).min(1.0 - v);
+        if edge.is_nan() || edge <= 0.0 {
+            return self.mean;
+        }
+        let (x, y) = (u * SHADES as f32 - 0.5, v * SHADES as f32 - 0.5);
+        let last = SHADES as f32 - 1.0;
+        let at = |i: f32, j: f32| {
+            self.share[j.clamp(0.0, last) as usize * SHADES + i.clamp(0.0, last) as usize]
+        };
+        let (i, j) = (x.floor(), y.floor());
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let row = |j: f32| mix(at(i, j), at(i + 1.0, j), x - i);
+        let own = mix(row(j), row(j + 1.0), y - j);
+        mix(self.mean, own, (edge * 20.0).min(1.0))
+    }
+}
 
 /// Light that comes from clouds in some direction, and the share of the light behind them that
 /// gets through.
@@ -164,6 +269,23 @@ impl Field {
         .unwrap_or(none)
     }
 
+    /// Share of the light that gets down to `x`, `z` on the ground through the heaps, for light
+    /// that goes `lean` metres aside for each metre down.
+    fn shade(&self, x: f64, z: f64, lean: [f64; 2]) -> f64 {
+        let steps = 20;
+        let step = self.deep() / steps as f64;
+        let mut thick = 0.0;
+        for i in 0..steps {
+            let up = (i as f64 + 0.5) * step;
+            let high = self.of.height + up;
+            let p = DVec3::new(x + lean[0] * high, up, z + lean[1] * high);
+            thick += self.dense(p, 3);
+        }
+        // A low sun goes through more of a cloud, but between more of its lobes too.
+        let far = step * (1.0 + lean[0].hypot(lean[1]).min(2.0));
+        LEFT + (1.0 - LEFT) * (-thick * far * THICK).exp()
+    }
+
     fn heaps(&self, d: DVec3) -> Option<Seen> {
         let (low, high) = (self.of.height, self.of.height + self.deep());
         let (from, to) = (Self::reach(d, low), Self::reach(d, high));
@@ -175,7 +297,8 @@ impl Field {
         let place = |t: f64| {
             let p = d * t;
             let sinks = (p.x * p.x + p.z * p.z) / (2.0 * EARTH);
-            DVec3::new(p.x, p.y + sinks - low, p.z)
+            let [x, z] = self.of.shift;
+            DVec3::new(p.x - x, p.y + sinks - low, p.z - z)
         };
         let steps = ((to - from) / (self.deep() / 48.0)).clamp(48.0, 140.0) as usize;
         let step = (to - from) / steps as f64;
@@ -250,7 +373,8 @@ impl Field {
         if shown < 0.01 {
             return None;
         }
-        let p = d * t / (self.of.height * 0.55);
+        let shift = DVec3::new(self.of.shift[0], 0.0, self.of.shift[1]);
+        let p = (d * t - shift) / (self.of.height * 0.55);
         // Drawn out by the wind up there, which itself bends.
         let bend = self.rough(DVec3::new(p.x * 0.5, 2.5, p.z * 0.5), 2) * 2.4;
         let (along, across) = (p.x * 0.9 + p.z * 0.43, p.z * 0.9 - p.x * 0.43 + bend);
@@ -284,6 +408,9 @@ mod tests {
             cover,
             height: 1500.0,
             seed,
+            shadows: true,
+            wind: [0.0; 2],
+            shift: [0.0; 2],
         };
         let to_sun = DVec3::new(0.5, 0.7, 0.3).normalize();
         Field::new(&of, to_sun, DVec3::splat(1e5), DVec3::splat(1.5e4))
@@ -309,6 +436,43 @@ mod tests {
         let of = [0.2, 0.5, 0.95].map(mean);
         for (is, asked) in of.iter().zip([0.2, 0.5, 0.95]) {
             assert!((is - asked).abs() < 0.13, "{of:?}");
+        }
+    }
+
+    #[test]
+    fn their_shadows_fit_the_land_and_leave_its_middle_in_the_sun() {
+        for (seed, reach) in [(1, 300.0), (2, 1500.0), (3, 6000.0), (4, 5.0)] {
+            let of = field(0.4, CloudKind::Heaps).of;
+            let of = Clouds { seed, ..of };
+            let to_sun = DVec3::new(0.5, 0.7, 0.3).normalize();
+            let middle = [900.0, -400.0];
+            let s = Shade::new(&of, 0, to_sun, middle, reach);
+            let at = |x: f64, z: f64| s.at(DVec3::new(middle[0] + x, 0.0, middle[1] + z).as_vec3());
+            assert!(at(0.0, 0.0) > 0.8, "{seed}: {}", at(0.0, 0.0));
+            // Light and shade within the land.
+            let n = 40;
+            let wide = reach.max(100.0);
+            let all = (0..n * n).map(|i| {
+                let v = |k: i32| (f64::from(k) / f64::from(n - 1) * 2.0 - 1.0) * wide;
+                at(v(i % n), v(i / n))
+            });
+            let dark = all.filter(|v| *v < 0.4).count() as f64 / f64::from(n * n);
+            assert!((0.08..0.75).contains(&dark), "{seed}: {dark}");
+            // Along the light it is the same shade.
+            let p = Vec3::new(1000.0, 0.0, 0.0);
+            let up = p + to_sun.as_vec3() * 80.0;
+            assert!((s.at(p) - s.at(up)).abs() < 1e-3);
+            // The wind takes them along.
+            let blown = Clouds {
+                shift: [120.0, 50.0],
+                ..of
+            };
+            let b = Shade::new(&blown, 0, to_sun, middle, reach);
+            let q = Vec3::new(middle[0] as f32, 0.0, middle[1] as f32 + 200.0);
+            let there = b.at(q + Vec3::new(120.0, 0.0, 50.0));
+            if reach > 1000.0 {
+                assert!((there - s.at(q)).abs() < 0.15, "{there} {}", s.at(q));
+            }
         }
     }
 

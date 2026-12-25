@@ -63,6 +63,11 @@ struct Frame {
     // Smoke and fire: nearest and farthest depth in `veil`; one over the size of the picture
     // in pixels (0: none).
     volume: vec4<f32>,
+    // Shadows of clouds (Shade in clouds.rs). xy: smallest x and z of the map, z: one over its
+    // size, w: the light they take from + 1 (0: none).
+    cloud_map: vec4<f32>,
+    // xy: metres that light goes aside for each metre down, z: beyond the map, w: places a side
+    cloud_lean: vec4<f32>,
     // Hazy air (haze.rs): share of light a metre takes away at y = 0 (0: none); one over the
     // height that thins it to a third (0: as thick everywhere).
     haze: vec4<f32>,
@@ -98,6 +103,8 @@ struct Frame {
 // at the end: the share of the lamps' light that smoke lets through to what is seen.
 @group(0) @binding(12) var veil: texture_3d<f32>;
 @group(0) @binding(13) var smooth_sampler: sampler;
+// Share of the sun's light that clouds let down, by row.
+@group(0) @binding(14) var<storage, read> cloud_shares: array<f32>;
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -397,6 +404,25 @@ fn env_brdf(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
 
 // Angular radius of the key light for soft shadows (radians): a large studio sun.
 const SUN_ANGLE: f32 = 0.02;
+
+// Shade::at in clouds.rs.
+fn cloud_share(p: vec3<f32>) -> f32 {
+    let side = frame.cloud_lean.w;
+    let uv = (p.xz - frame.cloud_lean.xy * p.y - frame.cloud_map.xy) * frame.cloud_map.z;
+    let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    if (!(edge > 0.0)) {
+        return frame.cloud_lean.z;
+    }
+    let at = uv * side - 0.5;
+    let low = floor(at);
+    let t = at - low;
+    let a = vec2<u32>(clamp(low, vec2<f32>(0.0), vec2<f32>(side - 1.0)));
+    let b = vec2<u32>(clamp(low + 1.0, vec2<f32>(0.0), vec2<f32>(side - 1.0)));
+    let row = u32(side);
+    let near = mix(cloud_shares[a.y * row + a.x], cloud_shares[a.y * row + b.x], t.x);
+    let far = mix(cloud_shares[b.y * row + a.x], cloud_shares[b.y * row + b.x], t.x);
+    return mix(frame.cloud_lean.z, mix(near, far, t.y), min(edge * 20.0, 1.0));
+}
 
 fn shadow_factor(layer: i32, world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) -> f32 {
     // Normal offset against acne on surfaces at grazing angles to the light.
@@ -961,6 +987,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         }
         var l = -ld.xyz;
         var atten = 1.0;
+        if (i32(frame.cloud_map.w) == i32(i) + 1) {
+            atten = cloud_share(in.world_pos);
+        }
         if (ld.w > 0.5) {
             // Point light: inverse square, with glTF's smooth window to zero at `range`.
             let to_light = ld.xyz - in.world_pos;
@@ -989,7 +1018,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             if (ld.w < 0.5) {
                 let layer = i32(frame.light_shadow[i].w) - 1;
                 if (layer >= 0) {
-                    shade = shadow_factor(layer, in.world_pos, lit, in.clip);
+                    shade = shade * shadow_factor(layer, in.world_pos, lit, in.clip);
                 }
             } else if (frame.light_shadow[i].w > 0.5) {
                 shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, lit, ld.xyz, in.clip, 8);
@@ -1014,7 +1043,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         if (ld.w < 0.5) {
             let layer = i32(frame.light_shadow[i].w) - 1;
             if (layer >= 0) {
-                shade = shadow_factor(layer, in.world_pos, normalize(in.normal), in.clip);
+                shade = shade * shadow_factor(layer, in.world_pos, normalize(in.normal), in.clip);
             }
         } else if (frame.light_shadow[i].w > 0.5) {
             shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);

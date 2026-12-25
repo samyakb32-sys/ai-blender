@@ -778,6 +778,10 @@ impl Camera {
     }
 }
 
+/// Limits of a camera's sight that nobody asked for.
+pub const DEFAULT_NEAR: f64 = 0.05;
+pub const DEFAULT_FAR: f64 = 1000.0;
+
 /// Most joints in one skin.
 pub const MAX_JOINTS: usize = 256;
 

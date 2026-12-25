@@ -112,6 +112,8 @@ PNGs on the same machine.
   `"exposure_ev100": 11.5` on the render output, or leave it out and it is chosen so that
   a white surface facing the key light comes out at 0.9 before tone mapping. The value
   used is reported, so an agent can pin it for a sequence.
+  From there one more is half as bright. Sunny outdoors is 14 to 15, overcast 12 to 13, dusk 8
+  to 10, a lit room at night 5 to 8, a street at night 3 to 6, moonlight -2 to 1.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
 
@@ -398,7 +400,7 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   `subsurface_color` says how far each colour gets (skin `[1, 0.35, 0.2]`); without it, as the
   base colour. Rays probe the body around each pixel (Burley's diffusion), at any quality, so
   such objects take longer. Metal and glass ignore it. Light passes only through the object
-  itself, and what is seen in a mirror or through glass is drawn without it.
+  itself. In mirrors and through glass it shows too: juice or milk in a glass glows softly.
 - GLB carries coat and sheen as `KHR_materials_clearcoat` and `KHR_materials_sheen`, USD the
   coat only. `subsurface` in GLB and all three in FBX are kept for this engine; other programs
   show the plain colour.
@@ -1767,15 +1769,18 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
 
 - `clouds`: the share of the sky they cover. `0.2` a few white heaps, `0.5` half the sky, `1` closed and grey: then the
   sun is hidden and there are hardly any shadows. As an object: `kind` (`heaps`, or `wisps`: thin streaks high up),
-  `cover`, `height` in metres, `seed` for another sky. They are seen behind everything, in mirrors, water and glass,
-  and they light the scene.
+  `cover`, `height` in metres, `seed` for another sky, `wind` (`[10, 0]`: metres a second along x and z) to let them drift
+  in clips, and `shadows: true` to have the heaps shade the land. They are seen behind everything, in mirrors, water
+  and glass, and they light the scene.
 - `haze`: how far one sees, in metres. Far things pale into the colour of the horizon, which gives landscapes and
   streets their depth: `10000` a summer's day, `2000` mist, `300` fog. As an object: `visibility`, `top` for ground fog
   (metres of height at which it has thinned to a third, so that hills stand out of it) and `color` for dust, smoke or
   murky water. It works with every preset and with photos.
 
-The clouds stand still, do not come nearer when the camera flies, and throw no shadows on the land. Haze has no beams of
-light in it (for those, `volume.create`). A sky with clouds takes a few seconds to work out, once for all pictures that show it.
+Shadows of real clouds are a kilometre wide and more. These are made to fit the land instead, and lie so that its middle
+has sun at the start; no shadow belongs to one cloud in the sky. The clouds do not come nearer when the camera flies.
+Haze has no beams of light in it (for those, `volume.create`). A sky with clouds takes a few seconds to work out, once
+for all pictures that show it, but with `wind` for every picture.
 
 ### Night
 

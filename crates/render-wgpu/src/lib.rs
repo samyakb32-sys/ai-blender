@@ -52,7 +52,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use engine3d_protocol::{ErrorCode, ErrorInfo, RenderStats, VisibleObject};
-use engine3d_runtime::{DrawnStyle, RenderBackend, RenderJob, RenderOutput, RenderedImage};
+use engine3d_runtime::{
+    CloudKind, DrawnStyle, RenderBackend, RenderJob, RenderOutput, RenderedImage,
+};
+use engine3d_scene::model::{DEFAULT_FAR, DEFAULT_NEAR};
 use engine3d_scene::{Material, Pose, Scene};
 use glam::{DVec3, Vec3};
 use wgpu::util::DeviceExt;
@@ -93,6 +96,30 @@ fn step_back(
         back = back.max((y - lowest) / -ahead.y + size * 0.1);
     }
     back.max(0.0)
+}
+
+/// A camera whose limits were not asked for sees all of a landscape too, and from afar tells
+/// near things from those behind them.
+fn see_all(
+    cam: &engine3d_scene::model::Camera,
+    seen: &engine3d_geometry::Aabb,
+) -> engine3d_scene::model::Camera {
+    let mut cam = cam.clone();
+    if cam.far != DEFAULT_FAR || seen.is_empty() {
+        return cam;
+    }
+    let (eye, ahead) = (DVec3::from_array(cam.eye), cam.ahead());
+    let depth = seen.corners().map(|c| (c - eye).dot(ahead));
+    let farthest = depth.into_iter().fold(0.0, f64::max) * 1.01;
+    if farthest > cam.far {
+        cam.far = farthest;
+        let gap = (eye - eye.clamp(seen.min, seen.max)).length();
+        if cam.near == DEFAULT_NEAR && gap > 100.0 {
+            // Things at the edge of the picture are nearer along the line of sight.
+            cam.near = (gap * 0.1).max(cam.near);
+        }
+    }
+    cam
 }
 
 fn stand_back(cam: &engine3d_scene::model::Camera, by: f64) -> engine3d_scene::model::Camera {
@@ -447,6 +474,22 @@ fn render(
             l.key_lux *= 1.0 - 0.97 * c;
         }
     }
+    let overcast = job
+        .clouds
+        .filter(|c| c.shadows && c.kind == CloudKind::Heaps && c.cover > 0.0 && photo_sun.is_none())
+        .and_then(|c| {
+            let light = prep::strongest_sun(&lights).filter(|_| job.preset == "sky")?;
+            let up = |l: &prep::RenderLight| l.sun_dir().map_or(0.0, |d| -d.y);
+            let light = Some(light).filter(|l| up(l) > 0.05);
+            let light = light.or_else(|| prep::brightest_moon(&lights).filter(|l| up(l) > 0.05))?;
+            let i = lights.iter().position(|l| std::ptr::eq(l, light))?;
+            // As the scene stands at rest, or the shadows would jump about while things move.
+            let ids: Vec<&str> = draw_ids.iter().map(String::as_str).collect();
+            let rest = Pose::evaluate_nodes(scene, None, &ids);
+            let (middle, reach) = prep::spread(scene, &rest, &ids);
+            Some(clouds::Shade::new(&c, i, -light.sun_dir()?, middle, reach))
+        });
+    let cloud_shares = (overcast.as_ref()).map(|c| gpu::numbers(&gpu.device, &c.share));
     let sky = kept.as_ref().map(|k| &k.map);
     let sky_view = kept.as_ref().map(|k| k.view.clone());
     let ev100 = job.exposure_ev100.unwrap_or_else(|| {
@@ -777,7 +820,7 @@ fn render(
                 let stepped: Vec<_> = cameras
                     .iter()
                     .zip(&back)
-                    .map(|(c, by)| stand_back(c, *by))
+                    .map(|(c, by)| stand_back(&see_all(c, &draw.bounds), *by))
                     .collect();
                 let cameras: Vec<&engine3d_scene::Camera> = stepped.iter().collect();
                 // Glass, and with `reflections` metal and glossy objects, are traced.
@@ -875,6 +918,7 @@ fn render(
                     around,
                     near: &near,
                     panels: &panels,
+                    clouds: overcast.as_ref(),
                 };
                 if let Some(m) = &mut medium {
                     m.light(&lighting, world.as_ref());
@@ -976,6 +1020,9 @@ fn render(
                         bare_floor: job.transparent,
                         bands,
                     });
+                    if let Some(c) = &overcast {
+                        uniform.clouds = c.uniform();
+                    }
                     if let Some((s, _)) = &seen {
                         let pixel = |n: u32| 1.0 / (n * ss) as f32;
                         uniform.volume = [s.near, s.far, pixel(w), pixel(h)];
@@ -990,6 +1037,7 @@ fn render(
                         shine.as_ref(),
                         sky_view.as_ref(),
                         seen.as_ref().map(|s| &s.1),
+                        cloud_shares.as_ref(),
                     );
                     let mut enc = gpu
                         .device
@@ -1159,6 +1207,8 @@ fn render(
 
 /// Triangles of one head of hair or lawn that light is traced through.
 const MAX_TRACED_HAIR: usize = 250_000;
+/// Larger meshes, hair among them, get their light from coarse cells in mirrors and behind glass.
+const MAX_FINE: usize = 100_000;
 /// Triangles of everything light is traced through, if leaves can be left out for that.
 const MAX_TRACED_WOOD: usize = 1_500_000;
 
@@ -1212,6 +1262,7 @@ fn gi_sources(
             })),
             instance,
             skin: None,
+            fine: mesh.parts().is_none() && mesh.draw.indices.len() / 3 <= MAX_FINE,
         }
     };
     let mut out = Vec::with_capacity(draw.instances.len());
@@ -1411,7 +1462,7 @@ fn draw_shadow(
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
 ) {
-    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None);
+    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None, None);
     let eye = thin::Eye {
         clip: glam::Mat4::from_cols_array_2d(&uniform.light_view_proj).as_dmat4(),
         pixels: view.texture().height() as f64,

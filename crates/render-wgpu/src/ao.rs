@@ -43,7 +43,10 @@ const STRENGTH: f32 = 3.0;
 
 /// The scale of contact shadows for a scene of this bounding radius.
 pub fn radius_for(scene_radius: f64) -> f32 {
-    (scene_radius * 0.25).clamp(0.005, 50.0) as f32
+    // A quarter of a thing or a room; streets and valleys only as the root of their size, or
+    // whole walls go grey.
+    let near = scene_radius.clamp(1e-6, 4.0);
+    (near * 0.25 * (scene_radius / near).sqrt()).clamp(0.005, 50.0) as f32
 }
 
 /// Darken `rb.color` by ambient occlusion. Depths: > 0 objects, < 0 the floor (its

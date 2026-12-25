@@ -786,8 +786,15 @@ fn glow(o: &Look, by: f64) -> [f64; 3] {
 fn shade_and_bulb(k: &mut Kit, o: &Look, notes: &mut Notes, r: f64, y: f64, tall: f64) {
     let c = o.color.unwrap_or([0.80, 0.72, 0.58]);
     let shade = k.paint(Paint {
-        emissive: glow(o, 0.55),
+        // Cloth lets warm light through best.
+        emissive: if o.lit { [1.15, 0.55, 0.19] } else { [0.0; 3] },
         double_sided: true,
+        gleam: o.lit.then_some(Gleam {
+            from: y,
+            to: y + tall,
+            bulb: y + tall * 0.45,
+            off: r * 0.8,
+        }),
         ..Paint::cloth("shade", c)
     });
     let bulb = k.paint(Paint {

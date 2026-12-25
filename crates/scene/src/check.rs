@@ -266,7 +266,7 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                 continue;
             }
             let o = overlap(&a.bounds, &b.bounds);
-            if o.min_element() <= TOL {
+            if o.min_element() <= TOL || is_land(a) || is_land(b) {
                 continue;
             }
             // Parts of one ready-made thing.
@@ -524,6 +524,13 @@ fn is_floor(b: &Aabb) -> bool {
     b.max.y.abs() <= TOL && s.y < 0.5 * s.x.min(s.z)
 }
 
+/// Hills, a sea, a street that rises: a wide open surface that is not level. It is the ground
+/// here, not y = 0, and what stands on it reaches into its box.
+fn is_land(it: &Item) -> bool {
+    let s = it.bounds.max - it.bounds.min;
+    it.solid.is_none() && it.points.is_none() && s.x.min(s.z) >= 20.0 && s.y > TOL
+}
+
 /// Groups of objects that touch each other: a group touching nothing at or below the
 /// floor is floating; an object reaching below the floor is sunk into it.
 fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
@@ -577,6 +584,9 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
         let names: Vec<String> = members.iter().map(|&i| items[i].id.to_owned()).collect();
         if members.iter().any(|&i| under(&animated, items[i].id)) {
             continue; // animated: leaving the floor may be the point
+        }
+        if low < -TOL && members.iter().any(|&i| is_land(items[i])) {
+            continue; // it stands on the land
         }
         // Fixable when every member's own transform moves it in world space one to one.
         let fix = |dy: f64| -> Vec<Op> {

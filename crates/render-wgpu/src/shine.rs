@@ -26,6 +26,8 @@ const CALM: f32 = 0.02;
 /// standard and in high quality. A pixel gets more until its samples agree that well.
 const MOST: [usize; 2] = [32, 64];
 const SETTLED: [f32; 2] = [0.015, 0.008];
+/// Rays for the light below a surface at the corner of a patch.
+const SEEPING: usize = 256;
 /// Rays that carry less than this share of what the pixel shows are not followed.
 const FAINT: f32 = 0.01;
 /// Brightest light a ray brings back, so a rare bright hit leaves no speckle.
@@ -334,6 +336,10 @@ struct Surface {
     sheen_rough: f32,
     /// How far each colour travels below, in metres.
     under: Vec3,
+    /// The triangle and where on it.
+    at: (u32, f32, f32),
+    /// Seen well enough that the light in just this place is worth finding.
+    fine: bool,
 }
 
 impl Surface {
@@ -849,13 +855,62 @@ impl<'a> Tracer<'a> {
                 .sum();
             let w = seep(way.length()) / chance.max(1e-12);
             weight += w;
-            light += w * self.falling(pos, n, geo, y);
+            let at = (h.tri, h.u, h.v);
+            light += w * self.falling(pos, (n, geo), (at, s.front), y);
         }
         (light, weight)
     }
 
+    /// Light coming out of the surface that went in nearby, divided by pi.
+    fn below(&self, s: &Surface, p: Path) -> Vec3 {
+        let many = |s: &Surface, n: usize, start: usize, (x, y): (f32, f32)| {
+            let (mut light, mut weight) = (Vec3::ZERO, Vec3::ZERO);
+            for k in 0..n {
+                let f = k as f32;
+                let turn = ((x + f * 0.618_034).fract(), (y + f * 0.754_877_7).fract());
+                let (l, w) = self.seeping(s, start + k, turn);
+                light += l;
+                weight += w;
+            }
+            if weight.min_element() > 0.0 {
+                return light / weight;
+            }
+            // Too thin for any ray to find the surface again: as if it were solid.
+            self.falling(s.pos, (s.n, s.geo), (s.at, s.front), x)
+        };
+        // Blended between close corners it is smooth.
+        let far = s.under.max_element();
+        if self.scene.object(s.at.0).source.fine && Around::patch_size(self.scene, s.at.0) < far {
+            let c = self
+                .around
+                .between(self.scene, s.at, s.front, s.object + 1, |pos, n| {
+                    let here = Surface {
+                        pos,
+                        n,
+                        even: n,
+                        geo: n,
+                        ..s.clone()
+                    };
+                    let c = many(&here, SEEPING, 0, (0.5, 0.5));
+                    Some(c.extend(0.0).to_array())
+                });
+            if let Some(c) = c {
+                return Vec3::from_slice(&c);
+            }
+        }
+        // Many paths add up in a pixel, but one that matters should not be left to chance.
+        let n = if p.split { 2 } else { 8 };
+        many(s, n, (p.turn.0 * 12.0) as usize, p.turn)
+    }
+
     /// Light falling on a place, divided by pi. Asked for so often that walls are not looked for.
-    fn falling(&self, pos: Vec3, n: Vec3, geo: Vec3, turn: f32) -> Vec3 {
+    fn falling(
+        &self,
+        pos: Vec3,
+        (n, geo): (Vec3, Vec3),
+        (at, front): ((u32, f32, f32), bool),
+        turn: f32,
+    ) -> Vec3 {
         let turn = (turn, (turn * 7.0).fract());
         let mut sum = Vec3::ZERO;
         for i in 0..self.light.lights.len() {
@@ -876,7 +931,8 @@ impl<'a> Tracer<'a> {
                 sum += k * self.scene.lit(pos, geo, i, &l, self.light);
             }
         }
-        let (bounced, sky) = self.around.at(None, pos, n);
+        let near = self.around.near(self.scene, self.light, at, front);
+        let (bounced, sky) = near.unwrap_or_else(|| self.around.at(None, pos, n));
         sum + self.light.around.light(n, 1.0) * (self.light.env * sky) + bounced
     }
 
@@ -922,7 +978,10 @@ impl<'a> Tracer<'a> {
             };
             h = end.filter(leaves).unwrap_or(h);
         }
-        let s = self.surface(&h, org, dir);
+        let s = Surface {
+            fine: p.weight > 0.1,
+            ..self.surface(&h, org, dir)
+        };
         let p = Path {
             crossed: p.crossed.and((s.object, s.front), h.t),
             ..p
@@ -989,7 +1048,10 @@ impl<'a> Tracer<'a> {
 
     /// Light from about direction `d` at a surface, without following a ray.
     fn about(&self, s: &Surface, d: Vec3, rough: f32) -> Vec3 {
-        let (bounced, sky) = self.around.at(Some((self.scene, s.patch)), s.pos, s.n);
+        let (bounced, sky) = (s.fine && s.glass == 0.0)
+            .then(|| self.around.near(self.scene, self.light, s.at, s.front))
+            .flatten()
+            .unwrap_or_else(|| self.around.at(Some((self.scene, s.patch)), s.pos, s.n));
         self.light.around.light(d, rough) * (self.light.env * sky) + bounced
     }
 
@@ -1067,6 +1129,8 @@ impl<'a> Tracer<'a> {
             sheen: Vec3::from_array(i.sheen()),
             sheen_rough,
             under: Vec3::from_array(i.under()),
+            at: (h.tri, h.u, h.v),
+            fine: false,
         }
     }
 
@@ -1267,8 +1331,12 @@ impl<'a> Tracer<'a> {
             return self.cloth(s, dir, p);
         }
         let f0 = s.f0();
-        let diffuse = s.base * ((1.0 - s.metallic) * (1.0 - s.glass));
+        let mut diffuse = s.base * ((1.0 - s.metallic) * (1.0 - s.glass));
         let mut c = s.emission;
+        if s.fine && s.under != Vec3::ZERO {
+            c += diffuse * (Vec3::ONE - f0) * self.below(s, p);
+            diffuse = Vec3::ZERO;
+        }
         if s.glass > 0.0 {
             c += self.spread(s, p, |p| self.glass(s, dir, p));
             if s.glass > 0.99 {

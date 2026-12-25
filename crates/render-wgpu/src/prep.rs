@@ -736,6 +736,31 @@ pub fn strongest_sun(lights: &[RenderLight]) -> Option<&RenderLight> {
     suns.max_by(|a, b| a.intensity.total_cmp(&b.intensity))
 }
 
+/// The middle of all things on the ground, x and z, and how far they reach from there.
+pub fn spread(scene: &Scene, pose: &Pose, ids: &[&str]) -> ([f64; 2], f64) {
+    let all: Vec<Aabb> = (ids.iter())
+        .filter_map(|id| pose.node_bounds(scene, id))
+        .filter(|b| !b.is_empty())
+        .collect();
+    let mut whole = Aabb::EMPTY;
+    all.iter().for_each(|b| whole = whole.union(b));
+    if whole.is_empty() {
+        return ([0.0; 2], 0.0);
+    }
+    // Not the land itself, and the one in the middle, so that far mountains do not count.
+    let size = |b: &Aabb| (b.max.x - b.min.x).max(b.max.z - b.min.z);
+    let small: Vec<&Aabb> = (all.iter())
+        .filter(|b| size(b) < 0.3 * size(&whole))
+        .collect();
+    let middle = [DVec3::X, DVec3::Z].map(|axis| {
+        let mut at: Vec<f64> = small.iter().map(|b| b.center().dot(axis)).collect();
+        at.sort_by(f64::total_cmp);
+        let half = at.get(at.len() / 2).copied();
+        half.unwrap_or(whole.center().dot(axis))
+    });
+    (middle, size(&whole) * 0.5)
+}
+
 pub fn exposure(ev100: f64) -> f64 {
     1.0 / (1.2 * 2f64.powf(ev100))
 }
