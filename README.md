@@ -425,6 +425,7 @@ Images become textures with `texture.create`, then go in material slots:
 ```json
 {"op":"texture.create","id":"wood","path":"textures/wood.png"}
 {"op":"texture.create","id":"dots","data_base64":"iVBORw0KGgo..."}
+{"op":"texture.create","id":"sign","svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'>...</svg>","pixels":1024}
 {"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}
 {"op":"texture.create","id":"brick_bumps","pattern":{"kind":"bricks","repeat":4,"map":"normal"}}
 {"op":"material.create","id":"table","base_color_texture":"wood","roughness":0.6}
@@ -435,7 +436,9 @@ Images become textures with `texture.create`, then go in material slots:
   `planks`, `marble`, `noise` or `cells`, with `repeat`, `colors`, `seed` and `size` (1024). They
   tile without a seam. The same pattern with `map: "normal"` or `"roughness"` gives matching
   bumps and gloss.
-- PNG only (8 or 16 bit, any colour type), up to 8192 px a side. The bytes are kept in the
+- `svg`, or a `path` to an SVG file, is drawn as a picture, with gradients, masks and patterns; `pixels` is its
+  longer side.
+- Otherwise PNG only (8 or 16 bit, any colour type), up to 8192 px a side. The bytes are kept in the
   scene, content-hashed, so a scene file stays self-contained and replays are exact.
 - `path` is read relative to the asset root, and may not leave it. `apply` and `replay`
   use the working directory as the root; `serve` has none unless given `--assets DIR`
@@ -809,6 +812,29 @@ keyframes:
 - Takes fills, strokes with their ends, dashes, holes, clips, `use`, transforms, CSS and text (in the built-in
   font). Not masks, filters, patterns and pictures; a gradient becomes its mean colour, and half
   transparent parts become solid. The answer warns of what was not taken over. Up to 4,000 shapes and 200 colours.
+
+### Pictures that stick to things
+
+![A racing car with stripes and a number, a flag and a T-shirt with the same emblem, a stencilled crate and a labelled bottle](docs/images/decals.jpg)
+*`examples/decals.jsonl`: every sign and stripe is a small drawing in the request, stuck on with `node.decal`*
+
+```json
+{"op":"node.decal","id":"number","node":"car","svg":"<svg ...>","width":0.6,"from":"right","shift":[0.32,-0.06]}
+{"op":"node.decal","id":"label","node":"bottle","path":"label.png","width":0.42,"wrap":true}
+{"op":"node.decal","id":"print","node":"mia","texture":"emblem","width":0.2,"shift":[0,0.36]}
+```
+
+- The picture is a PNG or SVG (`path`), a drawing in the request (`svg`), a `texture` or a whole
+  `material`. What it leaves empty stays empty. `width` or `height` is enough; the other follows.
+- Seen `from` the `front`, `back`, `left`, `right`, `top` or `bottom` of the node (its own sides, also when it
+  is turned) or from a direction, it lands in the middle of what is seen there. `shift` moves it to the right
+  and up, in metres; `at` aims at a point in the world; `turn_deg` turns it.
+- `wrap` winds it round an upright thing, as a label round a bottle, with its true length.
+- It follows the surface and stays on it: on clothes that walk, a flag that blows, a car that drives. It is a node
+  under the part it is on, with that part's gloss, and goes along into GLB, FBX and USD files.
+- `reach` is how far behind the first point met the surface may lie (half the picture). It lands on one
+  part: a number across a gap between two nodes needs two. It does not follow the shapes of a face (a smile), and
+  nothing sticks to liquids.
 
 ### Characters that move by themselves
 
@@ -1766,7 +1792,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `node.decal`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

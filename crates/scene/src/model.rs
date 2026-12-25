@@ -426,7 +426,7 @@ pub struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whole: Option<Whole>,
     /// All below it was made as one thing (`model.create`, a person, an
-    /// animal), whose parts may share space.
+    /// animal), whose parts may share space. With a mesh of its own: a picture stuck to its parent.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub one: bool,
 }

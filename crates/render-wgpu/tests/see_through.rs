@@ -250,3 +250,39 @@ fn shadows_are_as_faint_as_what_casts_them() {
         "half gone, it lets {share} through"
     );
 }
+
+/// The soft edge of a picture is the average over each pixel, as in a picture eight times as large.
+#[test]
+fn the_edge_of_a_sticker_is_clean() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let dot = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><circle cx='4.5' cy='4.5' r='4' fill='#fff'/></svg>";
+    let ops = json!([
+        {"op":"mesh.box","id":"b","size":[1,1,1]},
+        {"op":"material.create","id":"m","base_color":[0.7,0.02,0.02,1],"roughness":0.5},
+        {"op":"node.create","id":"n","mesh":"b","material":"m","rotation_euler_deg":[0,20,0]},
+        {"op":"node.decal","id":"d","node":"n","svg":dot,"width":0.8},
+        {"op":"light.sun","id":"sun","elevation_deg":45,"azimuth_deg":30},
+        {"op":"camera.look_at","id":"c","eye":[0,0.3,4],"target":[0,0,0],"vertical_fov_deg":18}
+    ]);
+    apply(&rt, json!({"version":1,"scene":"s","ops":ops}));
+    // Green tells white from red.
+    let [small, large] = [72, 576].map(|size| {
+        let out = json!({"camera":"c","size":[size,size],"quality":"high"});
+        let (_, _, c, v) = decode(&render(&rt, "s", out).1[0]);
+        v.into_iter().skip(1).step_by(c).collect::<Vec<u16>>()
+    });
+    let mut off = 0;
+    for y in 0..72 {
+        for x in 0..72 {
+            let mut sum = 0;
+            for k in 0..64 {
+                sum += u32::from(large[(y * 8 + k / 8) * 576 + x * 8 + k % 8]);
+            }
+            let own = f64::from(small[y * 72 + x]);
+            off += usize::from((own - f64::from(sum) / 64.0).abs() > 60.0);
+        }
+    }
+    assert!(off < 12, "{off} pixels are far off");
+}

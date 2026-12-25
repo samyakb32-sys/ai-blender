@@ -496,11 +496,26 @@ struct Surface {
     emissive: vec3<f32>,
 };
 
+// Whether nothing of a surface that blends shows here. `alpha`: as solid as it looks from afar.
+fn blank(in: VertexOut, alpha: f32) -> bool {
+    if (frame.gi.y < 0.5 || (in.object_id >> 16u) == 0u) {
+        return alpha < 0.01;
+    }
+    // Rays met it in this pixel, or met something else there, but would have met it here.
+    let size = vec2<i32>(textureDimensions(shine));
+    let p = vec2<i32>(floor(in.clip.xy)) - vec2<i32>(frame.gi.zw);
+    if (all(p >= vec2<i32>(0)) && all(p < size)
+        && u32(textureLoad(shine, p, 0).a + 0.5) == (in.object_id & 0xffffu)) {
+        return false;
+    }
+    return in.base_color.a * textureSampleLevel(t_base, s_mat, in.uv, 0.0).a < 0.01;
+}
+
 // Material inputs after textures. Discards masked fragments.
 fn surface(in: VertexOut, front: bool) -> Surface {
     var s: Surface;
     s.base = in.base_color * textureSample(t_base, s_mat, in.uv);
-    if ((in.params.w >= 0.0 && s.base.a < in.params.w) || (in.params.w < -1.5 && s.base.a < 0.01)) {
+    if ((in.params.w >= 0.0 && s.base.a < in.params.w) || (in.params.w < -1.5 && blank(in, s.base.a))) {
         discard;
     }
     var n = normalize(in.normal);

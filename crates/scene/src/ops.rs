@@ -154,14 +154,19 @@ pub fn apply_op_with(
     match op {
         Op::TextureCreate(o) => {
             new_id(scene, &cx, &o.id)?;
-            let bytes = match (&o.path, &o.data_base64, &o.pattern) {
-                (Some(path), None, None) => assets.load(path).map_err(|mut e| {
+            let drawn = o.svg.as_ref().map(|s| s.clone().into_bytes());
+            let from_svg = |bytes: &[u8], field: &str| {
+                geo::decal_ops::svg_png(&cx, field, bytes, o.pixels).map_err(|e| e.with_id(&o.id))
+            };
+            let bytes = match (&o.path, &o.data_base64, &o.pattern, drawn) {
+                (None, None, None, Some(svg)) => from_svg(&svg, "svg")?,
+                (Some(path), None, None, None) => assets.load(path).map_err(|mut e| {
                     e.path = Some(format!("/ops/{index}/path"));
                     e.op_index = Some(index);
                     e
                 })?,
-                (None, None, Some(p)) => geo::make_ops::pattern_png(&cx, &o.id, p)?,
-                (None, Some(data), None) => base64::engine::general_purpose::STANDARD
+                (None, None, Some(p), None) => geo::make_ops::pattern_png(&cx, &o.id, p)?,
+                (None, Some(data), None, None) => base64::engine::general_purpose::STANDARD
                     .decode(data.trim())
                     .map_err(|e| {
                         cx.err(
@@ -174,7 +179,7 @@ pub fn apply_op_with(
                     .err(
                         ErrorCode::InvalidValue,
                         "",
-                        "texture.create needs exactly one of `pattern`, `path` or `data_base64`",
+                        "texture.create needs exactly one of `pattern`, `svg`, `path` or `data_base64`",
                     )
                     .with_id(&o.id)),
             };
@@ -182,6 +187,11 @@ pub fn apply_op_with(
                 "path"
             } else {
                 "data_base64"
+            };
+            let bytes = if geo::decal_ops::is_svg(&bytes) {
+                from_svg(&bytes, field)?
+            } else {
+                bytes
             };
             let tex = TextureAsset::from_png(bytes)
                 .map_err(|m| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.id))?;
@@ -831,6 +841,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::NodeDecal(o) => geo::decal_ops::node_decal(scene, &cx, o, ch, assets)?,
         Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,

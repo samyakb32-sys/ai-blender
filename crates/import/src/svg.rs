@@ -2,9 +2,8 @@
 
 use engine3d_geometry::flat::Area;
 use glam::DVec2;
+use resvg::usvg::{self, roxmltree, tiny_skia_path as sk};
 use std::collections::HashMap;
-use usvg::roxmltree;
-use usvg::tiny_skia_path as sk;
 
 /// More than this many areas or points is not a logo.
 const MAX_AREAS: usize = 4000;
@@ -62,7 +61,8 @@ fn count(doc: &roxmltree::Document) -> usize {
     of(doc.root_element(), &ids, &mut HashMap::new(), 0)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Drawing, String> {
+/// The drawing with everything worked out, and whether it wants pictures from elsewhere.
+fn open(bytes: &[u8]) -> Result<(usvg::Tree, bool), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not a text file".to_owned())?;
     let xml = roxmltree::ParsingOptions {
         allow_dtd: true,
@@ -86,6 +86,53 @@ pub fn parse(bytes: &[u8]) -> Result<Drawing, String> {
         font: &OwnFont,
     };
     let tree = usvg::Tree::from_xmltree(&doc, &options, &outside).map_err(|e| e.to_string())?;
+    let pictures = doc.descendants().any(|n| n.tag_name().name() == "image");
+    Ok((tree, pictures))
+}
+
+/// A picture (PNG, sRGB with alpha) of a drawing, `longest` pixels on its longer side.
+pub fn picture(bytes: &[u8], longest: u32) -> Result<Vec<u8>, String> {
+    let (tree, _) = open(bytes)?;
+    let size = tree.size();
+    let by = longest as f32 / size.width().max(size.height());
+    let side = |v: f32| ((v * by).round() as u32).max(1);
+    let mut map = resvg::tiny_skia::Pixmap::new(side(size.width()), side(size.height()))
+        .ok_or("no such size")?;
+    let fit = resvg::tiny_skia::Transform::from_scale(
+        map.width() as f32 / size.width(),
+        map.height() as f32 / size.height(),
+    );
+    resvg::render(&tree, fit, &mut map.as_mut());
+    let (w, h) = (map.width(), map.height());
+    // Where nothing is drawn, the colour of the nearest drawn place in the row, so that edges
+    // stay clean when the picture is made smaller or blurred.
+    let mut out: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+    for p in map.pixels() {
+        let c = p.demultiply();
+        out.extend([c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    for row in out.chunks_exact_mut(w as usize * 4) {
+        for back in [false, true] {
+            let mut last: Option<[u8; 3]> = None;
+            for k in 0..w as usize {
+                let k = if back { w as usize - 1 - k } else { k } * 4;
+                if row[k + 3] > 0 {
+                    last = Some([row[k], row[k + 1], row[k + 2]]);
+                } else if let Some(c) = last.filter(|_| row[k..k + 3] == [0; 3]) {
+                    row[k..k + 3].copy_from_slice(&c);
+                }
+            }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    let img = image::RgbaImage::from_raw(w, h, out).ok_or("no such size")?;
+    img.write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(png.into_inner())
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Drawing, String> {
+    let (tree, pictures) = open(bytes)?;
     let size = tree.size();
     let mut r = Reader {
         fine: f64::from(size.width().max(size.height())) * 4e-4,
@@ -93,7 +140,7 @@ pub fn parse(bytes: &[u8]) -> Result<Drawing, String> {
         out: Drawing::default(),
         dropped: Vec::new(),
     };
-    if doc.descendants().any(|n| n.tag_name().name() == "image") {
+    if pictures {
         r.drop("pictures");
     }
     // As in a browser, what lies outside the page is not there.
@@ -400,6 +447,16 @@ mod tests {
         assert!((hi.y + 20.0).abs() < 1e-3 && (lo.y + 30.0).abs() < 1e-3);
         assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
         assert!(d.warnings[0].contains("gradients"));
+    }
+
+    #[test]
+    fn a_picture_shows_the_drawing() {
+        let s = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect x="20" width="20" height="20" fill="#3366cc"/></svg>"##;
+        let png = picture(s.as_bytes(), 100).unwrap();
+        let img = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(img.dimensions(), (100, 50));
+        assert_eq!(img.get_pixel(75, 25).0, [0x33, 0x66, 0xcc, 255]);
+        assert_eq!(img.get_pixel(10, 25).0, [0x33, 0x66, 0xcc, 0]);
     }
 
     #[test]

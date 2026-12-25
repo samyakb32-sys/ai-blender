@@ -90,6 +90,10 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
             continue;
         }
         let node = &scene.nodes[id];
+        // A picture stuck to something lies on it, as it should.
+        if node.one && node.mesh.is_some() {
+            continue;
+        }
         let asset = node.mesh.as_ref().and_then(|m| scene.meshes.get(m));
         let solid = asset
             .filter(|a| a.topology.closed_manifold && node.skin.is_none())

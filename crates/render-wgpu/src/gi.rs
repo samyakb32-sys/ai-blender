@@ -578,6 +578,18 @@ impl Scene {
         })
     }
 
+    /// Where a ray meets one object, be it where nothing of it is to be seen.
+    pub fn trace_blank(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        object: u32,
+    ) -> Option<crate::bvh::Hit> {
+        let own = |h: &crate::bvh::Hit| self.index(h.tri) == object;
+        self.bvh.trace(org, dir, max, false, own)
+    }
+
     /// Where a ray meets one object within `max`, farther than `after`.
     pub fn trace_own(
         &self,

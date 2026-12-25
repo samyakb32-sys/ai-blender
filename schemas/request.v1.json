@@ -3547,6 +3547,22 @@
                   "type": "null"
                 }
               ]
+            },
+            "pixels": {
+              "description": "Pixels on the longer side of an SVG's picture, default 1024.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "svg": {
+              "description": "A drawing `<svg ...>...</svg>` as a picture: labels, posters, signs, screens. What it\nleaves empty is see-through with a material's `alpha_blend`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -6418,6 +6434,141 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A picture stuck onto a thing, following its shape: labels, logos, number plates, prints on\nclothes, eyes, stains, road marks. Makes a node `id` below the one it sticks to (it moves and\nbends along), with mesh `{id}_mesh` and material `{id}_mat`. Give one of `path`, `svg`,\n`texture`, `material`.",
+          "properties": {
+            "at": {
+              "description": "A place in the world on the line of sight through its middle, default the middle of `node`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "frame": {
+              "description": "Frame at whose pose it is put on, default none: at rest.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SeenFrom"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`front` (default), `back`, `left`, `right`, `top`, `bottom`, or the way to the viewer; in\nthe axes of `node`."
+            },
+            "height": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "description": "A material that exists, such as a glowing one; its pictures fill the decal once.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "node": {
+              "description": "What it sticks to: a node with a mesh, or a group (`model.create`, a character): then the\npart of it that is met first.",
+              "type": "string"
+            },
+            "op": {
+              "const": "node.decal",
+              "type": "string"
+            },
+            "path": {
+              "description": "Asset path of a PNG or SVG. Its alpha shows the thing below.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reach": {
+              "description": "How far behind the first place it meets it still sticks, in metres. Default half its\nlonger side.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "shift": {
+              "description": "Metres `[right, up]` from there, as the viewer sees it.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "svg": {
+              "description": "The picture as a drawing: `<svg ...>...</svg>`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "texture": {
+              "description": "A texture that exists.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "turn_deg": {
+              "description": "Turned against the clock, as the viewer sees it, in degrees.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Metres. With one of `width` and `height` the other follows from the picture; default:\nhalf as wide as the thing is.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wrap": {
+              "description": "Wound round the node's upright middle line, not thrown on from one side: labels on\nbottles, cans, cups. A `width` of the whole way round closes. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node"
           ],
           "type": "object"
         },
@@ -9927,6 +10078,24 @@
       ],
       "type": "object"
     },
+    "SeenFrom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SideName"
+        },
+        {
+          "description": "The way from the thing to the viewer, such as `[0, 1, 1]`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "Where a decal is seen from, in the node's own axes."
+    },
     "Sex": {
       "anyOf": [
         {
@@ -10144,6 +10313,33 @@
         "-z"
       ],
       "type": "string"
+    },
+    "SideName": {
+      "oneOf": [
+        {
+          "enum": [
+            "back",
+            "top",
+            "bottom"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "front",
+          "description": "Seen from +Z.",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "Seen from -X: a character's right, the viewer's left.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "Seen from +X.",
+          "type": "string"
+        }
+      ]
     },
     "Sidecar": {
       "description": "What a GLB cannot carry for itself, kept next to it when a scene crosses tools:\nstable engine IDs per glTF index, the original parents, frame rate and range, units,\nand the data each side dropped. Unknown keys are kept for the other side and ignored.",

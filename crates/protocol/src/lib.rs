@@ -156,6 +156,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "node.decal")]
+    NodeDecal(NodeDecal),
     #[serde(rename = "model.svg")]
     ModelSvg(ModelSvg),
     #[serde(rename = "model.create")]
@@ -281,6 +283,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::NodeDecal(_) => "node.decal",
             Op::ModelSvg(_) => "model.svg",
             Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
@@ -2038,6 +2041,13 @@ pub struct TextureCreate {
     pub data_base64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<TexturePattern>,
+    /// A drawing `<svg ...>...</svg>` as a picture: labels, posters, signs, screens. What it
+    /// leaves empty is see-through with a material's `alpha_blend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// Pixels on the longer side of an SVG's picture, default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<u32>,
 }
 
 /// Hair, fur or grass: thin strands that grow out of a mesh, as one new mesh in the same place.
@@ -3209,6 +3219,84 @@ pub enum ModelKind {
     Shop,
     Barn,
     Room,
+}
+
+/// Where a decal is seen from, in the node's own axes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SeenFrom {
+    Side(SideName),
+    /// The way from the thing to the viewer, such as `[0, 1, 1]`.
+    Way(Vec3),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SideName {
+    /// Seen from +Z.
+    Front,
+    Back,
+    /// Seen from -X: a character's right, the viewer's left.
+    Left,
+    /// Seen from +X.
+    Right,
+    Top,
+    Bottom,
+}
+
+/// A picture stuck onto a thing, following its shape: labels, logos, number plates, prints on
+/// clothes, eyes, stains, road marks. Makes a node `id` below the one it sticks to (it moves and
+/// bends along), with mesh `{id}_mesh` and material `{id}_mat`. Give one of `path`, `svg`,
+/// `texture`, `material`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDecal {
+    pub id: String,
+    /// What it sticks to: a node with a mesh, or a group (`model.create`, a character): then the
+    /// part of it that is met first.
+    pub node: String,
+    /// Asset path of a PNG or SVG. Its alpha shows the thing below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The picture as a drawing: `<svg ...>...</svg>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// A texture that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    /// A material that exists, such as a glowing one; its pictures fill the decal once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// Metres. With one of `width` and `height` the other follows from the picture; default:
+    /// half as wide as the thing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// `front` (default), `back`, `left`, `right`, `top`, `bottom`, or the way to the viewer; in
+    /// the axes of `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SeenFrom>,
+    /// A place in the world on the line of sight through its middle, default the middle of `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Metres `[right, up]` from there, as the viewer sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<[f64; 2]>,
+    /// Turned against the clock, as the viewer sees it, in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
+    /// Wound round the node's upright middle line, not thrown on from one side: labels on
+    /// bottles, cans, cups. A `width` of the whole way round closes. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+    /// How far behind the first place it meets it still sticks, in metres. Default half its
+    /// longer side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<f64>,
+    /// Frame at whose pose it is put on, default none: at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
 }
 
 /// A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.
@@ -5627,6 +5715,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "node.decal" => {
+            r#"{"op":"node.decal","id":"label","node":"bottle","path":"label.png","width":0.12,"wrap":true}"#
+        }
         "model.svg" => {
             r#"{"op":"model.svg","id":"logo","path":"logo.svg","width":0.4,"depth":0.02,"bevel":0.001}"#
         }
@@ -5735,6 +5826,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "sofa.create" | "bed.create" | "lamp.create" | "vehicle.create" | "car.create"
         | "bus.create" | "truck.create" | "boat.create" | "building.create" | "house.create"
         | "room.create" => "model.create",
+        "decal" | "decal.create" | "mesh.decal" | "material.decal" | "sticker" | "node.sticker"
+        | "sticker.create" | "label.create" | "node.label" | "texture.project" | "node.project"
+        | "decal.project" | "node.paint" => "node.decal",
         "mesh.svg" | "svg" | "svg.import" | "svg.create" | "import.svg" | "scene.svg"
         | "node.svg" | "curve.import" | "curve.svg" | "mesh.logo" | "logo" | "logo.create"
         | "model.logo" | "drawing.import" => "model.svg",

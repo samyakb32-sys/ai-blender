@@ -188,6 +188,8 @@ struct Pixel {
     most: Vec3,
     /// What the first sample met.
     object: u32,
+    /// Its place in the scene, if it blends.
+    soft: Option<u32>,
     n: Vec3,
     rough: f32,
 }
@@ -205,6 +207,7 @@ impl Default for Pixel {
             least: Vec3::INFINITY,
             most: Vec3::NEG_INFINITY,
             object: 0,
+            soft: None,
             n: Vec3::ZERO,
             rough: 0.0,
         }
@@ -539,7 +542,9 @@ impl<'a> Tracer<'a> {
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let inv = view_proj.inverse();
         // The surface at sample `k` of a pixel: also its object, and the way there.
-        let first = |i: usize, k: usize| {
+        // With `soft`, places of that object count where nothing of it is to be seen: they
+        // make the soft edge of a picture.
+        let first = |i: usize, k: usize, soft: Option<u32>| {
             let (x, y) = (x0 + (i % w) as u32, y0 + (i / w) as u32);
             let (dx, dy) = if k >= samples {
                 let (a, b) = lattice(x as usize, y as usize);
@@ -566,7 +571,14 @@ impl<'a> Tracer<'a> {
                 .normalize()
                 .as_vec3();
             let near = near.as_vec3();
-            let h = self.scene.trace(near, dir, f32::INFINITY, false, true)?;
+            let seen = self.scene.trace(near, dir, f32::INFINITY, false, true);
+            let blank = soft
+                .filter(|o| seen.is_none_or(|h| self.scene.index(h.tri) != *o))
+                .and_then(|o| {
+                    let max = seen.map_or(f32::INFINITY, |h| h.t);
+                    self.scene.trace_blank(near, dir, max, o)
+                });
+            let h = blank.or(seen)?;
             let mut s = self.surface(&h, near, dir);
             let id = self.scene.objects[s.object as usize]
                 .source
@@ -588,13 +600,14 @@ impl<'a> Tracer<'a> {
             for k in ks {
                 let (a, b) = lattice(k, 0);
                 let own = ((turn.0 + a).fract(), (turn.1 + b).fract());
-                let Some((s, dir, id)) = first(i, k) else {
+                let Some((s, dir, id)) = first(i, k, at.soft) else {
                     continue;
                 };
                 // What shows through is sharp, however rough the surface.
                 let rough = if s.blends { 0.0 } else { s.rough };
                 if at.object == 0 {
                     (at.object, at.n, at.rough) = (id, s.n, rough);
+                    at.soft = s.blends.then_some(s.object);
                 } else if at.object != id {
                     continue;
                 }
@@ -675,6 +688,20 @@ impl<'a> Tracer<'a> {
             let mut at = half[i].clone();
             if at.object == 0 && samples > 1 {
                 add(i, &mut at, samples / 2..samples, false);
+            }
+            if at.object == 0 {
+                // The drawn picture is a little wider than its ink. There, too, what shows is
+                // the average over the pixel, not what is beside it.
+                let (u, v) = (i % w, i / w);
+                let rows = v.saturating_sub(2)..(v + 3).min(h);
+                let mut near = rows.flat_map(|y| {
+                    let row = u.saturating_sub(2)..(u + 3).min(w);
+                    row.map(move |x| y * w + x)
+                });
+                at.soft = near.find_map(|k| half[k].soft);
+                if at.soft.is_some() {
+                    add(i, &mut at, 0..samples.div_ceil(2), false);
+                }
             }
             if at.object == 0 {
                 return ([0.0; 4], Vec3::ZERO, 0.0, Vec3::ONE);

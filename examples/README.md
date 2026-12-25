@@ -45,6 +45,7 @@ is printed per request.
 | `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; a horse that should sit is rejected |
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
+| `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
 | `speak.jsonl` | `character.speak`: a woman and a dog talk, in English and Hindi, as a film with made voices (`say`) and subtitles; saying nothing is rejected |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI); a missing photo is rejected. Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
