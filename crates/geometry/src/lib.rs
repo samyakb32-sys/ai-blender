@@ -21,6 +21,7 @@ pub mod extrude;
 pub mod flat;
 pub mod fracture;
 pub mod hair;
+pub mod land;
 pub mod modify;
 pub mod noise;
 pub mod onto;

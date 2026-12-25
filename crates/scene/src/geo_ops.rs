@@ -35,6 +35,8 @@ pub(super) mod follow_ops;
 pub(super) mod hair_ops;
 #[path = "hold_ops.rs"]
 pub(super) mod hold_ops;
+#[path = "land_ops.rs"]
+pub mod land_ops;
 #[path = "liquid_ops.rs"]
 pub(super) mod liquid_ops;
 #[path = "make_ops.rs"]

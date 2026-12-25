@@ -90,6 +90,8 @@ pub enum Op {
     MeshPolygons(MeshPolygons),
     #[serde(rename = "mesh.displace")]
     MeshDisplace(MeshDisplace),
+    #[serde(rename = "mesh.terrain")]
+    MeshTerrain(MeshTerrain),
     #[serde(rename = "mesh.unwrap")]
     MeshUnwrap(MeshUnwrap),
     #[serde(rename = "mesh.modify")]
@@ -260,6 +262,7 @@ impl Op {
             Op::MeshText(_) => "mesh.text",
             Op::MeshPolygons(_) => "mesh.polygons",
             Op::MeshDisplace(_) => "mesh.displace",
+            Op::MeshTerrain(_) => "mesh.terrain",
             Op::MeshUnwrap(_) => "mesh.unwrap",
             Op::MeshModify(_) => "mesh.modify",
             Op::MeshBevel(_) => "mesh.bevel",
@@ -1036,6 +1039,87 @@ pub enum DisplaceAlong {
     Up,
 }
 
+/// What a landscape is like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TerrainKind {
+    /// Ridges and peaks with valleys that rivers cut, low at all edges; snow on top.
+    Mountains,
+    /// Round and green.
+    Hills,
+    /// Low and flat along Z through the middle, mountains on both sides.
+    Valley,
+    /// Beaches at y = 0, a hilly inside, the sea floor beyond: for `mesh.ocean`.
+    Island,
+    /// Sand, blown towards +X.
+    Dunes,
+    /// High plains with gorges whose walls go down in steps.
+    Canyon,
+}
+
+/// A place made level, for a house or a village.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainLevel {
+    /// x and z, metres from the middle.
+    pub at: [f64; 2],
+    pub radius: f64,
+    /// Metres above the lowest ground. Default: what the ground there is on average.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+/// A road that cuts and fills the ground so that it rises gently.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainRoad {
+    /// Points `[x, z]` that it goes by; bends are rounded.
+    pub path: Vec<[f64; 2]>,
+    /// Default 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+}
+
+/// A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or
+/// the sea) at y = 0. It is coloured by height and slope: show it with a white material of
+/// roughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level
+/// place for a house with `level`, a road with `roads`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshTerrain {
+    pub id: String,
+    pub kind: TerrainKind,
+    /// Metres along x and z, 1 to 100000. Default `[400, 400]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
+    /// Metres from the lowest ground to the highest. Default a share of the size: mountains and valley 0.28,
+    /// island 0.15, canyon 0.14, hills 0.07, dunes 0.045.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Another number, another landscape. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Cells along the longest side, 16 to 768. Default 256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// 0: sharp and fresh; 1 (default): worn by rivers and rain; up to 3: old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<f64>,
+    /// Snow lies from this height up. Default: from 0.62 of the height on mountains and round a
+    /// valley, none elsewhere; 0 covers all but the steepest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow: Option<f64>,
+    /// False leaves it without colours, for a material of your own. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<bool>,
+    /// Places made level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level: Vec<TerrainLevel>,
+    /// Roads; their surface is a second mesh, `ID_road`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roads: Vec<TerrainRoad>,
+}
+
 /// A copy of a mesh with its points moved by noise: terrain from a `mesh.plane` with many
 /// `divisions`, rocks from a sphere, rough bark. It moves existing points only, so the source needs enough of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1361,6 +1445,19 @@ pub struct NodeScatter {
     /// Least distance between two of them in metres. Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_distance: Option<f64>,
+    /// Only where the surface is between these world heights: trees above the beach and below the snow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between_y: Option<[f64; 2]>,
+    /// They stand in groves about this many metres wide, with clearings between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groves: Option<f64>,
+    /// Not on, over or under these nodes and what is below them, seen from above: roads, houses,
+    /// a pond.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
+    /// How many metres they keep from the nodes in `avoid`. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<f64>,
     /// How deep they stand in the surface, metres. Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sink: Option<f64>,
@@ -6320,6 +6417,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.polygons" => {
             r#"{"op":"mesh.polygons","id":"tent","vertices":[[-1,0,1],[1,0,1],[1,0,-1],[-1,0,-1],[0,1,0]],"faces":[[3,2,1,0],[0,1,4],[1,2,4],[2,3,4],[3,0,4]]}"#
         }
+        "mesh.terrain" => {
+            r#"{"op":"mesh.terrain","id":"land","kind":"mountains","size":[600,600],"height":180,"level":[{"at":[0,120],"radius":30}],"roads":[{"path":[[-250,200],[0,120],[250,180]],"width":7}]}"#
+        }
         "mesh.displace" => {
             r#"{"op":"mesh.displace","id":"hills","source":"plane","height":0.5,"scale":2,"along":"up"}"#
         }
@@ -6444,7 +6544,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.prism" | "mesh.polygon" | "mesh.shape" => "mesh.extrude",
         "mesh.font" | "mesh.letters" | "text.create" => "mesh.text",
         "mesh.create" | "mesh.raw" | "mesh.from_vertices" => "mesh.polygons",
-        "mesh.noise" | "mesh.terrain" | "mesh.landscape" => "mesh.displace",
+        "mesh.noise" => "mesh.displace",
+        "mesh.landscape" | "mesh.mountains" | "mesh.island" | "mesh.ground" | "terrain.create"
+        | "landscape.create" => "mesh.terrain",
         "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
         "mesh.mirror" | "mesh.solidify" | "mesh.shell" | "mesh.array" | "mesh.bend"
         | "mesh.twist" | "mesh.taper" | "mesh.deform" | "mesh.simple_deform" | "mesh.wireframe"

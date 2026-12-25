@@ -195,6 +195,7 @@ pub fn apply_op_with(
         Op::MeshExtrude(o) => geo::make_ops::mesh_extrude(scene, &cx, o, ch)?,
         Op::MeshText(o) => geo::make_ops::mesh_text(scene, &cx, o, ch, assets)?,
         Op::MeshPolygons(o) => geo::make_ops::mesh_polygons(scene, &cx, o, ch)?,
+        Op::MeshTerrain(o) => geo::land_ops::mesh_terrain(scene, &cx, o, ch)?,
         Op::MeshDisplace(o) => geo::make_ops::mesh_displace(scene, &cx, o, ch)?,
         Op::MeshModify(o) => geo::modify_ops::mesh_modify(scene, &cx, o, ch)?,
         Op::MeshUnwrap(o) => geo::make_ops::mesh_unwrap(scene, &cx, o, ch)?,

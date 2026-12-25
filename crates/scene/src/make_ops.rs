@@ -470,6 +470,80 @@ pub fn pattern_png(cx: &Ctx, id: &str, o: &p::TexturePattern) -> Result<Vec<u8>,
     Ok(noise::picture_png(&rgb, size))
 }
 
+/// Ground kept free: the triangles of some nodes seen from above, by square of a grid.
+struct Kept {
+    tris: Vec<[DVec2; 3]>,
+    squares: HashMap<[i64; 2], Vec<u32>>,
+    side: f64,
+    clear: f64,
+}
+
+impl Kept {
+    fn new(scene: &Scene, pose: &Pose, nodes: &[String], clear: f64) -> Kept {
+        let mut tris = Vec::new();
+        for id in nodes {
+            let Some(m) = &scene.nodes[id].mesh else {
+                continue;
+            };
+            let mesh = &scene.meshes[m].mesh;
+            let on = |i: u32| {
+                let p = DVec3::from_array(mesh.positions[i as usize]);
+                let p = pose.world[id].transform_point3(p);
+                DVec2::new(p.x, p.z)
+            };
+            for t in super::physics_ops::triangles(mesh) {
+                let t = t.map(on);
+                if t.iter().all(|p| p.is_finite()) {
+                    tris.push(t);
+                }
+            }
+        }
+        let all = tris.iter().flatten();
+        let (a, b) = all.fold((DVec2::MAX, DVec2::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+        let side = if tris.is_empty() {
+            1.0
+        } else {
+            ((b - a).max_element() / 200.0).max(clear).max(1e-6)
+        };
+        let mut squares: HashMap<[i64; 2], Vec<u32>> = HashMap::new();
+        for (k, t) in tris.iter().enumerate() {
+            let low = (t[0].min(t[1]).min(t[2]) - clear) / side;
+            let high = (t[0].max(t[1]).max(t[2]) + clear) / side;
+            for x in low.x.floor() as i64..=high.x.floor() as i64 {
+                for z in low.y.floor() as i64..=high.y.floor() as i64 {
+                    squares.entry([x, z]).or_default().push(k as u32);
+                }
+            }
+        }
+        Kept {
+            tris,
+            squares,
+            side,
+            clear,
+        }
+    }
+
+    fn holds(&self, p: DVec2) -> bool {
+        let at = (p / self.side).floor();
+        let Some(near) = self.squares.get(&[at.x as i64, at.y as i64]) else {
+            return false;
+        };
+        near.iter().any(|k| {
+            let t = &self.tris[*k as usize];
+            let side = |k: usize| (t[(k + 1) % 3] - t[k]).perp_dot(p - t[k]);
+            let s = [side(0), side(1), side(2)];
+            let inside = s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0);
+            let flat = (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() < 1e-12;
+            (inside && !flat)
+                || (0..3).any(|k| {
+                    let along = t[(k + 1) % 3] - t[k];
+                    let far = (p - t[k]).dot(along) / along.length_squared().max(1e-18);
+                    (p - t[k] - along * far.clamp(0.0, 1.0)).length() <= self.clear
+                })
+        })
+    }
+}
+
 pub fn node_scatter(
     scene: &mut Scene,
     cx: &Ctx,
@@ -513,10 +587,49 @@ pub fn node_scatter(
     if gap < 0.0 {
         return Err(invalid(cx, "min_distance", &o.id, "must be 0 or more"));
     }
+    let between = match o.between_y {
+        Some([a, b]) => {
+            let (a, b) = (finite(cx, "between_y", a)?, finite(cx, "between_y", b)?);
+            if a >= b {
+                return Err(invalid(
+                    cx,
+                    "between_y",
+                    &o.id,
+                    "give the lower height first",
+                ));
+            }
+            a..=b
+        }
+        None => f64::MIN..=f64::MAX,
+    };
+    let groves = match o.groves {
+        Some(g) => Some(positive(cx, "groves", g, &o.id)?),
+        None => None,
+    };
     let sink = finite(cx, "sink", o.sink.unwrap_or(0.0))?;
+    let clear = finite(cx, "clear", o.clear.unwrap_or(1.0))?;
+    if clear < 0.0 {
+        return Err(invalid(cx, "clear", &o.id, "must be 0 or more"));
+    }
+    let mut avoid = Vec::new();
+    for (i, a) in o.avoid.iter().enumerate() {
+        let field = format!("avoid/{i}");
+        require(scene, cx, &field, a, Kind::Node)?;
+        let below = super::physics_ops::subtree(scene, a);
+        if below.contains(&o.id) {
+            let m = format!("'{a}' is what is spread, or holds it");
+            return Err(invalid(cx, &field, &o.id, m));
+        }
+        if below.contains(&o.on) {
+            let m = format!("'{a}' is the ground itself, or holds it: nothing would be left");
+            return Err(invalid(cx, &field, &o.id, m));
+        }
+        avoid.extend(below);
+    }
     let ids: Vec<&str> = [Some(o.on.as_str()), src.parent.as_deref()]
         .into_iter()
         .flatten()
+        .chain(avoid.iter().map(String::as_str))
         .collect();
     let pose = Pose::try_evaluate_nodes(scene, None, &ids).map_err(|mut e| {
         e.path = Some(format!("/ops/{}/on", cx.index));
@@ -533,18 +646,31 @@ pub fn node_scatter(
         let q = [0, 1, 2].map(|k| glam::Vec3::from_array(draw.positions[t[k] as usize]).as_dvec3());
         let n = (q[1] - q[0]).cross(q[2] - q[0]);
         let a = n.length() / 2.0;
-        if a > 0.0 && a.is_finite() && n.normalize().y >= level {
+        let (low, high) = (
+            q[0].y.min(q[1].y).min(q[2].y),
+            q[0].y.max(q[1].y).max(q[2].y),
+        );
+        let on = high >= *between.start() && low <= *between.end();
+        if on && a > 0.0 && a.is_finite() && n.normalize().y >= level {
             area += a;
             tris.push((q, n.normalize(), area));
         }
     }
     if tris.is_empty() || !area.is_finite() {
         let m = format!(
-            "node '{}' has no surface less steep than {slope} degrees",
-            o.on
+            "node '{}' has no surface less steep than {slope} degrees{}",
+            o.on,
+            if o.between_y.is_some() {
+                " between these heights"
+            } else {
+                ""
+            }
         );
-        return Err(invalid(cx, "on", &o.id, m).with_hint("Raise max_slope_deg."));
+        return Err(
+            invalid(cx, "on", &o.id, m).with_hint("Raise max_slope_deg, or widen between_y.")
+        );
     }
+    let kept = Kept::new(scene, &pose, &avoid, clear);
     let to_parent = src
         .parent
         .as_ref()
@@ -578,6 +704,15 @@ pub fn node_scatter(
         let (q, n, _) = &tris[at];
         let (s, v) = (r(1).sqrt(), r(2));
         let p = q[0] * (1.0 - s) + q[1] * (s * (1.0 - v)) + q[2] * (s * v);
+        if !between.contains(&p.y) {
+            continue;
+        }
+        if groves.is_some_and(|g| noise::noise(p / g, seed ^ 0x9e0, None) < 0.08) {
+            continue;
+        }
+        if kept.holds(DVec2::new(p.x, p.z)) {
+            continue;
+        }
         if gap > 0.0 {
             let c = cell(p);
             let near = (0..27).any(|k| {
@@ -620,8 +755,15 @@ pub fn node_scatter(
     }
     if placed < count {
         ch.warnings.push(format!(
-            "node.scatter '{}': only {placed} of {count} fit at min_distance {gap}",
-            o.id
+            "node.scatter '{}': only {placed} of {count} found room (min_distance {gap}{}{}{})",
+            o.id,
+            if o.between_y.is_some() {
+                ", between_y"
+            } else {
+                ""
+            },
+            if o.avoid.is_empty() { "" } else { ", avoid" },
+            if o.groves.is_some() { ", groves" } else { "" }
         ));
     }
     Ok(())

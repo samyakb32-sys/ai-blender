@@ -636,7 +636,7 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 ![Hello world in Hindi, eight more Indian scripts, Arabic and Hebrew as solid letters](docs/images/scripts.jpg)
 
   - `mesh.polygons`: `vertices` and `faces` as numbers, for anything else.
-- **Noise and texture layout.** `mesh.displace` moves a mesh's points by noise: terrain from
+- **Noise and texture layout.** (Whole landscapes: `mesh.terrain`.) `mesh.displace` moves a mesh's points by noise: terrain from
   a finely divided plane (`along: "up"`), rocks and bushes from a sphere (`kind: "ridged"`).
   `mesh.unwrap` lays textures flat at a real size, one picture per `tile` metres; without it a
   primitive stretches one picture over each face.
@@ -1486,6 +1486,39 @@ The waves are a sum of 132, each at the speed of its length (spectrum of Pierson
 heights as the wind makes them within 12 %, things float where the water is. They do not break onto a beach, and ships
 make no wake; `mesh.liquid` is for splashes and surf.
 
+### Landscapes
+
+![A valley with snow on the mountains, a forest, a house, and a car on a road](docs/images/valley.jpg)
+![An island with palms, a wood and a beach, and a sailing boat before it](docs/images/island.jpg)
+*`examples/landscape.jsonl`: two `mesh.terrain`, trees by `node.scatter`, the car by `node.move`, the sea by `mesh.ocean`*
+
+```json
+{"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13,"height":1.2}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7}]},
+{"op":"node.create","id":"ground","mesh":"land","material":"white"},
+{"op":"node.create","id":"road","mesh":"land_road","material":"asphalt"},
+{"op":"node.scatter","id":"pine","on":"ground","count":1500,"between_y":[3,80],"groves":90,"max_slope_deg":38,"avoid":["road","house"],"clear":3}
+```
+
+- `kind`: `mountains`, `hills`, `valley`, `island`, `dunes`, `canyon`. `size` in metres, `height` from the lowest ground
+  to the highest, `seed` for another one, `detail` for cells along the longest side (256; 768 at most).
+- The ground rises while rivers cut into it, then rain and slides wear it: `wear` 0 is fresh and sharp, 1 as in nature, 3 old.
+- It has its own colours by height and slope: grass, woods, rock, sand, and snow from `snow` metres up. Show it with
+  a white material of roughness 0.95; `"colors":false` leaves them out.
+- `level` makes places flat for a house, `roads` cuts and fills the ground along a path and makes its surface as a
+  second mesh, `ID_road`. The response notes the heights. Cars drive on it with `node.move` and `"on":["road"]`.
+- `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
+  roads and houses (`avoid`, `clear`).
+- An `island` has its beach at y = 0, where `mesh.ocean` lies, and the sea floor beyond.
+
+It is one surface of heights: no caves and no overhangs. No rivers or lakes with water in them are made (a plane or
+`mesh.liquid` can be put there), and right before the camera the cells show: give it more `detail`, or put a smaller
+piece with grass (`mesh.hair`) there.
+
+**Many trees.** What a camera does not see is not drawn, and of trees so far away that a leaf is smaller than a pixel only
+a part of the leaves is drawn, each larger, so that they cover as much. Checked: pictures of the valley above before and after
+look alike; two frames of 480 x 300 with 1590 trees took 37 s before and 11 s now (one after the
+other on four processor cores that were busy with other work too).
+
 ### Things that float
 
 ![Ice cubes drop into tea and come up again](docs/images/floating.gif)
@@ -2117,7 +2150,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.terrain`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

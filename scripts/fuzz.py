@@ -93,6 +93,8 @@ START = [
     {"op": "mesh.rope", "id": "m_ro", "a": [0, 3, 0], "b": {"node": "n_1", "at": [1, 1, 0]}, "length": 4, "wind": [2, 0, 0], "to": 4},
     {"op": "mesh.rope", "id": "m_rs", "look": "spring", "a": [0, 3, 0], "b": {"node": "n_1"}, "coils": 5, "coil_radius": 0.05},
     {"op": "mesh.rope", "id": "m_rc", "look": "chain", "a": {"node": "n_1"}, "length": 0.4, "radius": 0.01},
+    {"op": "mesh.terrain", "id": "m_tn", "kind": "island", "size": [40, 30], "detail": 24, "level": [{"at": [2, 3], "radius": 4}],
+     "roads": [{"path": [[-9, 0], [0, 4], [9, 0]], "width": 1}]},
     {"op": "mesh.ocean", "id": "m_oc", "wind": 9, "foam": 2, "to": 4, "repeat": True, "detail": 32, "reach": 60, "floats": ["cork"]},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},

@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
 use engine3d_geometry::DrawMesh;
@@ -47,6 +47,22 @@ pub const SLOTS: [(&str, bool); 6] = [
     ("occlusion", false),
     ("emissive", true),
 ];
+
+/// Leaves let light through; the shader knows them by the sign of the colour.
+fn vertices(dm: &DrawMesh, leaf: &[bool]) -> Vec<Vertex> {
+    let side = |i: usize, c: f32| match leaf.get(i) {
+        Some(true) => -c.max(1.0),
+        _ => c,
+    };
+    (0..dm.positions.len())
+        .map(|i| Vertex {
+            position: dm.positions[i],
+            normal: dm.normals[i],
+            color: side(i, dm.colors.get(i).map_or(WHITE, |c| pack_color(*c))),
+            uv: dm.uvs[i],
+        })
+        .collect()
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -156,6 +172,22 @@ pub struct GpuMesh {
     pub index_count: u32,
     /// What was uploaded, for tracing light and to expand skin weights.
     pub draw: Arc<DrawMesh>,
+    /// Which points belong to leaves; empty if none do.
+    pub leaf: Vec<bool>,
+    thin: OnceLock<Option<Thin>>,
+}
+
+/// A leafy mesh with fewer and fewer, larger and larger leaves ([`crate::thin`]).
+pub struct Thin {
+    /// Side of a leaf in metres.
+    pub size: f64,
+    pub levels: Vec<ThinLevel>,
+}
+
+pub struct ThinLevel {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub index_count: u32,
 }
 
 struct GpuTexture {
@@ -983,6 +1015,8 @@ impl Gpu {
                     triangle_face: Vec::new(),
                     source_vertex: Vec::new(),
                 }),
+                leaf: Vec::new(),
+                thin: OnceLock::new(),
             }
         };
         let gi_dummy = GiTextures::new(
@@ -1172,6 +1206,36 @@ impl Gpu {
         self.meshes.borrow().get(hash).cloned()
     }
 
+    /// The mesh with fewer leaves for when it is far away, made when first asked for.
+    pub fn thin<'a>(&self, m: &'a GpuMesh) -> Option<&'a Thin> {
+        let make = || {
+            let parts = crate::thin::parts(&m.draw, &m.leaf)?;
+            let all = vertices(&m.draw, &m.leaf);
+            let buffer = |contents: &[u8], usage| {
+                let label = Some("few leaves");
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label,
+                        contents,
+                        usage,
+                    })
+            };
+            let level = |share: &f64| {
+                let (v, i) = parts.level(&all, *share);
+                ThinLevel {
+                    vertices: buffer(bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX),
+                    indices: buffer(bytemuck::cast_slice(&i), wgpu::BufferUsages::INDEX),
+                    index_count: i.len() as u32,
+                }
+            };
+            Some(Thin {
+                size: parts.size,
+                levels: crate::thin::SHARES.iter().map(level).collect(),
+            })
+        };
+        m.thin.get_or_init(make).as_ref()
+    }
+
     /// Upload every mesh drawn nodes use that is not cached yet.
     pub fn upload_meshes<'a>(
         &self,
@@ -1190,22 +1254,16 @@ impl Gpu {
             }
             counts.mesh_uploads += 1;
             let dm = asset.mesh.to_draw_mesh();
-            // Leaves let light through; the shader knows them by the sign.
             let mut leaf = vec![false; dm.positions.len()];
             for (t, f) in dm.indices.chunks_exact(3).zip(&dm.triangle_face) {
                 if asset.mesh.faces[*f as usize].tag.as_deref() == Some("leaf") {
                     t.iter().for_each(|i| leaf[*i as usize] = true);
                 }
             }
-            let side = |i: usize, c: f32| if leaf[i] { -c.max(1.0) } else { c };
-            let verts: Vec<Vertex> = (0..dm.positions.len())
-                .map(|i| Vertex {
-                    position: dm.positions[i],
-                    normal: dm.normals[i],
-                    color: side(i, dm.colors.get(i).map_or(WHITE, |c| pack_color(*c))),
-                    uv: dm.uvs[i],
-                })
-                .collect();
+            if !leaf.contains(&true) {
+                leaf = Vec::new();
+            }
+            let verts = vertices(&dm, &leaf);
             // wgpu rejects empty buffers; a degenerate mesh still gets one dummy entry.
             let vbytes: &[u8] = if verts.is_empty() {
                 &[0; std::mem::size_of::<Vertex>()]
@@ -1238,6 +1296,8 @@ impl Gpu {
                     indices,
                     index_count: dm.indices.len() as u32,
                     draw: Arc::new(dm),
+                    leaf,
+                    thin: OnceLock::new(),
                 }),
             );
         }

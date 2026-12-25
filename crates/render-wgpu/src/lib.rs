@@ -39,10 +39,12 @@ mod prep;
 mod shine;
 mod sky;
 mod textures;
+mod thin;
 mod volume;
 
 use engine3d_geometry::{bvh, hair, par};
 
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -988,6 +990,10 @@ fn render(
                         ground,
                         background,
                         medium.is_some(),
+                        &thin::Eye {
+                            clip: view_proj,
+                            pixels: f64::from(h * ss),
+                        },
                     );
                     t.copy_out(&mut enc);
                     let submission = gpu.queue.submit([enc.finish()]);
@@ -1274,6 +1280,7 @@ fn draw_skinned(
     draw: &FrameDraw,
     palettes: &Palettes,
     what: Draws,
+    eye: &thin::Eye,
 ) {
     for (d, &offset) in draw.skinned.iter().zip(&palettes.offsets) {
         let Some(m) = gpu.mesh(&d.mesh_hash) else {
@@ -1284,7 +1291,8 @@ fn draw_skinned(
         let Some(skin_buf) = skins.get(&key) else {
             continue;
         };
-        if m.index_count == 0 || !what.takes(d.clear, d.cut) {
+        if m.index_count == 0 || !what.takes(d.clear, d.cut) || eye.misses(place(draw, d.instance))
+        {
             continue;
         }
         if what != Draws::Solid {
@@ -1361,6 +1369,10 @@ fn draw_shadow(
     palettes: Option<&Palettes>,
 ) {
     let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None);
+    let eye = thin::Eye {
+        clip: glam::Mat4::from_cols_array_2d(&uniform.light_view_proj).as_dmat4(),
+        pixels: view.texture().height() as f64,
+    };
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("shadow"),
         color_attachments: &[],
@@ -1379,20 +1391,20 @@ fn draw_shadow(
     pass.set_pipeline(&gpu.shadow_pipeline);
     pass.set_bind_group(0, &bg, &[]);
     pass.set_vertex_buffer(1, instances.slice(..));
-    draw_batches(gpu, &mut pass, draw, Draws::Solid);
+    draw_batches(gpu, &mut pass, draw, Draws::Solid, &eye);
     if draw.batches.iter().any(|b| b.cut) {
         pass.set_pipeline(&gpu.shadow_cut_pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        draw_batches(gpu, &mut pass, draw, Draws::Cut);
+        draw_batches(gpu, &mut pass, draw, Draws::Cut, &eye);
     }
     if let Some(p) = palettes {
         pass.set_pipeline(&gpu.shadow_skin_pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        draw_skinned(gpu, &mut pass, draw, p, Draws::Solid);
+        draw_skinned(gpu, &mut pass, draw, p, Draws::Solid, &eye);
         if draw.skinned.iter().any(|d| d.cut) {
             pass.set_pipeline(&gpu.shadow_cut_skin_pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            draw_skinned(gpu, &mut pass, draw, p, Draws::Cut);
+            draw_skinned(gpu, &mut pass, draw, p, Draws::Cut, &eye);
         }
     }
 }
@@ -1479,7 +1491,19 @@ impl Draws {
     }
 }
 
-fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, what: Draws) {
+/// The world bounds of an instance.
+fn place(draw: &FrameDraw, instance: u32) -> &engine3d_geometry::Aabb {
+    let id = draw.instances[instance as usize].object_id & 0xffff;
+    &draw.object_bounds[id as usize - 1]
+}
+
+fn draw_batches(
+    gpu: &Gpu,
+    pass: &mut wgpu::RenderPass,
+    draw: &FrameDraw,
+    what: Draws,
+    eye: &thin::Eye,
+) {
     for b in &draw.batches {
         let Some(m) = gpu.mesh(&b.mesh_hash) else {
             continue;
@@ -1492,9 +1516,43 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, what: 
                 pass.set_bind_group(1, &bg, &[]);
             }
         }
-        pass.set_vertex_buffer(0, m.vertices.slice(..));
-        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+        // Runs of neighbours that are seen, by how many of their leaves are drawn.
+        let mut runs: BTreeMap<usize, Vec<std::ops::Range<u32>>> = BTreeMap::new();
+        let leafy = !m.leaf.is_empty();
+        for i in b.first..b.first + b.count {
+            let bounds = place(draw, i);
+            if eye.misses(bounds) {
+                continue;
+            }
+            let level = match leafy.then(|| gpu.thin(&m)).flatten() {
+                Some(thin) => {
+                    let [x, y, z, _] = draw.instances[i as usize].model;
+                    let long = [x, y, z].map(|c| glam::Vec4::from_array(c).length());
+                    let long = long.into_iter().fold(0.0, f32::max);
+                    eye.level(bounds, thin.size * f64::from(long))
+                }
+                None => 0,
+            };
+            let runs = runs.entry(level).or_default();
+            match runs.last_mut() {
+                Some(r) if r.end == i => r.end += 1,
+                _ => runs.push(i..i + 1),
+            }
+        }
+        for (level, runs) in runs {
+            let thin = level
+                .checked_sub(1)
+                .and_then(|l| gpu.thin(&m)?.levels.get(l));
+            let (vertices, indices, count) = match thin {
+                Some(t) => (&t.vertices, &t.indices, t.index_count),
+                None => (&m.vertices, &m.indices, m.index_count),
+            };
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            for r in runs {
+                pass.draw_indexed(0..count, 0, r);
+            }
+        }
     }
 }
 
@@ -1512,6 +1570,7 @@ fn draw_view(
     background: Option<[f64; 3]>,
     // Smoke shows where there is nothing behind it.
     smoke: bool,
+    eye: &thin::Eye,
 ) {
     let clear = |view, resolve, value| {
         Some(wgpu::RenderPassColorAttachment {
@@ -1586,11 +1645,11 @@ fn draw_view(
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_vertex_buffer(1, inst.slice(..));
-            draw_batches(gpu, &mut pass, draw, Draws::All);
+            draw_batches(gpu, &mut pass, draw, Draws::All, eye);
             if let Some(p) = palettes {
                 pass.set_pipeline(skin_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
-                draw_skinned(gpu, &mut pass, draw, p, Draws::All);
+                draw_skinned(gpu, &mut pass, draw, p, Draws::All, eye);
             }
             if let Some(g) = ground {
                 pass.set_pipeline(pipeline);
