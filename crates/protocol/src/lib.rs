@@ -154,6 +154,8 @@ pub enum Op {
     CharacterMove(CharacterMove),
     #[serde(rename = "character.play")]
     CharacterPlay(CharacterPlay),
+    #[serde(rename = "joints.swing")]
+    JointsSwing(JointsSwing),
     #[serde(rename = "character.hold")]
     CharacterHold(CharacterHold),
     #[serde(rename = "camera.move")]
@@ -262,6 +264,7 @@ impl Op {
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
             Op::CharacterPlay(_) => "character.play",
+            Op::JointsSwing(_) => "joints.swing",
             Op::CharacterHold(_) => "character.hold",
             Op::CameraMove(_) => "camera.move",
             Op::CameraFrame(_) => "camera.frame",
@@ -3035,6 +3038,49 @@ pub struct CharacterPlay {
     pub source_joints: Option<CharacterJoints>,
 }
 
+/// Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a
+/// tail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after
+/// everything that moves what carries them; it writes their rotations. The hair of people does
+/// this by itself after `character.move`, `.play` and `.hold`; call this for wind, for another
+/// stiffness, or after moving the joints yourself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JointsSwing {
+    /// A character: its hair, tail and ears, found by the names of the joints. Or give `nodes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<String>,
+    /// The first of each chain; all below it swing too. What they are attached to must be their
+    /// parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+    /// Default: the first frame of what carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Default: the last frame of what carries them. Give a later one to see it come to rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// 0 (a rope) to 1 (barely bends): how strongly it goes back to its shape. Default 0.25, with
+    /// `character` 0.35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f64>,
+    /// 0 (swings long) to 1 (no swinging after). Default 0.35, with `character` 0.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f64>,
+    /// Default: the shape it has is how it hangs. A number pulls it down from that shape, 1 as on
+    /// earth: for a chain that was built sticking out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<f64>,
+    /// Metres per second, with gusts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<[f64; 3]>,
+    /// Most degrees each joint may turn away from the shape. Default 80, with `character` 35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_deg: Option<f64>,
+    /// Default true: it slides over the body of the skeleton that carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collide: Option<bool>,
+}
+
 /// Have a character take a thing in its hand, carry it and put it down. The arm reaches out in
 /// the 0.8 s before `from`; back and knees bend as far as is needed; the fingers close until
 /// they touch. Then the thing goes along with the character, upright. Call it after the
@@ -4707,6 +4753,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "character.play" => {
             r#"{"op":"character.play","character":"mia","path":"dance.bvh","times":2}"#
         }
+        "joints.swing" => {
+            r#"{"op":"joints.swing","nodes":["tail_1"],"stiffness":0.3,"wind":[2,0,0]}"#
+        }
         "character.hold" => {
             r#"{"op":"character.hold","character":"mia","node":"cup","hand":"right","from":60,"to":200,"put":[1,0.75,3]}"#
         }
@@ -4784,6 +4833,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "character.walk" | "character.run" | "character.jump" | "character.sit"
         | "character.animate" | "motion.walk" | "motion.create" | "animation.walk"
         | "node.walk" | "skin.animate" | "walk" | "run" => "character.move",
+        "joints.simulate" | "joints.sway" | "hair.swing" | "hair.simulate" | "character.hair"
+        | "character.swing" | "bones.swing" | "spring_bones" | "node.swing" | "chain.simulate"
+        | "constraint.spring" | "joints.spring" | "rope.simulate" => "joints.swing",
         "character.grab" | "character.grip" | "character.pick_up" | "character.pickup"
         | "character.carry" | "character.take" | "character.give" | "character.attach"
         | "character.reach" | "hand.grip" | "hand.hold" | "node.hold" => "character.hold",

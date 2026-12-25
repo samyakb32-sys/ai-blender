@@ -322,8 +322,13 @@ pub fn person(look: &Look) -> Person {
     head::parts(&body, look, &mut parts);
     let over = matches!(look.hair, HairStyle::Bob | HairStyle::Long);
     let solid = near::Near::new(&body, &clothes, over);
-    hair::parts(&body, look, &solid, &mut parts);
+    let loose = hair::parts(&body, look, &solid, &mut parts);
     parts.extend(clothes);
+    // What is missing from one would pull a point back to where the walk began.
+    for w in parts.iter_mut().flat_map(|p| &mut p.weights) {
+        let sum: f64 = w.iter().map(|w| w.1).sum();
+        w.iter_mut().for_each(|w| w.1 /= sum);
+    }
     let (ease, lift) = at_ease(&body);
     let joints = data.bones.iter().zip(ease).enumerate();
     let joints = joints.map(|(k, (name, ease))| Joint {
@@ -332,8 +337,14 @@ pub fn person(look: &Look) -> Person {
         at: body.at(name),
         ease,
     });
+    let hair = loose.into_iter().map(|l| Joint {
+        name: l.name,
+        parent: Some(l.parent),
+        at: l.at,
+        ease: DQuat::IDENTITY,
+    });
     Person {
-        joints: joints.collect(),
+        joints: joints.chain(hair).collect(),
         parts,
         lift,
         height: tall * body.size + look.shoes.sole(),

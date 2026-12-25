@@ -32,7 +32,7 @@ pub(super) struct Skeleton {
 }
 
 /// The parts of a name: `mixamorig:LeftFoot` is `mixamorig`, `left`, `foot`.
-fn words(id: &str) -> Vec<String> {
+pub(super) fn words(id: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut before = ' ';
     for c in id.chars() {

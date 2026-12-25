@@ -96,6 +96,7 @@ START = [
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
     {"op": "character.play", "character": "eve", "source": "w_hips", "from": 2, "clip": [0, 1], "speed": 1.5, "times": 2},
+    {"op": "joints.swing", "nodes": ["n_1"], "wind": [3, 0, 1], "gravity": 0.5, "to": 40},
     {"op": "character.hold", "character": "eve", "node": "pot", "hand": "both", "from": 5, "carry": "up"},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},

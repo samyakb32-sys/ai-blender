@@ -802,11 +802,19 @@ pub fn apply_op_with(
             }
         }
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
-        Op::CharacterHold(o) => geo::hold_ops::character_hold(scene, &cx, o, ch)?,
+        Op::JointsSwing(o) => geo::swing_ops::joints_swing(scene, &cx, o, ch)?,
+        Op::CharacterHold(o) => {
+            geo::hold_ops::character_hold(scene, &cx, o, ch)?;
+            geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
+        }
         Op::CharacterPlay(o) => {
             geo::play_ops::character_play(scene, &cx, o, ch, assets)?;
+            geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
         }
-        Op::CharacterMove(o) => geo::move_ops::character_move(scene, &cx, o, ch)?,
+        Op::CharacterMove(o) => {
+            geo::move_ops::character_move(scene, &cx, o, ch)?;
+            geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
+        }
         Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;

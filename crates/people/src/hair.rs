@@ -257,7 +257,103 @@ impl Grower<'_> {
     }
 }
 
-pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>) {
+/// A joint that carries hair: its name, what it hangs from and where it is.
+pub(crate) struct Loose {
+    pub name: String,
+    pub parent: usize,
+    pub at: DVec3,
+}
+
+/// Where a point is along a chain: at 0 the first joint, at 1 the second.
+struct Along {
+    chains: usize,
+    long: usize,
+    /// The chain a point goes with (between two: in part with both).
+    side: Box<dyn Fn(DVec3) -> f64>,
+    along: Box<dyn Fn(DVec3) -> f64>,
+}
+
+/// Joints for the hair whose locks begin at these points of the sheet, and the weights that go
+/// with them.
+fn chains(s: &mut Sheet, locks: &[usize], body: &Body, a: &Along) -> Vec<Loose> {
+    let bones = body.data.bones.len();
+    let head = body.data.bones.iter().position(|b| b == "head");
+    let head = head.unwrap_or(0);
+    let last = (a.chains - 1) as f64;
+    let first = locks.first().copied().unwrap_or(s.points.len());
+    // A lock goes with the same chains all the way, or it would be torn between them.
+    let mut spots: Vec<(f64, f64)> = Vec::with_capacity(s.points.len() - first);
+    for (k, from) in locks.iter().enumerate() {
+        let to = locks.get(k + 1).copied().unwrap_or(s.points.len());
+        let own = &s.points[*from..to];
+        let (mut sum, mut all) = (0.0, 1e-9);
+        for p in own {
+            let w = (a.along)(*p).clamp(0.01, 1.5);
+            sum += (a.side)(*p).clamp(0.0, last) * w;
+            all += w;
+        }
+        spots.extend(own.iter().map(|p| (sum / all, (a.along)(*p))));
+    }
+    let mut out: Vec<Loose> = Vec::new();
+    for c in 0..a.chains {
+        for j in 0..a.long {
+            let (mut sum, mut all) = (DVec3::ZERO, 0.0);
+            for (p, (x, y)) in s.points[first..].iter().zip(&spots) {
+                let w = (1.0 - (x - c as f64).abs()).max(0.0)
+                    * (1.0 - (y - j as f64).abs() * 4.0).max(0.0);
+                sum += *p * w;
+                all += w;
+            }
+            // Where nothing hangs it goes on from the joint before.
+            let before = out.last().filter(|_| j > 0).map(|l| l.at);
+            let at = if all > 1e-3 {
+                sum / all
+            } else {
+                before.map_or(body.at("head"), |b| b - DVec3::Y * 0.05 * body.size)
+            };
+            out.push(Loose {
+                name: format!("hair_{}_{}", c + 1, j + 1),
+                parent: if j == 0 { head } else { bones + out.len() - 1 },
+                at,
+            });
+        }
+    }
+    let id = |c: usize, j: usize| (bones + c * a.long + j) as u8;
+    for (k, (x, y)) in spots.into_iter().enumerate().map(|(k, q)| (k + first, q)) {
+        if y <= -0.5 {
+            s.weights[k] = vec![(head as u8, 1.0)];
+            continue;
+        }
+        let (c, u) = (
+            (x.floor() as usize).min(a.chains - 1),
+            step(0.0, 1.0, x.fract()),
+        );
+        // Halfway between two joints it goes with the upper one alone.
+        let y = (y - 0.5).clamp(-1.0, (a.long - 1) as f64);
+        let (j, v) = (y.floor(), step(0.0, 1.0, y - y.floor()));
+        let mut w: Weights = Vec::new();
+        for (c, u) in [(c, 1.0 - u), (c + 1, u)] {
+            for (j, v) in [(j, 1.0 - v), (j + 1.0, v)] {
+                if u * v > 1e-4 {
+                    let to = if j < 0.0 {
+                        head as u8
+                    } else {
+                        id(c, j as usize)
+                    };
+                    match w.iter_mut().find(|w| w.0 == to) {
+                        Some(w) => w.1 += u * v,
+                        None => w.push((to, u * v)),
+                    }
+                }
+            }
+        }
+        s.weights[k] = w;
+    }
+    out
+}
+
+pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>) -> Vec<Loose> {
+    let mut loose = Vec::new();
     let size = body.size;
     let c = center(body);
     let g = Grower {
@@ -326,6 +422,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
             } else {
                 body.at("upper_chest").y + 0.1 * size
             };
+            let mut locks = Vec::new();
             for (k, r) in roots(body, 2100, look.seed, scalp).iter().enumerate() {
                 let to = if r.at.x - part >= 0.0 { 1.0 } else { -1.0 };
                 let up = step(0.1, 0.8, r.out.y);
@@ -337,6 +434,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                 let wave = rnd(k / 9, 3) * TAU;
                 let steps = if look.hair == HairStyle::Bob { 8 } else { 11 };
                 let gap = move |t: f64| lift * (0.4 + 0.6 * (t * 4.0).min(1.0));
+                locks.push(s.points.len());
                 g.grow(
                     &mut s,
                     k,
@@ -367,6 +465,20 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     },
                 );
             }
+            let long = if look.hair == HairStyle::Bob { 2 } else { 3 };
+            let top = eye.y - 0.005 * size;
+            let each = (top - end) / (long as f64 + 0.3);
+            let a = Along {
+                chains: 7,
+                long,
+                // Around the back from one cheek to the other.
+                side: Box::new(move |p| {
+                    let turn = (p.x - c.x).atan2(c.z - p.z).to_degrees();
+                    turn / 42.0 + 3.0
+                }),
+                along: Box::new(move |p| (top - p.y) / each),
+            };
+            loose = chains(&mut s, &locks, body, &a);
         }
         HairStyle::Ponytail | HairStyle::Bun => {
             let bun = look.hair == HairStyle::Bun;
@@ -428,6 +540,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
             } else {
                 let end = body.at("upper_chest").y + 0.17 * size;
                 let long = tie.y - end + 0.05 * size;
+                let mut locks = Vec::new();
                 for k in 0..480 {
                     let turn = rnd(k, 1) * TAU;
                     let side = away.any_orthonormal_vector();
@@ -442,6 +555,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     let gap = move |_| 0.004 * size;
                     let to = tie + away * 0.045 * size;
                     let wave = rnd(k / 12, 4) * TAU;
+                    locks.push(s.points.len());
                     g.grow(
                         &mut s,
                         k,
@@ -459,6 +573,14 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                         },
                     );
                 }
+                let each = long / 4.3;
+                let a = Along {
+                    chains: 1,
+                    long: 4,
+                    side: Box::new(|_| 0.0),
+                    along: Box::new(move |p| (p - tie).length() / each),
+                };
+                loose = chains(&mut s, &locks, body, &a);
                 band(&mut s, tie + away * 0.012 * size, away, 0.0115 * size, &g);
             }
         }
@@ -511,7 +633,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
         }
     }
     if s.faces.is_empty() {
-        return;
+        return loose;
     }
     let (mesh, weights) = s.mesh("hair");
     out.push(Part {
@@ -523,6 +645,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
         roughness: 0.42,
         double_sided: true,
     });
+    loose
 }
 
 /// What holds a ponytail together.

@@ -610,11 +610,11 @@ keyframes:
 - `face` sets face shapes, `shape.set` on the person's ID changes or keys them for skin, brows and
   teeth at once: `blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`, `smile`,
   `frown`, `open`, `oo`, `press`, `sneer`.
-- The result is ordinary scene content under the group `id`: 52 joints (`mia_hips`, `mia_hand_l`,
+- The result is ordinary scene content under the group `id`: 52 joints and a few more for hair (`mia_hips`, `mia_hand_l`,
   fingers), and nodes `mia_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`,
   `_shoes`, each with its own material `mia_top_mat` and so on. Change them like any other.
 - They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
-- Not covered: likeness to a certain person, clothes and hair that swing, fingers that grip, glasses
+- Not covered: likeness to a certain person, clothes that swing, glasses
   and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
 
 ### Characters that move by themselves
@@ -671,6 +671,27 @@ keyframes:
 - Call it after the `character.move` and `character.play` that cover these frames: those would write
   over the arms. A second hold can take over from the first, also in another character's hand.
 - Not covered: things that bend, and arms that avoid tables and the body on their way.
+
+### Hair, tails and chains that swing
+
+![Two women run past a lantern on a chain; their hair flies and settles](docs/images/swing.gif)
+*`examples/swing.jsonl`: the hair needs no operation of its own; the lantern has one.*
+
+```json
+{"op":"joints.swing","nodes":["tail_1"],"to":200}
+{"op":"joints.swing","nodes":["chain_1"],"wind":[-7,0,3],"to":130}
+{"op":"joints.swing","character":"mia","wind":[0,0,-5]}
+```
+
+- `nodes` names the first of each chain; everything below it lags behind, swings on and comes to rest.
+  They can be joints of a skeleton (tail, ears) or plain nodes (links, a lamp, an earring).
+- People with hair `long`, `bob` or `ponytail` have joints for it, and it goes along by itself after
+  `character.move`, `.play` and `.hold`. With `character` you add wind or change how it swings.
+- `stiffness` and `damping` say how. The shape a chain has is how it hangs; `gravity: 1` lets one fall
+  that was built sticking out. A 1 m pendulum takes 2.0 s, as it should.
+- Hair slides over head, neck, chest and arms of its own skeleton. It is an approximation: a strand
+  can still dip into a shoulder for a moment, and it does not meet other things.
+- It writes ordinary rotation keys, so it is in the GLB, FBX and USD too. Call it last.
 
 ### Recorded movements (motion capture)
 
@@ -774,8 +795,8 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
   with `along` (0 at the root, 1 at the tip) and `strand` (a number per strand).
 - `droop` (hangs down, over the body and not through it), `curl` and `turns`, `clump` (locks and
   tufts), `frizz`, `vary`; `blades` makes flat ones for grass.
-- `wind` with `to` lets it sway in gusts. It is not simulated: hair does not swing after a head
-  that turns.
+- `wind` with `to` lets it sway in gusts. It is not simulated: this hair does not swing after
+  what it grows on. People's own hair does, see `joints.swing`.
 - Strands are real geometry with their colours in the mesh, so they cast shadows on each other and
   go into GLB files. Up to 100,000 a mesh. Bounced light and reflections see thick hair with fewer,
   wider strands.

@@ -43,7 +43,7 @@ fn check(who: &Person, what: &str) {
         for w in &p.weights {
             let sum: f64 = w.iter().map(|w| w.1).sum();
             assert!(
-                (sum - 1.0).abs() < 0.01 && w.len() <= 4,
+                (sum - 1.0).abs() < 1e-6 && w.len() <= 4,
                 "{what} {}: {w:?}",
                 p.name
             );

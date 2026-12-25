@@ -5890,6 +5890,105 @@
         },
         {
           "additionalProperties": false,
+          "description": "Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a\ntail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after\neverything that moves what carries them; it writes their rotations. The hair of people does\nthis by itself after `character.move`, `.play` and `.hold`; call this for wind, for another\nstiffness, or after moving the joints yourself.",
+          "properties": {
+            "character": {
+              "description": "A character: its hair, tail and ears, found by the names of the joints. Or give `nodes`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "collide": {
+              "description": "Default true: it slides over the body of the skeleton that carries it.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "damping": {
+              "description": "0 (swings long) to 1 (no swinging after). Default 0.35, with `character` 0.6.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "Default: the first frame of what carries them.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "gravity": {
+              "description": "Default: the shape it has is how it hangs. A number pulls it down from that shape, 1 as on\nearth: for a chain that was built sticking out.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "limit_deg": {
+              "description": "Most degrees each joint may turn away from the shape. Default 80, with `character` 35.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "nodes": {
+              "description": "The first of each chain; all below it swing too. What they are attached to must be their\nparent.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "joints.swing",
+              "type": "string"
+            },
+            "stiffness": {
+              "description": "0 (a rope) to 1 (barely bends): how strongly it goes back to its shape. Default 0.25, with\n`character` 0.35.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Default: the last frame of what carries them. Give a later one to see it come to rest.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Metres per second, with gusts.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Have a character take a thing in its hand, carry it and put it down. The arm reaches out in\nthe 0.8 s before `from`; back and knees bend as far as is needed; the fingers close until\nthey touch. Then the thing goes along with the character, upright. Call it after the\n`character.move` and `character.play` that cover these frames. If the thing is out of reach\nat `from`, it is in the hand from then on (with a warning): so a character can just be given\nsomething to hold.",
           "properties": {
             "carry": {

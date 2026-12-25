@@ -95,7 +95,10 @@ fn read(raw: Vec<u8>) -> Data {
     let joints = r.take(4 * n).to_vec();
     let shares = r.take(4 * n);
     let weights = (0..n).map(|i| {
-        let all = (4 * i..4 * i + 4).map(|k| (joints[k], f64::from(shares[k]) / 255.0));
+        // Bytes do not quite add up to one; what is missing would pull a point back to where the
+        // walk began.
+        let sum: f64 = shares[4 * i..4 * i + 4].iter().map(|v| f64::from(*v)).sum();
+        let all = (4 * i..4 * i + 4).map(|k| (joints[k], f64::from(shares[k]) / sum.max(1.0)));
         all.filter(|w| w.1 > 0.0).collect()
     });
     let weights = weights.collect();
