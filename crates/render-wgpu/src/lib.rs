@@ -123,6 +123,9 @@ fn see_all(
 }
 
 fn stand_back(cam: &engine3d_scene::model::Camera, by: f64) -> engine3d_scene::model::Camera {
+    if by == 0.0 {
+        return cam.clone();
+    }
     let eye = DVec3::from_array(cam.eye) - cam.ahead() * by;
     engine3d_scene::model::Camera {
         eye: eye.to_array(),
@@ -445,7 +448,13 @@ fn render(
         .filter(|(_, l)| l.shadows)
         .filter_map(|(i, l)| Some((i, l.sun_dir()?)))
         .collect();
-    gpu.reserve_sun_shadows(suns.len());
+    if !suns.is_empty() {
+        gpu.reserve_sun_shadows(suns.len() + gpu::FINE_MAPS);
+    }
+    let brightest = suns.iter().map(|s| s.0).max_by(|a, b| {
+        let of = |i: usize| lights[i].intensity;
+        of(*a).total_cmp(&of(*b))
+    });
     // The sky belongs to the strongest sun.
     let kept = match photo {
         Some(kept) => Some(kept),
@@ -851,16 +860,22 @@ fn render(
                         })
                 });
                 let palettes = Palettes::new(gpu, &draw);
+                let sun_maps: Vec<prep::SunMap> = (suns.iter().zip(&sun_fits))
+                    .map(|(&(light, dir), fit)| {
+                        let (matrix, texel) = prep::shadow_matrix(dir, fit);
+                        prep::SunMap {
+                            light,
+                            dir,
+                            matrix,
+                            texel,
+                            fine: false,
+                        }
+                    })
+                    .collect();
                 let sun_shadows = match &instances {
-                    Some(inst) => sun_shadow_pass(
-                        gpu,
-                        &suns,
-                        &sun_fits,
-                        &draw,
-                        inst,
-                        palettes.as_ref(),
-                        &mut stats,
-                    ),
+                    Some(inst) => {
+                        sun_shadow_pass(gpu, &sun_maps, &draw, inst, palettes.as_ref(), &mut stats)
+                    }
                     None => Vec::new(),
                 };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
@@ -1000,6 +1015,17 @@ fn render(
                         let veil = gpu::veil(&gpu.device, &gpu.queue, size, &data);
                         Some((Arc::new(seen), veil))
                     });
+                    let mut sun_shadows = sun_shadows.clone();
+                    let main = sun_maps.iter().find(|m| Some(m.light) == brightest);
+                    if let (Some(main), Some(inst)) = (main, &instances) {
+                        let fine = prep::fine_maps(cam, aspect, main, &shadow_fit);
+                        if !fine.is_empty() {
+                            let maps = [&sun_maps[..], &fine].concat();
+                            let palettes = palettes.as_ref();
+                            sun_shadows =
+                                sun_shadow_pass(gpu, &maps, &draw, inst, palettes, &mut stats);
+                        }
+                    }
                     let mut uniform = prep::frame_uniform(&ViewSetup {
                         view_proj,
                         view,
@@ -1402,43 +1428,28 @@ fn draw_skinned(
     }
 }
 
-/// Draw the shadow map of each sun, given as (light, direction), unless a layer already
-/// holds it. `fits` is what each map covers.
+/// Draw each of these shadow maps unless a layer already holds it.
 fn sun_shadow_pass(
     gpu: &Gpu,
-    suns: &[(usize, DVec3)],
-    fits: &[engine3d_geometry::Aabb],
+    maps: &[prep::SunMap],
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
     stats: &mut RenderStats,
 ) -> Vec<prep::SunShadow> {
-    let places: Vec<(glam::DMat4, f64)> = suns
+    let keys: Vec<blake3::Hash> = maps
         .iter()
-        .zip(fits)
-        .map(|((_, dir), fit)| prep::shadow_matrix(*dir, fit))
+        .map(|m| prep::shadow_key(m.dir, &m.matrix, draw))
         .collect();
-    let keys: Vec<blake3::Hash> = suns
-        .iter()
-        .zip(&places)
-        .map(|((_, dir), (matrix, _))| prep::shadow_key(*dir, matrix, draw))
-        .collect();
-    let mut out = Vec::with_capacity(suns.len());
-    for ((&(light, _), &(matrix, texel)), (layer, stale)) in
-        suns.iter().zip(&places).zip(gpu.sun_shadows.assign(&keys))
-    {
-        out.push(prep::SunShadow {
-            light,
-            layer,
-            matrix,
-            texel,
-        });
+    let mut out = Vec::with_capacity(maps.len());
+    for (&map, (layer, stale)) in maps.iter().zip(gpu.sun_shadows.assign(&keys)) {
+        out.push(prep::SunShadow { map, layer });
         if !stale {
             stats.shadow_maps_reused += 1;
             continue;
         }
         let mut uniform = <gpu::FrameUniform as bytemuck::Zeroable>::zeroed();
-        uniform.light_view_proj = matrix.as_mat4().to_cols_array_2d();
+        uniform.light_view_proj = map.matrix.as_mat4().to_cols_array_2d();
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

@@ -27,6 +27,10 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
 /// Directional lights that cast shadows, each with a shadow map of its own.
 pub const MAX_SUNS: usize = 4;
+/// Finer maps of the strongest sun for what one camera sees: see `prep::fine_maps`.
+pub const FINE_MAPS: usize = 3;
+/// Shadow maps of directional lights in one picture.
+pub const SUN_MAPS: usize = MAX_SUNS + FINE_MAPS;
 /// Lights in a frame; each point or spot light among them can cast shadows.
 pub const MAX_LIGHTS: usize = 16;
 /// Face size of a point or spot light's cube shadow map.
@@ -138,10 +142,11 @@ pub struct FrameUniform {
     pub gi: [f32; 4],
     /// Colour behind everything (linear), shown as it is.
     pub background: [f32; 4],
-    /// Per directional light with shadows (its layer is in `light_shadow`): world to shadow
-    /// map, and the size of a texel and the depth range in metres.
-    pub sun_view_proj: [[[f32; 4]; 4]; MAX_SUNS],
-    pub sun_size: [[f32; 4]; MAX_SUNS],
+    /// Per shadow map of a directional light (which one is in `light_shadow`): world to map;
+    /// size of a texel and depth range in metres, least share of that range between a caster
+    /// and what it shades, layer.
+    pub sun_view_proj: [[[f32; 4]; 4]; SUN_MAPS],
+    pub sun_size: [[f32; 4]; SUN_MAPS],
     /// From the corners of the picture to directions from the camera.
     pub rays: [[f32; 4]; 4],
     /// The disc of the sun in the sky: direction to it and radiance times exposure.

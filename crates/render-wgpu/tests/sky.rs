@@ -278,6 +278,40 @@ fn clouds_shade_the_land_and_drift() {
 }
 
 #[test]
+fn small_things_in_a_big_land_have_sharp_shadows() {
+    let Some(rt) = renderer() else { return };
+    // Three pales 40 cm wide and as far apart, on land of a kilometre.
+    let mut ops = json!([
+        sun(45.0, 180.0),
+        {"op":"material.create","id":"m","base_color":[0.6,0.6,0.6,1],"roughness":1},
+        {"op":"mesh.plane","id":"p","size":[1000,1000]},
+        {"op":"mesh.box","id":"b","size":[0.4,3,0.4]},
+        {"op":"node.create","id":"n","mesh":"p","material":"m"},
+        look([0.0, 9.0, 4.0], [0.0, 0.0, 2.0])
+    ]);
+    for (i, x) in [-0.8, 0.0, 0.8].iter().enumerate() {
+        let pale = json!({"op":"node.create","id":format!("pale{i}"),"mesh":"b","material":"m",
+                          "translation":[x,1.5,0]});
+        ops.as_array_mut().unwrap().push(pale);
+    }
+    for quality in ["standard", "high"] {
+        let s = shot(&rt, ops.clone(), json!({"quality":quality}));
+        // Along a line across the shadows, which fall towards the camera or away from it.
+        let changes = (20..76).map(|y| {
+            let row: Vec<i32> = (0..N).map(|x| s.at(x, y).iter().sum()).collect();
+            let (lo, hi) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+            if hi - lo < 150 {
+                return 0;
+            }
+            let dark: Vec<bool> = row.iter().map(|v| v * 2 < lo + hi).collect();
+            dark.windows(2).filter(|w| w[0] != w[1]).count()
+        });
+        let rows = changes.filter(|n| *n == 6).count();
+        assert!(rows > 12, "{quality}: {rows} rows show three shadows");
+    }
+}
+
+#[test]
 fn far_things_pale_in_haze() {
     let Some(rt) = renderer() else { return };
     // Two black walls that look equally large, one ten times as far away.

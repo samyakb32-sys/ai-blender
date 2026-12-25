@@ -66,6 +66,15 @@ impl<'a> Around<'a> {
         }
     }
 
+    /// Angular radius of suns: a large lamp in a studio; in the open little more than the real
+    /// one's 0.0047, or shadows of trees and houses would be blurs.
+    pub fn sun_width(&self) -> f32 {
+        match self {
+            Around::Sky(_) => 0.007,
+            _ => 0.02,
+        }
+    }
+
     /// Radiance from direction `d`, blurred for `rough` (1: diffuse), in cd/m2 for the sky and
     /// relative for the others: `environment` in shader.wgsl.
     pub fn light(&self, d: Vec3, rough: f32) -> Vec3 {

@@ -106,8 +106,12 @@ PNGs on the same machine.
 - **Shadows**: each of the four strongest suns with `shadows` on (or the default key light,
   when a scene has no lights) gets a 2048² shadow map fitted to the drawn objects, with 3x3 PCF. It is
   drawn once per frame and shared by all cameras, and reused across requests while the
-  light and the shadow casters are unchanged. Turn it off per light with
-  `"shadows": false`.
+  light and the shadow casters are unchanged. Where a scene is larger than 40 m, the strongest sun gets
+  up to three finer maps per camera on top: right before it, within a sixth of the scene, and round
+  what it looks at (aim it at the subject), so that a car in a valley has the shadow of a car. In the
+  valley test that made a small standard picture about 30 % slower. With `quality: "high"` a sun
+  is as narrow as the real one under `preset: "sky"`, and like a large lamp elsewhere. Turn shadows
+  off per light with `"shadows": false`.
 - **Exposure**: physical, in EV100 (`exposure = 1 / (1.2 · 2^EV)`). Set
   `"exposure_ev100": 11.5` on the render output, or leave it out and it is chosen so that
   a white surface facing the key light comes out at 0.9 before tone mapping. The value

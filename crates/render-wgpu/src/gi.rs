@@ -161,8 +161,6 @@ pub struct Lighting<'a> {
     pub clouds: Option<&'a crate::clouds::Shade>,
 }
 
-/// Angular radius of the sun, as in shader.wgsl.
-const SUN_ANGLE: f32 = 0.02;
 /// Rays to each lamp for the shadows of glass, per texel.
 const GLASS_RAYS: usize = 6;
 /// Rays to each area light per texel along each side, and more where some are blocked.
@@ -209,7 +207,11 @@ impl Lighting<'_> {
                     .clouds
                     .filter(|c| c.light == i)
                     .map_or(1.0, |c| c.at(pos));
-                ((d + spread(d, SUN_ANGLE)).normalize(), f32::INFINITY, k)
+                (
+                    (d + spread(d, self.around.sun_width())).normalize(),
+                    f32::INFINITY,
+                    k,
+                )
             }
             LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
                 let near = self.near.get(i).copied().unwrap_or(1e-3);
@@ -1327,7 +1329,7 @@ impl Scene {
             let wide = if a.max.is_finite() {
                 light.radius as f32
             } else {
-                self.radius * 4.0 * SUN_ANGLE
+                self.radius * 4.0 * l.around.sun_width()
             };
             if !light.shadows || !self.near_glass(org, a.dir, a.max, wide) {
                 open += e;

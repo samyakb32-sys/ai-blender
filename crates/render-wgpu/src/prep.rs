@@ -7,7 +7,9 @@ use engine3d_geometry::Aabb;
 use engine3d_scene::{Light, Material, Pose, Scene};
 use glam::{DMat3, DMat4, DVec3};
 
-use crate::gpu::{material_key, FrameUniform, Instance, MAX_LIGHTS, MAX_SUNS, SHADOW_SIZE};
+use crate::gpu::{
+    material_key, FrameUniform, Instance, FINE_MAPS, MAX_LIGHTS, MAX_SUNS, SHADOW_SIZE,
+};
 
 /// Illuminance of the light added to scenes that have none.
 pub const DEFAULT_LUX: f64 = 10_000.0;
@@ -630,15 +632,86 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
     (all, warnings)
 }
 
-/// A directional light's shadow map.
+/// A directional light's shadow map: what it is to show.
 #[derive(Clone, Copy)]
-pub struct SunShadow {
-    /// Index of the light, and layer of its map.
+pub struct SunMap {
+    /// Index of the light.
     pub light: usize,
-    pub layer: usize,
+    pub dir: DVec3,
     pub matrix: DMat4,
     /// Metres.
     pub texel: f64,
+    /// Shows a part of the scene only, on top of the map of all of it.
+    pub fine: bool,
+}
+
+/// One that is drawn, and in which layer.
+#[derive(Clone, Copy)]
+pub struct SunShadow {
+    pub map: SunMap,
+    pub layer: usize,
+}
+
+/// In a landscape one texel of `whole`, the map of all there is, is half a metre: shadows of
+/// cars and people are a blur. So up to three finer ones, finest first: of what is right before
+/// the camera, of what is within a sixth of the scene, and of what it looks at.
+pub fn fine_maps(
+    cam: &engine3d_scene::Camera,
+    aspect: f64,
+    whole: &SunMap,
+    all: &Aabb,
+) -> Vec<SunMap> {
+    let reach = (all.max - all.min).length() * 0.5;
+    if all.is_empty() || reach < 20.0 {
+        return Vec::new();
+    }
+    // Steps, so that the texels stay where they are while things move a little.
+    let step = |r: f64| 2f64.powf((r.log2() * 4.0).ceil() / 4.0);
+    let (eye, ahead) = (DVec3::from_array(cam.eye), cam.ahead());
+    let away = (DVec3::from_array(cam.target) - eye).length();
+    let wide = (1.0 + aspect * aspect).sqrt();
+    let mut balls: Vec<(DVec3, f64)> = Vec::new();
+    if let Some(high) = cam.ortho_height {
+        let near = eye + ahead * (all.center() - eye).dot(ahead);
+        balls.push((near, step(high * 0.5 * wide * 1.6)));
+    } else {
+        // Half of the picture's diagonal at one metre.
+        let t = (cam.vertical_fov_deg.to_radians() * 0.5).tan() * wide;
+        balls.push((eye + ahead * away, step(away * t * 1.3)));
+        for part in [36.0, 6.0] {
+            // The ball around the pyramid that is seen, eye and all.
+            let r = step(reach / part);
+            balls.push((eye + ahead * (r / t.max(1.0)), r));
+        }
+    }
+    balls.retain(|(c, r)| {
+        let outside = *c - c.clamp(all.min, all.max);
+        *r < reach / 3.0 && *r > reach / 1000.0 && outside.length() < *r
+    });
+    balls.sort_by(|a, b| a.1.total_cmp(&b.1));
+    balls.dedup_by(|b, a| b.1 < a.1 * 1.5 && b.0.distance(a.0) < a.1 * 0.3);
+    let up = if whole.dir.y.abs() > 0.99 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let view = DMat4::look_at_rh(DVec3::ZERO, whole.dir, up);
+    // Whatever stands between here and the sun casts its shadow here.
+    let deep = all.corners().map(|c| view.transform_point3(c).z);
+    let near = -deep.iter().copied().fold(f64::NEG_INFINITY, f64::max) - 1.0;
+    let far = -deep.iter().copied().fold(f64::INFINITY, f64::min) + 1.0;
+    let map = |(at, r): (DVec3, f64)| {
+        let texel = 2.0 * r / SHADOW_SIZE as f64;
+        let c = (view.transform_point3(at) / texel).round() * texel;
+        let proj = DMat4::orthographic_rh(c.x - r, c.x + r, c.y - r, c.y + r, near, far);
+        SunMap {
+            matrix: proj * view,
+            texel,
+            fine: true,
+            ..*whole
+        }
+    };
+    balls.into_iter().take(FINE_MAPS).map(map).collect()
 }
 
 /// Near and far planes of a point light's cube shadow map: far reaches the farthest
@@ -1014,16 +1087,30 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         0.0,
     ];
     let soft = if v.soft_shadows { 1.0 } else { 0.0 };
-    u.shadow = [1.0 / SHADOW_SIZE as f32, 0.0, 0.0, soft];
-    for s in v.sun_shadows {
-        u.light_shadow[s.light][3] = s.layer as f32 + 1.0;
-        u.sun_view_proj[s.layer] = s.matrix.as_mat4().to_cols_array_2d();
+    u.shadow = [
+        1.0 / SHADOW_SIZE as f32,
+        v.around.sun_width().tan(),
+        0.0,
+        soft,
+    ];
+    for (i, SunShadow { map: s, layer }) in v.sun_shadows.iter().enumerate() {
+        let of = &mut u.light_shadow[s.light];
+        if !s.fine {
+            of[3] = i as f32 + 1.0;
+        } else {
+            if of[1] == 0.0 {
+                of[0] = i as f32;
+            }
+            of[1] += 1.0;
+        }
+        u.sun_view_proj[i] = s.matrix.as_mat4().to_cols_array_2d();
         // Depth range of the orthographic shadow map in metres (its z row scales by
         // 1 / (far - near)), for contact-hardening penumbrae.
         let m = &s.matrix;
         let zrow = DVec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
         let range = 1.0 / zrow.length().max(1e-12);
-        u.sun_size[s.layer] = [s.texel as f32, range as f32, 0.0, 0.0];
+        let least = if s.fine { 3.0 * s.texel / range } else { 5e-4 };
+        u.sun_size[i] = [s.texel as f32, range as f32, least as f32, *layer as f32];
     }
     u.counts[0] = v.lights.len() as u32;
     for s in v.lamp_shadows {
@@ -1081,6 +1168,80 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finer_shadow_maps_only_where_a_scene_is_big() {
+        let cam = |eye: [f64; 3], target: [f64; 3]| engine3d_scene::Camera {
+            eye,
+            target,
+            up: [0.0, 1.0, 0.0],
+            vertical_fov_deg: 45.0,
+            near: 0.05,
+            far: 1000.0,
+            ortho_height: None,
+            moves: Default::default(),
+            even: false,
+            gentle: false,
+        };
+        let dir = DVec3::new(-1.0, -1.0, -0.4).normalize();
+        let maps = |half: f64, c: &engine3d_scene::Camera| {
+            let all = Aabb {
+                min: DVec3::new(-half, 0.0, -half),
+                max: DVec3::new(half, half * 0.3, half),
+            };
+            let (matrix, texel) = shadow_matrix(dir, &all);
+            let whole = SunMap {
+                light: 0,
+                dir,
+                matrix,
+                texel,
+                fine: false,
+            };
+            (fine_maps(c, 1.6, &whole, &all), texel)
+        };
+        let near = cam([0.0, 2.0, 10.0], [0.0, 1.0, 0.0]);
+        assert!(maps(5.0, &near).0.is_empty());
+        for (c, looks_at) in [
+            (near, DVec3::Y),
+            // From afar through a long lens.
+            (
+                engine3d_scene::Camera {
+                    vertical_fov_deg: 3.0,
+                    ..cam([0.0, 40.0, 280.0], [60.0, 2.0, -100.0])
+                },
+                DVec3::new(60.0, 2.0, -100.0),
+            ),
+            (
+                engine3d_scene::Camera {
+                    ortho_height: Some(12.0),
+                    ..cam([200.0, 200.0, 200.0], [0.0, 0.0, 0.0])
+                },
+                DVec3::ZERO,
+            ),
+        ] {
+            let (fine, coarse) = maps(300.0, &c);
+            assert!((1..=3).contains(&fine.len()));
+            assert!(fine.windows(2).all(|w| w[0].texel <= w[1].texel));
+            // What it looks at: in one whose texels are no larger than a pixel of 600.
+            let away = (looks_at - DVec3::from_array(c.eye)).length();
+            let high = c
+                .ortho_height
+                .unwrap_or(2.0 * away * (c.vertical_fov_deg / 2.0).to_radians().tan());
+            let holds = |m: &&SunMap| {
+                let p = m.matrix.project_point3(looks_at);
+                p.x.abs() < 0.9 && p.y.abs() < 0.9 && (0.0..1.0).contains(&p.z)
+            };
+            let best = fine.iter().find(holds).expect("a map of what is looked at");
+            assert!(
+                best.texel < high / 600.0 && best.texel < coarse / 3.0,
+                "{} {coarse}",
+                best.texel
+            );
+            // Whatever shades it is in there too.
+            let high_up = best.matrix.project_point3(looks_at - dir * 80.0);
+            assert!((0.0..1.0).contains(&high_up.z));
+        }
+    }
 
     #[test]
     fn shadow_matrix_maps_bounds_into_clip_volume() {
