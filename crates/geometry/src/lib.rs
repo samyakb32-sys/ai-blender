@@ -22,6 +22,7 @@ pub mod modify;
 pub mod noise;
 pub mod par;
 pub mod particles;
+pub mod path;
 pub mod sculpt;
 pub mod select;
 pub mod subdivide;

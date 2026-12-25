@@ -345,19 +345,31 @@ pub(super) fn floor(
     joints: &BTreeSet<String>,
 ) -> Result<Option<Bvh>, ErrorInfo> {
     let Some(on) = &o.on else { return Ok(None) };
+    surface(scene, cx, on, o.from.unwrap_or(0), &o.character, joints).map(Some)
+}
+
+/// The meshes of these nodes and what is below them at a frame, for `who`, whose `own` nodes
+/// cannot be among them.
+pub(super) fn surface(
+    scene: &Scene,
+    cx: &Ctx,
+    on: &[String],
+    from: i64,
+    who: &str,
+    own: &BTreeSet<String>,
+) -> Result<Bvh, ErrorInfo> {
     let mut all: BTreeSet<String> = BTreeSet::new();
     for (i, id) in on.iter().enumerate() {
         let field = format!("on/{i}");
         require(scene, cx, &field, id, Kind::Node)?;
         let below = subtree(scene, id);
-        if below.iter().any(|n| joints.contains(n)) || below.contains(&o.character) {
-            let m = format!("'{id}' is part of the character itself");
+        if below.iter().any(|n| own.contains(n)) || below.iter().any(|n| n == who) {
+            let m = format!("'{id}' is part of '{who}' itself");
             return Err(invalid(cx, &field, id, m));
         }
         all.extend(below);
     }
     let ids: Vec<&str> = all.iter().map(String::as_str).collect();
-    let from = o.from.unwrap_or(0);
     let pose = poses(scene, cx, Some((from, from)), &ids)?;
     let mut tris = Vec::new();
     for id in &all {
@@ -386,9 +398,9 @@ pub(super) fn floor(
     }
     if tris.is_empty() {
         let m = "nothing to stand on: these nodes have no mesh";
-        return Err(invalid(cx, "on", &o.character, m));
+        return Err(invalid(cx, "on", who, m));
     }
-    Ok(Some(Bvh::new(&tris)))
+    Ok(Bvh::new(&tris))
 }
 
 pub(super) fn too_long(cx: &Ctx, id: &str) -> ErrorInfo {

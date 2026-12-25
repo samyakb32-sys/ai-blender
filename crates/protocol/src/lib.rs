@@ -70,6 +70,10 @@ pub enum Op {
     MeshLathe(MeshLathe),
     #[serde(rename = "mesh.tube")]
     MeshTube(MeshTube),
+    #[serde(rename = "mesh.sweep")]
+    MeshSweep(MeshSweep),
+    #[serde(rename = "node.move")]
+    NodeMove(NodeMove),
     #[serde(rename = "mesh.subdivide")]
     MeshSubdivide(MeshSubdivide),
     #[serde(rename = "mesh.sculpt")]
@@ -226,6 +230,8 @@ impl Op {
             Op::MeshCushion(_) => "mesh.cushion",
             Op::MeshLathe(_) => "mesh.lathe",
             Op::MeshTube(_) => "mesh.tube",
+            Op::MeshSweep(_) => "mesh.sweep",
+            Op::NodeMove(_) => "node.move",
             Op::MeshSubdivide(_) => "mesh.subdivide",
             Op::MeshSculpt(_) => "mesh.sculpt",
             Op::MeshExtrude(_) => "mesh.extrude",
@@ -485,6 +491,44 @@ pub struct MeshTube {
     pub steps: Option<u32>,
 }
 
+/// Run an outline along a path: roads, kerbs, lane markings, rails, gutters, mouldings, picture
+/// frames, ribbons. Round things: `mesh.tube`. Faces are tagged `side`, `start` and `end`;
+/// textures repeat every metre, across and along.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshSweep {
+    pub id: String,
+    /// Corner points `[right, up]` in metres from the path, looking along it, either way round.
+    /// It closes by itself. A road: `[[-3,-0.1],[3,-0.1],[3,0],[-3,0]]`.
+    pub outline: Vec<[f64; 2]>,
+    /// 2 to 1000 points in metres. A point given twice in a row is a sharp corner; a last point
+    /// equal to the first closes the loop.
+    pub path: Vec<Vec3>,
+    /// Default true. False joins the points with straight pieces, mitred at the corners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Curve steps between two points, 1..=64, default 24.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Default false. True runs a smooth curve through the outline; a point given twice in a
+    /// row is a sharp corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_outline: Option<bool>,
+    /// What is up for the outline, default `[0,1,0]`. A path that climbs straight up, like a
+    /// picture frame on a wall, needs another: `[0,0,1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+    /// Turns the outline from start to end by so many degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist_deg: Option<f64>,
+    /// Size of the outline at each path point. Default 1 everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<Vec<f64>>,
+    /// `[length, gap]` in metres: pieces with gaps between them, as in the middle of a road.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<[f64; 2]>,
+}
+
 /// Round a mesh off (Catmull-Clark subdivision, like Blender's modifier) into a new mesh. A
 /// box becomes a pebble, slightly smaller than its source. Keep the edges in `sharp` crisp.
 /// Best on simple meshes of quads; boolean results come out lumpy.
@@ -643,6 +687,26 @@ pub enum Pattern {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         centered: Option<bool>,
     },
+    /// Copies along a way through points: fence posts, street lamps, sleepers, trees of an
+    /// avenue, beads. The path is in the parent's frame. What is copied stands as if it were
+    /// built at the origin facing +Z: its own place is kept as a distance from the path
+    /// (+X is left of it, looking along). The node itself becomes the first.
+    Path {
+        /// 2 to 1000 points; a last one equal to the first closes the loop.
+        path: Vec<Vec3>,
+        /// Default true: a smooth curve. False: straight pieces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smooth: Option<bool>,
+        /// How many, evenly from end to end. Give this or `spacing`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Metres along the path from one to the next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spacing: Option<f64>,
+        /// Default `level`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<PathTurn>,
+    },
     /// `count` copies rotated about `axis` (default Y) through `center` (default origin),
     /// evenly over `total_deg` (default 360; with less than 360 the last copy lands on it).
     Radial {
@@ -654,6 +718,18 @@ pub enum Pattern {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total_deg: Option<f64>,
     },
+}
+
+/// How something on a path turns with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PathTurn {
+    /// Not at all.
+    None,
+    /// To the side only: it stays upright on a slope.
+    Level,
+    /// Also up and down.
+    Full,
 }
 
 /// One input of `mesh.boolean`: a mesh, placed in the result's frame.
@@ -1777,6 +1853,60 @@ pub struct TexturePattern {
     /// Roughness on top and in the joints, for a `roughness` map. Default `[0.4, 0.9]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<[f64; 2]>,
+}
+
+/// Let a node travel along a path, facing where it goes: cars, trains, boats, birds, planes,
+/// balls. Its children come along. Written as keyframes; the response `notes` tell how far and
+/// how fast. People and animals walk with `character.move`. A camera behind it: `camera.move`
+/// with `follow`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeMove {
+    pub id: String,
+    /// 2 to 1000 points in the world, for the node's origin. A last point equal to the first
+    /// closes the loop.
+    pub path: Vec<Vec3>,
+    /// Default true: a smooth curve. False: straight pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Frame it sets off at, default 0. What it does later than that is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame it arrives at. Give this or `speed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Metres a second. A town car 14, a bicycle 5, a train 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Sets off and stops gently. Default true, on a closed loop false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gentle: Option<bool>,
+    /// Times around a closed loop, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laps: Option<f64>,
+    /// Metres further along the path all the time, default 0: the carriages of a train come
+    /// after its engine with -6, -12 ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    /// Which side of the node is its front, default `+z`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Side>,
+    /// Default `full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<PathTurn>,
+    /// Leans into curves: 0 (default) stays upright, 1 as a motorbike or a plane has to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean: Option<f64>,
+    /// Nodes to drive on, with what is below them: it follows their height and tilts with
+    /// them. Heights in `path` are then above the ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Vec<String>>,
+    /// Nodes below it that roll along: their origin is the hub, the size comes from their mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheels: Option<Vec<String>>,
+    /// Those among the wheels that steer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steers: Option<Vec<String>>,
 }
 
 /// Copy a node into a pattern. Copies share its mesh and material, have the same
@@ -5197,6 +5327,12 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.hair" => {
             r##"{"op":"mesh.hair","id":"fur","source":"body","count":30000,"length":"0.04 + 0.03 * noise(p * 5)","comb":[0,-1.5,0],"color":"mix(#3a2110, #b98a55, along)","clump":0.4}"##
         }
+        "mesh.sweep" => {
+            r#"{"op":"mesh.sweep","id":"road","outline":[[-3,-0.1],[3,-0.1],[3,0],[-3,0]],"path":[[0,0,0],[20,0,5],[40,0,0]]}"#
+        }
+        "node.move" => {
+            r#"{"op":"node.move","id":"car","path":[[0,0,0],[20,0,5],[40,0,0]],"speed":10,"wheels":["wheel_fl","wheel_fr"]}"#
+        }
         "mesh.tree" => {
             r#"{"op":"mesh.tree","id":"oak","kind":"oak","height":8,"seed":3,"wind":[5,0,0],"to":120}"#
         }
@@ -5259,7 +5395,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
     let meant = match name {
         "mesh.pillow" | "mesh.superellipsoid" => "mesh.cushion",
         "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
-        "mesh.sweep" | "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
+        "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
         "mesh.prism" | "mesh.polygon" | "mesh.shape" => "mesh.extrude",
         "mesh.font" | "mesh.letters" | "text.create" => "mesh.text",
@@ -5276,6 +5412,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "fracture" => "node.break",
         "physics.explode" | "physics.explosion" | "physics.burst" => "physics.simulate",
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
+        "node.path" | "node.follow_path" | "node.drive" | "node.travel" | "node.fly"
+        | "vehicle.move" | "car.move" | "track.path" => "node.move",
+        "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",
         "mesh.cloth" | "physics.cloth" | "cloth.simulate" | "physics.drape" => "mesh.drape",

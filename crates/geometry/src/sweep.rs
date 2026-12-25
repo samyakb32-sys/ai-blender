@@ -24,19 +24,24 @@ fn fail<T>(field: &'static str, message: impl Into<String>) -> Result<T, SweepEr
 /// A curve point: position, and where it lies between the given points (2.5 = halfway from
 /// point 2 to point 3, counting repeats).
 #[derive(Debug, Clone, Copy)]
-struct Sample {
-    p: DVec3,
-    at: f64,
+pub(crate) struct Sample {
+    pub(crate) p: DVec3,
+    pub(crate) at: f64,
 }
 
-struct Curve {
-    samples: Vec<Sample>,
-    closed: bool,
+pub(crate) struct Curve {
+    pub(crate) samples: Vec<Sample>,
+    pub(crate) closed: bool,
 }
 
 /// Curve through `points`. With `mirror_ends`, an end on the Y axis (x = 0) continues into
 /// its mirror image, so a lathed end is round there instead of pointed.
-fn curve(points: &[DVec3], smooth: bool, steps: u32, mirror_ends: bool) -> Option<Curve> {
+pub(crate) fn curve(
+    points: &[DVec3],
+    smooth: bool,
+    steps: u32,
+    mirror_ends: bool,
+) -> Option<Curve> {
     let size = points
         .iter()
         .fold(0.0f64, |m, p| m.max((*p - points[0]).abs().max_element()));
@@ -200,7 +205,7 @@ fn segment_distance(p: DVec2, a: DVec2, b: DVec2) -> f64 {
 }
 
 /// Index of the first segment that properly crosses a later one.
-fn crossing(line: &[DVec2], closed: bool) -> Option<usize> {
+pub(crate) fn crossing(line: &[DVec2], closed: bool) -> Option<usize> {
     let n = line.len();
     let segs = if closed { n } else { n - 1 };
     let seg = |i: usize| (line[i], line[(i + 1) % n]);

@@ -19,6 +19,8 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "along_ops.rs"]
+pub(super) mod along_ops;
 #[path = "beast_ops.rs"]
 mod beast_ops;
 #[path = "break_ops.rs"]
@@ -471,6 +473,13 @@ fn pattern_matrices(cx: &Ctx, field: &str, pat: &Pattern) -> Result<Vec<DMat4>, 
                 })
                 .collect())
         }
+        Pattern::Path {
+            path,
+            smooth,
+            count,
+            spacing,
+            turn,
+        } => along_ops::spots(cx, field, path, *smooth, *count, *spacing, *turn),
     }
 }
 
@@ -734,6 +743,16 @@ pub(super) fn node_pattern(
     for (i, m) in mats.iter().enumerate() {
         if i == 0 && *m == DMat4::IDENTITY {
             continue; // the original
+        }
+        if i == 0 && matches!(o.pattern, Pattern::Path { .. }) {
+            // The original goes to the beginning of the path.
+            let (_, pr, _) = m.to_scale_rotation_translation();
+            let mut n = (*src).clone();
+            n.local.translation = finite3(cx, "pattern", m.transform_point3(t).to_array())?;
+            n.local.rotation = (pr * r).normalize().to_array();
+            scene.nodes.insert(o.id.clone(), Arc::new(n));
+            ch.update(&o.id);
+            continue;
         }
         let id = format!("{prefix}_{i}");
         new_id_at(scene, cx, "prefix", &id)?;
@@ -1383,6 +1402,12 @@ pub(super) fn scene_import(
             warnings.push(format!(
                 "node '{node_id}': skin has {} joints (limit {MAX_JOINTS}); not skinned",
                 joints.len()
+            ));
+            continue;
+        }
+        if !gs.inverse_bind.iter().all(|m| super::in_range(m)) {
+            warnings.push(format!(
+                "node '{node_id}': its skin has numbers beyond any use; not skinned"
             ));
             continue;
         }

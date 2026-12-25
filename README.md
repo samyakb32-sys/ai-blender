@@ -885,6 +885,32 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
 
+### Roads, rails and things that drive
+
+![A red car on a coast road with palms, lamps and a railing, seen from a camera that follows it](docs/images/along.gif)
+
+![A toy train on a loop of rails](docs/images/train.jpg)
+*`examples/along.jsonl`: the road, its markings, kerbs, railing, lamps and palms all take the same `path`.*
+
+```json
+{"op":"mesh.sweep","id":"road_m","outline":[[-3.4,-0.1],[3.4,-0.1],[3.4,0.05],[-3.4,0.05]],"path":[[-90,0,10],[-20,0,-6],[45,0,10]]}
+{"op":"mesh.sweep","id":"line_m","outline":[[-0.07,0.04],[0.07,0.04],[0.07,0.058],[-0.07,0.058]],"path":[[-90,0,10],[-20,0,-6],[45,0,10]],"dash":[2,3]}
+{"op":"node.pattern","id":"lamp","pattern":{"kind":"path","path":[[-90,0,10],[-20,0,-6],[45,0,10]],"spacing":18}}
+{"op":"node.move","id":"car","path":[[-90,0,10],[-20,0,-6],[45,0,10]],"speed":14,"wheels":["fl","fr","rl","rr"],"steers":["fl","fr"]}
+```
+
+- `mesh.sweep` runs an `outline` (`[right, up]`, looking along) along a path: roads, kerbs, rails,
+  mouldings, picture frames. `dash` cuts it into pieces, `sizes` and `twist_deg` change it on the way,
+  `"smooth":false` mitres the corners. A path that climbs straight up needs another `up`.
+- `node.pattern` with `"kind":"path"` spaces copies along one, by `count` or `spacing`. The node's own
+  place is its distance from the path: `[2,0,0]` is 2 m to the left.
+- `node.move` lets a node travel: by `speed` or arriving `to` a frame, setting off and braking gently.
+  `wheels` roll as far as it goes and `steers` turn into the curve; `on` follows the height and tilt
+  of terrain; `lean` 1 leans a motorbike or a plane into curves; `offset` keeps the carriages of a
+  train behind each other; `laps` goes round a closed path. `camera.move` with `follow` goes along.
+- Not covered: suspension, skids, traffic that avoids each other, a loop the loop (up stays up), and
+  roads that lay themselves over hills: give their path the heights.
+
 ### Trees and bushes
 
 ![An autumn park in the wind: a woman in a long skirt walks between an orange and a yellow tree](docs/images/trees.gif)
@@ -1584,8 +1610,8 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
-  `scene.import`, `node.pattern`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+  `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,

@@ -59,6 +59,9 @@ START = [
     {"op": "mesh.displace", "id": "m_n", "source": "m_s", "height": 0.1},
     {"op": "mesh.plane", "id": "m_f", "divisions": 6},
     *({"op": "node.create", "id": f"n_{i}", "mesh": ["m_b", "m_c", "m_s"][i % 3], "translation": [i * 1.5, i % 2, 0]} for i in range(5)),
+    {"op": "node.create", "id": "drive", "mesh": "m_b"}, {"op": "node.create", "id": "wheel", "mesh": "m_c", "parent": "drive"},
+    {"op": "node.move", "id": "drive", "path": [[0, 0, 5], [4, 0, 6], [6, 1, 9]], "speed": 8, "from": 2, "on": ["n_0"], "lean": 1, "offset": -1, "wheels": ["wheel"], "steers": ["wheel"]},
+    {"op": "node.create", "id": "bead", "mesh": "m_s"}, {"op": "node.pattern", "id": "bead", "pattern": {"kind": "path", "path": [[0, 3, 5], [2, 3, 6], [5, 4, 5], [0, 3, 5]], "count": 5, "turn": "full"}},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
     {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
     {"op": "node.create", "id": "cork", "mesh": "m_b", "translation": [0, 6.4, 0], "scale": [0.4, 0.4, 0.4]},
@@ -69,6 +72,7 @@ START = [
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
     {"op": "mesh.liquid", "id": "m_qf", "fill": [{"at": [0, 6, 0], "size": [1, 0.5, 1]}], "within": {"min": [-0.6, 5.6, -0.6], "max": [0.6, 7, 0.6]}, "walls": True, "foam": 2, "floats": [{"node": "cork", "density": 300}], "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
+    {"op": "mesh.sweep", "id": "m_sw", "outline": [[-1, 0], [1, 0], [1, 0.2]], "path": [[0, 0, 0], [3, 0, 1], [6, 1, 0]], "sizes": [1, 2, 1], "twist_deg": 20, "dash": [1, 0.5], "steps": 4},
     {"op": "mesh.tree", "id": "m_tr", "kind": "willow", "detail": 0.05, "wind": [3, 0, 1], "to": 6},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
@@ -331,7 +335,10 @@ FOUND = {}
 def finding(kind, detail, request):
     key = f"{kind}: {detail[:140]}"
     if key not in FOUND:
-        print(f"FOUND {key}\n  {json.dumps(request)[:1500]}", flush=True)
+        full = os.path.join(tempfile.gettempdir(), f"fuzz_found_{os.getpid()}_{len(FOUND)}.json")
+        with open(full, "w") as f:
+            json.dump(request, f)
+        print(f"FOUND {key}\n  whole: {full}\n  {json.dumps(request)[:1500]}", flush=True)
     FOUND[key] = FOUND.get(key, 0) + 1
 
 
