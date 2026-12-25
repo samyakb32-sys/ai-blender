@@ -4819,7 +4819,9 @@ pub struct RenderRequest {
     /// and `fringe`. Changes only the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
-    /// `color`, `object_id`, `depth`. Default `["color"]`.
+    /// `color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,
+    /// `normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red
+    /// occlusion, green roughness, blue metalness). Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
     /// Include the PNG bytes as base64 in the response (small previews only).

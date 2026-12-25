@@ -47,6 +47,7 @@ is printed per request.
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
 | `scans.jsonl` | `mesh.import` of a coloured PLY scan and of a 3MF print file in inches with parts made of parts; a cloud of points without faces is rejected (needs `--assets examples/assets`) |
+| `layers.jsonl` | One view as a picture and as `base_color`, `normal`, `surface`, `depth` and `object_id`, for work in other programs; an unknown pass is rejected |
 | `speak.jsonl` | `character.speak`: a woman and a dog talk, in English and Hindi, as a film with made voices (`say`) and subtitles; saying nothing is rejected |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI); a missing photo is rejected. Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |

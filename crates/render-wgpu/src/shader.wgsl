@@ -1181,3 +1181,25 @@ fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
     out.depth = select(in.view_depth, -in.view_depth, in.ground > 0.5);
     return out;
 }
+
+struct LayersOut {
+    // In all of them, a: 1 where there is something.
+    @location(0) base: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) finish: vec4<f32>,
+};
+
+// What the surface itself is like, whatever the light.
+@fragment
+fn fs_layers(in: VertexOut, @builtin(front_facing) front: bool) -> LayersOut {
+    let s = surface(in, front);
+    // Such a floor is no thing of its own: only shadows show on it.
+    if (in.ground > 0.5 && (frame.background.w > 1.5 || frame.disc_dir.w > 0.5)) {
+        discard;
+    }
+    var out: LayersOut;
+    out.base = vec4<f32>(min(s.base.rgb, vec3<f32>(1.0)), 1.0);
+    out.normal = vec4<f32>(s.n * 0.5 + 0.5, 1.0);
+    out.finish = vec4<f32>(s.occlusion, s.rough, s.metallic, 1.0);
+    return out;
+}

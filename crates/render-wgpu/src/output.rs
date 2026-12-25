@@ -5,7 +5,10 @@ use engine3d_protocol::VisibleObject;
 use engine3d_scene::{Pose, Scene};
 use glam::{DMat4, DVec4};
 
-use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, DEPTH_OUT_FORMAT, ID_FORMAT};
+use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, DEPTH_OUT_FORMAT, ID_FORMAT, LAYER_FORMATS};
+
+/// The passes that tell what surfaces are like, in the order of [`LAYER_FORMATS`].
+pub const LAYERS: [&str; 3] = ["base_color", "normal", "surface"];
 
 /// Render targets and one staging buffer for one image size: a slot of the batch queue.
 pub struct Targets {
@@ -21,14 +24,17 @@ pub struct Targets {
     depth_out: wgpu::Texture,
     pub depth_out_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
-    /// Colour, ID and depth planes at their own offsets.
+    /// Of [`LAYERS`], if one is asked for.
+    layers: Vec<wgpu::Texture>,
+    pub layer_views: Vec<wgpu::TextureView>,
+    /// Colour, ID, depth and layer planes at their own offsets.
     staging: wgpu::Buffer,
     /// Bytes per padded row (every plane is 4 bytes per pixel).
     row: u32,
 }
 
 impl Targets {
-    pub fn new(dev: &wgpu::Device, w: u32, h: u32, samples: u32) -> Targets {
+    pub fn new(dev: &wgpu::Device, w: u32, h: u32, samples: u32, layers: bool) -> Targets {
         let tex = |label, format, usage, count| {
             dev.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -56,11 +62,16 @@ impl Targets {
             (samples > 1).then(|| view(&tex("color msaa", COLOR_FORMAT, attach, samples)));
         let color_depth = view(&tex("color depth", DEPTH_FORMAT, attach, samples));
         let depth_view = view(&tex("id depth", DEPTH_FORMAT, attach, 1));
+        let layers: Vec<_> = LAYER_FORMATS
+            .iter()
+            .filter(|_| layers)
+            .map(|f| tex("layer", *f, out, 1))
+            .collect();
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let row = (w * 4).div_ceil(align) * align;
         let staging = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: row as u64 * h as u64 * 3,
+            size: row as u64 * h as u64 * (3 + layers.len() as u64),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -73,6 +84,8 @@ impl Targets {
             id_view: view(&id),
             depth_out_view: view(&depth_out),
             depth_view,
+            layer_views: layers.iter().map(view).collect(),
+            layers,
             color,
             id,
             depth_out,
@@ -88,6 +101,7 @@ impl Targets {
     pub fn copy_out(&self, enc: &mut wgpu::CommandEncoder) {
         for (i, tex) in [&self.color, &self.id, &self.depth_out]
             .into_iter()
+            .chain(&self.layers)
             .enumerate()
         {
             enc.copy_texture_to_buffer(
@@ -129,7 +143,7 @@ impl Targets {
             .get_mapped_range()
             .map_err(|e| format!("GPU readback failed: {e}"))?;
         let tight = (self.w * 4) as usize;
-        let mut planes: [Vec<u8>; 3] = Default::default();
+        let mut planes: Vec<Vec<u8>> = vec![Vec::new(); 3 + self.layers.len()];
         for (i, out) in planes.iter_mut().enumerate() {
             out.reserve(tight * self.h as usize);
             let base = i * self.plane() as usize;
@@ -140,13 +154,15 @@ impl Targets {
         }
         drop(data);
         self.staging.unmap();
-        let [color, ids, depth] = planes;
+        let layers = planes.split_off(3);
+        let [color, ids, depth] = <[_; 3]>::try_from(planes).unwrap_or_default();
         Ok(Readback {
             w: self.w,
             h: self.h,
             color,
             ids: bytemuck::pod_collect_to_vec(&ids),
             depth: bytemuck::pod_collect_to_vec(&depth),
+            layers,
         })
     }
 }
@@ -195,6 +211,8 @@ pub struct Readback {
     pub color: Vec<u8>,
     pub ids: Vec<u32>,
     pub depth: Vec<f32>,
+    /// RGBA8 of each of [`LAYERS`], or none. A: whether there is something.
+    pub layers: Vec<Vec<u8>>,
 }
 
 impl Readback {
@@ -221,7 +239,12 @@ impl Readback {
                 w,
                 h,
             ),
-            other => return Err(format!("unknown pass '{other}'")),
+            other => {
+                let i = LAYERS.iter().position(|l| *l == other);
+                let layer = i.and_then(|i| self.layers.get(i));
+                let layer = layer.ok_or_else(|| format!("unknown pass '{other}'"))?;
+                encode_rgb8(layer, w, h)
+            }
         }
         .map_err(|e| format!("PNG encode: {e}"))
     }
@@ -240,6 +263,8 @@ impl Readback {
         let mut color = Vec::with_capacity((w * h * 4) as usize);
         let mut ids = Vec::with_capacity((w * h) as usize);
         let mut depth = Vec::with_capacity((w * h) as usize);
+        let mut layers: Vec<Vec<u8>> =
+            vec![Vec::with_capacity(color.capacity()); self.layers.len()];
         let mut samples: Vec<(u32, f32)> = Vec::with_capacity((f * f) as usize);
         for y in 0..h {
             for x in 0..w {
@@ -286,6 +311,36 @@ impl Readback {
                 }
                 ids.push(best.2);
                 depth.push(best.3);
+                for (k, (layer, out)) in self.layers.iter().zip(&mut layers).enumerate() {
+                    // The mean of that object alone.
+                    let mut sum = [0f32; 4];
+                    for (i, s) in samples.iter().enumerate() {
+                        let (sx, sy) = (i as u32 % f, i as u32 / f);
+                        let at = (((y * f + sy) * self.w + x * f + sx) * 4) as usize;
+                        if s.0 == best.2 && layer[at + 3] > 0 {
+                            for (c, sum) in sum.iter_mut().enumerate() {
+                                let v = layer[at + c];
+                                *sum += match k {
+                                    0 if c < 3 => lut[v as usize],
+                                    _ => f32::from(v) / 255.0,
+                                };
+                            }
+                        }
+                    }
+                    let [r, g, b, n] = sum;
+                    let mean = [r, g, b].map(|v| v / n.max(1.0));
+                    let rgb = match k {
+                        0 => mean.map(to_srgb),
+                        // A direction again.
+                        1 if n > 0.0 => {
+                            let v = glam::Vec3::from(mean) * 2.0 - 1.0;
+                            let v = v.normalize_or_zero() * 0.5 + 0.5;
+                            v.to_array().map(|v| (v * 255.0 + 0.5) as u8)
+                        }
+                        _ => mean.map(|v| (v * 255.0 + 0.5) as u8),
+                    };
+                    out.extend([rgb[0], rgb[1], rgb[2], if n > 0.0 { 255 } else { 0 }]);
+                }
             }
         }
         Readback {
@@ -294,6 +349,7 @@ impl Readback {
             color,
             ids,
             depth,
+            layers,
         }
     }
 

@@ -15,6 +15,12 @@ use crate::AdapterSummary;
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 pub const DEPTH_OUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// Of the passes `base_color`, `normal` and `surface`.
+pub const LAYER_FORMATS: [wgpu::TextureFormat; 3] = [
+    COLOR_FORMAT,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Rgba8Unorm,
+];
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SHADOW_SIZE: u32 = 2048;
 /// Directional lights that cast shadows, each with a shadow map of its own.
@@ -348,6 +354,8 @@ pub struct Gpu {
     /// Fills what is left of the picture.
     pub sky_pipeline: wgpu::RenderPipeline,
     pub id_pipeline: wgpu::RenderPipeline,
+    pub layers_pipeline: wgpu::RenderPipeline,
+    pub layers_skin_pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// Skinned variants: an extra per-vertex buffer (joints, weights) and the joint palette
     /// in bind group 2 with a dynamic offset per draw.
@@ -843,6 +851,22 @@ impl Gpu {
             1,
             Default::default(),
         );
+        let layers_pipeline = pipeline(
+            "layers",
+            &layout,
+            "vs_main",
+            Some(("fs_layers", &LAYER_FORMATS.map(|f| Some(f.into())))),
+            1,
+            Default::default(),
+        );
+        let layers_skin_pipeline = pipeline(
+            "layers",
+            &skin_layout,
+            "vs_skin",
+            Some(("fs_layers", &LAYER_FORMATS.map(|f| Some(f.into())))),
+            1,
+            Default::default(),
+        );
         let shadow_skin_pipeline = pipeline(
             "shadow skinned",
             &shadow_skin_layout,
@@ -953,6 +977,8 @@ impl Gpu {
             color_pipeline,
             sky_pipeline,
             id_pipeline,
+            layers_pipeline,
+            layers_skin_pipeline,
             shadow_pipeline,
             color_skin_pipeline,
             id_skin_pipeline,

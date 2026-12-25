@@ -3214,7 +3214,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import one mesh from a file: OBJ, STL, or glTF/GLB, FBX or USD (all of the file's meshes\nmerged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
+          "description": "Import one mesh from a file: OBJ, STL, PLY (scans), 3MF, or glTF/GLB, FBX or USD (all of the\nfile's meshes merged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.",
           "properties": {
             "data_base64": {
               "type": [
@@ -3223,7 +3223,7 @@
               ]
             },
             "format": {
-              "description": "`obj`, `stl`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.",
+              "description": "`obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.",
               "type": [
                 "string",
                 "null"
@@ -3243,7 +3243,7 @@
               ]
             },
             "scale": {
-              "description": "Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);\ndefault 1 for the other formats.",
+              "description": "Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);\ndefault 1 for the other formats; a 3MF says itself how large it is.",
               "format": "double",
               "type": [
                 "number",
@@ -3259,7 +3259,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The file's up axis: `y` (default) or `z` (converted to Y-up)."
+              "description": "The file's up axis: `y` (default; `z` for 3MF) or `z` (converted to Y-up)."
             }
           },
           "required": [
@@ -8993,7 +8993,7 @@
               ]
             },
             "passes": {
-              "description": "`color`, `object_id`, `depth`. Default `[\"color\"]`.",
+              "description": "`color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,\n`normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red\nocclusion, green roughness, blue metalness). Default `[\"color\"]`.",
               "items": {
                 "type": "string"
               },

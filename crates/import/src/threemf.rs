@@ -86,9 +86,12 @@ impl<'a> Package<'a> {
     }
 }
 
+/// Of each corner of a triangle, if it has one.
+type Shades = [Option<[u8; 3]>; 3];
+
 struct Solid {
     points: Vec<DVec3>,
-    triangles: Vec<([u32; 3], [Option<[u8; 3]>; 3])>,
+    triangles: Vec<([u32; 3], Shades)>,
 }
 
 enum Object {

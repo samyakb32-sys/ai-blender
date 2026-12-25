@@ -1,7 +1,7 @@
 //! Headless wgpu renderer for engine3d.
 //!
 //! [`GpuRenderer`] implements [`RenderBackend`]: it draws the committed scene offscreen and
-//! returns PNG images of three passes:
+//! returns PNG images of these passes:
 //!
 //! - `color`: 8-bit sRGB RGB, 4x MSAA where supported. Metallic-roughness PBR (GGX) with
 //!   up to 16 directional, point, spot or area lights (up to 4 suns with shadows have a
@@ -12,6 +12,9 @@
 //!   `1..=N` are drawn nodes in scene order; [`VisibleObject`] gives the mapping.
 //! - `depth`: 16-bit greyscale, view-space distance along -Z in millimetres, 0 for
 //!   background, clamped at 65535 (65.5 m).
+//! - `base_color`, `normal`, `surface`: 8-bit RGB of what stands nearest, without any light:
+//!   its colour (sRGB), the way it faces (world axes, `n * 0.5 + 0.5`, with normal maps), and
+//!   occlusion, roughness and metalness. Black where there is nothing.
 //!
 //! The device is created on the first render, not at start-up, so model-only work never
 //! touches a GPU. Meshes and textures are uploaded once per content hash and reused
@@ -404,8 +407,12 @@ fn render(
     } else {
         1
     };
+    let layers = job
+        .passes
+        .iter()
+        .any(|p| output::LAYERS.contains(&p.as_str()));
     let targets: Vec<Targets> = (0..slots)
-        .map(|_| Targets::new(&gpu.device, w * ss, h * ss, gpu.samples))
+        .map(|_| Targets::new(&gpu.device, w * ss, h * ss, gpu.samples, layers))
         .collect();
     let mut stats = RenderStats {
         adapter: gpu.adapter.name.clone(),
@@ -1363,12 +1370,12 @@ fn draw_view(
         Some(msaa) => clear(msaa, Some(&t.color_view), bg),
         None => clear(&t.color_view, None, bg),
     };
-    let passes: [(
+    let mut passes: Vec<(
         &wgpu::RenderPipeline,
         &wgpu::RenderPipeline,
         Vec<Option<wgpu::RenderPassColorAttachment>>,
         &wgpu::TextureView,
-    ); 2] = [
+    )> = vec![
         (
             &gpu.color_pipeline,
             &gpu.color_skin_pipeline,
@@ -1385,6 +1392,12 @@ fn draw_view(
             &t.depth_view,
         ),
     ];
+    if !t.layer_views.is_empty() {
+        let own = |v| clear(v, None, wgpu::Color::TRANSPARENT);
+        let views = t.layer_views.iter().map(own).collect();
+        let pipelines = (&gpu.layers_pipeline, &gpu.layers_skin_pipeline);
+        passes.push((pipelines.0, pipelines.1, views, &t.depth_view));
+    }
     for (pipeline, skin_pipeline, attachments, depth_view) in passes {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,

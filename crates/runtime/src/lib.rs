@@ -913,13 +913,21 @@ impl Runtime {
             .clone()
             .unwrap_or_else(|| vec!["color".to_owned()]);
         for (i, pass) in passes.iter().enumerate() {
-            if !matches!(pass.as_str(), "color" | "object_id" | "depth") {
+            let known = [
+                "color",
+                "object_id",
+                "depth",
+                "base_color",
+                "normal",
+                "surface",
+            ];
+            if !known.contains(&pass.as_str()) {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidValue,
                     format!("unknown pass '{pass}'"),
                 )
                 .with_path(format!("/passes/{i}"))
-                .with_hint("Passes are color, object_id and depth."));
+                .with_hint("Passes are color, object_id, depth, base_color, normal and surface."));
             }
         }
         let preset = req.preset.clone().unwrap_or_else(|| "studio".to_owned());

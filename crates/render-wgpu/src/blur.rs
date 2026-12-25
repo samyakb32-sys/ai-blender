@@ -735,6 +735,7 @@ mod tests {
 
     fn picture(w: u32, h: u32, at: impl Fn(u32, u32) -> (u8, f32, u32)) -> Readback {
         let mut r = Readback {
+            layers: Vec::new(),
             w,
             h,
             color: Vec::new(),

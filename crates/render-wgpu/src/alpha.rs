@@ -110,6 +110,7 @@ fn join(dark: &[u8], bright: &[u8], light: f32) -> Result<Readback, String> {
         color.extend([r, g, b, cover8 as u8]);
     }
     Ok(Readback {
+        layers: Vec::new(),
         w,
         h,
         color,

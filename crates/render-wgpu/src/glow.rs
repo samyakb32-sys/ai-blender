@@ -235,6 +235,7 @@ mod tests {
     fn dot(w: u32, h: u32) -> Readback {
         let n = (w * h) as usize;
         let mut r = Readback {
+            layers: Vec::new(),
             w,
             h,
             color: [10, 10, 10, 255].repeat(n),

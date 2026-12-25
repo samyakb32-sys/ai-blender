@@ -258,6 +258,7 @@ mod tests {
             }
         }
         let mut rb = Readback {
+            layers: Vec::new(),
             w: w as u32,
             h: h as u32,
             color: vec![200; w * h * 4],
@@ -299,6 +300,7 @@ mod tests {
             })
             .collect();
         let mut rb = Readback {
+            layers: Vec::new(),
             w: w as u32,
             h: h as u32,
             color: vec![200; w * h * 4],

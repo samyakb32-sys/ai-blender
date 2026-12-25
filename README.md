@@ -112,6 +112,27 @@ PNGs on the same machine.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
 
+### Picture layers
+
+![A room as a picture, as plain paint, as directions and as finish](docs/images/layers.jpg)
+*`examples/layers.jsonl`: one view as `color`, `base_color`, `normal` and `surface`*
+
+`passes` gives one view several times, for compositing, relighting and picture programs:
+
+| Pass | What a pixel says | PNG |
+|---|---|---|
+| `color` | The picture | 8-bit RGB |
+| `base_color` | The paint of the surface, without any light (sRGB) | 8-bit RGB |
+| `normal` | Which way it faces, with normal maps: red X, green Y (up), blue Z of the world, `value / 127.5 - 1` | 8-bit RGB |
+| `surface` | Red occlusion, green roughness, blue metalness, as in glTF | 8-bit RGB |
+| `depth` | Millimetres in front of the camera, 0 where nothing is, up to 65.5 m | 16-bit grey |
+| `object_id` | The number of the object, as in `objects` of the answer | 16-bit grey |
+
+- All but `color` tell of what stands nearest: of glass its own surface, nothing of smoke. They never mix
+  two objects in a pixel, so their edges are stepped, with `quality: "high"` too.
+- Light, tone mapping, grading and drawn looks change only `color`. The floor of `ground` is in the three
+  surface layers (not with `transparent` or a photo around), but has no `object_id` and no `depth`.
+
 ### Lights
 
 Four kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
@@ -624,6 +645,9 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   scene from glTF, FBX or USD: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
   Anything not imported is listed in `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
+
+![A sea shell from a 3D scan and gears from a 3D printing file](docs/images/scans.jpg)
+*`examples/scans.jsonl`: the shell is a PLY as a scanner writes it, the gears are one 3MF*
 
 Boolean kernels (REVIEW.md, decision A4):
 
