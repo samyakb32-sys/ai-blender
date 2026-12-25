@@ -518,7 +518,9 @@ impl Document {
     /// Gives each mesh the angle up to which its normals show it smooth.
     pub fn shade(&mut self) {
         for p in self.meshes.iter_mut().flat_map(|m| &mut m.primitives) {
-            p.mesh.smooth_deg = crate::shade::smooth_deg(&p.mesh, &p.normals);
+            if p.normals.iter().any(|n| !n.is_empty()) {
+                p.mesh.smooth_deg = crate::shade::smooth_deg(&p.mesh, &p.normals);
+            }
             p.normals = Vec::new();
         }
     }

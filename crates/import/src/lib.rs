@@ -148,6 +148,72 @@ pub fn read_scene(
     Ok(doc)
 }
 
+/// Reads a file of a format without a scene of its own as one: OBJ with its objects and
+/// materials, the others as one object. `scale` is metres per unit; `z_up` if the file or its
+/// format has not said so.
+pub fn read_things(
+    format: Format,
+    bytes: &[u8],
+    name: &str,
+    load: gltf::Loader,
+    scale: Option<f64>,
+    z_up: Option<bool>,
+) -> Result<document::Document, String> {
+    let m = unit_matrix(scale.unwrap_or(1.0), z_up.unwrap_or(false));
+    let one = match format {
+        Format::Obj => {
+            let mut doc = obj::scene(bytes, &m, name, load)?;
+            doc.clean()?;
+            doc.name_meshes();
+            doc.join_pieces();
+            doc.shade();
+            let mut turned = 0;
+            for p in doc.meshes.iter_mut().flat_map(|m| &mut m.primitives) {
+                turned += usize::from(turn_out(&mut p.mesh));
+            }
+            if turned > 0 {
+                let s = format!("{turned} object(s) of the file were inside out and were turned");
+                doc.warnings.push(s);
+            }
+            return Ok(doc);
+        }
+        Format::Stl => stl::parse(bytes, &m)?,
+        Format::Ply => ply::parse(bytes, &m)?,
+        Format::ThreeMf => threemf::parse(bytes, scale, z_up.unwrap_or(true))?,
+        f => return Err(format!("{} holds a scene of its own", f.name())),
+    };
+    let file = name.rsplit('/').next().unwrap_or("");
+    let stem = file.rsplit_once('.').map_or(file, |s| s.0);
+    let stem = if stem.is_empty() { "object" } else { stem };
+    let mut doc = document::Document {
+        meshes: vec![document::GMesh {
+            name: Some(stem.to_owned()),
+            shapes: Vec::new(),
+            primitives: vec![document::GPrim {
+                mesh: one.mesh,
+                material: None,
+                by_tag: Vec::new(),
+                skin_weights: None,
+                normals: Vec::new(),
+                shapes: Vec::new(),
+                moves: Vec::new(),
+            }],
+        }],
+        nodes: vec![document::GNode {
+            name: Some(stem.to_owned()),
+            mesh: Some(0),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            ..Default::default()
+        }],
+        roots: vec![0],
+        warnings: one.warnings,
+        ..Default::default()
+    };
+    doc.name_meshes();
+    Ok(doc)
+}
+
 /// Builds a mesh from corner positions, merging bit-identical positions.
 #[derive(Default)]
 pub(crate) struct Welder {
@@ -225,6 +291,17 @@ pub fn unit_matrix(scale: f64, z_up: bool) -> DMat4 {
 
 /// Warn about common problems that make an imported mesh unusable for booleans, and turn a
 /// closed one that is inside out.
+fn turn_out(mesh: &mut Mesh) -> bool {
+    let inside_out = mesh.volume() < 0.0 && mesh.topology().closed_manifold;
+    if inside_out {
+        for f in &mut mesh.faces {
+            f.indices.reverse();
+            f.uvs.reverse();
+        }
+    }
+    inside_out
+}
+
 pub fn check_solid(mesh: &mut Mesh, warnings: &mut Vec<String>) {
     let t = mesh.topology();
     if mesh.faces.is_empty() {
@@ -235,11 +312,7 @@ pub fn check_solid(mesh: &mut Mesh, warnings: &mut Vec<String>) {
              and bevels will refuse it",
             t.boundary_edges
         ));
-    } else if mesh.volume() < 0.0 {
-        for f in &mut mesh.faces {
-            f.indices.reverse();
-            f.uvs.reverse();
-        }
+    } else if turn_out(mesh) {
         warnings.push("the file was inside out: its faces looked inwards and were turned".into());
     }
 }

@@ -64,6 +64,8 @@ fn source(
         lights_and_cameras: None,
         sidecar: None,
         sidecar_path: None,
+        scale: None,
+        up: None,
     };
     let mut said = Changes::default();
     super::scene_import(&mut own, cx, &import, &mut said, assets)?;

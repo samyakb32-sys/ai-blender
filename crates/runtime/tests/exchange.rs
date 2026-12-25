@@ -621,3 +621,95 @@ fn keys_that_are_not_numbers_are_left_out() {
         assert!(!v.to_string().contains("null"), "{v}");
     }
 }
+
+/// OBJ keeps its materials in files beside it; the plain formats are one object.
+#[test]
+fn plain_files_come_in_as_scenes() {
+    let dir = std::env::temp_dir().join(format!("e3-plain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rt = Runtime::new(Config {
+        asset_root: Some(dir.clone()),
+        output_root: Some(dir.clone()),
+        ..Config::default()
+    });
+    let ask = |scene: &str, ops: Value, outputs: Value| {
+        let r = rt.apply_value(json!({"version":1,"scene":scene,"ops":ops,"outputs":outputs}));
+        serde_json::to_value(&r).unwrap()
+    };
+    let out = |f: &str| json!({"kind":"export","format":f,"path":format!("things.{f}")});
+    let v = ask(
+        "s",
+        json!([
+            {"op":"texture.create","id":"dots","pattern":{"kind":"checker"}},
+            {"op":"material.create","id":"red","base_color":[0.6,0.1,0.1,1],"roughness":0.3,"metallic":1},
+            {"op":"material.create","id":"cloth","base_color":[1,1,1,1],"base_color_texture":"dots"},
+            {"op":"material.create","id":"glass","base_color":[1,1,1,1],"transmission":0.9,"ior":1.4},
+            {"op":"mesh.box","id":"b"},
+            {"op":"mesh.sphere","id":"s","radius":0.5},
+            {"op":"node.create","id":"box","mesh":"b","material":"red","materials":{"top":"cloth"}},
+            {"op":"node.create","id":"ball","mesh":"s","material":"glass","translation":[2,0,0]}
+        ]),
+        json!([out("obj"), out("stl"), out("ply"), out("3mf")]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    for o in v["outputs"].as_array().unwrap() {
+        assert_eq!(o["ok"], true, "{o}");
+    }
+    let v = ask(
+        "obj",
+        json!([{"op":"scene.import","path":"things.obj"}]),
+        json!([{"kind":"inspect"}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let nodes = v["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+    let node = |id: &str| nodes.iter().find(|n| n["id"] == id).unwrap();
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert_eq!(node("ball")["material"], "glass");
+    assert_eq!(node("box")["topology"]["closed_manifold"], true);
+    let s = rt.session("obj").lock().unwrap().snapshot();
+    let near = |a: f64, b: f64| (a - b).abs() < 2e-3;
+    let red = &s.materials["red"];
+    assert!(near(red.roughness, 0.3) && near(red.metallic, 1.0) && near(red.base_color[0], 0.6));
+    assert!(near(s.materials["glass"].transmission, 0.9) && near(s.materials["glass"].ior, 1.4));
+    assert!(s.materials["cloth"].textures.contains_key("base_color"));
+
+    for (f, more) in [
+        ("stl", json!({"scale":0.001,"up":"z"})),
+        ("ply", json!({})),
+        ("3mf", json!({})),
+    ] {
+        let mut op = json!({"op":"scene.import","path":format!("things.{f}")});
+        for (k, x) in more.as_object().unwrap() {
+            op[k] = x.clone();
+        }
+        let v = ask(f, json!([op]), json!([{"kind":"inspect"}]));
+        assert_eq!(v["ok"], true, "{f}: {v}");
+        let n = &v["outputs"][0]["inspect"]["nodes"][0];
+        assert_eq!(n["id"], "things", "{f}: {n}");
+        let b = &n["world_bounds"];
+        let high = b["max"][1].as_f64().unwrap() - b["min"][1].as_f64().unwrap();
+        assert!((high - 1.0).abs() < 1e-3, "{f}: {b}");
+    }
+    for (op, at) in [
+        (
+            json!({"op":"scene.import","path":"things.stl"}),
+            "/ops/0/scale",
+        ),
+        (
+            json!({"op":"scene.import","path":"x.glb","scale":2}),
+            "/ops/0/scale",
+        ),
+        (
+            json!({"op":"scene.import","path":"things.obj","up":"x"}),
+            "/ops/0/up",
+        ),
+        (
+            json!({"op":"scene.import","path":"things.obj","scale":0}),
+            "/ops/0/scale",
+        ),
+    ] {
+        let v = ask("bad", json!([op]), json!([]));
+        assert_eq!(v["error"]["path"], at, "{v}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

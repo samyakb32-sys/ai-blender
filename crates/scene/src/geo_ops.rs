@@ -974,12 +974,27 @@ pub(super) fn scene_import(
     assets: &dyn AssetLoader,
 ) -> Result<(), ErrorInfo> {
     let format = import_format(cx, &o.format, &o.path, Some(Format::Glb))?;
-    if format.one_mesh() {
-        return Err(cx.err(
-            ErrorCode::InvalidValue,
-            "format",
-            "scene.import reads glTF/GLB, FBX, USD and BVH; use mesh.import for OBJ, STL, PLY and 3MF",
-        ));
+    let simple = format.one_mesh();
+    for (name, given) in [("scale", o.scale.is_some()), ("up", o.up.is_some())] {
+        if given && !simple {
+            let text = format!("{} files say this themselves", format.name());
+            let e = cx.err(ErrorCode::InvalidValue, name, text);
+            return Err(e.with_hint("Leave it out; to make things larger or turn them, import under a `parent` node with a scale or rotation."));
+        }
+    }
+    if let Some(s) = o.scale {
+        if finite(cx, "scale", s)? <= 0.0 {
+            let text = format!("scale must be positive, got {s}");
+            return Err(cx.err(ErrorCode::InvalidDimension, "scale", text));
+        }
+    }
+    if o.up == Some(Axis::X) {
+        return Err(cx.err(ErrorCode::InvalidValue, "up", "up must be y or z"));
+    }
+    if format == Format::Stl && o.scale.is_none() {
+        let text = "STL files have no units; give `scale` (metres per file unit)";
+        let e = cx.err(ErrorCode::InvalidValue, "scale", text);
+        return Err(e.with_hint("For example 0.001 when the file is in millimetres."));
     }
     if let Some(parent) = &o.parent {
         require(scene, cx, "parent", parent, Kind::Node)?;
@@ -987,7 +1002,13 @@ pub(super) fn scene_import(
     let bytes = source_bytes(cx, &o.path, &o.data_base64, assets, None)?;
     let loader = relative_loader(assets, &o.path);
     let name = o.path.as_deref().unwrap_or("");
-    let doc = import::read_scene(format, &bytes, name, &loader).map_err(|e| {
+    let doc = if simple {
+        let z_up = o.up.map(|a| a == Axis::Z);
+        import::read_things(format, &bytes, name, &loader, o.scale, z_up)
+    } else {
+        import::read_scene(format, &bytes, name, &loader)
+    };
+    let doc = doc.map_err(|e| {
         let field = if o.path.is_some() {
             "path"
         } else {

@@ -833,8 +833,8 @@ pub struct MeshImport {
     pub up: Option<Axis>,
 }
 
-/// Import a glTF/GLB, FBX or USD scene: meshes, materials, textures, the node hierarchy,
-/// skins, shapes and the first animation. Units and the up axis are turned to metres and Y
+/// Import a glTF/GLB, FBX, USD or OBJ (with its .mtl) scene: meshes, materials, textures, the node
+/// hierarchy, skins, shapes and the first animation. STL, PLY and 3MF come in as one node. Units and the up axis are turned to metres and Y
 /// up. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -843,8 +843,8 @@ pub struct SceneImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD) or `bvh` (a recorded movement: joints without
-    /// a mesh). Default: from the path's extension, else `glb`.
+    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD), `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded
+    /// movement: joints without a mesh). Default: from the path's extension, else `glb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Prefix for every new ID, default empty.
@@ -853,6 +853,13 @@ pub struct SceneImport {
     /// Existing node to parent the imported roots under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Metres per file unit, only for OBJ (default 1), STL (required), PLY and 3MF: the others say
+    /// it themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// `y` or `z`, the up axis of the file; only for the same formats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Axis>,
     /// Bring in the file's cameras and lights too. Default false, so a prop does not
     /// change how the scene is lit.
     #[serde(default, skip_serializing_if = "Option::is_none")]

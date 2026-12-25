@@ -722,7 +722,7 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   cloud of points without faces is refused. 3MF is what printing programs write: it says itself how
   large it is, is turned to Y up, and parts made of parts are put together, with their colours. A
   closed OBJ, STL, PLY or 3MF that is inside out is turned, with a warning. FBX and USD files work too, flattened to one mesh. `scene.import` brings in a whole
-  scene from glTF, FBX or USD: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
+  scene from glTF, FBX, USD or OBJ: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
   Anything not imported is listed in `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
 
@@ -2021,9 +2021,13 @@ and the MCP preview.
 |---|---|---|
 | `stl` | Shape only | millimetres, Z up, standing in the middle of the plate |
 | `3mf` | Shape, one object for each node, the plain colours of the materials | the same |
-| `obj` | Shape, corner normals, UVs, `.mtl` and pictures beside it | metres, Y up, in its place |
+| `obj` | Shape, corner normals, UVs, `.mtl` and pictures (colour, normals, glow) beside it | metres, Y up, in its place |
 | `ply` | Shape with colours of points | the same |
 
+- `scene.import` reads all of them too. An OBJ comes in as one node for each `o`, with the materials of its `.mtl`
+  (colours, roughness, metal, glass, glow, holes) and the pictures beside it, also those in a `textures` folder; grey
+  bump pictures become normal maps. The others come in as one node. `scale` and `up` say what the file does not:
+  `{"op":"scene.import","path":"chair.obj","scale":0.01,"up":"z"}`.
 - They hold one moment: `frame` picks it, with bent skins, shape keys, cloth and liquids as they are then.
 - `nodes` takes only these and what is below them. `size_mm` is the longest side; without it a
   house comes out life size, and a warning says so.

@@ -641,6 +641,8 @@ def fuzz_files(server, rng, end):
                 {"op": "mesh.import", "id": "i", "format": fmt, "scale": scale, "data_base64": data},
                 {"op": "node.create", "id": "n", "mesh": "i"},
             ]
+            if kind in ("obj", "stl", *single) and rng.random() < 0.5:
+                ops = [{"op": "scene.import", "format": fmt, "scale": scale, "data_base64": data}]
         scene = f"file{n}"
         try:
             r = server.apply(scene, ops, [*INSPECT, {"kind": "check"}, GLB])

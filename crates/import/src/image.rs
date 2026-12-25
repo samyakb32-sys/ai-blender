@@ -101,6 +101,60 @@ pub fn grey(png: &[u8], channel: usize, by: f64) -> Result<Vec<u8>, String> {
     Ok(png.into_inner())
 }
 
+/// A picture with another one as its alpha: that one's own, or how bright it is. White if there
+/// is no picture under it.
+pub fn with_holes(under: Option<&[u8]>, mask: &[u8]) -> Result<Vec<u8>, String> {
+    let mask = read(mask, "")?.to_rgba8();
+    let own = mask.pixels().any(|p| p.0[3] < 255);
+    let mut out = match under {
+        Some(png) => read(png, "")?.to_rgba8(),
+        None => image::RgbaImage::from_pixel(mask.width(), mask.height(), image::Rgba([255; 4])),
+    };
+    let (w, h) = out.dimensions();
+    let from =
+        |v: u32, long: u32, own: u32| (u64::from(v) * u64::from(own) / u64::from(long)) as u32;
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let m = mask
+            .get_pixel(from(x, w, mask.width()), from(y, h, mask.height()))
+            .0;
+        p.0[3] = if own { m[3] } else { m[1] };
+    }
+    encode(&DynamicImage::ImageRgba8(out))
+}
+
+/// Whether a picture shows directions, not heights: mostly the blue of what looks straight out.
+pub fn holds_normals(png: &[u8]) -> bool {
+    let Ok(img) = read(png, "") else {
+        return false;
+    };
+    let img = img.to_rgb8();
+    let n = f64::from(img.width()) * f64::from(img.height());
+    let sum = img.pixels().fold([0.0f64; 3], |mut s, p| {
+        (0..3).for_each(|k| s[k] += f64::from(p.0[k]));
+        s
+    });
+    let [r, g, b] = sum.map(|s| s / n);
+    b > 165.0 && (r - 127.5).abs() < 40.0 && (g - 127.5).abs() < 40.0
+}
+
+/// Directions out of heights (bright is high), `by` times as steep. The picture repeats.
+pub fn normals_of_heights(png: &[u8], by: f64) -> Result<Vec<u8>, String> {
+    let img = read(png, "")?.to_luma8();
+    let (w, h) = img.dimensions();
+    let at = |x: u32, y: u32| f64::from(img.get_pixel(x % w, y % h).0[0]) / 255.0;
+    // Heights of a hundredth of the picture's width, as steep as they look in most programs.
+    let steep = by.clamp(-100.0, 100.0) * f64::from(w) * 0.005;
+    let out = RgbImage::from_fn(w, h, |x, y| {
+        let dx = (at(x + 1, y) - at(x + w - 1, y)) * steep;
+        let dy = (at(x, y + 1) - at(x, y + h - 1)) * steep;
+        // Green points up in the picture.
+        let long = (dx * dx + dy * dy + 1.0).sqrt();
+        let n = [-dx / long, dy / long, 1.0 / long];
+        image::Rgb(n.map(|v| ((v * 0.5 + 0.5) * 255.0).round() as u8))
+    });
+    encode(&DynamicImage::ImageRgb8(out))
+}
+
 /// An sRGB picture times a linear colour.
 pub fn tint(png: &[u8], by: [f64; 3]) -> Result<Vec<u8>, String> {
     let mut img = read(png, "")?.to_rgba8();

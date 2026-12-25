@@ -563,21 +563,37 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
         let shine = 1000.0 * (1.0 - of.roughness).powi(2);
         let _ = write!(
             m,
-            "\nnewmtl {}\nKd {r:.4} {g:.4} {b:.4}\nKs 0.5 0.5 0.5\nKe {er:.4} {eg:.4} {eb:.4}\nNs {shine:.1}\nNi {:.3}\nd {clear:.3}\nillum 2\nPr {:.3}\nPm {:.3}\n",
+            "\nnewmtl {}\nKd {r:.4} {g:.4} {b:.4}\nKs 0.5 0.5 0.5\nKe {er:.4} {eg:.4} {eb:.4}\nNs {shine:.1}\nNi {:.3}\nd {clear:.3}\nillum {}\nPr {:.3}\nPm {:.3}\nPc {:.3}\nPcr {:.3}\n",
             name_of(id),
             of.ior,
+            // 4: glass, 2: anything else that shines.
+            if of.transmission > 0.0 { 4 } else { 2 },
             of.roughness,
-            of.metallic
+            of.metallic,
+            of.finish.coat,
+            of.finish.coat_roughness
         );
-        let picture = of.textures.get("base_color");
-        if let Some((t, asset)) = picture.and_then(|t| Some((t, scene.textures.get(t)?))) {
+        let holes = of.alpha_cutoff.is_some() || of.alpha_blend;
+        for (slot, key) in [
+            ("base_color", "map_Kd"),
+            ("base_color", "map_d"),
+            ("normal", "map_Bump -bm 1"),
+            ("emissive", "map_Ke"),
+        ] {
+            if key == "map_d" && !holes {
+                continue;
+            }
+            let picture = of.textures.get(slot);
+            let Some((t, asset)) = picture.and_then(|t| Some((t, scene.textures.get(t)?))) else {
+                continue;
+            };
             let end = if asset.mime.contains("png") {
                 "png"
             } else {
                 "jpg"
             };
             let file = format!("{stem}_{}.{end}", word(t).replace(['/', '\\', ':'], "_"));
-            let _ = writeln!(m, "map_Kd {file}");
+            let _ = writeln!(m, "{key} {file}");
             if !out.beside.iter().any(|b| b.0 == file) {
                 out.beside.push((file, asset.bytes.to_vec()));
             }

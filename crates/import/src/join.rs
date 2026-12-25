@@ -80,12 +80,14 @@ fn join(m: &mut GMesh, materials: &[GMaterial]) {
     }
     let base = pieces[0].material;
     let colored = pieces.iter().any(|p| !p.mesh.colors.is_empty());
+    let deg = pieces[0].mesh.smooth_deg;
+    let deg = deg.filter(|_| pieces.iter().all(|p| p.mesh.smooth_deg == deg));
     let mut out = GPrim {
         mesh: Mesh {
             positions: Vec::new(),
             faces: Vec::new(),
             colors: Vec::new(),
-            smooth_deg: None,
+            smooth_deg: deg,
         },
         material: base,
         by_tag: Vec::new(),
