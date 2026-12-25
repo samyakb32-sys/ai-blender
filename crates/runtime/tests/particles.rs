@@ -105,6 +105,8 @@ fn what_cannot_fly_is_told() {
     bad(json!({"to":0}), v, "/ops/0/to");
     bad(json!({"stop":0}), v, "/ops/0/stop");
     bad(json!({"color":"hsv(q, 1, 1)"}), v, "/ops/0/color");
+    bad(json!({"hit":"die","splash":13}), v, "/ops/0/splash");
+    bad(json!({"splash":3}), v, "/ops/0/splash");
     bad(json!({"mesh":"x"}), "UNKNOWN_MESH", "/ops/0/mesh");
     let r = ask(&rt, json!([{"op":"mesh.rain","id":"r"}]), json!([]));
     assert!(r.to_string().contains("use mesh.particles"), "{r}");

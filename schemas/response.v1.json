@@ -4773,7 +4773,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Default settle: the shape it comes to rest in. Animate keeps the whole motion, seen from\nframe `from` to `to`; naming `to` is enough to ask for it. Things with keyframes then\npush the cloth, and a held cloth follows its own node: a flag on a pole, a cape."
+              "description": "Default settle: the shape it comes to rest in. Animate keeps the whole motion, seen from\nframe `from` to `to`; naming `to` is enough to ask for it. Things with keyframes then\npush the cloth, people too, and a held cloth follows its own node: a flag on a pole, a\ncape on `mia_upper_chest`."
             },
             "seconds": {
               "description": "Settle: longest time to fall, default 5, at most 20. It stops when it rests.",
@@ -5056,6 +5056,14 @@
                 }
               ],
               "description": "An endless floor. Default: at y = 0, or under the lowest thing if that is lower."
+            },
+            "foam": {
+              "description": "White water where it is fast and torn: spray that flies, foam that drifts, bubbles that\nrise. 0 none (default), 1 as usual, up to 4. Makes a second mesh `ID_foam`: show it with\na node of its own and a white rough material.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "from": {
               "description": "First frame, default 0.",
@@ -5491,7 +5499,7 @@
               "description": "`streak`, `ball` or `flake`."
             },
             "solids": {
-              "description": "Nodes in the way. Default: every visible mesh but moving cloth, liquids and skins.",
+              "description": "Nodes in the way. Default: every visible mesh but moving cloth and liquids.",
               "items": {
                 "type": "string"
               },
@@ -5502,6 +5510,15 @@
             },
             "source": {
               "$ref": "#/$defs/ParticleSource"
+            },
+            "splash": {
+              "description": "Droplets thrown up where one ends at a surface (`hit: \"die\"`), 0 (default) to 12: 3 for\nrain on a street.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "spread": {
               "description": "Speed added in a direction by chance, up to this, m/s.",

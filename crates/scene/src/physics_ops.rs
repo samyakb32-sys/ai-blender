@@ -157,6 +157,16 @@ pub(super) fn poses(
     frames: Option<(i64, i64)>,
     ids: &[&str],
 ) -> Result<Poses, ErrorInfo> {
+    // What bends is where its joints are.
+    let mut ids = ids.to_vec();
+    let skins: BTreeSet<&str> = ids
+        .iter()
+        .filter_map(|id| scene.nodes.get(*id)?.skin.as_deref())
+        .collect();
+    for s in skins {
+        ids.extend(scene.skins[s].joints.iter().map(String::as_str));
+    }
+    let ids = &ids[..];
     let at = |f: Option<f64>| {
         Pose::try_evaluate_nodes(scene, f, ids).map_err(|mut e| {
             e.path = Some(format!("/ops/{}", cx.index));
@@ -247,9 +257,7 @@ pub(super) fn in_the_way(
         if n.mesh.is_none() {
             return false;
         }
-        let why = if n.skin.is_some() {
-            "bends with its joints"
-        } else if n
+        let why = if n
             .mesh
             .as_ref()
             .is_some_and(|m| scene.meshes[m].moves.is_some())
@@ -266,6 +274,7 @@ pub(super) fn in_the_way(
     });
     let total: usize = picked
         .iter()
+        .filter(|id| !strands(scene, id))
         .map(|id| {
             scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()]
                 .mesh
@@ -281,6 +290,97 @@ pub(super) fn in_the_way(
     Ok(picked)
 }
 
+/// The part of a skinned mesh that goes with one joint: its points in the joint's own space.
+type Limb = (String, Vec<DVec3>);
+
+/// Whether a skinned node is strands of hair: no solid, though one may lie on them.
+pub(super) fn strands(scene: &Scene, id: &str) -> bool {
+    let node = &scene.nodes[id];
+    let first = node.mesh.as_ref();
+    let first = first.and_then(|m| scene.meshes[m].mesh.faces.first());
+    node.skin.is_some() && first.is_some_and(|f| f.tag.as_deref() == Some("hair"))
+}
+
+/// A skinned node as a few solid pieces, one for each joint. Points that two joints share go
+/// with both, so that the pieces overlap where the body bends.
+fn limbs(scene: &Scene, id: &str) -> Vec<Limb> {
+    /// From this share on a point goes with a joint.
+    const SHARE: f32 = 0.3;
+    let node = &scene.nodes[id];
+    let (Some(mesh), Some(skin)) = (&node.mesh, &node.skin) else {
+        return Vec::new();
+    };
+    let (mesh, skin) = (&scene.meshes[mesh].mesh, &scene.skins[skin]);
+    let mut of: Vec<Vec<DVec3>> = vec![Vec::new(); skin.joints.len()];
+    let binds = skin.inverse_bind.iter().map(DMat4::from_cols_array);
+    let binds: Vec<DMat4> = binds.collect();
+    let spots = mesh.positions.iter();
+    for ((at, slots), shares) in spots.zip(&*skin.joint_indices).zip(&*skin.weights) {
+        for k in (0..4).filter(|k| shares[*k] >= SHARE) {
+            let j = usize::from(slots[k]);
+            of[j].push(binds[j].transform_point3(DVec3::from_array(*at)));
+        }
+    }
+    let of = skin.joints.iter().cloned().zip(of);
+    of.filter(|(_, points)| points.len() >= 4).collect()
+}
+
+/// The points of a skinned mesh in the world, as its joints stand.
+pub(super) fn skinned(scene: &Scene, id: &str, pose: &Pose) -> Vec<DVec3> {
+    let node = &scene.nodes[id];
+    let (Some(mesh), Some(skin)) = (&node.mesh, &node.skin) else {
+        return Vec::new();
+    };
+    let (mesh, skin) = (&scene.meshes[mesh].mesh, &scene.skins[skin]);
+    let binds = skin.joints.iter().zip(&skin.inverse_bind);
+    let ways: Vec<DMat4> = binds
+        .map(|(j, b)| pose.world[j] * DMat4::from_cols_array(b))
+        .collect();
+    let spots = mesh.positions.iter();
+    spots
+        .zip(&*skin.joint_indices)
+        .zip(&*skin.weights)
+        .map(|((at, slots), shares)| {
+            let at = DVec3::from_array(*at);
+            (0..4)
+                .filter(|k| shares[*k] > 0.0)
+                .map(|k| ways[usize::from(slots[k])].transform_point3(at) * f64::from(shares[k]))
+                .sum()
+        })
+        .collect()
+}
+
+impl Obstacles {
+    fn add_limb(&mut self, a: &Around, id: &str, (joint, points): Limb, poses: &Poses) {
+        // Skewed joints are left out.
+        let Some((places, scale)) = poses.places(&joint) else {
+            return;
+        };
+        let points: Vec<DVec3> = points.into_iter().map(|p| p * scale).collect();
+        for p in &points {
+            self.lowest = self.lowest.min((places[0].at + places[0].turn * *p).y);
+        }
+        self.of.entry(id.to_owned()).or_insert(self.bodies.len());
+        let still = places.windows(2).all(|p| p[0] == p[1]);
+        self.bodies.push(Body {
+            parts: vec![Part {
+                points: Arc::new(points),
+                triangles: Arc::new(vec![[0, 1, 2]]),
+                form: Form::Hull,
+            }],
+            motion: if still {
+                Motion::Still(places[0])
+            } else {
+                Motion::Led(places)
+            },
+            friction: a.friction,
+            bounce: a.bounce,
+            density: 0.0,
+            mass: None,
+        });
+    }
+}
+
 pub(super) fn obstacles(
     scene: &Scene,
     a: &Around,
@@ -294,6 +394,12 @@ pub(super) fn obstacles(
         lowest: f64::INFINITY,
     };
     for id in ids {
+        if scene.nodes[id].skin.is_some() {
+            for limb in limbs(scene, id) {
+                out.add_limb(a, id, limb, poses);
+            }
+            continue;
+        }
         let mesh = scene.nodes[id].mesh.as_deref().unwrap_or_default();
         let world = poses.at(0).world[id];
         let (places, local) = match poses.places(id) {
@@ -928,7 +1034,9 @@ pub fn simulate(
 }
 
 fn blocks_name(of: &HashMap<String, usize>, k: usize) -> &str {
-    of.iter().find(|(_, v)| **v == k).map_or("?", |(n, _)| n)
+    // What bends has several bodies one after the other.
+    let first = of.iter().filter(|(_, v)| **v <= k);
+    first.max_by_key(|(_, v)| **v).map_or("?", |(n, _)| n)
 }
 
 fn extent(scene: &Scene, id: &str) -> f64 {

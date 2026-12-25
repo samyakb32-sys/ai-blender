@@ -1,14 +1,18 @@
 //! Water and other liquids, on `engine3d-physics`.
 
 use super::super::{finite3, new_id, require, Changes, Ctx};
+use super::particle_ops::film;
 use super::physics_ops::{
     can_fall, count, falling, floor, frames_per_second, gravity, in_the_way, invalid, obstacles,
-    poses, ranged, rigid_bodies, soft_free, store_bodies, subtree, triangles, vector, Around,
-    Named, Parts as Shapes, Poses,
+    poses, ranged, rigid_bodies, skinned, soft_free, store_bodies, strands, subtree, triangles,
+    vector, Around, Named, Parts as Shapes, Poses,
 };
 use super::positive;
 use crate::model::{liquid_mesh, Kind, MeshAsset, Moves, Scene, TICKS_PER_FRAME};
+use engine3d_geometry::noise::random;
+use engine3d_geometry::particles::{Look, Particle};
 use engine3d_geometry::{sculpt, Aabb};
+use engine3d_physics::liquid::foam::{Fleck, Foam};
 use engine3d_physics::liquid::{Fill, Liquid, Pour, Simulation, Solid};
 use engine3d_physics::{Place, World};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
@@ -21,6 +25,8 @@ const MAX_CELLS: usize = 6_000_000;
 const MAX_PARTICLES: f64 = 2_000_000.0;
 /// Cells or particles times frames.
 const MAX_WORK: f64 = 6e8;
+/// Flecks of foam at once.
+const MAX_FLECKS: usize = 80_000;
 /// Points kept over all frames.
 const MAX_KEPT: usize = 30_000_000;
 /// Points of moving solids over all frames.
@@ -47,10 +53,17 @@ pub(super) fn blocks(
 ) -> Result<Vec<Block>, ErrorInfo> {
     let mut solids: Vec<Block> = Vec::new();
     let mut led = 0;
-    for id in ids {
+    for id in ids.iter().filter(|id| !strands(scene, id)) {
         let asset = &scene.meshes[scene.nodes[id].mesh.as_deref().unwrap_or_default()];
+        let skin = scene.nodes[id].skin.as_ref().map(|s| &scene.skins[s]);
         let ways: Vec<_> = poses.0.iter().map(|p| p.world[id]).collect();
-        let moves = ways.windows(2).any(|w| w[0] != w[1]);
+        let moves = match skin {
+            Some(s) => {
+                let mut pairs = poses.0.windows(2);
+                pairs.any(|w| s.joints.iter().any(|j| w[0].world[j] != w[1].world[j]))
+            }
+            None => ways.windows(2).any(|w| w[0] != w[1]),
+        };
         let ways = if moves { &ways[..] } else { &ways[..1] };
         led += if moves {
             ways.len() * asset.mesh.positions.len()
@@ -64,7 +77,11 @@ pub(super) fn blocks(
         }
         let points: Vec<Vec<DVec3>> = ways
             .iter()
-            .map(|w| {
+            .zip(&poses.0)
+            .map(|(w, pose)| {
+                if skin.is_some() {
+                    return skinned(scene, id, pose);
+                }
                 let at = |p: &[f64; 3]| w.transform_point3(DVec3::from_array(*p));
                 asset.mesh.positions.iter().map(at).collect()
             })
@@ -127,6 +144,11 @@ pub fn liquid(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     new_id(scene, cx, &o.id)?;
+    let foam_id = format!("{}_foam", o.id);
+    let foam = ranged(cx, "foam", o.foam.unwrap_or(0.0), 4.0, &o.id)?;
+    if foam > 0.0 {
+        new_id(scene, cx, &foam_id)?;
+    }
     let bad = |field: &str, m: String| invalid(cx, field, &o.id, m);
     if o.fill.is_empty() && o.pour.is_empty() {
         let m = "there is no liquid: name fill or pour".to_owned();
@@ -142,6 +164,10 @@ pub fn liquid(
     if o.to.is_some() && settle {
         let m = "to is for a motion, but result is \"settle\"; give seconds".to_owned();
         return Err(bad("to", m));
+    }
+    if foam > 0.0 && settle {
+        let m = "foam comes from motion, but result is \"settle\"".to_owned();
+        return Err(bad("foam", m));
     }
     let fps = frames_per_second(scene);
     let from = o.from.unwrap_or(0);
@@ -186,7 +212,7 @@ pub fn liquid(
                 .mesh
                 .as_ref()
                 .is_some_and(|m| scene.meshes[m].moves.is_none());
-            if solid && node.skin.is_none() && !blocks.contains(&n) && !moved.contains(&n) {
+            if solid && !blocks.contains(&n) && !moved.contains(&n) {
                 blocks.push(n);
             }
         }
@@ -317,6 +343,9 @@ pub fn liquid(
     let mut keys = Vec::new();
     let mut skins = Vec::new();
     let mut kept = 0;
+    let most = MAX_FLECKS.min(MAX_KEPT / (Look::Speck.points().len() * (frames as usize + 1)));
+    let mut white = Foam::new(foam, most);
+    let mut flecks: Vec<Vec<Option<Particle>>> = Vec::new();
     let (mut rest, mut still) = (false, 0);
     if settle {
         // What still moves then is too slow to see.
@@ -346,6 +375,12 @@ pub fn liquid(
             if f > 0 {
                 sim.frame();
                 note(&sim, &mut ways);
+                if foam > 0.0 {
+                    white.frame(&sim);
+                }
+            }
+            if foam > 0.0 {
+                flecks.push(white.slots.iter().map(|f| f.map(flying)).collect());
             }
             let (points, skin) = skin(&mut sim);
             kept += points.len();
@@ -412,7 +447,50 @@ pub fn liquid(
     };
     scene.meshes.insert(o.id.clone(), asset);
     ch.create(&o.id);
+    if foam > 0.0 {
+        if white.slots.is_empty() {
+            ch.warnings.push(format!(
+                "mesh.liquid '{}': it moves too gently for foam, so '{foam_id}' shows nothing",
+                o.id
+            ));
+            // A mesh all the same, for the node that shows it: a point in the liquid.
+            let point = Fleck::nowhere(DVec3::from_array(at.map(f64::from)));
+            flecks.iter_mut().for_each(|f| f.push(Some(flying(point))));
+        }
+        let big = world.cell * 0.17;
+        let shapes = film(&flecks, &Look::Speck, 0, |p| {
+            // Most are small.
+            let size = 0.4 + 0.6 * random([p.own as i64, 0, 81], 0).powi(4);
+            big * size * (p.life / 0.25).min(1.0)
+        });
+        let mut mesh = Look::Speck.mesh(white.slots.len().max(1));
+        mesh.faces.iter_mut().for_each(|f| f.tag = None);
+        mesh.positions = shapes[0].iter().map(|p| p.map(f64::from)).collect();
+        let keys = shapes
+            .into_iter()
+            .enumerate()
+            .map(|(f, s)| ((from + f as i64) * TICKS_PER_FRAME, s))
+            .collect();
+        let skins = Vec::new();
+        let asset = MeshAsset::moving(mesh, Moves { keys, skins });
+        scene.meshes.insert(foam_id.clone(), asset);
+        ch.create(&foam_id);
+    }
     Ok(())
+}
+
+/// A fleck of foam as a particle; its life is what is left of it.
+fn flying(f: Fleck) -> Particle {
+    Particle {
+        own: f.own,
+        at: f.at,
+        velocity: f.velocity,
+        age: 0.0,
+        life: f.left,
+        flown: 0.0,
+        still: false,
+        splashed: false,
+    }
 }
 
 /// What floats, as bodies that weigh what their true shapes do.

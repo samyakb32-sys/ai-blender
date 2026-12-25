@@ -1411,7 +1411,8 @@ pub struct MeshDrape {
     pub pin_side: Option<Side>,
     /// Default settle: the shape it comes to rest in. Animate keeps the whole motion, seen from
     /// frame `from` to `to`; naming `to` is enough to ask for it. Things with keyframes then
-    /// push the cloth, and a held cloth follows its own node: a flag on a pole, a cape.
+    /// push the cloth, people too, and a held cloth follows its own node: a flag on a pole, a
+    /// cape on `mia_upper_chest`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<PhysicsResult>,
     /// First frame of the motion, default 0.
@@ -1556,6 +1557,11 @@ pub struct MeshLiquid {
     /// (default 500, half under; ice 917); they need closed meshes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floats: Vec<FallingNode>,
+    /// White water where it is fast and torn: spray that flies, foam that drifts, bubbles that
+    /// rise. 0 none (default), 1 as usual, up to 4. Makes a second mesh `ID_foam`: show it with
+    /// a node of its own and a white rough material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foam: Option<f64>,
     /// Metres per second squared, default `[0, -9.81, 0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gravity: Option<Vec3>,
@@ -2015,7 +2021,11 @@ pub struct MeshParticles {
     /// `die`, `bounce`, `stick` or `pass`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit: Option<ParticleHit>,
-    /// Nodes in the way. Default: every visible mesh but moving cloth, liquids and skins.
+    /// Droplets thrown up where one ends at a surface (`hit: "die"`), 0 (default) to 12: 3 for
+    /// rain on a street.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splash: Option<u32>,
+    /// Nodes in the way. Default: every visible mesh but moving cloth and liquids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<Vec<String>>,
     /// A ground they also meet: its height, or `false` for none. Default y = 0, or the lowest

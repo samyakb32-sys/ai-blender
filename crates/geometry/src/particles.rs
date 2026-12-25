@@ -39,6 +39,8 @@ pub struct Flight {
     /// Speed of the whirls in the air.
     pub swirl: f64,
     pub hit: Hit,
+    /// Droplets thrown up where one dies at a surface.
+    pub splash: usize,
     pub radius: f64,
     pub seed: u64,
     pub frames_per_second: f64,
@@ -55,6 +57,16 @@ pub struct Particle {
     pub flown: f64,
     /// It lies where it stuck.
     pub still: bool,
+    /// It was thrown up where another ended.
+    pub splashed: bool,
+}
+
+/// What a step did to a particle.
+enum Fate {
+    On,
+    Gone,
+    /// It ended at a surface with this way out.
+    Hit(DVec3),
 }
 
 /// A particle, or none, in every slot. A slot is empty for two frames before its next particle:
@@ -130,7 +142,34 @@ impl<'a> Simulation<'a> {
             life,
             flown: velocity.length() * age,
             still: false,
+            splashed: false,
         };
+        self.put(p);
+    }
+
+    /// Droplets that leave a surface at a place.
+    fn splash(&mut self, at: DVec3, out: DVec3) {
+        let (a, b) = out.any_orthonormal_pair();
+        for _ in 0..self.of.splash {
+            let own = self.born;
+            self.born += 1;
+            let turn = self.chance(own, 1) * std::f64::consts::TAU;
+            let aside = 0.25 + 0.6 * self.chance(own, 2);
+            let up = 0.7 + 0.9 * self.chance(own, 3);
+            self.put(Particle {
+                own,
+                at,
+                velocity: out * up + (a * turn.cos() + b * turn.sin()) * aside,
+                age: 0.0,
+                life: 0.15 + 0.15 * self.chance(own, 0),
+                flown: 0.0,
+                still: false,
+                splashed: true,
+            });
+        }
+    }
+
+    fn put(&mut self, p: Particle) {
         match self.ready.pop() {
             Some(i) => {
                 self.slots[i] = Some(p);
@@ -157,15 +196,26 @@ impl<'a> Simulation<'a> {
         let dt = 1.0 / self.of.frames_per_second / STEPS as f64;
         for _ in 0..STEPS {
             let (of, now) = (self.of, self.now);
-            let mut parts: Vec<_> = self.slots.chunks_mut(256).collect();
-            par::for_each(&mut parts, |piece| {
+            let chunks = self.slots.chunks_mut(256);
+            let mut parts: Vec<_> = chunks.map(|c| (c, Vec::new())).collect();
+            par::for_each(&mut parts, |(piece, hits)| {
                 for slot in piece.iter_mut() {
-                    if slot.as_mut().is_some_and(|p| !step(of, p, now, dt, meets)) {
-                        *slot = None;
+                    let Some(p) = slot else { continue };
+                    match step(of, p, now, dt, meets) {
+                        Fate::On => {}
+                        Fate::Gone => *slot = None,
+                        Fate::Hit(out) => {
+                            hits.push((p.at, out));
+                            *slot = None;
+                        }
                     }
                 }
             });
+            let hits: Vec<_> = parts.into_iter().flat_map(|p| p.1).collect();
             self.now += dt;
+            for (at, out) in hits {
+                self.splash(at, out);
+            }
             // Those that started during the step.
             let on = (self.now.min(of.start[1]) - (self.now - dt).max(of.start[0])).max(0.0);
             self.owed += of.rate * on;
@@ -178,17 +228,16 @@ impl<'a> Simulation<'a> {
     }
 }
 
-/// Whether it goes on.
-fn step(of: &Flight, p: &mut Particle, now: f64, dt: f64, meets: &Meets) -> bool {
+fn step(of: &Flight, p: &mut Particle, now: f64, dt: f64, meets: &Meets) -> Fate {
     p.age += dt;
     if p.age >= p.life {
-        return false;
+        return Fate::Gone;
     }
     if p.still {
-        return true;
+        return Fate::On;
     }
-    let mut air = of.wind;
-    if of.swirl > 0.0 {
+    let mut air = if p.splashed { DVec3::ZERO } else { of.wind };
+    if of.swirl > 0.0 && !p.splashed {
         // Whirls about a metre wide, a little different for each.
         let q = p.at * 1.1 + DVec3::new(0.0, now * 0.6, (p.own % 97) as f64 * 0.013);
         air += DVec3::new(
@@ -198,14 +247,19 @@ fn step(of: &Flight, p: &mut Particle, now: f64, dt: f64, meets: &Meets) -> bool
         ) * (of.swirl * 2.0);
     }
     // The drag exactly, as it may be strong; gravity over the step on top.
-    let (keep, pull) = if of.drag > 1e-6 {
-        let keep = (-of.drag * dt).exp();
-        (keep, (1.0 - keep) / of.drag)
+    let (drag, gravity) = if p.splashed {
+        (0.5, DVec3::NEG_Y * 9.81)
+    } else {
+        (of.drag, of.gravity)
+    };
+    let (keep, pull) = if drag > 1e-6 {
+        let keep = (-drag * dt).exp();
+        (keep, (1.0 - keep) / drag)
     } else {
         (1.0, dt)
     };
     let old = p.velocity;
-    p.velocity = air + (old - air) * keep + of.gravity * pull;
+    p.velocity = air + (old - air) * keep + gravity * pull;
     let to = p.at + (old + p.velocity) * (0.5 * dt);
     if of.hit != Hit::Pass {
         let way = to - p.at;
@@ -221,7 +275,8 @@ fn step(of: &Flight, p: &mut Particle, now: f64, dt: f64, meets: &Meets) -> bool
             p.flown += (there - p.at).length();
             p.at = there;
             match of.hit {
-                Hit::Die => return false,
+                Hit::Die if p.splashed || of.splash == 0 => return Fate::Gone,
+                Hit::Die => return Fate::Hit(out),
                 Hit::Stick => {
                     p.still = true;
                     p.velocity = DVec3::ZERO;
@@ -236,12 +291,12 @@ fn step(of: &Flight, p: &mut Particle, now: f64, dt: f64, meets: &Meets) -> bool
                     }
                 }
             }
-            return true;
+            return Fate::On;
         }
     }
     p.flown += (to - p.at).length();
     p.at = to;
-    true
+    Fate::On
 }
 
 /// What each particle looks like.
@@ -250,6 +305,8 @@ pub enum Look {
     /// A thin drop along its way, as long as it flies in this many seconds.
     Streak(f64),
     Ball,
+    /// A ball of eight sides, for what is too small to see its shape.
+    Speck,
     /// A flat square that tumbles.
     Flake,
     /// Copies of a mesh, one metre of it as long as this, that tumble.
@@ -304,6 +361,7 @@ impl Look {
         match self {
             Look::Streak(_) => vec![0.0, 0.8, 0.8, 0.8, 1.0],
             Look::Ball => BALL.iter().map(|p| 0.5 + 0.5 * p[1] / PHI).collect(),
+            Look::Speck => vec![0.5; 6],
             Look::Flake => vec![0.0, 0.0, 1.0, 1.0],
             Look::Copy(m, _) => vec![0.5; m.positions.len()],
         }
@@ -325,6 +383,13 @@ impl Look {
             .map(|f| face(f))
             .collect(),
             Look::Ball => BALL_FACES.iter().map(|f| face(f)).collect(),
+            Look::Speck => (0..8)
+                .map(|k| {
+                    let [a, b, c] = [k & 1, 2 + (k >> 1 & 1), 4 + (k >> 2)];
+                    let odd = (k & 1) + (k >> 1 & 1) + (k >> 2);
+                    face(&if odd % 2 == 0 { [a, b, c] } else { [a, c, b] })
+                })
+                .collect(),
             Look::Flake => vec![Face {
                 uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                 ..face(&[0, 1, 2, 3])
@@ -359,6 +424,8 @@ impl Look {
             Look::Streak(time) => {
                 let way = p.velocity.try_normalize().unwrap_or(DVec3::Y);
                 // No longer than it has flown, and never shorter than wide.
+                // What splashes is short: it is seen as drops.
+                let time = if p.splashed { time * 0.3 } else { *time };
                 let long = (p.velocity.length() * time).min(p.flown).max(size * 2.0);
                 let (a, b) = way.any_orthonormal_pair();
                 let ring = -way * (size.min(long * 0.2) * 1.5);
@@ -373,6 +440,11 @@ impl Look {
                 let r = size / (1.0 + PHI * PHI).sqrt();
                 out.extend(BALL.iter().map(|c| put(DVec3::from_array(*c) * r)));
             }
+            Look::Speck => out.extend((0..6).map(|k| {
+                let mut v = DVec3::ZERO;
+                v[k / 2] = if k % 2 == 0 { size } else { -size };
+                put(v)
+            })),
             Look::Flake => {
                 let turn = tumble(p, seed);
                 let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
@@ -425,8 +497,9 @@ mod tests {
             life: 2.0,
             flown: 10.0,
             still: false,
+            splashed: false,
         };
-        for look in [Look::Streak(0.05), Look::Ball] {
+        for look in [Look::Streak(0.05), Look::Ball, Look::Speck] {
             let mut m = look.mesh(1);
             let mut at = Vec::new();
             look.place(&p, 0.1, 0, &mut at);
@@ -436,7 +509,7 @@ mod tests {
             let b = m.local_bounds();
             let size = b.max - b.min;
             assert!((0.13..0.21).contains(&size.y), "{size}");
-            let long = if matches!(look, Look::Ball) {
+            let long = if matches!(look, Look::Ball | Look::Speck) {
                 0.2
             } else {
                 0.55
@@ -460,6 +533,7 @@ mod tests {
             wind: DVec3::ZERO,
             swirl: 0.0,
             hit: Hit::Bounce,
+            splash: 0,
             radius: 0.0,
             seed: 1,
             frames_per_second: 30.0,
@@ -507,6 +581,27 @@ mod tests {
         assert!(stuck.still && stuck.at.y.abs() < 1e-9);
         assert!(run(&of(Hit::Die), DVec3::Y, 60, &ground)[0].is_none());
         assert!(run(&of(Hit::Pass), DVec3::Y, 60, &ground)[0].unwrap().at.y < -5.0);
+    }
+
+    #[test]
+    fn drops_splash_once() {
+        let of = Flight {
+            hit: Hit::Die,
+            splash: 4,
+            ..plain()
+        };
+        // It lands after 13.4 frames.
+        let there = |frames| {
+            let slots = run(&of, DVec3::Y, frames, &ground);
+            slots.into_iter().flatten().collect::<Vec<_>>()
+        };
+        assert!(there(13).iter().all(|p| !p.splashed));
+        let up = there(15);
+        assert_eq!(up.len(), 4);
+        for p in &up {
+            assert!(p.splashed && p.at.y > 0.0 && p.at.y < 0.2, "{p:?}");
+        }
+        assert!(there(30).is_empty());
     }
 
     #[test]

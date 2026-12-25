@@ -614,7 +614,7 @@ keyframes:
   fingers), and nodes `mia_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`,
   `_shoes`, each with its own material `mia_top_mat` and so on. Change them like any other.
 - They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
-- Not covered: likeness to a certain person, clothes that swing, glasses
+- Not covered: likeness to a certain person, clothes that swing (a cape can: see cloth), glasses
   and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
 
 ### Characters that move by themselves
@@ -763,6 +763,9 @@ Name a last frame and the motion itself is kept:
 {"op":"mesh.drape","id":"flying","node":"flag","pin_side":"-x","wind":[7,0,1],"lead_in":2,"to":90}
 ```
 
+- People and other skinned bodies are in the way as they move, joint by joint: a cape on
+  `mia_upper_chest`, a blanket over someone who sits. The same goes for `physics.simulate`,
+  rain, water and smoke. The body itself is not pushed back.
 - What has keyframes pushes the cloth, falling things from `physics.simulate` too. Cloth does
   not push back.
 - A held cloth goes where its node goes: a flag on a moving pole, a cape. `release` is the frame
@@ -830,7 +833,21 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 It is a particle and grid method (APIC). Checked
 in `crates/physics`: a cup loses nothing, a tank fills to the right level within 12 %, and the
 same request gives the same scene hash, on one core or four. 100 frames of the glass above take
-about 20 s here with `detail` 80. No foam, bubbles or surface tension yet.
+about 20 s here with `detail` 80. No surface tension yet.
+
+![A wave breaks on two rocks: spray flies, foam drifts](docs/images/wave.gif)
+*`examples/wave.jsonl`: `foam` on the same `mesh.liquid`*
+
+`"foam":1` adds white water where the liquid is fast and torn: spray that flies, foam that
+drifts on top and bursts within seconds, bubbles that rise. It is a second mesh, `ID_foam`:
+
+```json
+{"op":"mesh.liquid","id":"sea","fill":[{"at":[-2,0.65,0],"size":[1.4,1.3,3]}],"within":{"min":[-2.7,0,-1.5],"max":[2.7,2.4,1.5]},"walls":true,"foam":1},
+{"op":"node.create","id":"foam_n","mesh":"sea_foam","material":"white"}
+```
+
+It does not push back on the liquid, and it needs speed: from about 0.6 m/s. A gentle pour into
+a glass has none. At most 80,000 flecks at once, fewer over many frames.
 
 ### Changing whole meshes
 
@@ -908,8 +925,14 @@ check whether the result runs into itself.
   one jelly take about 3 s here.
 - Needs a closed mesh. It does not touch itself, cloth or liquid.
 
-Not there yet: cloth that pushes other things or meets a skinned body.
+Not there yet: cloth that pushes other things.
 A falling node cannot be skinned or driven by a constraint.
+
+![A woman with a red cape runs through a wall of boxes](docs/images/hero.gif)
+*`examples/hero.jsonl`: `character.move`, then `physics.simulate` for the boxes and `mesh.drape` for the cape*
+
+People and everything else with a skeleton push what falls, joint by joint, wherever their
+keyframes take them. They are not pushed back.
 
 ### Things that break
 
@@ -979,7 +1002,8 @@ A falling node cannot be skinned or driven by a constraint.
 - The result is a mesh with another shape at every frame. Give sparks a material that is black
   with `emissive`; each particle's own colour multiplies it. `mesh` makes them copies of a mesh.
 - At most 50,000 alive at once. Not there yet: particles that push each other or other things,
-  splashes where rain lands, trails that curve.
+  trails that curve.
+- `"splash":4` throws up that many droplets where each raindrop lands (`examples/wave.jsonl`).
 
 ## Camera blur and camera moves
 

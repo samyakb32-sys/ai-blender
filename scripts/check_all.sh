@@ -60,6 +60,8 @@ run example_cafe example examples/cafe.jsonl INVALID_VALUE
 run example_sky example examples/sky.jsonl INVALID_VALUE
 run example_cloth example examples/cloth.jsonl INVALID_VALUE
 run example_character example examples/character.jsonl INVALID_VALUE
+run example_wave example examples/wave.jsonl INVALID_VALUE
+run example_hero example examples/hero.jsonl INVALID_VALUE
 run example_water example examples/water.jsonl ""
 run example_floating example examples/floating.jsonl INVALID_VALUE
 run example_soft example examples/soft.jsonl INVALID_VALUE

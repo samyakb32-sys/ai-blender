@@ -540,3 +540,86 @@ fn soft_things_that_cannot_be_say_why() {
     let v = run(&rt(), json!(ops), json!([]));
     assert_eq!(v["error"]["path"], "/ops/7/joints/0/b", "{v}");
 }
+
+fn person(steps: Value) -> Vec<Value> {
+    let mut ops = vec![json!({"op":"character.create","id":"ida","seed":3,"hair":"bald"})];
+    if !steps.is_null() {
+        ops.push(json!({"op":"character.move","character":"ida","steps":steps}));
+    }
+    ops
+}
+
+#[test]
+fn a_walking_person_pushes_what_is_in_the_way() {
+    let rt = rt();
+    let mut ops = person(json!([{"kind":"walk","to":[0,0,2]}]));
+    ops.push(cube(0.3));
+    for (id, x) in [("hit", 0.0), ("missed", 1.5)] {
+        ops.push(json!({"op":"node.create","id":id,"mesh":"cube","translation":[x,0.1501,0.8]}));
+    }
+    ops.push(json!({"op":"physics.simulate","nodes":["hit","missed"],"to":90}));
+    let (v, p) = at(&rt, json!(ops), Some(90));
+    assert_eq!(
+        v["warnings"],
+        json!([]),
+        "a person is in the way without a word"
+    );
+    assert!(
+        p("hit")[2] > 1.3,
+        "carried along by the feet: {:?}",
+        p("hit")
+    );
+    assert!((p("missed")[2] - 0.8).abs() < 1e-3, "{:?}", p("missed"));
+}
+
+#[test]
+fn a_blanket_lies_on_a_person() {
+    let rt = rt();
+    let mut ops = person(Value::Null);
+    ops.extend([
+        json!({"op":"mesh.plane","id":"sheet","size":[1.2,1.2],"divisions":30}),
+        json!({"op":"node.create","id":"blanket","mesh":"sheet","translation":[0,2.1,0]}),
+        json!({"op":"mesh.drape","id":"lying","node":"blanket"}),
+    ]);
+    let v = run(
+        &rt,
+        json!(ops),
+        json!([{"kind":"inspect","nodes":["blanket","ida_eyes"]}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let node = |id: &str| {
+        let all = v["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+        all.iter().find(|n| n["id"] == id).unwrap().clone()
+    };
+    let (lo, hi) = (
+        &node("blanket")["world_bounds"]["min"],
+        &node("blanket")["world_bounds"]["max"],
+    );
+    let eyes = node("ida_eyes")["world_bounds"]["max"][1].as_f64().unwrap();
+    let (lo, hi) = (lo[1].as_f64().unwrap(), hi[1].as_f64().unwrap());
+    assert!(
+        hi > eyes + 0.05 && hi < eyes + 0.25,
+        "on the head: {hi} over {eyes}"
+    );
+    assert!(lo > 0.3, "not on the floor: {lo}");
+}
+
+#[test]
+fn snow_stays_on_a_person() {
+    // Flakes that stay where they land: all rest on the head or the shoulders.
+    let rt = rt();
+    let mut ops = person(Value::Null);
+    ops.extend([
+        json!({"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,2.2,0.05],"size":[0.06,0.05,0.06]},
+            "rate":300,"velocity":[0,-2,0],"spread":0,"swirl":0,"hit":"stick","life":20,"to":60}),
+        json!({"op":"node.create","id":"snow_n","mesh":"snow"}),
+    ]);
+    let v = run(
+        &rt,
+        json!(ops),
+        json!([{"kind":"inspect","nodes":["snow_n"],"frame":60}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let low = &v["outputs"][0]["inspect"]["nodes"][0]["world_bounds"]["min"][1];
+    assert!(low.as_f64().unwrap() > 1.0, "{low}");
+}

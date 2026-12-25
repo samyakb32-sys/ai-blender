@@ -4,6 +4,8 @@
 //! Inside, lengths are grid cells and the grid starts at zero. Every sum runs in a fixed
 //! order whatever the number of threads, so the same input gives the same motion.
 
+pub mod foam;
+
 use crate::raft::{Drift, Feel, Raft, Small};
 use crate::{Place, World};
 use glam::{DVec3, Vec3};
@@ -2057,6 +2059,51 @@ mod tests {
             sim.particles().collect::<Vec<_>>()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn what_crashes_foams_and_what_rests_does_not() {
+        let water = |high: f64| Liquid {
+            min: DVec3::new(-0.05, -0.05, -0.05),
+            max: DVec3::new(1.55, 1.5, 0.55),
+            cell: 0.05,
+            fills: vec![(
+                Fill::Box(DVec3::ZERO, DVec3::new(0.5, high, 0.5)),
+                DVec3::ZERO,
+            )],
+            floor: Some(0.0),
+            walls: true,
+            ..around_cup(Vec::new())
+        };
+        let run = |of: &Liquid, frames: usize| {
+            let mut sim = Simulation::new(of);
+            let mut foam = foam::Foam::new(1.0, 5000);
+            let mut counts = Vec::new();
+            for _ in 0..frames {
+                sim.frame();
+                foam.frame(&sim);
+                for f in foam.slots.iter().flatten() {
+                    let inside = f.at.cmpgt(of.min).all() && f.at.cmplt(of.max).all();
+                    assert!(inside && f.at.y > -0.01, "{f:?}");
+                }
+                counts.push(foam.slots.iter().flatten().count());
+            }
+            (
+                counts,
+                foam.slots.iter().flatten().map(|f| f.at).next_back(),
+            )
+        };
+        // A wall of water falls over; later it only sways.
+        let of = water(1.0);
+        let (counts, last) = run(&of, 240);
+        let most = *counts.iter().max().unwrap();
+        assert!(most > 300, "{most}");
+        assert!(counts[239] * 3 < most, "{most} {}", counts[239]);
+        assert_eq!(run(&of, 240), (counts, last));
+        // Level water in a tank it fills.
+        let mut calm = water(0.3);
+        calm.fills[0].0 = Fill::Box(DVec3::ZERO, DVec3::new(1.5, 0.3, 0.5));
+        assert_eq!(run(&calm, 40).0.iter().sum::<usize>(), 0);
     }
 
     #[test]

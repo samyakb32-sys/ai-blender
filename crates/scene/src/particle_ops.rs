@@ -200,6 +200,41 @@ fn normal(blocks: &[&Block], frame: usize, mut tri: usize) -> DVec3 {
     DVec3::Y
 }
 
+/// The points of every slot at every frame. Where a slot is empty, it is a point where the last
+/// one was, or where the next will be.
+pub(super) fn film(
+    kept: &[Vec<Option<Particle>>],
+    look: &Look,
+    seed: u64,
+    size: impl Fn(&Particle) -> f64 + Sync,
+) -> Vec<Vec<[f32; 3]>> {
+    let slots = kept.last().map_or(0, Vec::len);
+    let points = look.points().len();
+    let one = |f: usize, k: usize| kept.get(f)?.get(k).copied().flatten().map(|p| p.at);
+    let rest: Vec<Vec<DVec3>> = (0..slots)
+        .map(|k| {
+            let first = (0..kept.len()).find_map(|f| one(f, k));
+            let mut last = first.unwrap_or(DVec3::ZERO);
+            (0..kept.len())
+                .map(|f| {
+                    last = one(f, k).or_else(|| one(f + 1, k)).unwrap_or(last);
+                    last
+                })
+                .collect()
+        })
+        .collect();
+    par::map(kept.len(), |f| {
+        let mut out = Vec::with_capacity(slots * points);
+        for (k, still) in rest.iter().enumerate() {
+            match kept[f].get(k).copied().flatten() {
+                Some(p) => look.place(&p, size(&p), seed, &mut out),
+                None => out.extend(std::iter::repeat_n(still[f].as_vec3().to_array(), points)),
+            }
+        }
+        out
+    })
+}
+
 pub fn particles(
     scene: &mut Scene,
     cx: &Ctx,
@@ -267,9 +302,22 @@ pub fn particles(
             p::ParticleHit::Stick => Hit::Stick,
             p::ParticleHit::Pass => Hit::Pass,
         },
+        splash: 0,
         radius,
         seed: o.seed.unwrap_or(0).into(),
         frames_per_second: fps,
+    };
+    let splash = o.splash.unwrap_or(0);
+    if splash > 12 {
+        return Err(bad("splash", format!("must be 0 to 12, got {splash}")));
+    }
+    if splash > 0 && of.hit != Hit::Die {
+        let m = "is for particles that end where they hit; send hit \"die\"".to_owned();
+        return Err(bad("splash", m));
+    }
+    let of = Flight {
+        splash: splash as usize,
+        ..of
     };
     let trail = or("trail", o.trail, us.trail, 10.0)?;
     let look = match (&o.mesh, o.shape) {
@@ -303,6 +351,8 @@ pub fn particles(
     let points = along.len();
     // As many as are there at once, with the rest a slot takes.
     let least = (rate * life.min((count + lead) as f64 / fps) * 0.5) as usize + burst;
+    // What splashes is there for a quarter of a second.
+    let least = least + (f64::from(splash) * rate * 0.25) as usize;
     let most = MAX_ALIVE.min(MAX_KEPT / (points * (count as usize + 1)));
     if least > most {
         let m = format!(
@@ -509,37 +559,12 @@ pub fn particles(
         ));
     }
 
-    // Where a slot is empty, it is a point where the last one was, or where the next will be.
-    let rest: Vec<Vec<DVec3>> = (0..slots)
-        .map(|k| {
-            let one = |f: usize| kept.get(f)?.get(k).copied().flatten().map(|p| p.at);
-            let mut last = (0..kept.len()).find_map(one).unwrap_or(DVec3::ZERO);
-            (0..kept.len())
-                .map(|f| {
-                    last = one(f).or_else(|| one(f + 1)).unwrap_or(last);
-                    last
-                })
-                .collect()
-        })
-        .collect();
     let fades = us.fades;
-    let shapes: Vec<Vec<[f32; 3]>> = par::map(kept.len(), |f| {
-        let mut out = Vec::with_capacity(slots * points);
-        for (k, still) in rest.iter().enumerate() {
-            let still = &still[f];
-            match kept[f].get(k).copied().flatten() {
-                Some(p) => {
-                    let mut size = radius * (1.0 - vary * random([p.own as i64, 5, 80], of.seed));
-                    let left = 1.0 - p.age / p.life;
-                    if left < fades {
-                        size *= left / fades;
-                    }
-                    look.place(&p, size, of.seed, &mut out);
-                }
-                None => out.extend(std::iter::repeat_n(still.as_vec3().to_array(), points)),
-            }
-        }
-        out
+    let shapes = film(&kept, &look, of.seed, |p| {
+        let size = radius * (1.0 - vary * random([p.own as i64, 5, 80], of.seed));
+        let left = 1.0 - p.age / p.life;
+        let size = if p.splashed { size * 0.9 } else { size };
+        size * if left < fades { left / fades } else { 1.0 }
     });
     if !shapes.iter().flatten().flatten().all(|v| v.abs() < 1e9) {
         return Err(bad("velocity", "particles fly beyond 1e9 m".into()));

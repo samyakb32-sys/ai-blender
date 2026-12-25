@@ -24,6 +24,7 @@ is printed per request.
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; one rejected request |
+| `wave.jsonl` | A wave breaks on rocks with spray and foam (`mesh.liquid` with `foam`), as a GIF; rain that splashes on a table (`splash`); foam without motion is rejected |
 | `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |
 | `floating.jsonl` | Ice cubes in a glass of tea, toys that float in a tank and a stone that sinks (`mesh.liquid` with `floats`); one rejected request |
 | `breaking.jsonl` | A ball that knocks a hole in a wall, a vase that shatters on the floor and a window hit by a stone (`node.break`, `physics.simulate` with `strength`); one rejected request |
@@ -35,6 +36,7 @@ is printed per request.
 | `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI); a missing photo is rejected. Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
+| `hero.jsonl` | People push things: a woman in a cape runs through a wall of boxes, as a GIF; a blanket falls over someone who sits; a skinned mesh that should fall is rejected |
 | `sky.jsonl` | The same hills under two suns: `light.sun` and `preset: "sky"` |
 | `character.jsonl` | A character sculpted, rigged and animated in one request: feet planted and hands placed by `constraint.reach`, a smile, a blink and an open mouth from `mesh.shapes`; a misspelt shape name is rejected with the right one as candidate. GIF and GLB |
 | `walk.jsonl` | The same character sits, runs, jumps over a crate, climbs a podium, cheers and waves: one `character.move` with six steps; a walk at running speed is rejected. GIF and GLB |

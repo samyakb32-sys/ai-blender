@@ -219,3 +219,54 @@ fn floats_that_cannot_be_say_why() {
         assert!(v["error"].to_string().contains(says), "{v}");
     }
 }
+
+#[test]
+fn foam_is_a_mesh_of_its_own() {
+    let rt = Runtime::new(Config::default());
+    let sea = |size: Value, foam: Value| {
+        json!([{"op":"mesh.liquid","id":"sea","fill":[{"at":[0.3,0.5,0.25],"size":size}],"to":20,"foam":foam,
+                "within":{"min":[0,0,0],"max":[1.6,1.6,0.5]},"walls":true,"detail":32},
+               {"op":"node.create","id":"w","mesh":"sea"},
+               {"op":"node.create","id":"f","mesh":"sea_foam"}])
+    };
+    let r = ask(
+        &rt,
+        "a",
+        sea(json!([0.6, 1, 0.5]), json!(1)),
+        json!([{"kind":"inspect"}]),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["warnings"], json!([]));
+    assert_eq!(node(&r, "f")["topology"]["moves"], json!([0, 20]));
+    let r = ask(
+        &rt,
+        "a",
+        json!([]),
+        json!([{"kind":"inspect","nodes":["f"],"frame":20}]),
+    );
+    let b = &node(&r, "f")["world_bounds"];
+    let at = |k: &str, i: usize| b[k][i].as_f64().unwrap();
+    assert!(at("max", 0) - at("min", 0) > 0.5, "{b}");
+    assert!(at("min", 1) > -0.05 && at("max", 0) < 1.65, "{b}");
+    // Hardly any motion: a mesh that shows nothing, and a word about it.
+    let r = ask(&rt, "b", sea(json!([4, 0.1, 4]), json!(1)), json!([]));
+    assert_eq!(r["ok"], true, "{r}");
+    // None asked for, none made.
+    let r = ask(&rt, "c", sea(json!([0.6, 1, 0.5]), json!(0)), json!([]));
+    assert_eq!(r["error"]["path"], "/ops/2/mesh", "{r}");
+    let one = |more: Value| {
+        let mut op =
+            json!({"op":"mesh.liquid","id":"s","fill":[{"at":[0,1,0],"radius":0.2}],"foam":1});
+        for (k, v) in more.as_object().unwrap() {
+            op[k] = v.clone();
+        }
+        let ops = json!([{"op":"mesh.box","id":"s_foam","size":[1,1,1]}, op]);
+        ask(&rt, "d", ops, json!([]))["error"].clone()
+    };
+    assert_eq!(one(json!({}))["code"], "DUPLICATE_ID");
+    assert_eq!(
+        one(json!({"id":"t","result":"settle"}))["path"],
+        "/ops/1/foam"
+    );
+    assert_eq!(one(json!({"id":"t","foam":5}))["path"], "/ops/1/foam");
+}
