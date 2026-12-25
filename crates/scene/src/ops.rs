@@ -239,6 +239,7 @@ pub fn apply_op_with(
         Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::MeshShapes(o) => shape_keys::mesh_shapes(scene, &cx, o, ch)?,
+        Op::NodeFade(o) => shape_keys::node_fade(scene, &cx, o, ch)?,
         Op::ShapeSet(o) => shape_keys::shape_set(scene, &cx, o, ch)?,
         Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
         Op::SkinDelete(o) => skin_ops::skin_delete(scene, &cx, o, ch)?,
@@ -267,7 +268,12 @@ pub fn apply_op_with(
                 o.roughness,
                 o.emissive,
                 (o.transmission, o.ior),
-                o.alpha_cutoff,
+                Look {
+                    opacity: o.opacity,
+                    blend: o.alpha_blend,
+                    cutoff: o.alpha_cutoff,
+                    attenuation: (o.attenuation_color, o.attenuation_distance),
+                },
                 o.double_sided,
             )?;
             set_finish(
@@ -308,7 +314,12 @@ pub fn apply_op_with(
                 o.roughness,
                 o.emissive,
                 (o.transmission, o.ior),
-                o.alpha_cutoff,
+                Look {
+                    opacity: o.opacity,
+                    blend: o.alpha_blend,
+                    cutoff: o.alpha_cutoff,
+                    attenuation: (o.attenuation_color, o.attenuation_distance),
+                },
                 o.double_sided,
             )?;
             set_finish(
@@ -565,6 +576,7 @@ pub fn apply_op_with(
                 }
                 scene.tracks.retain(|(node, _), _| node != &id);
                 scene.shape_tracks.retain(|(node, _), _| node != &id);
+                scene.fades.remove(&id);
                 ch.delete(&id);
             }
         }
@@ -1495,6 +1507,15 @@ fn unit01(cx: &Ctx, field: &str, v: f64) -> Result<f64, ErrorInfo> {
     Ok(v)
 }
 
+/// How light gets through, apart from glass itself.
+#[derive(Default)]
+struct Look {
+    opacity: Option<f64>,
+    blend: Option<bool>,
+    cutoff: Option<f64>,
+    attenuation: (Option<[f64; 3]>, Option<f64>),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn set_material_fields(
     cx: &Ctx,
@@ -1504,7 +1525,7 @@ fn set_material_fields(
     roughness: Option<f64>,
     emissive: Option<[f64; 3]>,
     (transmission, ior): (Option<f64>, Option<f64>),
-    alpha_cutoff: Option<f64>,
+    look: Look,
     double_sided: Option<bool>,
 ) -> Result<(), ErrorInfo> {
     if let Some(c) = base_color {
@@ -1535,8 +1556,36 @@ fn set_material_fields(
         }
         m.ior = i;
     }
-    if let Some(a) = alpha_cutoff {
+    if let Some(o) = look.opacity {
+        m.base_color[3] = unit01(cx, "opacity", o)?;
+    }
+    if let Some(b) = look.blend {
+        m.alpha_blend = b;
+        if b {
+            m.alpha_cutoff = None;
+        }
+    }
+    if let Some(a) = look.cutoff {
+        if look.blend == Some(true) {
+            let m = "alpha_cutoff cuts holes, alpha_blend blends: give one of them";
+            return Err(cx.err(ErrorCode::InvalidValue, "alpha_cutoff", m));
+        }
         m.alpha_cutoff = Some(unit01(cx, "alpha_cutoff", a)?);
+        m.alpha_blend = false;
+    }
+    let (color, distance) = look.attenuation;
+    if color.is_some() || distance.is_some() {
+        let had = m.attenuation.unwrap_or(([1.0; 3], 0.1));
+        let color = color.unwrap_or(had.0);
+        for (k, v) in color.iter().enumerate() {
+            unit01(cx, &format!("attenuation_color/{k}"), *v)?;
+        }
+        let distance = distance.unwrap_or(had.1);
+        if !(1e-5..=1e6).contains(&distance) {
+            let m = format!("attenuation_distance is in metres, above 0, got {distance}");
+            return Err(cx.err(ErrorCode::InvalidValue, "attenuation_distance", m));
+        }
+        m.attenuation = (color != [1.0; 3]).then_some((color, distance));
     }
     if let Some(d) = double_sided {
         m.double_sided = d;

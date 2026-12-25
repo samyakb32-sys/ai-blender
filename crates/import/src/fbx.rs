@@ -481,16 +481,32 @@ fn materials(doc: &mut Document, scene: &ufbx::Scene, load: Loader) {
             ..Finish::default()
         };
         finish.set(|k| own(crate::FINISH[k]));
-        let through = own(crate::GLASS).unwrap_or(through.max(1.0 - opacity));
+        // The plain materials of FBX know no glass, only things that are not quite there. A file
+        // of ours has both in that number, and says how much of it is glass.
+        let plain = matches!(
+            m.shader_type,
+            ufbx::ShaderType::FbxLambert
+                | ufbx::ShaderType::FbxPhong
+                | ufbx::ShaderType::BlenderPhong
+        );
+        let (glass, solid) = match own(crate::GLASS) {
+            Some(g) => (g, (1.0 - through) / (1.0 - g.min(crate::MOST_CLEAR))),
+            None if plain => (0.0, 1.0 - through),
+            None => (through, 1.0),
+        };
+        let solid = (solid * opacity).clamp(0.0, 1.0);
+        let through = glass;
         let cut = p.opacity.texture.is_some() && p.opacity.texture_enabled;
         doc.materials.push(GMaterial {
             name: name(&m.element),
-            base_color: [base[0], base[1], base[2], 1.0],
+            base_color: [base[0], base[1], base[2], if cut { 1.0 } else { solid }],
             metallic: metal,
             roughness: rough,
             emissive,
             // A picture says where it is there: holes, not glass.
             alpha_cutoff: cut.then_some(0.5),
+            alpha_blend: false,
+            attenuation: None,
             transmission: if cut { 0.0 } else { through.clamp(0.0, 1.0) },
             ior: own(crate::IOR).unwrap_or(real(&p.specular_ior, 1.5)),
             finish,

@@ -74,6 +74,8 @@ pub enum Op {
     MeshSweep(MeshSweep),
     #[serde(rename = "node.move")]
     NodeMove(NodeMove),
+    #[serde(rename = "node.fade")]
+    NodeFade(NodeFade),
     #[serde(rename = "mesh.subdivide")]
     MeshSubdivide(MeshSubdivide),
     #[serde(rename = "mesh.sculpt")]
@@ -232,6 +234,7 @@ impl Op {
             Op::MeshTube(_) => "mesh.tube",
             Op::MeshSweep(_) => "mesh.sweep",
             Op::NodeMove(_) => "node.move",
+            Op::NodeFade(_) => "node.fade",
             Op::MeshSubdivide(_) => "mesh.subdivide",
             Op::MeshSculpt(_) => "mesh.sculpt",
             Op::MeshExtrude(_) => "mesh.extrude",
@@ -1985,6 +1988,24 @@ pub struct MaterialCreate {
     pub occlusion_texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<String>,
+    /// How solid it is, 0 (gone) to 1, default 1: ghosts, holograms, tinted film, decals. The
+    /// same as the fourth number of `base_color`. Things behind show through unbent; for glass
+    /// and water use `transmission`. To fade over time: `node.fade`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// The alpha of the colour's picture blends softly (glTF `BLEND`): smoke cards, soft-edged
+    /// decals, lace. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_blend: Option<bool>,
+    /// Glass and liquids of closed shape: the colour white light has after
+    /// `attenuation_distance` metres inside. Thick parts are deeper in colour than thin ones:
+    /// juice, sea water, bottle glass, gems. Leave `base_color` white with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attenuation_color: Option<Vec3>,
+    /// Metres of glass that give white light the `attenuation_color`. Default 0.1 if only the
+    /// colour is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attenuation_distance: Option<f64>,
     /// If set, fragments with alpha below this are discarded (glTF `MASK`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f64>,
@@ -2314,7 +2335,7 @@ impl Formula {
 ///
 /// Formulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,
 /// numbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and
-/// abs floor ceil fract sqrt exp log sin cos tan min max pow mod step smoothstep(from,to,x)
+/// abs floor ceil fract sqrt exp log sin cos tan atan2(y,x) min max pow mod step smoothstep(from,to,x)
 /// clamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb
 /// hsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)
 /// ridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the
@@ -2349,9 +2370,12 @@ pub struct MaterialNodes {
     /// Bumps, in metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Formula>,
-    /// Holes where this is below 0.5.
+    /// Holes where this is below 0.5; with `alpha_blend`, how solid it is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha: Option<Formula>,
+    /// `alpha` blends softly instead of cutting holes. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_blend: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transmission: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2396,6 +2420,14 @@ pub struct MaterialUpdate {
     pub subsurface: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsurface_color: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_blend: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attenuation_color: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attenuation_distance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3668,6 +3700,23 @@ pub struct ShapePull {
     /// (`"x"` for the other corner of a mouth).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Axis>,
+}
+
+/// Fade a node and everything below it in or out, or make it see-through: 0 is gone, 1 as
+/// solid as its material. Its shadow fades along. For a switch without a fade: `step`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeFade {
+    pub node: String,
+    /// The same all the time, 0..1. Replaces earlier keys. 1 takes the fade away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// `[frame, opacity]`, rising. They replace earlier keys; an empty list takes them away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<(i64, f64)>>,
+    /// Between the keys: `linear` (default) or `step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<Interpolation>,
 }
 
 /// Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.
@@ -5333,6 +5382,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "node.move" => {
             r#"{"op":"node.move","id":"car","path":[[0,0,0],[20,0,5],[40,0,0]],"speed":10,"wheels":["wheel_fl","wheel_fr"]}"#
         }
+        "node.fade" => r#"{"op":"node.fade","node":"ghost","keys":[[0,0],[30,0.6]]}"#,
         "mesh.tree" => {
             r#"{"op":"mesh.tree","id":"oak","kind":"oak","height":8,"seed":3,"wind":[5,0,0],"to":120}"#
         }
@@ -5414,6 +5464,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
         "node.path" | "node.follow_path" | "node.drive" | "node.travel" | "node.fly"
         | "vehicle.move" | "car.move" | "track.path" => "node.move",
+        "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
+        | "fade.in" | "fade.out" => "node.fade",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",

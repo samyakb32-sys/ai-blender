@@ -70,6 +70,10 @@ pub struct Source {
     pub base_texture: Option<Arc<SmallTexture>>,
     pub emissive_texture: Option<Arc<SmallTexture>>,
     pub maps: Maps,
+    /// Glass: what it takes from each colour per metre, as the exponent of e.
+    pub absorbs: Option<Vec3>,
+    /// What it fades together with (0: nothing), and how solid all of that still is.
+    pub fade: (u32, f32),
 }
 
 /// The textures of a material, for surfaces seen in reflections and glass.
@@ -92,8 +96,10 @@ pub struct Object {
     pub ground: bool,
     /// Has holes: alpha below this lets light through.
     cutoff: Option<f32>,
-    /// Glass: lets light through.
+    /// Glass, or blends: lets light through.
     pub clear: bool,
+    /// Its alpha says how solid it is.
+    pub blends: bool,
     /// Not closed: glass of this shape is a thin sheet without an inside.
     pub thin: bool,
     bounds: (Vec3, Vec3),
@@ -459,6 +465,7 @@ impl Scene {
             );
             objects.push(Object {
                 clear,
+                blends: inst.blends(),
                 thin,
                 bounds,
                 source,
@@ -513,11 +520,24 @@ impl Scene {
 
     /// Whether a ray meets a surface here rather than a hole in it.
     fn solid(&self, o: &Object, h: &crate::bvh::Hit) -> bool {
+        if o.blends {
+            return self.alpha(o, h.tri, h.u, h.v) >= 0.01;
+        }
         match (o.cutoff, &o.source.base_texture) {
             (Some(c), Some(t)) => {
                 t.at(self.uv(h.tri, h.u, h.v))[3] * o.source.instance.base_color[3] >= c
             }
             _ => true,
+        }
+    }
+
+    /// How solid a surface that blends is at a point.
+    fn alpha(&self, o: &Object, tri: u32, u: f32, v: f32) -> f32 {
+        let own = o.source.instance.base_color[3];
+        match (&o.source.maps.base, &o.source.base_texture) {
+            (Some(t), _) => own * t.at(self.uv(tri, u, v), true)[3],
+            (None, Some(t)) => own * t.at(self.uv(tri, u, v))[3],
+            _ => own,
         }
     }
 
@@ -575,12 +595,39 @@ impl Scene {
     /// in the way.
     fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {
         let tint = std::cell::Cell::new(Vec3::ONE);
+        // Metres in glass times what it takes: from where it is entered to where it is left.
+        let taken = std::cell::Cell::new(Vec3::ZERO);
+        let met = [const { std::cell::Cell::new(0) }; 4];
         let blocked = self.bvh.trace(org, dir, max, true, |h| {
             let o = self.object(h.tri);
             if !o.clear {
                 return self.solid(o, h);
             }
             let inst = &o.source.instance;
+            let solid = if o.blends {
+                self.alpha(o, h.tri, h.u, h.v)
+            } else {
+                1.0
+            };
+            // What fades together takes its share of the light once.
+            let (with, left) = o.source.fade;
+            if with > 0 {
+                if met.iter().any(|m| m.get() == with) {
+                    return false;
+                }
+                if let Some(free) = met.iter().find(|m| m.get() == 0) {
+                    free.set(with);
+                }
+            }
+            let solid = solid * left;
+            if inst.transmission() <= 0.0 {
+                tint.set(tint.get() * (1.0 - solid));
+                return false;
+            }
+            if let Some(k) = o.source.absorbs.filter(|_| !o.thin) {
+                let out = self.geometric(h.tri).dot(dir).signum();
+                taken.set(taken.get() + k * (h.t * out));
+            }
             let mut c = Vec3::from_slice(&inst.base_color) * self.tint(h.tri, h.u, h.v);
             if let Some(t) = &o.source.base_texture {
                 c *= Vec3::from_slice(&t.at(self.uv(h.tri, h.u, h.v)));
@@ -593,10 +640,11 @@ impl Scene {
             } else {
                 c.powf(0.5) * (1.0 - f)
             };
-            tint.set(tint.get() * c * inst.transmission());
+            tint.set(tint.get() * Vec3::ONE.lerp(c * inst.transmission(), solid));
             false
         });
-        blocked.is_none().then(|| tint.get())
+        let taken = taken.get().max(Vec3::ZERO);
+        blocked.is_none().then(|| tint.get() * (-taken).exp())
     }
 
     /// Whether the way from `org` could lead through glass, for light spread `wide` about it.
@@ -1563,6 +1611,8 @@ mod tests {
             base_texture: None,
             emissive_texture: None,
             maps: Maps::default(),
+            absorbs: None,
+            fade: (0, 1.0),
         }
     }
 

@@ -1610,6 +1610,8 @@ impl<'a> Reader<'a> {
             roughness: 0.5,
             emissive: [0.0; 3],
             alpha_cutoff: None,
+            alpha_blend: false,
+            attenuation: None,
             transmission: 0.0,
             ior: 1.5,
             finish: Finish::default(),
@@ -1761,7 +1763,8 @@ impl<'a> Reader<'a> {
                 let same = matches!(inputs.get("diffuseColor"),
                     Some(Input::Picture(k, ..)) if k == i);
                 if same && channel(o) == 3 {
-                    out.alpha_cutoff = Some(cut.unwrap_or(0.5));
+                    out.alpha_cutoff = cut;
+                    out.alpha_blend = cut.is_none();
                 } else {
                     self.doc.warnings.push(format!(
                         "material '{name}': how see-through it is comes from a picture of its \
@@ -1769,7 +1772,9 @@ impl<'a> Reader<'a> {
                     ));
                 }
             }
-            _ if cut.is_none() => out.transmission = through,
+            // Glass says how it bends light.
+            _ if cut.is_none() && inputs.contains_key("ior") => out.transmission = through,
+            _ if cut.is_none() => out.base_color[3] = 1.0 - through,
             _ => {}
         }
         Some(out)

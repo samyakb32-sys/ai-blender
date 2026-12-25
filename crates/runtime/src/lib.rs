@@ -1221,6 +1221,12 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
             ch.updated.insert(key.0.clone());
         }
     }
+    for key in a.fades.keys().chain(b.fades.keys()) {
+        let same = a.fades.get(key) == b.fades.get(key);
+        if !same && b.nodes.contains_key(key) && a.nodes.contains_key(key) {
+            ch.updated.insert(key.clone());
+        }
+    }
     ch
 }
 

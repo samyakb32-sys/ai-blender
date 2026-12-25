@@ -247,15 +247,41 @@ it meets is lit like everything else: lamps with shadows, bounced light, more mi
 glass. `roughness` spreads the rays: brushed metal, frosted glass.
 
 - Closed meshes are solid glass and bend light; open ones (a `mesh.plane` as a window pane)
-  are thin sheets that do not. `base_color` tints once per object or sheet, not by thickness.
+  are thin sheets that do not. `base_color` tints once per object or sheet; `attenuation_color` tints by thickness.
 - A drink is its own closed mesh a hair smaller than the inside of its glass.
 - Lamps shine through glass and pick up its colour. Their light is not focused: a glass ball
   casts a pale shadow with a dark rim, without the bright spot in the middle (caustics).
 - IDs, depth and all stats treat glass like any other object; what lies behind it counts as
   hidden, and `pixels_through_glass` says how much of it can be seen.
-- GLB files carry glass as `KHR_materials_transmission` and `KHR_materials_ior`.
+- GLB files carry glass as `KHR_materials_transmission`, `KHR_materials_ior` and
+  `KHR_materials_volume`.
 - Above 3 million triangles nothing is traced: the render warns, and reflections and glass
   show only the environment.
+
+### See-through things and fading
+
+![A sheet ghost comes through a wall, drifts past a candle and fades away](docs/images/ghost.gif)
+
+![A stepped block of sea-green glass, a glass of tea and a ruby, darker where they are thicker](docs/images/depth.jpg)
+*`examples/see_through.jsonl`: the ghost is five nodes that fade as one; the glass is coloured only by its depth.*
+
+```json
+{"op":"node.fade","node":"ghost","keys":[[0,0],[24,0.6],[92,0.6],[118,0]]}
+{"op":"material.create","id":"tea","transmission":1,"roughness":0,"ior":1.34,"base_color":[1,1,1,1],"attenuation_color":[0.88,0.34,0.05],"attenuation_distance":0.14}
+{"op":"material.create","id":"film","base_color":[0.2,0.4,0.9,1],"opacity":0.4}
+{"op":"material.nodes","id":"glow","alpha":"1-smoothstep(0.1, 0.5, length(uv-vec3(0.5,0.5,0)))","alpha_blend":true}
+```
+
+- `node.fade` makes a node and all below it see-through, for good (`opacity`) or over frames (`keys`).
+  They fade as one picture: no insides, no far sides. Shadows fade along.
+- `opacity` on a material is for foil and gauze: both sides show, and what is between them. It does
+  not bend light; for glass use `transmission`.
+- `alpha_blend` takes the alpha of a picture or formula as it is, with soft edges; `alpha_cutoff`
+  makes it holes instead.
+- `attenuation_color` is what is left of white light after `attenuation_distance` metres of glass or
+  liquid: thin parts stay pale, deep ones get strong. The object must be closed.
+- Materials keep all this in GLB, foil and soft pictures also in FBX and USD (FBX: `opacity` only).
+  No file format holds a fade: exports say which nodes are solid in them.
 
 ### Cartoons, ink and pencil
 

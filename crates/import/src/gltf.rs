@@ -220,11 +220,16 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         }
         let alpha_cutoff = (m["alphaMode"].as_str() == Some("MASK"))
             .then(|| m["alphaCutoff"].as_f64().unwrap_or(0.5));
-        if m["alphaMode"].as_str() == Some("BLEND") {
-            warnings.push(format!(
-                "material {i}: alpha blending is not supported; drawn opaque"
-            ));
+        let blend = m["alphaMode"].as_str() == Some("BLEND");
+        if !blend && alpha_cutoff.is_none() {
+            // glTF: the alpha of a solid material means nothing.
+            base_color[3] = 1.0;
         }
+        let volume = &m["extensions"]["KHR_materials_volume"];
+        let attenuation = volume["attenuationDistance"].as_f64().map(|d| {
+            let c = &volume["attenuationColor"];
+            ([0, 1, 2].map(|k| c[k].as_f64().unwrap_or(1.0)), d)
+        });
         materials.push(GMaterial {
             name: m["name"].as_str().map(str::to_owned),
             base_color,
@@ -232,6 +237,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             roughness: pbr["roughnessFactor"].as_f64().unwrap_or(1.0),
             emissive,
             alpha_cutoff,
+            alpha_blend: blend && textures.iter().any(|t| t.0 == "base_color"),
+            attenuation,
             transmission: glass["transmissionFactor"].as_f64().unwrap_or(0.0),
             ior: m["extensions"]["KHR_materials_ior"]["ior"]
                 .as_f64()

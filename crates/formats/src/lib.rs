@@ -229,6 +229,14 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         (Some(_), true) => Some(bake(scene, &driven, &turned, &aimed, &mut warnings)?),
         _ => None,
     };
+    if !scene.fades.is_empty() {
+        let who: Vec<&str> = scene.fades.keys().map(String::as_str).collect();
+        warnings.push(format!(
+            "files cannot hold a fade: {} {} solid in this one",
+            who.join(", "),
+            if who.len() == 1 { "is" } else { "are" }
+        ));
+    }
     let mut b = Builder {
         bin: Vec::new(),
         views: Vec::new(),
@@ -281,6 +289,20 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 mat["extensions"]["KHR_materials_ior"] = json!({"ior": m.ior});
             }
         }
+        if let Some((color, distance)) = m.attenuation.filter(|_| m.transmission > 0.0) {
+            // Pictures without rays go by one thickness for the whole shape.
+            let users = scene.nodes.values();
+            let users = users.filter(|n| n.material.as_ref() == Some(id));
+            let thick = users
+                .filter_map(|n| {
+                    let b = scene.meshes.get(n.mesh.as_ref()?)?.mesh.local_bounds();
+                    Some((b.max - b.min).min_element())
+                })
+                .fold(0.0, f64::max);
+            mat["extensions"]["KHR_materials_volume"] = json!({
+                "thicknessFactor": if thick > 0.0 && thick.is_finite() { thick } else { distance },
+                "attenuationColor": color, "attenuationDistance": distance});
+        }
         let f = &m.finish;
         if f.coat > 0.0 {
             mat["extensions"]["KHR_materials_clearcoat"] = json!({
@@ -298,7 +320,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         if let Some(c) = m.alpha_cutoff {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(c);
-        } else if m.base_color[3] < 1.0 {
+        } else if m.blends() {
             mat["alphaMode"] = json!("BLEND");
         }
         if m.double_sided {
@@ -867,6 +889,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     let material_extensions: Vec<&str> = [
         "KHR_materials_emissive_strength",
         "KHR_materials_transmission",
+        "KHR_materials_volume",
         "KHR_materials_ior",
         "KHR_materials_clearcoat",
         "KHR_materials_sheen",

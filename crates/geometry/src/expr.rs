@@ -102,7 +102,7 @@ pub struct Program {
     pub tiles: Vec<bool>,
 }
 
-const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
+const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan atan2 sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
 
 pub struct Setting<'a> {
     pub lets: &'a BTreeMap<String, String>,
@@ -957,7 +957,8 @@ impl Builder<'_> {
                 let w = if name == "fract" { w.and(NOTHING) } else { w };
                 self.one(f, args[0], None, w)
             }
-            "min" | "max" | "mod" | "pow" | "step" | "distance" | "dot" | "cross" => {
+            "min" | "max" | "mod" | "pow" | "step" | "atan2" | "atan" | "distance" | "dot"
+            | "cross" => {
                 count(2, 2, &format!("{name}(a, b)"))?;
                 let (a, b) = (args[0], args[1]);
                 match name {
@@ -972,6 +973,12 @@ impl Builder<'_> {
                         None,
                         still,
                     ),
+                    "atan2" | "atan" => {
+                        let f = |a: DVec3, b: DVec3| {
+                            DVec3::new(a.x.atan2(b.x), a.y.atan2(b.y), a.z.atan2(b.z))
+                        };
+                        self.two(f, a, b, None, still)
+                    }
                     "distance" => {
                         let f = |a: DVec3, b: DVec3| DVec3::splat(a.distance(b));
                         self.two(f, a, b, Some(false), still)
@@ -1170,6 +1177,8 @@ mod tests {
             ("smoothstep(0, 1, t)", 0.5),
             ("smoothstep(1, 0, 0.25)", 0.84375),
             ("mix(2, 4, t)", 3.0),
+            ("atan2(1, 0) * 2", std::f64::consts::PI),
+            ("atan(-1, -1) * 4", -3.0 * std::f64::consts::PI),
             ("clamp(9, 0, 1)", 1.0),
             ("length(vec3(2, 3, 6))", 7.0),
             ("dot(uv, vec2(2, 4))", 2.0),

@@ -112,7 +112,8 @@ struct InstanceIn {
     @location(8) n1: vec4<f32>,
     @location(9) n2: vec4<f32>,
     @location(10) base_color: vec4<f32>,
-    // x: metallic, y: roughness, z: sign of the model matrix determinant, w: alpha cutoff (<0 off)
+    // x: metallic, y: roughness, z: sign of the model matrix determinant, w: alpha cutoff
+    // (-1: none, -2: blends)
     @location(11) params: vec4<f32>,
     @location(12) emissive: vec4<f32>,
     @location(13) object_id: u32,
@@ -499,7 +500,7 @@ struct Surface {
 fn surface(in: VertexOut, front: bool) -> Surface {
     var s: Surface;
     s.base = in.base_color * textureSample(t_base, s_mat, in.uv);
-    if (in.params.w >= 0.0 && s.base.a < in.params.w) {
+    if ((in.params.w >= 0.0 && s.base.a < in.params.w) || (in.params.w < -1.5 && s.base.a < 0.01)) {
         discard;
     }
     var n = normalize(in.normal);
@@ -786,6 +787,14 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     if ((in.object_id >> 16u) > 0u) {
         p = traced(in.clip, in.object_id & 0xffffu);
     }
+    if (in.params.w < -1.5 && p.a > 0.0) {
+        // Traced whole, with what is behind it.
+        var o: Shaded;
+        o.hdr = p.rgb;
+        o.alpha = 1.0;
+        o.plain = 0.0;
+        return o;
+    }
     // Lacquer on top, the sheen of cloth, and light under the surface.
     let coats = unpack4x8unorm(u32(in.finish.x));
     let coat = coats.x;
@@ -992,6 +1001,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
 
     var o: Shaded;
     o.hdr = direct + panels + ambient + glass + s.emissive;
+    if (in.params.w < -1.5) {
+        // Not traced, for want of room: over what is around instead of what is behind.
+        o.hdr = mix(environment(-v, 0.0) * frame.env.x, o.hdr, clamp(s.base.a, 0.0, 1.0));
+    }
     o.alpha = 1.0;
     o.plain = 0.0;
     if (frame.counts.y > 0u) {
@@ -1133,7 +1146,7 @@ struct IdOut {
 fn fs_ids(in: VertexOut, @builtin(front_facing) front: bool) -> IdOut {
     // Sampled unconditionally: implicit-derivative sampling must stay in uniform control flow.
     let alpha = in.base_color.a * textureSample(t_base, s_mat, in.uv).a;
-    if (in.params.w >= 0.0 && alpha < in.params.w) {
+    if ((in.params.w >= 0.0 && alpha < in.params.w) || (in.params.w < -1.5 && alpha < 0.01)) {
         discard;
     }
     var out: IdOut;

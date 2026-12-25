@@ -2518,6 +2518,65 @@
         },
         {
           "additionalProperties": false,
+          "description": "Fade a node and everything below it in or out, or make it see-through: 0 is gone, 1 as\nsolid as its material. Its shadow fades along. For a switch without a fade: `step`.",
+          "properties": {
+            "interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Interpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Between the keys: `linear` (default) or `step`."
+            },
+            "keys": {
+              "description": "`[frame, opacity]`, rising. They replace earlier keys; an empty list takes them away.",
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  {
+                    "format": "double",
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.fade",
+              "type": "string"
+            },
+            "opacity": {
+              "description": "The same all the time, 0..1. Replaces earlier keys. 1 takes the fade away.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Round a mesh off (Catmull-Clark subdivision, like Blender's modifier) into a new mesh. A\nbox becomes a pebble, slightly smaller than its source. Keep the edges in `sharp` crisp.\nBest on simple meshes of quads; boolean results come out lumpy.",
           "properties": {
             "id": {
@@ -3449,8 +3508,36 @@
           "additionalProperties": false,
           "description": "Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the\nconfigured asset root.",
           "properties": {
+            "alpha_blend": {
+              "description": "The alpha of the colour's picture blends softly (glTF `BLEND`): smoke cards, soft-edged\ndecals, lace. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "alpha_cutoff": {
               "description": "If set, fragments with alpha below this are discarded (glTF `MASK`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "attenuation_color": {
+              "description": "Glass and liquids of closed shape: the colour white light has after\n`attenuation_distance` metres inside. Thick parts are deeper in colour than thin ones:\njuice, sea water, bottle glass, gems. Leave `base_color` white with it.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "attenuation_distance": {
+              "description": "Metres of glass that give white light the `attenuation_color`. Default 0.1 if only the\ncolour is given.",
               "format": "double",
               "type": [
                 "number",
@@ -3559,6 +3646,14 @@
               "const": "material.create",
               "type": "string"
             },
+            "opacity": {
+              "description": "How solid it is, 0 (gone) to 1, default 1: ghosts, holograms, tinted film, decals. The\nsame as the fourth number of `base_color`. Things behind show through unbent; for glass\nand water use `transmission`. To fade over time: `node.fade`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "roughness": {
               "description": "0..1, default 0.5.",
               "format": "double",
@@ -3632,7 +3727,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,\nwood that runs through the whole object. What Blender does with a graph of shader nodes.\nThe result is baked into textures, so it also shows in reflections, bounced light and GLB\nfiles. Used again on the same `id` it replaces the maps named.\n\nFormulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,\nnumbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and\nabs floor ceil fract sqrt exp log sin cos tan min max pow mod step smoothstep(from,to,x)\nclamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb\nhsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)\nridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the\nmiddle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker\nstripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also\nedge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.",
+          "description": "A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,\nwood that runs through the whole object. What Blender does with a graph of shader nodes.\nThe result is baked into textures, so it also shows in reflections, bounced light and GLB\nfiles. Used again on the same `id` it replaces the maps named.\n\nFormulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,\nnumbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and\nabs floor ceil fract sqrt exp log sin cos tan atan2(y,x) min max pow mod step smoothstep(from,to,x)\nclamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb\nhsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)\nridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the\nmiddle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker\nstripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also\nedge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.",
           "properties": {
             "alpha": {
               "anyOf": [
@@ -3643,7 +3738,14 @@
                   "type": "null"
                 }
               ],
-              "description": "Holes where this is below 0.5."
+              "description": "Holes where this is below 0.5; with `alpha_blend`, how solid it is there."
+            },
+            "alpha_blend": {
+              "description": "`alpha` blends softly instead of cutting holes. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "base_color": {
               "anyOf": [
@@ -3769,7 +3871,32 @@
           "additionalProperties": false,
           "description": "Change some fields of an existing material. Omitted fields keep their value.",
           "properties": {
+            "alpha_blend": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "alpha_cutoff": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "attenuation_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "attenuation_distance": {
               "format": "double",
               "type": [
                 "number",
@@ -3891,6 +4018,13 @@
             "op": {
               "const": "material.update",
               "type": "string"
+            },
+            "opacity": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "roughness": {
               "format": "double",

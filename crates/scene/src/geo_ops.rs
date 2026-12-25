@@ -1115,6 +1115,11 @@ pub(super) fn scene_import(
             roughness: clamp(gm.roughness),
             emissive: gm.emissive.map(|e| e.clamp(0.0, super::MAX_VALUE)),
             alpha_cutoff: gm.alpha_cutoff.map(clamp),
+            alpha_blend: gm.alpha_blend,
+            attenuation: gm
+                .attenuation
+                .filter(|a| a.1 > 0.0 && a.1.is_finite() && a.0 != [1.0; 3])
+                .map(|(c, d)| (c.map(clamp), d.clamp(1e-5, 1e6))),
             transmission: clamp(gm.transmission),
             ior: gm.ior.clamp(1.0, 4.0),
             finish: Finish {

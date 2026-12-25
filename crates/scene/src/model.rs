@@ -277,6 +277,12 @@ pub struct Material {
     pub emissive: [f64; 3],
     pub textures: BTreeMap<String, String>,
     pub alpha_cutoff: Option<f64>,
+    /// The alpha of the colour's picture blends rather than cuts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alpha_blend: bool,
+    /// Colour that white light has after so many metres inside glass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attenuation: Option<([f64; 3], f64)>,
     /// Share of light let through (glass), 0..1.
     #[serde(skip_serializing_if = "is_zero")]
     pub transmission: f64,
@@ -298,11 +304,30 @@ impl Default for Material {
             emissive: [0.0; 3],
             textures: BTreeMap::new(),
             alpha_cutoff: None,
+            alpha_blend: false,
+            attenuation: None,
             transmission: 0.0,
             ior: DEFAULT_IOR,
             finish: Finish::default(),
             double_sided: false,
         }
+    }
+}
+
+/// A node that has faded, 0 (gone) to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Faded<'a> {
+    /// The topmost node that fades: all below it fades as one, without showing its insides.
+    pub with: &'a str,
+    pub whole: f64,
+    /// What the fades between that one and the node leave.
+    pub own: f64,
+}
+
+impl Material {
+    /// Shows what is behind it, unbent.
+    pub fn blends(&self) -> bool {
+        self.alpha_cutoff.is_none() && (self.alpha_blend || self.base_color[3] < 1.0)
     }
 }
 
@@ -1064,6 +1089,9 @@ pub struct Scene {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub shape_tracks: BTreeMap<(String, String), Arc<Track>>,
+    /// How solid nodes and all below them are over time; left out when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fades: BTreeMap<String, Arc<Track>>,
     /// Left out of the canonical form when empty, so scenes without constraints hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Arc<Constraint>>,
@@ -1108,6 +1136,7 @@ impl Default for Scene {
             skins: BTreeMap::new(),
             tracks: BTreeMap::new(),
             shape_tracks: BTreeMap::new(),
+            fades: BTreeMap::new(),
             constraints: BTreeMap::new(),
             volumes: BTreeMap::new(),
             render: None,
@@ -1182,6 +1211,28 @@ impl Scene {
             Kind::Constraint => self.constraints.keys().map(String::as_str).collect(),
             Kind::Volume => self.volumes.keys().map(String::as_str).collect(),
         }
+    }
+
+    /// How far a node has faded at a time. `None` if it has not.
+    pub fn faded(&self, node: &str, ticks: Option<f64>) -> Option<Faded<'_>> {
+        let mut out: Option<Faded> = None;
+        let mut at = (!self.fades.is_empty()).then_some(node);
+        while let Some(id) = at {
+            let n = self.nodes.get(id);
+            if let Some((id, t)) = self.fades.get_key_value(id) {
+                let left = crate::eval::sample(t, ticks.unwrap_or(0.0))[0].clamp(0.0, 1.0);
+                if left < 1.0 {
+                    let own = out.map_or(1.0, |o| o.own * o.whole);
+                    out = Some(Faded {
+                        with: id,
+                        whole: left,
+                        own,
+                    });
+                }
+            }
+            at = n.and_then(|n| n.parent.as_deref());
+        }
+        out
     }
 
     /// Weights of a node's shapes at a time: those of its mesh that are not 0.

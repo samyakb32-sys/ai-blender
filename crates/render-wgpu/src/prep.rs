@@ -62,6 +62,9 @@ pub struct FrameDraw {
     pub bounds: Aabb,
     /// World bounds of each drawn node, indexed by object ID - 1.
     pub object_bounds: Vec<Aabb>,
+    /// Of those that have faded, by the same index: a number for all that fade together, from
+    /// 1, and how solid these still are.
+    pub fades: BTreeMap<usize, (u32, f32)>,
 }
 
 /// How strongly each object ID glows, 0 (not at all) to 1 (at least as
@@ -97,8 +100,8 @@ pub fn halo(draw: &FrameDraw) -> Option<Vec<[f32; 3]>> {
 }
 
 /// Mark the metal and glossy objects whose reflections are traced (with `reflections`) and those
-/// with light under the surface, which always is, and return their bounds and those of the
-/// glass.
+/// that blend or have light under the surface, which always are, and return their bounds and
+/// those of the glass.
 pub fn mark_shiny(draw: &mut FrameDraw, reflections: bool) -> Vec<(u32, Aabb)> {
     let mut out = Vec::new();
     for i in &mut draw.instances {
@@ -108,7 +111,7 @@ pub fn mark_shiny(draw: &mut FrameDraw, reflections: bool) -> Vec<(u32, Aabb)> {
         };
         let [coat, coat_rough, _] = i.coat();
         let shiny = is_shiny(i.params[0], i.params[1]) || coat > 0.0 && is_shiny(0.0, coat_rough);
-        if reflections && shiny || i.normal[2][3] > 0.0 {
+        if reflections && shiny || i.normal[2][3] > 0.0 || i.blends() {
             i.object_id |= crate::gpu::SHINY;
         }
         if i.object_id > 0xffff && !bounds.is_empty() {
@@ -201,6 +204,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
     let mut object_bounds = Vec::with_capacity(draw_ids.len());
+    let mut fades = BTreeMap::new();
     for (i, id) in draw_ids.iter().enumerate() {
         let node = &scene.nodes[id];
         let asset = &scene.meshes[node.mesh.as_deref().unwrap_or_default()];
@@ -225,7 +229,16 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         } else {
             DMat3::IDENTITY
         };
-        let c = mat.base_color;
+        let mut c = mat.base_color;
+        let fade = scene.faded(id, pose.ticks);
+        if let Some(f) = fade {
+            if f.whole * f.own < 0.004 {
+                continue;
+            }
+            c[3] *= f.own;
+            let with = scene.fades.keys().position(|n| n == f.with);
+            fades.insert(i, (with.unwrap_or(0) as u32 + 1, f.whole as f32));
+        }
         let e = mat.emissive;
         // Particles shine in their own colours: see the shader.
         let tag = asset.mesh.faces.first().and_then(|f| f.tag.as_deref());
@@ -254,7 +267,11 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                 mat.metallic as f32,
                 mat.roughness as f32,
                 if det < 0.0 { -1.0 } else { 1.0 },
-                mat.alpha_cutoff.map_or(-1.0, |a| a as f32),
+                match mat.alpha_cutoff {
+                    _ if fade.is_some() || mat.blends() => crate::gpu::BLENDS,
+                    Some(a) => a as f32,
+                    None => -1.0,
+                },
             ],
             emissive: [e[0] as f32, e[1] as f32, e[2] as f32, tinted],
             object_id: (i as u32 + 1) | glass_bits(mat),
@@ -319,6 +336,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         instances,
         bounds,
         object_bounds,
+        fades,
     }
 }
 

@@ -80,6 +80,8 @@ pub const WRITTEN_BY: &str = "engine3d";
 /// passes through, and how strongly it is bent.
 pub const GLASS: &str = "engine3d|Transmission";
 pub const IOR: &str = "engine3d|IOR";
+/// Glass in an FBX of ours is at most this see-through, or its highlights would go as well.
+pub const MOST_CLEAR: f64 = 0.85;
 /// And whether both sides are drawn.
 pub const TWO_SIDED: &str = "engine3d|TwoSided";
 /// The numbers of [`document::Finish`], in the order of [`document::Finish::numbers`].

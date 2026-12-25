@@ -11,7 +11,7 @@ use crate::gather::{bound, gather, parts_of, Gathered, Part};
 use engine3d_geometry::Mesh;
 use engine3d_import::document::{Finish, GChannel, GLightKind, GMaterial, GPath, GEOMETRY};
 use engine3d_import::image;
-use engine3d_import::{FINISH, GLASS, IOR, TWO_SIDED};
+use engine3d_import::{FINISH, GLASS, IOR, MOST_CLEAR, TWO_SIDED};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::Scene;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
@@ -25,7 +25,6 @@ const SECOND: f64 = 46_186_158_000.0;
 /// The sun's light: the power in watts other programs ask for, from lumens.
 const LUMENS_PER_WATT: f64 = 683.0;
 /// The most that light passes through glass in the file, so that some of it is seen.
-const MOST_CLEAR: f64 = 0.85;
 /// Most numbers in the moving shapes of one file.
 const MOST_MOVED: usize = 40_000_000;
 

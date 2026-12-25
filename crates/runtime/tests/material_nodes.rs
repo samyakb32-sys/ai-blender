@@ -175,4 +175,8 @@ fn mistakes_and_seams_are_told() {
     let r = ask(&rt, json!([seam]), json!([]));
     let w = r["warnings"].to_string();
     assert!(w.contains("base_color will show a seam"), "{r}");
+    // A spot whose edges are the same all round fits next to itself.
+    let spot = json!({"op":"material.nodes","id":"mat","size":64,"base_color":"smoothstep(0.1,0.4,length(uv-vec3(0.5,0.5,0)))"});
+    let r = ask(&rt, json!([spot]), json!([]));
+    assert_eq!(r["warnings"], json!([]));
 }

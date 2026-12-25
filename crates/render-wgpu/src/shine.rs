@@ -124,6 +124,11 @@ impl Inside {
         self.len.checked_sub(1).map_or(1.0, |i| self.stack[i].1)
     }
 
+    /// The innermost.
+    fn object(&self) -> Option<u32> {
+        Some(self.stack[self.len.checked_sub(1)?].0)
+    }
+
     fn enter(mut self, object: u32, ior: f32) -> Inside {
         if self.len < self.stack.len() {
             self.stack[self.len] = (object, ior);
@@ -158,6 +163,10 @@ struct Path {
     /// One of several rays from a rough surface.
     split: bool,
     crossed: Crossed,
+    /// Of things that fade together: those this ray sees as if they had not, and those it does
+    /// not see. 0: none.
+    whole: u32,
+    gone: u32,
     /// Sees area lights: comes from a surface too smooth to have their highlights added.
     panels: bool,
 }
@@ -301,6 +310,12 @@ struct Surface {
     emission: Vec3,
     /// Less than 1 where the floor fades out.
     cover: f32,
+    /// Less than 1 where what is behind shows through.
+    solid: f32,
+    /// Such a thing, though it may be solid here.
+    blends: bool,
+    /// See [`crate::gi::Source::fade`].
+    fade: (u32, f32),
     glass: f32,
     ior: f32,
     /// The ray came from outside.
@@ -464,10 +479,10 @@ impl<'a> Tracer<'a> {
             if !ids.contains(&id) {
                 ids.push(id);
             }
-            if s.glass <= 0.0 {
+            if s.glass <= 0.0 && !s.blends {
                 break;
             }
-            if !s.thin {
+            if s.glass > 0.0 && !s.thin {
                 let next = if s.front {
                     within.enter(s.object, s.ior)
                 } else {
@@ -553,7 +568,7 @@ impl<'a> Tracer<'a> {
                 .source
                 .instance
                 .object_id;
-            if s.glass > 0.0 {
+            if s.glass > 0.0 || s.blends {
                 s.under = Vec3::ZERO;
             } else if s.under != Vec3::ZERO {
                 // What seeps out changes slowly: like the mirror image in a rough surface.
@@ -572,15 +587,17 @@ impl<'a> Tracer<'a> {
                 let Some((s, dir, id)) = first(i, k) else {
                     continue;
                 };
+                // What shows through is sharp, however rough the surface.
+                let rough = if s.blends { 0.0 } else { s.rough };
                 if at.object == 0 {
-                    (at.object, at.n, at.rough) = (id, s.n, s.rough);
+                    (at.object, at.n, at.rough) = (id, s.n, rough);
                 } else if at.object != id {
                     continue;
                 }
-                if look_only && s.rough < ROUGH {
+                if look_only && rough < ROUGH {
                     continue;
                 }
-                let rays = if s.rough < ROUGH {
+                let rays = if rough < ROUGH {
                     1
                 } else if s.under != Vec3::ZERO {
                     UNDER_RAYS / samples
@@ -594,11 +611,13 @@ impl<'a> Tracer<'a> {
                         depth: 0,
                         straight: true,
                         inside: Inside::default(),
-                        rough: s.rough,
-                        split: s.rough >= ROUGH,
+                        rough,
+                        split: rough >= ROUGH,
                         crossed: Crossed::default(),
                         panels: false,
-                        turn: if s.rough < ROUGH {
+                        whole: 0,
+                        gone: 0,
+                        turn: if rough < ROUGH {
                             own
                         } else {
                             spread(r * samples + k, rays * samples, turn)
@@ -610,6 +629,8 @@ impl<'a> Tracer<'a> {
                         at.under += light;
                         at.under_weight += weight;
                         continue;
+                    } else if s.blends {
+                        self.shade(&s, dir, path)
                     } else if s.glass > 0.0 {
                         self.glass(&s, dir, path)
                     } else {
@@ -829,6 +850,9 @@ impl<'a> Tracer<'a> {
     /// Light a ray brings back.
     fn follow(&self, org: Vec3, dir: Vec3, p: Path) -> Vec3 {
         let hit = self.scene.trace_past(org, dir, |h| {
+            if p.gone > 0 && self.scene.object(h.tri).source.fade.0 == p.gone {
+                return true;
+            }
             h.t < p.crossed.reach
                 && p.crossed.has((
                     self.scene.index(h.tri),
@@ -856,7 +880,13 @@ impl<'a> Tracer<'a> {
             crossed: p.crossed.and((s.object, s.front), h.t),
             ..p
         };
-        let c = self.shade(&s, dir, p);
+        let mut c = self.shade(&s, dir, p);
+        if let Some(k) = p.inside.object().and_then(|o| {
+            let o = &self.scene.objects[o as usize];
+            o.source.absorbs
+        }) {
+            c *= (-k * h.t).exp();
+        }
         if let Some(photo) = self.light.around.photo() {
             if self.scene.object(h.tri).ground && self.background.is_none() {
                 // The land in the photo with the shadows of the scene on it: `fs_main`.
@@ -951,6 +981,13 @@ impl<'a> Tracer<'a> {
             rough: (i.params[1] * mr[1] * read(&maps.roughness, false)[0]).clamp(0.03, 1.0),
             emission: Vec3::from_slice(&i.shines()) * Vec3::from_slice(&read(&maps.emissive, true)),
             cover: self.scene.cover(h.tri, h.u, h.v),
+            solid: if o.blends {
+                (i.base_color[3] * read(&maps.base, true)[3]).clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            blends: o.blends,
+            fade: o.source.fade,
             glass: i.transmission(),
             ior: i.ior,
             front,
@@ -1100,8 +1137,52 @@ impl<'a> Tracer<'a> {
         s.sheen * light + self.shade(&bare, dir, p) * (1.0 - s.sheen.max_element() * e)
     }
 
+    /// What shows straight through a surface.
+    fn beyond(&self, s: &Surface, dir: Vec3, mut p: Path) -> Vec3 {
+        if p.weight <= FAINT || p.depth >= DEPTH {
+            return Vec3::ZERO;
+        }
+        let skin = self.scene.skin(s.pos);
+        if p.crossed.surfaces[0].is_none() {
+            p.crossed.surfaces[0] = Some((s.object, s.front));
+        }
+        let along = -dir.dot(s.geo);
+        p.crossed.reach = 4.0 * skin / along.max(1e-3);
+        self.follow(s.pos + s.geo * skin, dir, p)
+    }
+
     /// Light a surface sends back along `dir`: `shade` in shader.wgsl.
     fn shade(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let (with, left) = s.fade;
+        if with > 0 && with != p.whole {
+            let here = Path {
+                weight: p.weight * left,
+                whole: with,
+                ..p
+            };
+            let on = Path {
+                turn: p.turn,
+                gone: with,
+                ..p.next(1.0 - left)
+            };
+            return self.shade(s, dir, here) * left + self.beyond(s, dir, on) * (1.0 - left);
+        }
+        if s.solid < 1.0 {
+            let whole = Surface {
+                solid: 1.0,
+                ..s.clone()
+            };
+            let here = Path {
+                weight: p.weight * s.solid,
+                ..p
+            };
+            let on = Path {
+                turn: p.turn,
+                ..p.next(1.0 - s.solid)
+            };
+            return self.shade(&whole, dir, here) * s.solid
+                + self.beyond(s, dir, on) * (1.0 - s.solid);
+        }
         if s.coat > 0.0 {
             let f = s.coat * (0.04 + 0.96 * (1.0 + s.even.dot(dir)).clamp(0.0, 1.0).powi(5));
             let bare = Surface {

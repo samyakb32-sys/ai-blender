@@ -190,6 +190,85 @@ pub(super) fn shape_set(
     each.iter().try_for_each(|o| set_on(scene, cx, o, ch))
 }
 
+fn between(cx: &Ctx, asked: Option<Interpolation>) -> Result<Interpolation, ErrorInfo> {
+    match asked {
+        Some(Interpolation::Slerp) => {
+            let m = "slerp applies to rotation tracks only";
+            Err(cx.err(ErrorCode::InvalidValue, "interpolation", m))
+        }
+        way => Ok(way.unwrap_or(Interpolation::Linear)),
+    }
+}
+
+/// A track of single numbers, each checked by `value`.
+fn track(
+    cx: &Ctx,
+    field: &str,
+    list: &[(i64, f64)],
+    interpolation: Interpolation,
+    value: impl Fn(&str, f64) -> Result<f64, ErrorInfo>,
+) -> Result<Track, ErrorInfo> {
+    if list.len() > super::MAX_TRACK_KEYS {
+        let m = format!("at most {} keys", super::MAX_TRACK_KEYS);
+        return Err(cx.err(ErrorCode::InvalidValue, field, m));
+    }
+    let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(list.len());
+    for (i, (frame, v)) in list.iter().enumerate() {
+        let v = value(&format!("{field}/{i}/1"), *v)?;
+        let tick = frame.checked_mul(TICKS_PER_FRAME);
+        let Some(tick) = tick.filter(|t| keys.last().is_none_or(|k| k.0 < *t)) else {
+            let m = "key frames must rise";
+            return Err(cx.err(ErrorCode::InvalidValue, &format!("{field}/{i}/0"), m));
+        };
+        keys.push((tick, vec![v]));
+    }
+    Ok(Track {
+        interpolation,
+        keys,
+    })
+}
+
+pub(super) fn node_fade(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::NodeFade,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    if !scene.nodes.contains_key(&o.node) {
+        return Err(super::unknown(
+            scene,
+            cx,
+            "node",
+            &o.node,
+            super::Kind::Node,
+        ));
+    }
+    let interpolation = between(cx, o.interpolation)?;
+    let (field, keys) = match (o.opacity, &o.keys) {
+        (Some(v), None) => ("opacity", vec![(0, v)]),
+        (None, Some(k)) => ("keys", k.clone()),
+        _ => {
+            let m = "give either opacity or keys";
+            return Err(cx.err(ErrorCode::InvalidValue, "keys", m));
+        }
+    };
+    let track = track(cx, field, &keys, interpolation, |at, v| {
+        if (0.0..=1.0).contains(&v) {
+            return Ok(v + 0.0);
+        }
+        let at = if field == "opacity" { field } else { at };
+        let m = "opacity goes from 0 (gone) to 1 (solid)";
+        Err(cx.err(ErrorCode::InvalidValue, at, m))
+    })?;
+    if track.keys.iter().all(|k| k.1[0] == 1.0) {
+        scene.fades.remove(&o.node);
+    } else {
+        scene.fades.insert(o.node.clone(), Arc::new(track));
+    }
+    ch.update(&o.node);
+    Ok(())
+}
+
 fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Result<(), ErrorInfo> {
     let mut node = Node::clone(&scene.nodes[&o.node]);
     let shapes = node
@@ -230,11 +309,7 @@ fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Res
             w => node.shapes.insert(name.clone(), w),
         };
     }
-    let interpolation = o.interpolation.unwrap_or(Interpolation::Linear);
-    if interpolation == Interpolation::Slerp {
-        let m = "slerp applies to rotation tracks only";
-        return Err(cx.err(ErrorCode::InvalidValue, "interpolation", m));
-    }
+    let interpolation = between(cx, o.interpolation)?;
     for (name, list) in o.keys.iter().flatten() {
         let field = format!("keys/{name}");
         known(&field, name)?;
@@ -243,24 +318,7 @@ fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Res
             scene.shape_tracks.remove(&slot);
             continue;
         }
-        if list.len() > super::MAX_TRACK_KEYS {
-            let m = format!("at most {} keys", super::MAX_TRACK_KEYS);
-            return Err(cx.err(ErrorCode::InvalidValue, &field, m));
-        }
-        let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(list.len());
-        for (i, (frame, w)) in list.iter().enumerate() {
-            let w = weight(&format!("{field}/{i}/1"), *w)?;
-            let tick = frame.checked_mul(TICKS_PER_FRAME);
-            let Some(tick) = tick.filter(|t| keys.last().is_none_or(|k| k.0 < *t)) else {
-                let m = "key frames must rise";
-                return Err(cx.err(ErrorCode::InvalidValue, &format!("{field}/{i}/0"), m));
-            };
-            keys.push((tick, vec![w]));
-        }
-        let track = Track {
-            interpolation,
-            keys,
-        };
+        let track = track(cx, &field, list, interpolation, weight)?;
         scene.shape_tracks.insert(slot, Arc::new(track));
     }
     scene.nodes.insert(o.node.clone(), Arc::new(node));

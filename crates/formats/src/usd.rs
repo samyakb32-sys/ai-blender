@@ -1102,7 +1102,7 @@ impl Writer<'_> {
                 "{input}.connect = <{path}/{node}.outputs:{output}>"
             ));
         };
-        let four = |c: [f64; 3]| tuple(&[c[0], c[1], c[2], 1.0]);
+        let four = |c: [f64; 3]| tuple(&[c[0], c[1], c[2], through]);
         let still = "(0, 0, 0, 0)".to_owned();
         if painted {
             wire(o, "color3f inputs:diffuseColor", "paint", "result");
@@ -1149,6 +1149,9 @@ impl Writer<'_> {
             Some(cut) => {
                 wire(o, "float inputs:opacity", "base", "a");
                 o.line(format_args!("float inputs:opacityThreshold = {}", num(cut)));
+            }
+            None if m.alpha_blend && base.is_some() => {
+                wire(o, "float inputs:opacity", "base", "a");
             }
             None if through < 1.0 => {
                 o.line(format_args!("float inputs:opacity = {}", num(through)));

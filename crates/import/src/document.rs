@@ -151,6 +151,10 @@ pub struct GMaterial {
     pub roughness: f64,
     pub emissive: [f64; 3],
     pub alpha_cutoff: Option<f64>,
+    /// The alpha of the colour's picture blends.
+    pub alpha_blend: bool,
+    /// Colour that white light has after so many metres inside.
+    pub attenuation: Option<([f64; 3], f64)>,
     pub transmission: f64,
     pub ior: f64,
     pub finish: Finish,

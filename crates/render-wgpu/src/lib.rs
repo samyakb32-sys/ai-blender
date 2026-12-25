@@ -987,6 +987,12 @@ fn render(
 /// Triangles of one head of hair or lawn that light is traced through.
 const MAX_TRACED_HAIR: usize = 250_000;
 
+/// How much of each colour glass takes away per metre, as the exponent of e.
+fn absorbs(attenuation: Option<([f64; 3], f64)>) -> Option<glam::Vec3> {
+    let (color, distance) = attenuation?;
+    Some(glam::DVec3::from_array(color.map(|c| -c.max(1e-4).ln() / distance)).as_vec3())
+}
+
 /// Everything drawn in a frame, for tracing light. `detailed`: with full textures.
 fn gi_sources(
     gpu: &Gpu,
@@ -1016,6 +1022,13 @@ fn gi_sources(
                 emissive: full("emissive"),
             },
             mesh: Arc::clone(&mesh.draw),
+            fade: (id.checked_sub(1))
+                .and_then(|i| draw.fades.get(&i).copied())
+                .unwrap_or((0, 1.0)),
+            absorbs: absorbs(id.checked_sub(1).and_then(|i| {
+                let mat = prep::material_of(scene, draw_ids.get(i)?, &default_material);
+                mat.attenuation
+            })),
             instance,
             skin: None,
         }

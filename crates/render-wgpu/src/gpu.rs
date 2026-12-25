@@ -59,6 +59,9 @@ pub fn pack_color(c: [f32; 3]) -> f32 {
     (r | g << 8 | b << 16) as f32
 }
 
+/// In the place of the alpha cutoff in [`Instance::params`].
+pub const BLENDS: f32 = -2.0;
+
 /// Flag in [`Instance::object_id`].
 pub const SHINY: u32 = 1 << 16;
 
@@ -178,7 +181,12 @@ impl Instance {
 
     /// Lets most light through: casts no solid shadow and does not stop bounced light.
     pub fn is_clear(&self) -> bool {
-        self.transmission() > 0.5
+        self.transmission() > 0.5 || self.blends()
+    }
+
+    /// Shows what is behind it, as far as its alpha lets it. Such a surface is traced whole.
+    pub fn blends(&self) -> bool {
+        self.params[3] == BLENDS
     }
 }
 

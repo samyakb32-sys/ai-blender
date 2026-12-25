@@ -60,7 +60,7 @@ transaction: all apply or none do. Outputs run on the committed revision.
 
 Ops: `mesh.box`, `mesh.cylinder` (with `top_radius` for cones and frustums),
 `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep` (an outline along a path: roads, rails, frames), `mesh.sculpt`, `mesh.subdivide` (smooth and organic shapes), `mesh.modify` (a stack of changes: mirror, bend, twist, taper, shell, wire, extrude faces, repeat, formula, smooth, decimate, remesh, weld, wrap), `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace` (terrain, rocks), `mesh.unwrap`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings` (defaults kept with the scene),
-`scene.import`, `node.pattern` (rows, grids, rings, along a path), `node.move` (cars, trains and planes along a path, with rolling wheels, on terrain), `node.scatter`, `node.break` (cut into pieces), `physics.simulate` (falling, colliding, jointed, breaking and soft bodies, explosions, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `mesh.liquid` (water, honey: poured, splashing with spray and foam, at rest), `mesh.hair` (hair, fur, grass, in wind), `mesh.tree` (oak, birch, pine, cypress, willow, palm, bush, in wind), `mesh.particles` (sparks, embers, rain, snow, dust, confetti), `volume.smoke` (smoke, fire), `volume.create` (clouds, fog), `volume.delete`, `node.create/update/delete/make_unique`,
+`scene.import`, `node.pattern` (rows, grids, rings, along a path), `node.fade` (ghosts, things that appear and vanish), `node.move` (cars, trains and planes along a path, with rolling wheels, on terrain), `node.scatter`, `node.break` (cut into pieces), `physics.simulate` (falling, colliding, jointed, breaking and soft bodies, explosions, stored as keyframes or as a settled heap), `mesh.drape` (cloth, at rest or in motion), `mesh.liquid` (water, honey: poured, splashing with spray and foam, at rest), `mesh.hair` (hair, fur, grass, in wind), `mesh.tree` (oak, birch, pine, cypress, willow, palm, bush, in wind), `mesh.particles` (sparks, embers, rain, snow, dust, confetti), `volume.smoke` (smoke, fire), `volume.create` (clouds, fog), `volume.delete`, `node.create/update/delete/make_unique`,
 `material.create/update`, `material.nodes` (rust, moss, lava: formulas baked to textures, in place of a node graph), `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`,
 `camera.frame` (auto-fits nodes in view), `camera.move` (camera keys, orbits), `track.set/delete` (keyframes), `character.create` (a clothed person with skeleton and face shapes), `animal.create` (dog, cat, fox, horse, cow, deer with skeleton and fur), `character.move` (characters that walk, run, jump, sit and wave; animals that walk, trot, gallop, jump, sit and lie), `character.play` (recorded movements from BVH, GLB, FBX or USD on any character), `character.hold` (hands that take, carry and put down things), `joints.swing` (hair, tails and chains that swing, with wind; people's hair and skirts by themselves), `skin.create/delete`, `mesh.shapes` and `shape.set` (shape keys),
 `constraint.rest/align/offset/attach/inside/mirror/line/circle/look_at/upright/yaw/reach/frame/delete` (persistent one-way constraints, see below), `history.undo/redo`.
@@ -104,7 +104,7 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 | `bounce` | Bounced light traced on the CPU through the whole scene: many bounces, shadows, emissive materials as lamps, environment light only where it can reach; on by default with `high` |
 | `grade` | Colours of the finished picture: `film`, `noir`, `vintage`, ... or exposure, contrast, saturation, warmth, vignette, grain |
 | `drawn` | `cartoon`, `ink` or `pencil`: outlines, light in bands, hatching |
-| `reflections` | Metal and glossy objects reflect the scene, traced per pixel; on by default with `high`. Glass (`transmission`, `ior`) and light under the surface (`subsurface`) are traced at any quality; `coat` adds lacquer, `sheen` the edges of cloth |
+| `reflections` | Metal and glossy objects reflect the scene, traced per pixel; on by default with `high`. Glass (`transmission`, `ior`, colour by depth), see-through and fading things and light under the surface (`subsurface`) are traced at any quality; `coat` adds lacquer, `sheen` the edges of cloth |
 | `glow` | Soft halo round bright emissive materials (flames, bulbs, neon); on by default with `high` |
 
 The object-ID and depth passes and all stats are identical whatever the quality options.
@@ -115,10 +115,9 @@ objects in the sun, and close to Cycles in a lamp-lit room, bounced light includ
 of the room are within about 8 sRGB levels of a converged Cycles render on average). A glass
 of juice is within 7 levels on average.
 
-Known gaps against Blender: no caustics (light focused by glass or mirrors), no glass that
-colours with depth, area lights
-are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows), no alpha blending. Physics has rigid bodies, joints, cloth and
-liquids that things float in, soft bodies, things that break, smoke and fire, but pieces do not break again, and soft bodies and cloth do not meet liquid. Smoke does not show in mirrors or through glass. Hair sways but does not swing. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
+Known gaps against Blender: no caustics (light focused by glass or mirrors), fades only in our own pictures and films, area lights
+are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows). Physics has rigid bodies, joints, cloth and
+liquids that things float in, soft bodies, things that break, smoke and fire, but pieces do not break again, and soft bodies and cloth do not meet liquid. Smoke does not show in mirrors or through glass. Loose hair strands sway in the wind; only the hair of ready-made characters swings. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
 hand-made UV seams, and a user interface.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
@@ -138,7 +137,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 64 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 65 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

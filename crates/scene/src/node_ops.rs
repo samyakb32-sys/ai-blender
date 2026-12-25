@@ -1,6 +1,6 @@
 //! Materials worked out by formula and baked into textures.
 
-use super::super::{new_id, require, set_material_fields, Changes, Ctx};
+use super::super::{new_id, require, set_material_fields, Changes, Ctx, Look};
 use super::physics_ops::invalid;
 use super::positive;
 use crate::model::{Kind, MeshAsset, Moves, Scene, TextureAsset};
@@ -41,7 +41,17 @@ pub fn material_nodes(
     }
     let mut made = old.as_deref().cloned().unwrap_or_default();
     let glass = (o.transmission, o.ior);
-    set_material_fields(cx, &mut made, None, None, None, None, glass, None, None)?;
+    set_material_fields(
+        cx,
+        &mut made,
+        None,
+        None,
+        None,
+        None,
+        glass,
+        Look::default(),
+        None,
+    )?;
     let size = o.size.unwrap_or(1024);
     if !(64..=2048).contains(&size) {
         return Err(bad("size", format!("must be 64 to 2048, got {size}")));
@@ -112,12 +122,18 @@ pub fn material_nodes(
         let at = if f.is_let { "let/" } else { "" };
         bad(&format!("{at}{}", f.place), f.message)
     })?;
+    let n = size as usize;
+    let texels = flat.as_ref().map(|(_, m)| Texels::new(m, n));
+    let on = texels.as_ref();
+    let mut maps: Vec<Option<Vec<Vec3>>> = bake::paint(&program, asked.len(), n, on)
+        .into_iter()
+        .map(Some)
+        .collect();
     if o.mesh.is_none() {
-        let seams: Vec<&str> = asked
-            .iter()
-            .zip(&program.tiles)
-            .filter(|(_, t)| !**t)
-            .map(|(a, _)| a.0)
+        let seams: Vec<&str> = (0..asked.len())
+            .filter(|&k| !program.tiles[k])
+            .filter(|&k| maps[k].as_ref().is_some_and(|m| shows_a_seam(m, n)))
+            .map(|k| asked[k].0)
             .collect();
         if !seams.is_empty() {
             ch.warnings.push(format!(
@@ -127,14 +143,6 @@ pub fn material_nodes(
             ));
         }
     }
-
-    let n = size as usize;
-    let texels = flat.as_ref().map(|(_, m)| Texels::new(m, n));
-    let on = texels.as_ref();
-    let mut maps: Vec<Option<Vec<Vec3>>> = bake::paint(&program, asked.len(), n, on)
-        .into_iter()
-        .map(Some)
-        .collect();
     let mut take = |name: &str| -> Option<(Value, usize)> {
         let k = asked.iter().position(|a| a.0 == name)?;
         Some(match program.constant(k) {
@@ -173,8 +181,20 @@ pub fn material_nodes(
         let white = vec![Vec3::ONE; n * n];
         files.push((COLOR, Some(bake::png(&white, Some(a), n, Kept::Color))));
     }
-    if alpha.is_some() {
-        made.alpha_cutoff = Some(0.5);
+    if let Some(a) = &alpha {
+        let least = if o.alpha_blend == Some(true) {
+            0.01
+        } else {
+            0.5
+        };
+        if a.iter().all(|v| v.x < least) {
+            ch.warnings.push(format!(
+                "material.nodes '{}': alpha is below {least} everywhere, so nothing will show (uv and p have three numbers: length(uv - vec3(0.5,0.5,0)))",
+                o.id
+            ));
+        }
+        made.alpha_blend = o.alpha_blend == Some(true);
+        made.alpha_cutoff = (!made.alpha_blend).then_some(0.5);
         made.double_sided = true;
     }
     let unit = |v: Vec3| f64::from(v.x.clamp(0.0, 1.0));
@@ -295,4 +315,20 @@ impl Value {
             Value::Map(m) => m,
         }
     }
+}
+
+/// Whether a picture of `n` x `n` changes more from its last row or column to its first than
+/// between any two others.
+fn shows_a_seam(m: &[Vec3], n: usize) -> bool {
+    let step = |a: usize, b: usize| (m[a] - m[b]).abs().max_element();
+    [(1, n), (n, 1)].into_iter().any(|(along, across)| {
+        let most = |k: usize| {
+            let next = (k + 1) % n;
+            (0..n)
+                .map(|i| step(k * along + i * across, next * along + i * across))
+                .fold(0.0, f32::max)
+        };
+        let inside = (0..n - 1).map(most).fold(0.0, f32::max);
+        most(n - 1) > inside * 1.5 + 0.004
+    })
 }
