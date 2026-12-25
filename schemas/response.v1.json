@@ -746,6 +746,79 @@
       },
       "type": "object"
     },
+    "Each": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "One number for both directions, or one for each."
+    },
+    "Ease": {
+      "description": "How something gets from key to key.",
+      "oneOf": [
+        {
+          "const": "step",
+          "description": "Jumps at each key.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Straight and even.",
+          "type": "string"
+        },
+        {
+          "const": "slerp",
+          "description": "Rotation only: the shortest way round.",
+          "type": "string"
+        },
+        {
+          "const": "smooth",
+          "description": "One flowing curve through all the keys: starts and ends gently, does not stop at the keys\nbetween and never swings beyond them. The usual choice for things that move.",
+          "type": "string"
+        },
+        {
+          "const": "ease_in",
+          "description": "From each key slowly, then faster and faster: something that falls.",
+          "type": "string"
+        },
+        {
+          "const": "ease_out",
+          "description": "Fast, then slowing down into each key: something that rolls to a stop.",
+          "type": "string"
+        },
+        {
+          "const": "ease_in_out",
+          "description": "Slow at both ends: stops at every key.",
+          "type": "string"
+        },
+        {
+          "const": "bounce",
+          "description": "Drops onto the next key and bounces there, lower each time.",
+          "type": "string"
+        },
+        {
+          "const": "elastic",
+          "description": "Shoots past the next key and springs back and forth about it.",
+          "type": "string"
+        },
+        {
+          "const": "overshoot",
+          "description": "Goes a tenth too far, then back.",
+          "type": "string"
+        }
+      ]
+    },
     "EdgeSelector": {
       "anyOf": [
         {
@@ -1117,6 +1190,53 @@
       ],
       "type": "object"
     },
+    "Flicker": {
+      "additionalProperties": false,
+      "description": "An unsteady flame or a bad tube: the brightness wavers about what it is.",
+      "properties": {
+        "amount": {
+          "description": "How far it strays, 0 to 1 of the brightness. Default 0.3, a candle.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Default 0.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Another number, another flicker. Default 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "speed": {
+          "description": "Changes per second, default 8.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
     "Focus": {
       "additionalProperties": false,
       "description": "What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm\nlens too, a cup half a metre away blurs its background, a house does not.",
@@ -1456,6 +1576,20 @@
         "scene_hash": {
           "type": "string"
         },
+        "values": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "description": "What `value.animate` changes, by light or material and field, as it is at `frame`;\nleft out at rest and with a `nodes` filter.",
+          "type": "object"
+        },
         "volumes": {
           "description": "Every volume, when no `nodes` filter was given.",
           "items": {
@@ -1482,22 +1616,6 @@
         "nodes"
       ],
       "type": "object"
-    },
-    "Interpolation": {
-      "oneOf": [
-        {
-          "enum": [
-            "step",
-            "linear"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "slerp",
-          "description": "Shortest-path quaternion interpolation (rotation only).",
-          "type": "string"
-        }
-      ]
     },
     "Issue": {
       "properties": {
@@ -1672,6 +1790,22 @@
         }
       ],
       "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
+    "Level": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A number, or a list of them for a colour, a place or a direction."
     },
     "LightReport": {
       "properties": {
@@ -3599,13 +3733,13 @@
             "interpolation": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Interpolation"
+                  "$ref": "#/$defs/Ease"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Between the keys: `linear` (default) or `step`."
+              "description": "Between the keys: `linear` (default), `step`, `smooth`, `ease_in`, `bounce` ...."
             },
             "keys": {
               "description": "`[frame, opacity]`, rising. They replace earlier keys; an empty list takes them away.",
@@ -3643,11 +3777,91 @@
                 "number",
                 "null"
               ]
+            },
+            "repeat": {
+              "description": "How many times the keys are played, one round after the other. Default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
             "op",
             "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change a light or a material over time: lamps that light up, a sun that sets, colours that\nturn, things that begin to glow. Nodes move with `track.set`, cameras with `camera.move`.\n\nLights: `lumens` (sun and other directional ones: `lux`), `color`, `position`, `direction`,\n`range`, `radius`, `angle_deg`, `blend`, `size`, `roll_deg`; a sun also `elevation_deg` (-18\nto 198: past 90 it goes down on the other side) and `azimuth_deg`, with the light and colour it\nhas there. Materials: `base_color`, `opacity`, `metallic`, `roughness`, `emissive`,\n`transmission`, `ior`, `coat`, `coat_roughness`, `sheen`, `sheen_roughness`, `texture_offset` (scrolls), `texture_scale`,\n`texture_turn_deg`.\n\nThe exposure stays the same meanwhile, so that lamps are seen to go on and off; it follows\nthe height of the sun in part, as an eye does. `exposure_ev100` sets it. A light made anew\nunder the same ID stands still again.",
+          "properties": {
+            "flicker": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Flicker"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Wavering brightness of a light, or of the glow of a material, in place of keys for it."
+            },
+            "id": {
+              "description": "A light or a material.",
+              "type": "string"
+            },
+            "interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Ease"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Between these keys: `linear` (default), `smooth`, `step`, `ease_in`, `bounce` ..."
+            },
+            "keys": {
+              "additionalProperties": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "$ref": "#/$defs/Level"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "description": "What changes, to `[frame, value]` keys, rising. They replace its earlier keys; an empty\nlist deletes them.",
+              "type": "object"
+            },
+            "op": {
+              "const": "value.animate",
+              "type": "string"
+            },
+            "repeat": {
+              "description": "How many times the keys are played, one round after the other. Default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -4542,7 +4756,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG under\nthe runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
+          "description": "An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG, JPEG,\nTGA, BMP, SVG or GIF under the runtime's asset root) or `data_base64` (the bytes of such a file), or `frames`. The bytes are read once and\nstored content-hashed, so later edits to the file do not change the scene; a replay\nwhose file changed is caught by the scene hash. Colour space follows the slot:\n`base_color` and `emissive` are sRGB, the others linear.",
           "properties": {
             "data_base64": {
               "type": [
@@ -4550,8 +4764,41 @@
                 "null"
               ]
             },
+            "fps": {
+              "description": "Pictures per second. Default: as the file says, 12 for `frames`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frames": {
+              "description": "Pictures that follow one another (files under the asset root), for a screen, a sign, a\nflame: at most 600. An animated GIF or PNG in `path` moves by itself.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "The scene's frame at which a moving picture starts, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
+            },
+            "once": {
+              "description": "It stops at its last picture. Default false: it starts again.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "op": {
               "const": "texture.create",
@@ -4574,7 +4821,7 @@
               ]
             },
             "pixels": {
-              "description": "Pixels on the longer side of an SVG's picture, default 1024.",
+              "description": "Pixels on the longer side of an SVG's picture, default 1024; the most there are of a\nmoving picture.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -4799,6 +5046,38 @@
               "minItems": 3,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "texture_offset": {
+              "description": "Moves the pictures to the right and down on the surface, in widths of a picture. Scroll\nwith `value.animate`: belts, water, screens, tracks.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "texture_scale": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Each"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How often the pictures repeat across what they covered: 4, or `[4, 2]` for across and\ndown. Bricks, tiles, cloth: more is finer. Default 1."
+            },
+            "texture_turn_deg": {
+              "description": "Turns the pictures anticlockwise about the middle.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             },
@@ -5170,6 +5449,38 @@
               "minItems": 3,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "texture_offset": {
+              "description": "Moves the pictures to the right and down on the surface, in widths of a picture. Scroll\nwith `value.animate`: belts, water, screens, tracks.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "texture_scale": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Each"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How often the pictures repeat across what they covered: 4, or `[4, 2]` for across and\ndown. Bricks, tiles, cloth: more is finer. Default 1."
+            },
+            "texture_turn_deg": {
+              "description": "Turns the pictures anticlockwise about the middle.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             },
@@ -7231,7 +7542,7 @@
               ]
             },
             "elevation_deg": {
-              "description": "Height above the horizon in degrees, 0 to 90, default 40. Sunset is about 3, golden\nhour 6 to 12.",
+              "description": "Height above the horizon in degrees, up to 90, default 40. Sunset is about 3, golden\nhour 6 to 12, dusk -4; -18 is night.",
               "format": "double",
               "type": [
                 "number",
@@ -7249,6 +7560,71 @@
               "description": "Default true.",
               "type": [
                 "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The moon: a pale directional light, and with `preset: \"sky\"` its disc, a deep blue sky around\nit and stars. Without a `light.sun`, or with one below the horizon, it is night.",
+          "properties": {
+            "azimuth_deg": {
+              "description": "Where it stands, as for `light.sun`: 0 is +Z, 90 is +X, 180 is -Z, in front of a camera\nthat looks along -Z. Default 45.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "elevation_deg": {
+              "description": "Height above the horizon in degrees, -18 to 90, default 35. Low it is dim and orange.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lit": {
+              "description": "How much of its disc is lit: 1 (default) full, 0.5 half, 0.1 a crescent; negative with the\nlit side to the left.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "lux": {
+              "description": "Light high in the sky. The real full moon gives 0.25 lux, films use more: default 1, less\nfor a part of the disc. A lamp nearby outshines it; 5 to 20 keeps both visible.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "light.moon",
+              "type": "string"
+            },
+            "shadows": {
+              "description": "Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Its width beside the real one (half a degree), default 2, up to 40.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             }
@@ -9067,13 +9443,13 @@
             "interpolation": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Interpolation"
+                  "$ref": "#/$defs/Ease"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Between these keys: `linear` (default) or `step`."
+              "description": "Between these keys: `linear` (default), `step`, `smooth`, `ease_in`, `bounce` ...."
             },
             "keys": {
               "additionalProperties": {
@@ -9106,6 +9482,15 @@
             "op": {
               "const": "shape.set",
               "type": "string"
+            },
+            "repeat": {
+              "description": "How many times the keys are played, one round after the other. Default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "weights": {
               "additionalProperties": {
@@ -9192,13 +9577,13 @@
             "interpolation": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Interpolation"
+                  "$ref": "#/$defs/Ease"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Default `linear` (translation/scale) or `slerp` (rotation)."
+              "description": "Default `linear` (translation/scale) or `slerp` (rotation). `smooth` for a natural move;\n`ease_in`, `ease_out`, `ease_in_out`, `bounce`, `elastic`, `overshoot`, `step`."
             },
             "keys": {
               "description": "`[[frame, [value...]], ...]`; `{\"frame\": f, \"value\": [...]}` objects are accepted too.",
@@ -9216,6 +9601,15 @@
             },
             "path": {
               "$ref": "#/$defs/TrackPath"
+            },
+            "repeat": {
+              "description": "How many times the keys are played, one round after the other. Default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
