@@ -387,6 +387,14 @@
           "format": "int64",
           "type": "integer"
         },
+        "ortho_height": {
+          "description": "Of a camera without perspective, which has it from the start.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "target": {
           "items": {
             "format": "double",
@@ -467,6 +475,14 @@
         "id": {
           "type": "string"
         },
+        "ortho_height": {
+          "description": "Metres from bottom to top of a camera without perspective, whose angle does not count.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "target": {
           "items": {
             "format": "double",
@@ -499,6 +515,19 @@
         "vertical_fov_deg"
       ],
       "type": "object"
+    },
+    "CameraView": {
+      "description": "Where a camera stands: `isometric` at the corner +X +Y +Z; `front` at +Z, `back` at -Z,\n`right` at +X, `left` at -X, like the face tags of a box; `top` with +X to the right and -Z\nup (a floor plan).",
+      "enum": [
+        "isometric",
+        "front",
+        "back",
+        "left",
+        "right",
+        "top",
+        "bottom"
+      ],
+      "type": "string"
     },
     "CharacterJoints": {
       "additionalProperties": false,
@@ -4316,17 +4345,49 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh whose textures lie flat on it from six sides at one real size, like\nBlender's cube projection. Primitives stretch one picture over each face instead.",
+          "description": "A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on\nit from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.\nWith `islands` the surface is cut open and laid out flat, every part with a place of its own\nin one picture: to paint labels, faces and packaging. The response notes where each part\nis; an export with format `svg` draws it.",
           "properties": {
+            "angle_deg": {
+              "description": "Cut where the surface turns by more than this. Default 66; 180 keeps as much together as\ngoes (a box unfolds in one piece).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
+            },
+            "islands": {
+              "default": false,
+              "description": "Lay it out flat instead. The fields below say how, and each of them implies this.",
+              "type": "boolean"
             },
             "op": {
               "const": "mesh.unwrap",
               "type": "string"
             },
+            "seams": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EdgeSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edges to cut at, besides those that `angle_deg` finds."
+            },
             "source": {
               "type": "string"
+            },
+            "stretch": {
+              "description": "Cut again where a place would come out this many times too large or small. Default 1.5;\n1.1 gives more and flatter parts, as sewing patterns need. 1.05 to 10.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "tile": {
               "description": "Metres one texture picture covers, default 1.",
@@ -7952,7 +8013,7 @@
               "type": "string"
             },
             "near": {
-              "description": "Default 0.05 m.",
+              "description": "Nothing nearer is seen. Default 0.05 m. Without perspective all is seen by default,\nwherever on its line of sight the camera stands; set it to cut things open, such as a\nhouse from above.",
               "format": "double",
               "type": [
                 "number",
@@ -7962,6 +8023,14 @@
             "op": {
               "const": "camera.look_at",
               "type": "string"
+            },
+            "ortho_height": {
+              "description": "No perspective (orthographic): the picture shows this many metres from bottom to top,\nnear and far things alike. Instead of `vertical_fov_deg`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "target": {
               "items": {
@@ -9316,6 +9385,14 @@
               ],
               "description": "Which meshes each listed node contributes: `subtree` (default here: the node and\nits descendants), `self`, or `auto` (its own mesh if it has one, else its subtree).\nHidden meshes never count."
             },
+            "cut": {
+              "description": "Opens things up for a floor plan or a section: a straight `view` shows only what lies\nbeyond this height (top, bottom), x (left, right) or z (front, back), in metres.\n`\"view\":\"top\",\"cut\":1.4` looks into the rooms of a house.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "direction": {
               "description": "Direction from the subject towards the camera. Default `[0,0.5,1]`: in front\n(+Z) and a little above.",
               "items": {
@@ -9378,8 +9455,15 @@
               "const": "camera.frame",
               "type": "string"
             },
+            "ortho": {
+              "description": "No perspective (orthographic): near and far things come out in the same size.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "up": {
-              "description": "Default `[0,1,0]`.",
+              "description": "Default `[0,1,0]`; for `view` top and bottom -Z and +Z.",
               "items": {
                 "format": "double",
                 "type": "number"
@@ -9398,6 +9482,17 @@
                 "number",
                 "null"
               ]
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CameraView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A usual view in place of `direction`, without perspective unless `ortho` is false or\n`vertical_fov_deg` is given."
             }
           },
           "required": [
