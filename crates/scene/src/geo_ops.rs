@@ -1153,6 +1153,7 @@ pub(super) fn scene_import(
                 subsurface_color: gm.finish.subsurface_color.map(|c| c.map(clamp)),
             },
             double_sided: gm.double_sided,
+            place: view_import::place(&gm.place),
             ..Material::default()
         };
         for (slot, img) in &gm.textures {

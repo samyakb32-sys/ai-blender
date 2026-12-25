@@ -65,6 +65,15 @@ pub(super) fn value_animate(
             }),
         );
     }
+    if o.keys.keys().any(|k| k.starts_with("texture_")) {
+        let bare = |m: &Arc<Material>| m.textures.is_empty();
+        if scene.materials.get(&o.id).is_some_and(bare) {
+            ch.warnings.push(format!(
+                "value.animate: material '{}' has no picture to move yet; give it base_color_texture",
+                o.id
+            ));
+        }
+    }
     if let Some(f) = &o.flicker {
         flicker(scene, cx, &o.id, f)?;
     }
@@ -115,6 +124,7 @@ fn read(
                 grey[3..].fill(1.0);
                 grey
             }
+            Level::One(v) if field.name == "texture_scale" => vec![*v; 2],
             Level::One(v) => vec![*v],
             Level::Some(v) => v.clone(),
         };

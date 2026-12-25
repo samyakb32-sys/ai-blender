@@ -160,47 +160,7 @@ pub fn apply_op_with(
     match op {
         Op::TextureCreate(o) => {
             new_id(scene, &cx, &o.id)?;
-            let drawn = o.svg.as_ref().map(|s| s.clone().into_bytes());
-            let from_svg = |bytes: &[u8], field: &str| {
-                geo::decal_ops::svg_png(&cx, field, bytes, o.pixels).map_err(|e| e.with_id(&o.id))
-            };
-            let bytes = match (&o.path, &o.data_base64, &o.pattern, drawn) {
-                (None, None, None, Some(svg)) => from_svg(&svg, "svg")?,
-                (Some(path), None, None, None) => assets.load(path).map_err(|mut e| {
-                    e.path = Some(format!("/ops/{index}/path"));
-                    e.op_index = Some(index);
-                    e
-                })?,
-                (None, None, Some(p), None) => geo::make_ops::pattern_png(&cx, &o.id, p)?,
-                (None, Some(data), None, None) => base64::engine::general_purpose::STANDARD
-                    .decode(data.trim())
-                    .map_err(|e| {
-                        cx.err(
-                            ErrorCode::InvalidValue,
-                            "data_base64",
-                            format!("bad base64: {e}"),
-                        )
-                    })?,
-                _ => return Err(cx
-                    .err(
-                        ErrorCode::InvalidValue,
-                        "",
-                        "texture.create needs exactly one of `pattern`, `svg`, `path` or `data_base64`",
-                    )
-                    .with_id(&o.id)),
-            };
-            let field = if o.path.is_some() {
-                "path"
-            } else {
-                "data_base64"
-            };
-            let bytes = if geo::decal_ops::is_svg(&bytes) {
-                from_svg(&bytes, field)?
-            } else {
-                bytes
-            };
-            let tex = TextureAsset::from_png(bytes)
-                .map_err(|m| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.id))?;
+            let tex = texture(&cx, o, assets).map_err(|e| e.with_id(&o.id))?;
             scene.textures.insert(o.id.clone(), tex);
             ch.create(&o.id);
         }
@@ -314,6 +274,13 @@ pub fn apply_op_with(
                     m.textures.insert(slot.to_owned(), tex.clone());
                 }
             }
+            set_place(
+                &cx,
+                &mut m.place,
+                o.texture_scale,
+                o.texture_offset,
+                o.texture_turn_deg,
+            )?;
             scene.materials.insert(o.id.clone(), Arc::new(m));
             ch.create(&o.id);
         }
@@ -366,6 +333,13 @@ pub fn apply_op_with(
                     None => {}
                 }
             }
+            set_place(
+                &cx,
+                &mut m.place,
+                o.texture_scale,
+                o.texture_offset,
+                o.texture_turn_deg,
+            )?;
             scene.materials.insert(o.id.clone(), Arc::new(m));
             ch.update(&o.id);
         }
@@ -1700,6 +1674,130 @@ fn set_material_fields(
     }
     if let Some(d) = double_sided {
         m.double_sided = d;
+    }
+    Ok(())
+}
+
+/// A picture from a file, a formula, a drawing or several files.
+fn texture(
+    cx: &Ctx,
+    o: &p::TextureCreate,
+    assets: &dyn AssetLoader,
+) -> Result<TextureAsset, ErrorInfo> {
+    let bad = |field: &str, m: String| cx.err(ErrorCode::InvalidValue, field, m);
+    let from_svg = |bytes: &[u8], field: &str| geo::decal_ops::svg_png(cx, field, bytes, o.pixels);
+    let load = |field: &str, path: &str| {
+        assets.load(path).map_err(|mut e| {
+            e.path = Some(format!("/ops/{}/{field}", cx.index));
+            e.op_index = Some(cx.index);
+            e
+        })
+    };
+    let fps = match o.fps {
+        Some(f) if !(0.01..=1000.0).contains(&f) => {
+            return Err(bad("fps", "fps must be between 0.01 and 1000".into()));
+        }
+        fps => fps,
+    };
+    let from = o.from.unwrap_or(0);
+    if from.abs() > MAX_FRAME {
+        return Err(bad(
+            "from",
+            format!("from must be within -{MAX_FRAME}..{MAX_FRAME}"),
+        ));
+    }
+    let most = o
+        .pixels
+        .unwrap_or(1024)
+        .clamp(1, crate::model::MAX_TEXTURE_SIZE);
+    let film = |field: &str, mut stills: Vec<engine3d_import::image::Still>| {
+        if let Some(fps) = fps {
+            stills.iter_mut().for_each(|s| s.1 = 1.0 / fps);
+        }
+        TextureAsset::from_stills(stills, from, o.once.unwrap_or(false)).map_err(|m| bad(field, m))
+    };
+    let (field, name, bytes) = match (&o.path, &o.data_base64, &o.pattern, &o.svg, &o.frames) {
+        (None, None, None, Some(svg), None) => ("svg", "", from_svg(svg.as_bytes(), "svg")?),
+        (Some(path), None, None, None, None) => ("path", path.as_str(), load("path", path)?),
+        (None, None, Some(p), None, None) => {
+            ("pattern", "", geo::make_ops::pattern_png(cx, &o.id, p)?)
+        }
+        (None, Some(data), None, None, None) => {
+            let read = base64::engine::general_purpose::STANDARD.decode(data.trim());
+            let bytes = read.map_err(|e| bad("data_base64", format!("bad base64: {e}")))?;
+            ("data_base64", "", bytes)
+        }
+        (None, None, None, None, Some(paths)) => {
+            let many = engine3d_import::image::MOST_FRAMES;
+            if paths.is_empty() || paths.len() > many {
+                return Err(bad("frames", format!("frames takes 1 to {many} files")));
+            }
+            let mut files = Vec::with_capacity(paths.len());
+            for (i, path) in paths.iter().enumerate() {
+                files.push((load(&format!("frames/{i}"), path)?, path.clone()));
+            }
+            let stills = engine3d_import::image::sequence(&files, most, 1.0 / fps.unwrap_or(12.0));
+            return film("frames", stills.map_err(|m| bad("frames", m))?);
+        }
+        _ => {
+            let m = "texture.create needs exactly one of `pattern`, `svg`, `path`, `data_base64` or `frames`";
+            return Err(bad("", m.into()));
+        }
+    };
+    if engine3d_import::image::may_move(&bytes) {
+        let stills = engine3d_import::image::moving(&bytes, most).map_err(|m| bad(field, m))?;
+        return film(field, stills);
+    }
+    if let Some(f) = [
+        ("fps", fps.is_some()),
+        ("from", o.from.is_some()),
+        ("once", o.once.is_some()),
+    ]
+    .iter()
+    .find(|f| f.1)
+    {
+        return Err(bad(f.0, "this picture does not move".into())
+            .with_hint("Give an animated GIF or PNG, or several files in `frames`."));
+    }
+    let bytes = if geo::decal_ops::is_svg(&bytes) {
+        from_svg(&bytes, field)?
+    } else {
+        engine3d_import::image::to_png(bytes, name).map_err(|m| bad(field, m))?
+    };
+    TextureAsset::from_png(bytes).map_err(|m| bad(field, m))
+}
+
+fn set_place(
+    cx: &Ctx,
+    place: &mut crate::model::UvPlace,
+    scale: Option<p::Each>,
+    offset: Option<[f64; 2]>,
+    turn_deg: Option<f64>,
+) -> Result<(), ErrorInfo> {
+    const MOST: f64 = crate::values::MOST_TILES;
+    let pair = |field: &str, v: [f64; 2]| {
+        if v.iter().all(|v| v.abs() <= MOST) {
+            return Ok(v);
+        }
+        let m = format!("{field} must be within -{MOST}..{MOST}");
+        Err(cx.err(ErrorCode::InvalidValue, field, m))
+    };
+    if let Some(v) = scale {
+        let v = match v {
+            p::Each::Both(v) => [v; 2],
+            p::Each::Two(v) => v,
+        };
+        if v.contains(&0.0) {
+            let m = "a picture that repeats 0 times cannot be seen; 1 shows it once";
+            return Err(cx.err(ErrorCode::InvalidValue, "texture_scale", m));
+        }
+        place.scale = pair("texture_scale", v)?;
+    }
+    if let Some(v) = offset {
+        place.offset = pair("texture_offset", v)?;
+    }
+    if let Some(v) = turn_deg {
+        place.turn_deg = finite(cx, "texture_turn_deg", v)?;
     }
     Ok(())
 }

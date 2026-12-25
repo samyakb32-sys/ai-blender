@@ -117,7 +117,8 @@ fn the_sun_gets_its_light_from_its_height() {
     );
     let blue = |l: &serde_json::Value| l["color"][2].as_f64().unwrap();
     assert!(blue(&high) > 0.7 && blue(&low) < 0.4, "{high} {low}");
-    for (field, v) in [("elevation_deg", 91.0), ("elevation_deg", -1.0)] {
+    // Below the horizon it is dusk, but no lower than night.
+    for (field, v) in [("elevation_deg", 91.0), ("elevation_deg", -19.0)] {
         let r = rt.apply_value(json!({"version":1,"scene":"s","ops":[
             {"op":"light.sun","id":"sun",field:v}],"outputs":[]}));
         let r = serde_json::to_value(r).unwrap();

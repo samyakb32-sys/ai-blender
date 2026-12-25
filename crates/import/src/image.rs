@@ -138,3 +138,123 @@ pub fn to_srgb(v: f64) -> f64 {
         1.055 * v.powf(1.0 / 2.4) - 0.055
     }
 }
+
+/// Most pictures of a moving one, and most pixels of all of them together.
+pub const MOST_FRAMES: usize = 600;
+const MOST_PIXELS: f64 = 160e6;
+
+/// A picture that follows others: PNG bytes, and how many seconds it stays.
+pub type Still = (Vec<u8>, f64);
+
+/// Whether a file may hold several pictures.
+pub fn may_move(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"GIF8") || is_apng(bytes)
+}
+
+/// Whether an `acTL` chunk comes before the pixels.
+fn is_apng(bytes: &[u8]) -> bool {
+    let mut at = PNG.len();
+    while bytes.starts_with(PNG) {
+        let Some(head) = bytes.get(at..at + 8) else {
+            return false;
+        };
+        match &head[4..] {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let long = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        at = match at.checked_add(12).and_then(|a| a.checked_add(long)) {
+            Some(next) => next,
+            None => return false,
+        };
+    }
+    false
+}
+
+/// The pictures of an animated GIF or PNG, none more than `most` pixels on a side.
+pub fn moving(bytes: &[u8], most: u32) -> Result<Vec<Still>, String> {
+    use image::AnimationDecoder;
+    let bad = |e: image::ImageError| format!("bad moving picture: {e}");
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MOST);
+    limits.max_image_height = Some(MOST);
+    let frames = || -> Result<image::Frames<'_>, String> {
+        if bytes.starts_with(PNG) {
+            let d = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits.clone());
+            return Ok(d.map_err(bad)?.apng().map_err(bad)?.into_frames());
+        }
+        let mut d = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(bad)?;
+        image::ImageDecoder::set_limits(&mut d, limits.clone()).map_err(bad)?;
+        Ok(d.into_frames())
+    };
+    // How many there are says how large each may be.
+    let mut count = 0usize;
+    for f in frames()? {
+        f.map_err(bad)?;
+        count += 1;
+        if count > MOST_FRAMES {
+            return Err(format!(
+                "more than {MOST_FRAMES} pictures: use a shorter one"
+            ));
+        }
+    }
+    let mut out = Vec::with_capacity(count);
+    for f in frames()? {
+        let f = f.map_err(bad)?;
+        let (a, b) = f.delay().numer_denom_ms();
+        let ms = f64::from(a) / f64::from(b.max(1));
+        // As browsers do: no time given means ten a second.
+        let seconds = if ms < 11.0 { 0.1 } else { ms / 1000.0 };
+        let img = fitting(DynamicImage::ImageRgba8(f.into_buffer()), most, count);
+        out.push((plainest(&img)?, seconds));
+    }
+    if out.is_empty() {
+        return Err("no pictures in it".into());
+    }
+    Ok(out)
+}
+
+/// Pictures from files, all made as large as the first, each to stay `seconds`.
+pub fn sequence(
+    files: &[(Vec<u8>, String)],
+    most: u32,
+    seconds: f64,
+) -> Result<Vec<Still>, String> {
+    let mut size = None;
+    let mut out = Vec::with_capacity(files.len());
+    for (bytes, name) in files {
+        let img = read(bytes, name).map_err(|e| format!("'{name}': {e}"))?;
+        let img = match size {
+            None => fitting(img, most, files.len()),
+            Some((w, h)) if (img.width(), img.height()) != (w, h) => {
+                img.resize_exact(w, h, image::imageops::FilterType::Triangle)
+            }
+            Some(_) => img,
+        };
+        size = Some((img.width(), img.height()));
+        out.push((plainest(&img)?, seconds));
+    }
+    Ok(out)
+}
+
+/// Made smaller if it is too large for one of `count`.
+fn fitting(img: DynamicImage, most: u32, count: usize) -> DynamicImage {
+    let (w, h) = (f64::from(img.width()), f64::from(img.height()));
+    let room = (MOST_PIXELS / count.max(1) as f64 / (w * h)).sqrt();
+    let by = room.min(f64::from(most) / w.max(h));
+    if by >= 1.0 {
+        return img;
+    }
+    let to = |v: f64| ((v * by) as u32).max(1);
+    img.resize_exact(to(w), to(h), image::imageops::FilterType::Triangle)
+}
+
+/// Without alpha if it is solid all over.
+fn plainest(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    let rgba = img.to_rgba8();
+    if rgba.pixels().all(|p| p.0[3] == 255) {
+        return encode(&DynamicImage::ImageRgb8(img.to_rgb8()));
+    }
+    encode(&DynamicImage::ImageRgba8(rgba))
+}

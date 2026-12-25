@@ -258,6 +258,11 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         {
             continue;
         }
+        if tex.film.is_some() {
+            warnings.push(format!(
+                "texture '{id}' is a moving picture; the file has only its first one"
+            ));
+        }
         let view = b.push_view(&tex.bytes, None);
         texture_index.insert(id, images.len());
         images.push(json!({"name": id, "bufferView": view, "mimeType": tex.mime}));
@@ -265,6 +270,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
 
     // Materials: index 0.. for scene materials in ID order, plus a default if needed.
     let mut materials: Vec<Value> = Vec::new();
+    let mut placed = false;
     let mut material_index: BTreeMap<&str, usize> = BTreeMap::new();
     for (id, m) in &scene.materials {
         let mut mat = json!({
@@ -336,7 +342,13 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             let Some(&index) = texture_index.get(tex.as_str()) else {
                 continue;
             };
-            let info = json!({"index": index});
+            let mut info = json!({"index": index});
+            if !m.place.is_plain() || change::pictures_move(scene, id) {
+                let (offset, turn, scale) = m.place.to_gltf();
+                placed = true;
+                info["extensions"]["KHR_texture_transform"] =
+                    json!({"offset": offset, "rotation": turn, "scale": scale});
+            }
             match slot.as_str() {
                 "base_color" => mat["pbrMetallicRoughness"]["baseColorTexture"] = info,
                 "metallic_roughness" => {
@@ -974,6 +986,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     ]
     .into_iter()
     .filter(|name| materials.iter().any(|m| !m["extensions"][name].is_null()))
+    .chain(placed.then_some("KHR_texture_transform"))
     .collect();
     if !materials.is_empty() {
         root.insert("materials".into(), Value::Array(materials));

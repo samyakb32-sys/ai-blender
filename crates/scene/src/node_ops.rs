@@ -249,6 +249,13 @@ pub fn material_nodes(
         }
     }
 
+    if o.mesh.is_some() && !made.place.is_plain() && files.iter().any(|f| f.1.is_some()) {
+        made.place = Default::default();
+        ch.warnings.push(format!(
+            "material.nodes '{}': pictures made for a mesh lie exactly on it, so texture_scale, texture_offset and texture_turn_deg were set back",
+            o.id
+        ));
+    }
     for ((slot, end), png) in files {
         let id = format!("{}_{end}", o.id);
         let own = made.textures.get(slot) == Some(&id);

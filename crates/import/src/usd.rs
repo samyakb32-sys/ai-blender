@@ -1619,7 +1619,9 @@ impl<'a> Reader<'a> {
             finish: Finish::default(),
             double_sided: true,
             textures: Vec::new(),
+            place: UvPlace::default(),
         };
+        let mut lies: Option<UvPlace> = None;
         let Source::Shader(shader, _) = self.source(&prim.attribute("outputs:surface")) else {
             self.doc.warnings.push(format!(
                 "material '{name}' has no surface that can be read; it is grey"
@@ -1657,6 +1659,13 @@ impl<'a> Reader<'a> {
                         match self.picture(&s) {
                             Some(i) => {
                                 let by = self.list(&s, "inputs:scale");
+                                let own = self.lies(&s);
+                                if *lies.get_or_insert(own) != own {
+                                    self.doc.warnings.push(format!(
+                                        "material '{name}': its pictures lie differently on the \
+                                         surface; all of them lie as the first one here"
+                                    ));
+                                }
                                 Input::Picture(i, output, by)
                             }
                             None => Input::Number(self.list(&s, "inputs:fallback")),
@@ -1756,6 +1765,7 @@ impl<'a> Reader<'a> {
             }
             None => {}
         }
+        out.place = lies.unwrap_or_default();
         out.finish.coat = first("clearcoat").unwrap_or(0.0);
         out.finish.coat_roughness = first("clearcoatRoughness").unwrap_or(0.01);
         let cut = first("opacityThreshold").filter(|t| *t > 0.0);
@@ -1798,6 +1808,24 @@ impl<'a> Reader<'a> {
                 None
             }
         }
+    }
+
+    /// Where a picture lies: a `UsdTransform2d` on its way to the UVs. USD counts from the
+    /// bottom up.
+    fn lies(&self, shader: &usd::Prim) -> UvPlace {
+        let Source::Shader(turn, _) = self.source(&shader.attribute("inputs:st")) else {
+            return UvPlace::default();
+        };
+        if self.word(&turn, "info:id").as_deref() != Some("UsdTransform2d") {
+            return UvPlace::default();
+        }
+        let two = |name: &str, or: f64| match self.list(&turn, name)[..] {
+            [a, b, ..] if a.is_finite() && b.is_finite() => [a, b],
+            _ => [or; 2],
+        };
+        let by = self.number(&turn, "inputs:rotation").unwrap_or(0.0);
+        let shift = two("inputs:translation", 0.0);
+        UvPlace::from_bottom(shift, by.to_radians(), two("inputs:scale", 1.0))
     }
 
     fn picture(&mut self, shader: &usd::Prim) -> Option<usize> {

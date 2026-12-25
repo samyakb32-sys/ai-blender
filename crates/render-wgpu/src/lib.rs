@@ -290,7 +290,7 @@ fn render(
     for id in &draw_ids {
         let mat = prep::material_of(scene, id, &default_material);
         if seen_materials.insert(mat as *const Material) {
-            gpu.material_bind_group(scene, &mat.textures, &mut counts)
+            gpu.material_bind_group(scene, mat, &mut counts)
                 .map_err(|e| {
                     ErrorInfo::new(ErrorCode::InvalidValue, format!("node '{id}': {e}")).with_id(id)
                 })?;
@@ -617,6 +617,7 @@ fn render(
         let behind = &mut behind;
         let mut run = || -> Result<(), ErrorInfo> {
             let mut passing: Vec<String> = Vec::new();
+            let mut passing_materials = gpu::Passing::default();
             for (fi, &frame) in job.frames.iter().enumerate() {
                 let time = job.time(fi);
                 let moved = job.moved.get(fi);
@@ -648,6 +649,10 @@ fn render(
                             gpu.upload_skin(&now.meshes[m].hash, skin);
                         }
                     }
+                }
+                // The same for pictures that move or are followed by others.
+                if matches!(posed, std::borrow::Cow::Owned(_)) || !passing_materials.0.is_empty() {
+                    gpu.pass_materials(&posed, &draw_ids, &mut passing_materials)?;
                 }
                 let whole = scene;
                 let scene: &Scene = &posed;
@@ -1058,7 +1063,13 @@ fn gi_sources(
         };
         let texture = |slot| gpu.small_texture(hash(slot)?);
         let full = |slot| gpu.full_texture(hash(slot).filter(|_| detailed)?);
+        let place = id
+            .checked_sub(1)
+            .and_then(|i| prep::material_of(scene, draw_ids.get(i)?, &default_material).into())
+            .map(|m: &Material| m.place)
+            .filter(|p| !p.is_plain());
         gi::Source {
+            place: place.map(|p| p.matrix().map(|v| v as f32)),
             base_texture: texture("base_color"),
             emissive_texture: texture("emissive"),
             maps: gi::Maps {
@@ -1178,7 +1189,7 @@ fn draw_skinned(
         }
         if what != Draws::Solid {
             if let Some(bg) = gpu.material(&d.material_key) {
-                pass.set_bind_group(1, bg, &[]);
+                pass.set_bind_group(1, &bg, &[]);
             }
         }
         pass.set_bind_group(2, &palettes.bind_group, &[offset]);
@@ -1378,7 +1389,7 @@ fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, what: 
         }
         if what != Draws::Solid {
             if let Some(bg) = gpu.material(&b.material_key) {
-                pass.set_bind_group(1, bg, &[]);
+                pass.set_bind_group(1, &bg, &[]);
             }
         }
         pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -1485,7 +1496,7 @@ fn draw_view(
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 if let Some(bg) = gpu.material("") {
-                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_bind_group(1, &bg, &[]);
                 }
                 pass.set_vertex_buffer(0, gpu.ground.vertices.slice(..));
                 pass.set_index_buffer(gpu.ground.indices.slice(..), wgpu::IndexFormat::Uint32);

@@ -3,14 +3,14 @@
 use super::super::{attach, detach, new_id_at, require, Changes, Ctx};
 use crate::eval::Pose;
 use crate::model::{
-    Finish, Kind, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Trs, MAX_JOINTS,
+    Finish, Kind, Material, MeshAsset, Node, Scene, Skin, TextureAsset, Trs, UvPlace, MAX_JOINTS,
 };
 use engine3d_geometry::bake::{self, Kept};
 use engine3d_geometry::modify::{decimate, envelope, nearest, normals, smooth, triangulated, weld};
 use engine3d_geometry::onto::{self, Corner, How, Near, Paint, Picture, Piece};
 use engine3d_geometry::{par, Face, Mesh};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
-use glam::{DMat4, DVec3, Vec2, Vec3, Vec4};
+use glam::{DMat4, DVec2, DVec3, Vec2, Vec3, Vec4};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -282,6 +282,16 @@ fn corners(mesh: &Mesh) -> Vec<Corner> {
     d.indices.iter().map(corner).collect()
 }
 
+/// With the coordinates in the pictures.
+fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
+    if !place.is_plain() {
+        for c in &mut all {
+            c.uv = DVec2::from_array(place.at(c.uv.as_dvec2().to_array())).as_vec2();
+        }
+    }
+    all
+}
+
 fn is_hair(mesh: &Mesh) -> bool {
     let tag = mesh.faces.first().and_then(|f| f.tag.as_deref());
     matches!(tag, Some("hair" | "fur"))
@@ -442,7 +452,7 @@ pub(in crate::ops) fn node_bake(
             Piece {
                 paint,
                 loose: false,
-                corners: corners(&p.mesh),
+                corners: placed(corners(&p.mesh), &p.material.place),
             }
         })
         .collect();

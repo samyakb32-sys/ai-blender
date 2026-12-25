@@ -126,7 +126,7 @@ pub struct TopologyInfo {
 impl Mesh {
     /// Axis-aligned box centred at the origin with full extents `size`.
     /// Faces are tagged `right` (+X), `left` (-X), `top` (+Y), `bottom` (-Y),
-    /// `front` (+Z) and `back` (-Z).
+    /// `front` (+Z) and `back` (-Z). Every face shows a whole picture, upright.
     pub fn cuboid(size: [f64; 3]) -> Mesh {
         let h = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
         let mut positions = Vec::with_capacity(8);
@@ -137,21 +137,23 @@ impl Mesh {
                 if i & 4 == 0 { -h[2] } else { h[2] },
             ]);
         }
-        // Corner index = x | y<<1 | z<<2. Each quad is CCW seen from outside.
-        let quads: [([u32; 4], &str); 6] = [
-            ([1, 3, 7, 5], "right"),
-            ([0, 4, 6, 2], "left"),
-            ([2, 6, 7, 3], "top"),
-            ([0, 1, 5, 4], "bottom"),
-            ([4, 5, 7, 6], "front"),
-            ([0, 2, 3, 1], "back"),
+        // Corner index = x | y<<1 | z<<2. Each quad is CCW seen from outside. The number says
+        // which of its corners is at the bottom left of a picture that stands upright (on
+        // top and bottom: as seen from the front).
+        let quads: [([u32; 4], &str, usize); 6] = [
+            ([1, 3, 7, 5], "right", 3),
+            ([0, 4, 6, 2], "left", 0),
+            ([2, 6, 7, 3], "top", 1),
+            ([0, 1, 5, 4], "bottom", 0),
+            ([4, 5, 7, 6], "front", 0),
+            ([0, 2, 3, 1], "back", 3),
         ];
         let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let faces = quads
             .iter()
-            .map(|(idx, tag)| Face {
+            .map(|(idx, tag, first)| Face {
                 indices: idx.to_vec(),
-                uvs: uv.to_vec(),
+                uvs: (0..4).map(|k| uv[(k + 4 - first) % 4]).collect(),
                 tag: Some((*tag).to_owned()),
             })
             .collect();
@@ -772,6 +774,33 @@ mod tests {
                 / f.indices.len() as f64;
             m.face_normal(fi).dot(c) > 0.0
         })
+    }
+
+    #[test]
+    fn pictures_stand_upright_on_a_box() {
+        let m = Mesh::cuboid([1.0; 3]);
+        for f in &m.faces {
+            let p: Vec<_> = f.indices.iter().map(|i| m.positions[*i as usize]).collect();
+            let along = |k: usize| {
+                let of = |on: f32| {
+                    let c = (0..4).filter(|c| f.uvs[*c][k] == on);
+                    let s = c.fold([0.0; 3], |s, c| [0, 1, 2].map(|a| s[a] + p[c][a] / 2.0));
+                    glam::DVec3::from_array(s)
+                };
+                of(1.0) - of(0.0)
+            };
+            let (right, down) = (along(0), along(1));
+            let mid = p
+                .iter()
+                .fold(glam::DVec3::ZERO, |s, p| s + glam::DVec3::from_array(*p));
+            // Not mirrored: right, up and out are as they should be.
+            assert!(right.cross(-down).dot(mid) > 0.0, "{:?}", f.tag);
+            match f.tag.as_deref() {
+                Some("top") => assert_eq!(down, glam::DVec3::Z),
+                Some("bottom") => assert_eq!(right, glam::DVec3::X),
+                _ => assert_eq!(down, -glam::DVec3::Y, "{:?}", f.tag),
+            }
+        }
     }
 
     #[test]

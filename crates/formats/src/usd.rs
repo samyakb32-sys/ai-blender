@@ -1182,6 +1182,14 @@ impl Writer<'_> {
                 plain.push(("float inputs:opacity", self.keys(&c, |v| num(v[0]))));
             }
         }
+        let moving: Vec<(&str, Vec<(f64, String)>)> = (self.g.places(index).iter())
+            .map(|(what, c)| match *what {
+                "scale" => ("float2 inputs:scale", self.keys(c, tuple)),
+                "turn" => ("float inputs:rotation", self.keys(c, |v| num(v[0]))),
+                _ => ("float2 inputs:translation", self.keys(c, tuple)),
+            })
+            .collect();
+        let placed = !m.place.is_plain() || !moving.is_empty();
         let o = &mut self.o;
         o.def("Material", name, &meta);
         o.line(format_args!(
@@ -1280,6 +1288,26 @@ impl Writer<'_> {
             o.line("string inputs:varname = \"st\"");
             o.line("float2 outputs:result");
             o.end();
+            if placed {
+                let (shift, turn, by) = m.place.to_bottom();
+                o.def("Shader", "place", &[]);
+                o.line("uniform token info:id = \"UsdTransform2d\"");
+                o.line(format_args!(
+                    "float2 inputs:in.connect = <{path}/uv.outputs:result>"
+                ));
+                o.line(format_args!("float2 inputs:scale = {}", tuple(&by)));
+                let turn = num(turn.to_degrees());
+                o.line(format_args!("float inputs:rotation = {turn}"));
+                o.line(format_args!(
+                    "float2 inputs:translation = {}",
+                    tuple(&shift)
+                ));
+                for (attribute, keys) in &moving {
+                    o.timed(attribute, keys);
+                }
+                o.line("float2 outputs:result");
+                o.end();
+            }
         }
         for (name, i, scale, bias, space) in slots {
             o.def("Shader", name, &[]);
@@ -1291,8 +1319,9 @@ impl Writer<'_> {
                 o.timed("float4 inputs:scale", keys);
             }
             o.line(format_args!("float4 inputs:bias = {bias}"));
+            let from = if placed { "place" } else { "uv" };
             o.line(format_args!(
-                "float2 inputs:st.connect = <{path}/uv.outputs:result>"
+                "float2 inputs:st.connect = <{path}/{from}.outputs:result>"
             ));
             for w in ["wrapS", "wrapT"] {
                 o.line(format_args!("token inputs:{w} = \"repeat\""));

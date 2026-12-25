@@ -56,7 +56,7 @@ const AREA: [Field; 6] = [
     field("size", 2, 1e-4, MOST),
     field("roll_deg", 1, -MOST, MOST),
 ];
-const MATERIAL: [Field; 11] = [
+const MATERIAL: [Field; 14] = [
     Field {
         name: "base_color",
         width: [3, 4],
@@ -72,7 +72,12 @@ const MATERIAL: [Field; 11] = [
     field("coat_roughness", 1, 0.0, 1.0),
     field("sheen", 3, 0.0, 1.0),
     field("sheen_roughness", 1, 0.0, 1.0),
+    field("texture_scale", 2, -MOST_TILES, MOST_TILES),
+    field("texture_offset", 2, -MOST_TILES, MOST_TILES),
+    field("texture_turn_deg", 1, -MOST, MOST),
 ];
+/// Most times a picture repeats, and most widths of it that it is moved.
+pub(crate) const MOST_TILES: f64 = 1e4;
 
 fn three(v: &[f64]) -> [f64; 3] {
     [v[0], v[1], v[2]]
@@ -192,6 +197,9 @@ impl Material {
             "coat_roughness" => self.finish.coat_roughness = v[0],
             "sheen" => self.finish.sheen = three(v),
             "sheen_roughness" => self.finish.sheen_roughness = v[0],
+            "texture_scale" => self.place.scale = [v[0], v[1]],
+            "texture_offset" => self.place.offset = [v[0], v[1]],
+            "texture_turn_deg" => self.place.turn_deg = v[0],
             _ => {}
         }
     }

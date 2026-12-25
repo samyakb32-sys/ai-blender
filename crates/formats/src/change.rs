@@ -33,6 +33,13 @@ pub fn widest(scene: &Scene, id: &str) -> Option<Material> {
     })
 }
 
+/// Whether the pictures of a material move over it.
+pub fn pictures_move(scene: &Scene, id: &str) -> bool {
+    let has = |m: &Material| !m.textures.is_empty();
+    scene.materials.get(id).is_some_and(|m| has(m))
+        && scene.changing(id).any(|(n, _)| n.starts_with("texture_"))
+}
+
 /// The moments that say how something changes, and whether it jumps between them.
 fn moments(scene: &Scene, id: &str) -> Option<(Vec<i64>, bool)> {
     let jumps = |t: &engine3d_scene::model::Track| {
@@ -49,7 +56,10 @@ fn moments(scene: &Scene, id: &str) -> Option<(Vec<i64>, bool)> {
             ticks.extend(own.clone().map(|t| t - 1).filter(|t| *t >= 0));
         }
         // These do not run straight from key to key.
-        let bent = matches!(name, "elevation_deg" | "azimuth_deg" | "direction");
+        let bent = matches!(
+            name,
+            "elevation_deg" | "azimuth_deg" | "direction" | "texture_turn_deg"
+        );
         if bent && !jumps(t) {
             let (a, b) = (own.clone().next()?.max(0), own.clone().next_back()?);
             let every = ((b - a) / MOST as i64).max(TICKS_PER_FRAME);
@@ -188,6 +198,28 @@ pub fn channels(
             (glass, keys(&|m| vec![m.transmission])),
         ] {
             add(pointer(p), step, k);
+        }
+        if pictures_move(scene, id) {
+            for slot in wide.textures.keys() {
+                let Some(slot) = (match slot.as_str() {
+                    "base_color" => Some("pbrMetallicRoughness/baseColorTexture"),
+                    "metallic_roughness" => Some("pbrMetallicRoughness/metallicRoughnessTexture"),
+                    "normal" => Some("normalTexture"),
+                    "occlusion" => Some("occlusionTexture"),
+                    "emissive" => Some("emissiveTexture"),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let base = format!("{base}/{slot}/extensions/KHR_texture_transform");
+                for (part, k) in [
+                    ("offset", keys(&|m| m.place.to_gltf().0.to_vec())),
+                    ("rotation", keys(&|m| vec![m.place.to_gltf().1])),
+                    ("scale", keys(&|m| m.place.to_gltf().2.to_vec())),
+                ] {
+                    add(pointer(format!("{base}/{part}")), step, k);
+                }
+            }
         }
         for (name, _) in scene.changing(id) {
             if matches!(

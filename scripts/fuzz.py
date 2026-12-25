@@ -49,6 +49,12 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60"><defs><clip
 <rect width="80" height="60" fill="#fff"/><g clip-path="url(#c)" transform="rotate(10)"><path id="p" d="M5 5C20 0 40 60 60 10Q70 30 50 50A9 9 0 1 1 20 40Z" fill="url(#g)"/></g>
 <use href="#p" x="9" fill="none" stroke="#0a0" stroke-width="3" stroke-dasharray="4 2"/><text x="9" y="50" font-size="14">Ab</text></svg>"""
 
+# Three pictures of 4 x 4.
+GIF = (
+    "R0lGODlhBAAEAIEAAP8A//8AAAAA/wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAABAAEAAAIEAADDBgQAIAAAQAEEjSIMCAAIfkEAQUABAAsAAAAAAQABACB/zz//zwA"
+    "ADz/ADwACBAABQgAIGDAgAADBBI0iDAgACH5BAEUAAQALAAAAAAEAAQAgf94//94AAB4/wB4AAgQAAcEGDBAAAABAgQSNIgwIAA7"
+)
+
 START = [
     {"op": "mesh.box", "id": "m_b"},
     {"op": "mesh.cylinder", "id": "m_c", "rings": 3},
@@ -102,6 +108,9 @@ START = [
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0, "attenuation_color": [0.9, 0.5, 0.1], "attenuation_distance": 0.2},
     {"op": "material.create", "id": "mf", "base_color": [0.2, 0.4, 0.9, 1], "opacity": 0.4},
     {"op": "value.animate", "id": "mm", "keys": {"base_color": [[0, [1, 0, 0]], [9, [0, 0, 1]]], "emissive": [[0, 0], [9, [4, 2, 1]]], "opacity": [[0, 1], [9, 0.3]], "transmission": [[4, 0], [9, 1]]}, "flicker": None},
+    {"op": "texture.create", "id": "reel", "data_base64": GIF, "from": 2},
+    {"op": "material.create", "id": "mt", "base_color_texture": "reel", "texture_scale": [3, -2], "texture_offset": [0.2, 0], "texture_turn_deg": 30},
+    {"op": "value.animate", "id": "mt", "keys": {"texture_offset": [[0, [0, 0]], [9, [4, 0]]], "texture_turn_deg": [[0, 0], [9, 90]]}},
     {"op": "value.animate", "id": "l_sun", "keys": {"elevation_deg": [[0, 12], [10, 190]]}, "interpolation": "smooth"},
     {"op": "value.animate", "id": "l_v", "flicker": {"to": 20, "amount": 0.5}},
     {"op": "node.create", "id": "many", "mesh": "m_tag", "material": "mm", "materials": {"cap": "mg", "bottom": "mf"}, "translation": [2, 0, -2]},
@@ -149,12 +158,27 @@ START = [
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
 ]  # fmt: skip
+
+
+def without(ops, words):
+    """The ops, less those that make or name one of these."""
+    words = [json.dumps(w)[:-1] for w in words]
+    return [o for o in ops if not any(w in json.dumps(o) for w in words)]
+
+
+# People, animals and houses take seconds to write: most rounds go without them, so that there is
+# time for more edits.
+LIGHT = without(START, ["eve", "rex", "taxi", "home", "cape"])
 SOURCE = [
     {"op": "mesh.box", "id": "b"},
     {"op": "mesh.cylinder", "id": "c", "rings": 3, "segments": 6},
     {"op": "material.create", "id": "m", "emissive": [2, 3, 4], "transmission": 0.6, "ior": 1.4},
     {"op": "material.create", "id": "mc", "coat": 1, "coat_roughness": 0.1, "sheen": [1, 0.5, 0.2],
      "sheen_roughness": 0.4, "subsurface": 0.05, "subsurface_color": [1, 0.4, 0.2]},
+    {"op": "texture.create", "id": "reel", "data_base64": GIF},
+    {"op": "material.create", "id": "mt", "base_color_texture": "reel", "texture_scale": [3, 2], "texture_turn_deg": 90},
+    {"op": "value.animate", "id": "mt", "keys": {"texture_offset": [[0, [0, 0]], [9, [4, 0]]], "texture_scale": [[0, 1], [9, 2]]}},
+    {"op": "node.create", "id": "belt", "mesh": "b", "material": "mt", "translation": [3, 0, 0]},
     {"op": "node.create", "id": "n", "mesh": "b", "material": "m"},
     {"op": "node.create", "id": "j0"},
     {"op": "node.create", "id": "j1", "parent": "j0", "translation": [0, 0.5, 0]},
@@ -192,7 +216,7 @@ class Server:
 
     def ask(self, request):
         self.p.stdin.write(json.dumps(request).encode() + b"\n")
-        reply, end = b"", time.time() + 15
+        reply, end = bytearray(), time.time() + 15
         while not reply.endswith(b"\n"):
             ready = select.select([self.p.stdout], [], [], max(0, end - time.time()))[0]
             chunk = os.read(self.p.stdout.fileno(), 1 << 20) if ready else b""
@@ -218,10 +242,10 @@ class Server:
 class Gen:
     """Random ops from the schema, mostly naming things that exist."""
 
-    def __init__(self, rng, extreme):
+    def __init__(self, rng, extreme, start):
         self.r, self.extreme = rng, extreme
         self.ids = {}
-        for op in START:
+        for op in start:
             if "id" in op:
                 self.ids.setdefault(op["op"].split(".")[0], []).append(op["id"])
 
@@ -406,12 +430,14 @@ def check_outputs(server, reply, request, scene):
 def fuzz_ops(server, rng, end):
     n = 0
     while time.time() < end:
-        scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15])), []
-        start = server.apply(scene, START)
+        with_all = rng.random() < 0.2
+        ops = START if with_all else LIGHT
+        scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15]), ops), []
+        start = server.apply(scene, ops)
         if not start["ok"]:  # else everything below would be tried on an empty scene
             raise SystemExit(f"the start scene is refused: {json.dumps(start['error'])}")
         before = start["scene_hash"]
-        for _ in range(25):
+        for _ in range(8 if with_all else 40):
             if time.time() > end:
                 break
             n += 1
@@ -556,7 +582,7 @@ def fuzz_files(server, rng, end):
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "xml", *single, *others])
+        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
         if kind == "svg":
             op = {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
             try:
@@ -566,6 +592,21 @@ def fuzz_files(server, rng, end):
                 server.apply("drawing", [{"op": "history.undo"}])
             except Dead as e:
                 finding("dead", str(e), op)
+            continue
+        if kind == "gif":
+            data = base64.b64encode(damage_bytes(rng, base64.b64decode(GIF))).decode()
+            clip = {"op": "texture.create", "id": "g", "data_base64": data, "from": rng.choice([0, 3]), "once": rng.random() < 0.5}
+            ops = [clip, {"op": "material.create", "id": "m", "base_color_texture": "g"}]
+            ops += [{"op": "mesh.box", "id": "b"}, {"op": "node.create", "id": "n", "mesh": "b", "material": "m"}]
+            try:
+                r = server.apply(f"reel{n}", ops, [*INSPECT, GLB])
+                if r["ok"]:
+                    check_outputs(server, r, ops, f"reel{n}")
+                elif not r["error"].get("path") or r["error"]["code"] == "INTERNAL":
+                    finding("error", json.dumps(r["error"]), ops)
+                server.ask({"control": "close", "scene": f"reel{n}"})
+            except Dead as e:
+                finding("dead", str(e), ops)
             continue
         data = {
             "text": lambda: damage_text(rng, text).encode(),
@@ -610,7 +651,7 @@ def fuzz_files(server, rng, end):
 
 def fuzz_films(server, rng, end):
     """Good films in which now and then one value comes from the schema."""
-    n, gen = 0, Gen(rng, 0.1)
+    n, gen = 0, Gen(rng, 0.1, START[:20])
     ops = START[:20]
     server.apply("film", ops)
 

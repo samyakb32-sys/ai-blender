@@ -313,6 +313,15 @@ pub struct Material {
     #[serde(skip_serializing_if = "Finish::is_plain")]
     pub finish: Finish,
     pub double_sided: bool,
+    /// Where its pictures lie.
+    #[serde(skip_serializing_if = "UvPlace::is_plain", serialize_with = "place")]
+    pub place: UvPlace,
+}
+
+pub use engine3d_import::document::UvPlace;
+
+fn place<S: Serializer>(p: &UvPlace, s: S) -> Result<S::Ok, S::Error> {
+    (p.scale, p.offset, p.turn_deg).serialize(s)
 }
 
 impl Default for Material {
@@ -331,6 +340,7 @@ impl Default for Material {
             ior: DEFAULT_IOR,
             finish: Finish::default(),
             double_sided: false,
+            place: UvPlace::default(),
         }
     }
 }
@@ -362,12 +372,33 @@ pub struct TextureAsset {
     pub width: u32,
     pub height: u32,
     pub mime: &'static str,
+    /// Set for a moving picture; the rest is as its first one.
+    pub film: Option<Arc<Film>>,
+}
+
+/// Pictures that follow one another.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Film {
+    /// Each with its hash and the second at which it goes.
+    #[serde(serialize_with = "stills")]
+    pub stills: Vec<(Arc<Vec<u8>>, String, f64)>,
+    /// The scene's frame at which it starts.
+    pub from: i64,
+    /// Whether it stays at its last picture.
+    pub once: bool,
+}
+
+fn stills<S: Serializer>(all: &[(Arc<Vec<u8>>, String, f64)], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(all.iter().map(|(_, hash, end)| (hash, end)))
 }
 
 impl Serialize for TextureAsset {
     /// Only the hash and size enter the scene hash and canonical form.
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        (&self.hash, self.width, self.height).serialize(s)
+        match &self.film {
+            None => (&self.hash, self.width, self.height).serialize(s),
+            Some(f) => (&self.hash, self.width, self.height, f).serialize(s),
+        }
     }
 }
 
@@ -375,6 +406,45 @@ impl Serialize for TextureAsset {
 pub const MAX_TEXTURE_SIZE: u32 = 8192;
 
 impl TextureAsset {
+    /// A moving picture of PNGs, each with the seconds it stays.
+    pub fn from_stills(all: Vec<(Vec<u8>, f64)>, from: i64, once: bool) -> Result<Self, String> {
+        let mut out: Option<Self> = None;
+        let mut end = 0.0;
+        let mut stills = Vec::with_capacity(all.len());
+        for (png, seconds) in all {
+            let one = Self::from_png(png)?;
+            end += seconds;
+            stills.push((Arc::clone(&one.bytes), one.hash.clone(), end));
+            out.get_or_insert(one);
+        }
+        let mut out = out.ok_or("no pictures")?;
+        if stills.len() > 1 {
+            out.film = Some(Arc::new(Film { stills, from, once }));
+        }
+        Ok(out)
+    }
+
+    /// What a moving picture shows so many seconds after its start; `None` if that is what
+    /// the asset has already.
+    fn shown(&self, seconds: f64) -> Option<Self> {
+        let film = self.film.as_ref()?;
+        let whole = film.stills.last()?.2;
+        let t = if film.once {
+            seconds
+        } else {
+            seconds.max(0.0) % whole
+        };
+        // A picture that begins at this very time is the one.
+        let i = film.stills.partition_point(|s| s.2 <= t + 1e-6);
+        let (bytes, hash, _) = &film.stills[i.min(film.stills.len() - 1)];
+        (*hash != self.hash).then(|| Self {
+            bytes: Arc::clone(bytes),
+            hash: hash.clone(),
+            film: None,
+            ..self.clone()
+        })
+    }
+
     /// Validate a PNG by its signature and header. Returns a message on failure.
     pub fn from_png(bytes: Vec<u8>) -> Result<Self, String> {
         const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -390,6 +460,7 @@ impl TextureAsset {
         }
         let hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
         Ok(Self {
+            film: None,
             bytes: Arc::new(bytes),
             hash,
             width,
@@ -1425,10 +1496,23 @@ impl Scene {
             Some(_) if !self.values.is_empty() => self.changers(Kind::Material),
             _ => Vec::new(),
         };
-        if frame.is_none() && shaped.is_empty() && changing.is_empty() {
+        let shown: Vec<(&String, TextureAsset)> = match ticks {
+            Some(t) => (self.textures.iter())
+                .filter_map(|(id, a)| {
+                    let from = a.film.as_ref()?.from * TICKS_PER_FRAME;
+                    let since = self.ticks_to_seconds(1) * (t - from as f64);
+                    Some((id, a.shown(since)?))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        if frame.is_none() && shaped.is_empty() && changing.is_empty() && shown.is_empty() {
             return Cow::Borrowed(self);
         }
         let mut scene = self.clone();
+        for (id, now) in shown {
+            scene.textures.insert(id.clone(), now);
+        }
         for id in changing {
             if let Some(now) = self.material_at(id, ticks.unwrap_or(0.0)) {
                 scene.materials.insert(id.to_owned(), Arc::new(now));

@@ -469,7 +469,7 @@ Images become textures with `texture.create`, then go in material slots:
   bumps and gloss.
 - `svg`, or a `path` to an SVG file, is drawn as a picture, with gradients, masks and patterns; `pixels` is its
   longer side.
-- Otherwise PNG only (8 or 16 bit, any colour type), up to 8192 px a side. The bytes are kept in the
+- Otherwise PNG (8 or 16 bit, any colour type) or GIF, up to 8192 px a side. The bytes are kept in the
   scene, content-hashed, so a scene file stays self-contained and replays are exact.
 - `path` is read relative to the asset root, and may not leave it. `apply` and `replay`
   use the working directory as the root; `serve` has none unless given `--assets DIR`
@@ -478,6 +478,29 @@ Images become textures with `texture.create`, then go in material slots:
   roughness, B = metallic), `roughness` (R), `normal` (tangent space, OpenGL +Y; no
   tangents needed) and `occlusion` (R). Textures used by materials are embedded in GLB
   exports.
+
+### Pictures that repeat, turn, scroll and play
+
+![A dog gallops on a TV, parcels ride on a belt, arrows run along a sign](docs/images/screens.gif)
+*`examples/screens.jsonl`: the first request films a dog, the second hangs the clip on a wall*
+
+```json
+{"op":"material.create","id":"wall","base_color_texture":"brick","texture_scale":[6,3]}
+{"op":"material.update","id":"floor","texture_scale":4,"texture_turn_deg":45}
+{"op":"value.animate","id":"belt","keys":{"texture_offset":[[0,[0,0]],[120,[4,0]]]}}
+{"op":"texture.create","id":"clip","path":"clip_cam.gif"}
+{"op":"texture.create","id":"countdown","frames":["3.png","2.png","1.png"],"fps":1,"from":30,"once":true}
+```
+
+- `texture_scale` says how often the pictures of a material repeat (one number, or across and up; negative
+  mirrors), `texture_turn_deg` turns them, `texture_offset` moves them to the right and up, in
+  pictures. All three can change over time with `value.animate`.
+- An animated GIF or PNG plays by itself, and so does a list of `frames` (up to 600) at `fps`. `from` is the
+  frame it starts at, `once` stops it at its last picture.
+- A clip rendered by one request can be the texture of the next, if `--assets` is the folder of `--out`.
+- Place and motion of the pictures are in GLB (`KHR_texture_transform`, `KHR_animation_pointer`) and USD, and
+  are read from both. FBX and OBJ have the place, not the motion. Blender takes the angle of a turned
+  picture from FBX wrongly; a warning says so. A picture that plays goes out as its first one.
 
 ### Materials by formula
 
@@ -722,10 +745,9 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 - `value.animate` changes a light or material over time. Lights: `lumens` (`lux` of a sun), `color`,
   `position`, `direction`, `range`, `radius`, `angle_deg`, `blend`, `size`, `roll_deg`. Materials:
   `base_color`, `opacity`, `metallic`, `roughness`, `emissive`, `transmission`, `ior`, `coat`,
-  `coat_roughness`, `sheen`, `sheen_roughness`.
+  `coat_roughness`, `sheen`, `sheen_roughness`, `texture_offset`, `texture_scale`, `texture_turn_deg`.
 - A sun also has `elevation_deg` and `azimuth_deg`: strength, colour and sky follow. Up to 90 it
-  rises, past 90 it goes down on the other side, 180 is sunset and 196 night. There are no moon and
-  no stars.
+  rises, past 90 it goes down on the other side, 180 is sunset and 196 night.
 - `flicker` lets a light or the glow of a material waver. The same `seed` gives a flame and its
   light the same rhythm.
 - `interpolation` (or `ease`), here and in `track.set`, `shape.set` and `node.fade`: `linear`, `step`,

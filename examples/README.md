@@ -27,6 +27,7 @@ is printed per request.
 | `cuts.jsonl` | `mesh.modify` with a plane, a hand and a path: a ball cut open, letters round an arch, a bird pulled out of a ball, a bar along a coil; a cut that leaves nothing is rejected |
 | `animate.jsonl` | `value.animate`: evening falls, windows light up and a porch lamp flickers on; a candle wavers while four balls move with four easings; a light has no `brightness` |
 | `night.jsonl` | `light.moon`: a house with lit windows by full moon, and at dusk with a crescent and the first stars; a moon that is more than full is rejected |
+| `screens.jsonl` | Pictures that move: a galloping dog is filmed as a GIF, which then plays on a TV over a brick wall; a conveyor belt scrolls under its parcels and arrows run along a sign; a picture that repeats 0 times is rejected. Its assets folder is its output folder. GIF, GLB |
 | `faces.jsonl` | `materials` by face tag: a bowl with gold inside, a bottle with label and cap, a beach ball, letters with red sides, a pencil, each one node; a tag that no face has is rejected |
 | `wave.jsonl` | A wave breaks on rocks with spray and foam (`mesh.liquid` with `foam`), as a GIF; rain that splashes on a table (`splash`); foam without motion is rejected |
 | `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |

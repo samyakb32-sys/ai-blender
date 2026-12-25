@@ -198,6 +198,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             ));
         }
         let mut textures = Vec::new();
+        let mut lies: Option<UvPlace> = None;
         for (key, slot) in [
             (&pbr["baseColorTexture"], "base_color"),
             (&pbr["metallicRoughnessTexture"], "metallic_roughness"),
@@ -216,6 +217,13 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             }
             if let Some(img) = texture_image(key) {
                 textures.push((slot.to_owned(), img));
+                let own = place(&key["extensions"]["KHR_texture_transform"]);
+                if *lies.get_or_insert(own) != own {
+                    warnings.push(format!(
+                        "material {i}: its pictures lie differently on the surface; all of them \
+                         lie as the first one here"
+                    ));
+                }
             }
         }
         let alpha_cutoff = (m["alphaMode"].as_str() == Some("MASK"))
@@ -246,6 +254,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             finish: finish(m, i, &mut warnings),
             double_sided: m["doubleSided"].as_bool().unwrap_or(false),
             textures,
+            place: lies.unwrap_or_default(),
         });
     }
 
@@ -461,6 +470,11 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             )?;
             let want = match path {
                 _ if changed.is_some_and(|(_, what)| what == "base_color") => 4,
+                _ if changed
+                    .is_some_and(|(_, w)| w.ends_with(" offset") || w.ends_with(" scale")) =>
+                {
+                    2
+                }
                 _ if changed.is_some_and(|(_, what)| !matches!(what, "color" | "emissive")) => 1,
                 GPath::Rotation => 4,
                 GPath::Weights => {
@@ -523,6 +537,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                 None => out.channels.push(channel),
             }
         }
+        gather_places(&mut out.changes, &materials);
         animations.push(out);
     }
     if other_channels > 0 {
@@ -642,9 +657,116 @@ fn pointed(target: &Value) -> Option<(GTarget, &'static str)> {
         "pbrMetallicRoughness/roughnessFactor" => "roughness",
         "emissiveFactor" => "emissive",
         "extensions/KHR_materials_transmission/transmissionFactor" => "transmission",
-        _ => return None,
+        _ => picture_part(field)?,
     };
     Some((GTarget::Material(i), what))
+}
+
+fn place(t: &Value) -> UvPlace {
+    let two = |v: &Value, or: f64| [0, 1].map(|k| v[k].as_f64().unwrap_or(or));
+    if t.is_null() {
+        return UvPlace::default();
+    }
+    let turn = t["rotation"].as_f64().unwrap_or(0.0);
+    UvPlace::from_gltf(two(&t["offset"], 0.0), turn, two(&t["scale"], 1.0))
+}
+
+/// The slot of a picture and which part of its place a pointer means.
+fn picture_part(field: &str) -> Option<&'static str> {
+    let (slot, part) = field.split_once("/extensions/KHR_texture_transform/")?;
+    let k = PLACED.iter().position(|s| *s == slot)?;
+    let part = ["offset", "rotation", "scale"]
+        .iter()
+        .position(|p| *p == part)?;
+    Some(PLACE_PARTS[k][part])
+}
+
+const PLACED: [&str; 5] = [
+    "pbrMetallicRoughness/baseColorTexture",
+    "pbrMetallicRoughness/metallicRoughnessTexture",
+    "normalTexture",
+    "occlusionTexture",
+    "emissiveTexture",
+];
+const PLACE_PARTS: [[&str; 3]; 5] = [
+    ["0 offset", "0 rotation", "0 scale"],
+    ["1 offset", "1 rotation", "1 scale"],
+    ["2 offset", "2 rotation", "2 scale"],
+    ["3 offset", "3 rotation", "3 scale"],
+    ["4 offset", "4 rotation", "4 scale"],
+];
+
+/// Turns what changes about the pictures of glTF into the numbers of a [`UvPlace`].
+fn gather_places(changes: &mut Vec<GChange>, materials: &[GMaterial]) {
+    let raw = |c: &GChange| c.what.as_bytes()[0].is_ascii_digit();
+    let (parts, kept): (Vec<_>, Vec<_>) = std::mem::take(changes).into_iter().partition(raw);
+    *changes = kept;
+    let mut done: Vec<GTarget> = Vec::new();
+    for first in &parts {
+        let GTarget::Material(i) = first.on else {
+            continue;
+        };
+        if done.contains(&first.on) || i >= materials.len() {
+            continue;
+        }
+        done.push(first.on);
+        // The first of its pictures that moves stands for all.
+        let slot = first.what.as_bytes()[0];
+        let part = |name: &str| {
+            let same = |c: &&GChange| {
+                c.on == first.on && c.what.as_bytes()[0] == slot && c.what.ends_with(name)
+            };
+            let found = parts.iter().find(same).map(|c| &c.by);
+            found.filter(|c| !c.times.is_empty())
+        };
+        let (offset, turn, scale) = (part("offset"), part("rotation"), part("scale"));
+        let used = || [offset, turn, scale].into_iter().flatten();
+        let mut times: Vec<f64> = used().flat_map(|c| c.times.iter().copied()).collect();
+        times.retain(|t| t.is_finite());
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        let own = materials[i].place.to_gltf();
+        let places: Vec<UvPlace> = times
+            .iter()
+            .map(|t| {
+                let two = |c: Option<&GChannel>, or: [f64; 2]| {
+                    c.map_or(or, |c| {
+                        let v = c.at(*t);
+                        [v[0], v[1]]
+                    })
+                };
+                UvPlace::from_gltf(
+                    two(offset, own.0),
+                    turn.map_or(own.1, |c| c.at(*t)[0]),
+                    two(scale, own.2),
+                )
+            })
+            .collect();
+        let step = used().all(|c| c.step);
+        type Part<'a> = (&'static str, &'a dyn Fn(&UvPlace) -> Vec<f64>);
+        let all: [Part; 3] = [
+            ("texture_offset", &|p| p.offset.to_vec()),
+            ("texture_scale", &|p| p.scale.to_vec()),
+            ("texture_turn_deg", &|p| vec![p.turn_deg]),
+        ];
+        for (what, of) in all {
+            let values: Vec<Vec<f64>> = places.iter().map(of).collect();
+            let near = |v: &Vec<f64>| v.iter().zip(&values[0]).all(|(a, b)| (a - b).abs() < 1e-6);
+            if values.iter().all(near) {
+                continue;
+            }
+            changes.push(GChange {
+                on: first.on,
+                what,
+                by: GChannel {
+                    times: times.clone(),
+                    values,
+                    step,
+                    ..first.by.clone()
+                },
+            });
+        }
+    }
 }
 
 /// The lights of `KHR_lights_punctual`: lux, and candela, which are lumens / 4 pi.

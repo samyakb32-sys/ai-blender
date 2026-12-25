@@ -101,6 +101,16 @@ struct Frame {
 @group(1) @binding(4) var t_occ: texture_2d<f32>;
 @group(1) @binding(5) var t_emit: texture_2d<f32>;
 @group(1) @binding(6) var s_mat: sampler;
+// Where the pictures lie on the surface: `Place::matrix` in the import crate.
+struct Place {
+    turn: vec4<f32>,
+    shift: vec4<f32>,
+};
+@group(1) @binding(7) var<uniform> place: Place;
+
+fn placed(uv: vec2<f32>) -> vec2<f32> {
+    return uv.x * place.turn.xy + uv.y * place.turn.zw + place.shift.xy;
+}
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -192,7 +202,7 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     out.clip = frame.view_proj * world;
     out.world_pos = world.xyz;
     out.normal = normalize(normal_m * normal.xyz);
-    out.uv = uv;
+    out.uv = placed(uv);
     out.base_color = inst.base_color * vec4<f32>(vertex_color(normal.w), 1.0);
     out.params = inst.params;
     // 0.25 there: it shines in the colours of its corners.
@@ -232,13 +242,13 @@ struct CutOut {
 
 @vertex
 fn vs_shadow_cut(v: VertexIn, inst: InstanceIn) -> CutOut {
-    return CutOut(seen_by_light(v.position, inst), v.uv, vec2<f32>(inst.base_color.a, inst.params.w));
+    return CutOut(seen_by_light(v.position, inst), placed(v.uv), vec2<f32>(inst.base_color.a, inst.params.w));
 }
 
 @vertex
 fn vs_shadow_cut_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> CutOut {
     let p = (skin_matrix(s) * vec4<f32>(v.position, 1.0)).xyz;
-    return CutOut(seen_by_light(p, inst), v.uv, vec2<f32>(inst.base_color.a, inst.params.w));
+    return CutOut(seen_by_light(p, inst), placed(v.uv), vec2<f32>(inst.base_color.a, inst.params.w));
 }
 
 @fragment

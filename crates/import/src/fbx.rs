@@ -374,6 +374,30 @@ fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
     (points, out)
 }
 
+/// Where a picture lies, as Blender and most other programs take it: first moved back, then
+/// turned, then repeated `Scaling` times. FBX counts from the bottom up.
+fn lies(t: &ufbx::Texture) -> UvPlace {
+    let get = |name: &str, or: f64| {
+        let found = t.element.props.find_prop(name).map(|p| p.value_vec4);
+        found.map_or([or; 3], |v| [v.x, v.y, v.z])
+    };
+    let (shift, turn, by) = (
+        get("Translation", 0.0),
+        get("Rotation", 0.0),
+        get("Scaling", 1.0),
+    );
+    let by = by.map(|v| if v == 0.0 { 1.0 } else { v });
+    let (s, c) = turn[2].to_radians().sin_cos();
+    let m = [[by[0] * c, -by[0] * s], [by[1] * s, by[1] * c]];
+    let move_ = [0, 1].map(|r| -(m[r][0] * shift[0] + m[r][1] * shift[1]));
+    if !m.iter().chain([&move_]).flatten().all(|v| v.is_finite()) {
+        return UvPlace::default();
+    }
+    let mirrored = (m[0][0] * m[1][1] - m[0][1] * m[1][0]).signum();
+    let scale = [m[0][0].hypot(m[1][0]), m[0][1].hypot(m[1][1]) * mirrored];
+    UvPlace::from_bottom(move_, m[1][0].atan2(m[0][0]), scale)
+}
+
 fn materials(doc: &mut Document, scene: &ufbx::Scene, load: Loader) {
     let ours = scene.metadata.creator.starts_with(crate::WRITTEN_BY);
     let mut pictures: HashMap<u32, Option<usize>> = HashMap::new();
@@ -498,7 +522,15 @@ fn materials(doc: &mut Document, scene: &ufbx::Scene, load: Loader) {
         let solid = (solid * opacity).clamp(0.0, 1.0);
         let through = glass;
         let cut = p.opacity.texture.is_some() && p.opacity.texture_enabled;
+        let place = [&p.base_color, &p.normal_map, &p.emission_color]
+            .iter()
+            .filter_map(|map| map.texture.as_ref())
+            .map(|t| t.file_textures.first().unwrap_or(t))
+            .map(|t| lies(t))
+            .find(|p| !p.is_plain())
+            .unwrap_or_default();
         doc.materials.push(GMaterial {
+            place,
             name: name(&m.element),
             base_color: [base[0], base[1], base[2], if cut { 1.0 } else { solid }],
             metallic: metal,

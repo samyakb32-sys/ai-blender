@@ -72,6 +72,8 @@ pub struct Source {
     pub instance: Instance,
     /// Joint palette in mesh space and, per draw vertex, joints and weights.
     pub skin: Option<(Vec<Mat4>, Vec<crate::gpu::SkinVertex>)>,
+    /// Where its pictures lie, if not as the mesh says (`Place::matrix`).
+    pub place: Option<[f32; 6]>,
     pub base_texture: Option<Arc<SmallTexture>>,
     pub emissive_texture: Option<Arc<SmallTexture>>,
     pub maps: Maps,
@@ -774,7 +776,11 @@ impl Scene {
         let mesh = &o.source.mesh;
         let i = (tri - o.first_tri) as usize * 3;
         let c = [0, 1, 2].map(|k| mesh.uvs[mesh.indices[i + k] as usize]);
-        [0, 1].map(|a| c[0][a] * (1.0 - u - v) + c[1][a] * u + c[2][a] * v)
+        let uv = [0, 1].map(|a| c[0][a] * (1.0 - u - v) + c[1][a] * u + c[2][a] * v);
+        match o.source.place {
+            None => uv,
+            Some([a, b, c, d, x, y]) => [a * uv[0] + c * uv[1] + x, b * uv[0] + d * uv[1] + y],
+        }
     }
 
     /// Colour of the mesh itself, which the material's is multiplied with.
@@ -1881,6 +1887,7 @@ mod tests {
             }),
             instance,
             skin: None,
+            place: None,
             base_texture: None,
             emissive_texture: None,
             maps: Maps::default(),

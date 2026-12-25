@@ -93,10 +93,93 @@ pub enum GTarget {
 pub struct GChange {
     pub on: GTarget,
     /// `brightness` (lumens or lux) or `color` of a light; `base_color`, `metallic`,
-    /// `roughness`, `emissive` or `transmission` of a material.
+    /// `roughness`, `emissive`, `transmission`, `texture_offset`, `texture_scale` or
+    /// `texture_turn_deg` of a material.
     pub what: &'static str,
     /// Its keys; the node and path in it mean nothing.
     pub by: GChannel,
+}
+
+/// Where the pictures of a material lie on the surface. Coordinates run to the right and down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UvPlace {
+    /// How often they repeat, across and down.
+    pub scale: [f64; 2],
+    /// Moved to the right and down, in widths of a picture.
+    pub offset: [f64; 2],
+    /// Turned anticlockwise about the middle.
+    pub turn_deg: f64,
+}
+
+impl Default for UvPlace {
+    fn default() -> Self {
+        Self {
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            turn_deg: 0.0,
+        }
+    }
+}
+
+impl UvPlace {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// How far the middle goes when the coordinates are turned about the corner instead.
+    fn swing(&self) -> [f64; 2] {
+        let (s, c) = (-self.turn_deg).to_radians().sin_cos();
+        let [x, y] = self.scale.map(|v| v * 0.5);
+        [x - (c * x + s * y), y - (c * y - s * x)]
+    }
+
+    /// `offset`, `rotation` (radians) and `scale` as glTF has them (KHR_texture_transform).
+    pub fn to_gltf(&self) -> ([f64; 2], f64, [f64; 2]) {
+        let k = self.swing();
+        let offset = [0, 1].map(|i| k[i] - self.offset[i]);
+        (offset, -self.turn_deg.to_radians(), self.scale)
+    }
+
+    pub fn from_gltf(offset: [f64; 2], rotation: f64, scale: [f64; 2]) -> Self {
+        let mut out = Self {
+            scale,
+            offset: [0.0; 2],
+            turn_deg: -rotation.to_degrees() + 0.0,
+        };
+        let k = out.swing();
+        out.offset = [0, 1].map(|i| k[i] - offset[i] + 0.0);
+        out
+    }
+
+    /// From a shift, turn (radians, anticlockwise) and scale of coordinates that count from the
+    /// bottom up, made in the order scale, turn, shift.
+    pub fn from_bottom(shift: [f64; 2], turn: f64, scale: [f64; 2]) -> Self {
+        let (s, c) = turn.sin_cos();
+        let offset = [shift[0] - s * scale[1], 1.0 - shift[1] - c * scale[1]];
+        Self::from_gltf(offset, turn, scale)
+    }
+
+    /// The opposite.
+    pub fn to_bottom(&self) -> ([f64; 2], f64, [f64; 2]) {
+        let ([x, y], turn, scale) = self.to_gltf();
+        let (s, c) = turn.sin_cos();
+        ([x + s * scale[1], 1.0 - c * scale[1] - y], turn, scale)
+    }
+
+    /// `[a, b, c, d, x, y]`: the coordinates in the picture are `a u + c v + x` and
+    /// `b u + d v + y`.
+    pub fn matrix(&self) -> [f64; 6] {
+        let ([x, y], r, [su, sv]) = self.to_gltf();
+        let (s, c) = r.sin_cos();
+        [c * su, -s * su, s * sv, c * sv, x, y]
+    }
+
+    /// The coordinates in the picture of a place on the surface.
+    pub fn at(&self, uv: [f64; 2]) -> [f64; 2] {
+        let [a, b, c, d, x, y] = self.matrix();
+        let [u, v] = uv;
+        [a * u + c * v + x, b * u + d * v + y]
+    }
 }
 
 /// What a surface has besides colour and gloss.
@@ -182,6 +265,7 @@ pub struct GMaterial {
     pub double_sided: bool,
     /// (engine slot name, image index)
     pub textures: Vec<(String, usize)>,
+    pub place: UvPlace,
 }
 
 #[derive(Debug, Clone, Default)]

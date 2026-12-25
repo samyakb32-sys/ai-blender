@@ -121,9 +121,13 @@ pub fn changes(scene: &Scene, doc: &Document, on: GTarget) -> Vec<(&'static str,
             "brightness" => "lumens",
             name => name,
         };
-        let most = match name {
-            "lux" | "lumens" | "color" | "emissive" => MAX_VALUE,
-            _ => 1.0,
+        let (least, most) = match name {
+            "lux" | "lumens" | "color" | "emissive" => (0.0, MAX_VALUE),
+            "texture_turn_deg" => (-MAX_VALUE, MAX_VALUE),
+            "texture_scale" | "texture_offset" => {
+                (-crate::values::MOST_TILES, crate::values::MOST_TILES)
+            }
+            _ => (0.0, 1.0),
         };
         let fine = |t: &f64| t.is_finite() && t.abs() <= 1e9;
         if c.by.times.len() > MAX_TRACK_KEYS
@@ -135,7 +139,7 @@ pub fn changes(scene: &Scene, doc: &Document, on: GTarget) -> Vec<(&'static str,
         let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(c.by.times.len());
         for (t, v) in c.by.times.iter().zip(&c.by.values) {
             let tick = (t * rate * TICKS_PER_FRAME as f64).round() as i64;
-            let v = v.iter().map(|v| v.clamp(0.0, most)).collect();
+            let v = v.iter().map(|v| v.clamp(least, most)).collect();
             match keys.last_mut() {
                 Some(last) if last.0 == tick => last.1 = v,
                 _ => keys.push((tick, v)),
@@ -155,6 +159,20 @@ pub fn changes(scene: &Scene, doc: &Document, on: GTarget) -> Vec<(&'static str,
         ));
     }
     out
+}
+
+/// Where the pictures of a material lie, within what there can be.
+pub fn place(p: &crate::model::UvPlace) -> crate::model::UvPlace {
+    let most = crate::values::MOST_TILES;
+    let all = [p.scale, p.offset, [p.turn_deg; 2]];
+    if !all.iter().flatten().all(|v| v.is_finite()) || p.turn_deg.abs() > MAX_VALUE {
+        return Default::default();
+    }
+    crate::model::UvPlace {
+        scale: p.scale.map(|v| v.clamp(-most, most)),
+        offset: p.offset.map(|v| if v.abs() > most { v % 1.0 } else { v }),
+        ..*p
+    }
 }
 
 /// The camera of a node, with its way through the file's animation. `under` is the world

@@ -4,7 +4,7 @@
 
 use crate::{export_glb, GlbOptions};
 use engine3d_geometry::Mesh;
-use engine3d_import::document::{Document, GChannel, GLightKind, GPath, GTarget};
+use engine3d_import::document::{Document, GChannel, GLightKind, GPath, GTarget, UvPlace};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::model::{MeshAsset, Moves, Shapes, Skin};
 use engine3d_scene::{Light, Scene};
@@ -198,6 +198,51 @@ impl Gathered<'_> {
             .iter()
             .any(|v| *v != out.values[0])
             .then_some(out)
+    }
+
+    /// How the place of a material's pictures changes, counted from the bottom up:
+    /// `translation`, `turn` (degrees) and `scale`.
+    pub fn places(&self, m: usize) -> Vec<(&'static str, GChannel)> {
+        let on = GTarget::Material(m);
+        let [offset, scale, turn] =
+            ["texture_offset", "texture_scale", "texture_turn_deg"].map(|w| self.change(on, w));
+        let Some(first) = offset.or(scale).or(turn) else {
+            return Vec::new();
+        };
+        // All three were read with the same times.
+        let own = self.doc.materials[m].place;
+        let at = |t: f64| {
+            let two = |c: Option<&GChannel>, or: [f64; 2]| {
+                c.map_or(or, |c| {
+                    let v = c.at(t);
+                    [v[0], v[1]]
+                })
+            };
+            let place = UvPlace {
+                scale: two(scale, own.scale),
+                offset: two(offset, own.offset),
+                turn_deg: turn.map_or(own.turn_deg, |c| c.at(t)[0]),
+            };
+            place.to_bottom()
+        };
+        let all: Vec<_> = first.times.iter().map(|t| at(*t)).collect();
+        let with = |values: Vec<Vec<f64>>| GChannel {
+            values,
+            ..first.clone()
+        };
+        let mut out = vec![
+            (
+                "translation",
+                with(all.iter().map(|p| p.0.to_vec()).collect()),
+            ),
+            (
+                "turn",
+                with(all.iter().map(|p| vec![p.1.to_degrees()]).collect()),
+            ),
+            ("scale", with(all.iter().map(|p| p.2.to_vec()).collect())),
+        ];
+        out.retain(|(_, c)| c.values.iter().any(|v| *v != c.values[0]));
+        out
     }
 
     pub fn channel(&self, node: usize, path: GPath) -> Option<&GChannel> {

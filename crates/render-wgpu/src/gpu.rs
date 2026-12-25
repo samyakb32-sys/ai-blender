@@ -1,11 +1,13 @@
 //! Device, pipelines and GPU resource caches.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use engine3d_geometry::DrawMesh;
+use engine3d_protocol::{ErrorCode, ErrorInfo};
+use engine3d_scene::model::Material;
 use engine3d_scene::Scene;
 use wgpu::util::DeviceExt;
 
@@ -339,6 +341,9 @@ pub struct CacheCounts {
 }
 
 /// A sky, and the sun that was in it if it is a photo.
+/// Keys of texture sets, and hashes of textures, that only some frames use.
+pub type Passing = (HashSet<String>, HashSet<String>);
+
 type SkyAndSun = (crate::sky::SkyMap, Option<crate::prep::RenderLight>);
 
 /// A sky or photo that was worked out, for the pictures that follow.
@@ -391,8 +396,8 @@ pub struct Gpu {
     flat_normal: GpuTexture,
     /// Shared, because moving meshes come and go while frames are drawn.
     pub meshes: RefCell<HashMap<String, Arc<GpuMesh>>>,
-    textures: HashMap<String, GpuTexture>,
-    materials: HashMap<String, wgpu::BindGroup>,
+    textures: RefCell<HashMap<String, GpuTexture>>,
+    materials: RefCell<HashMap<String, wgpu::BindGroup>>,
     pub max_dim: u32,
     pub samples: u32,
     /// Unit floor quad (x, z in -1..1 at y = 0, normal +Y) for `ground: true`.
@@ -679,6 +684,16 @@ impl Gpu {
                 texture(4, float),
                 texture(5, float),
                 sampler(6, wgpu::SamplerBindingType::Filtering),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(32),
+                    },
+                    count: None,
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -985,7 +1000,7 @@ impl Gpu {
         let shine_dummy = float_image(&device, &queue, [1, 1], &[[0.0; 4]]);
         let n = crate::area::TABLE as u32;
         let area_table = float_image(&device, &queue, [n, n * 2], &crate::area::table());
-        let mut gpu = Gpu {
+        let gpu = Gpu {
             sky: None,
             adapter: AdapterSummary {
                 name: info.name.clone(),
@@ -1023,8 +1038,8 @@ impl Gpu {
             lamp_shadows,
             lamp_shadows_dummy,
             meshes: RefCell::default(),
-            textures: HashMap::new(),
-            materials: HashMap::new(),
+            textures: RefCell::default(),
+            materials: RefCell::default(),
             max_dim: limits.max_texture_dimension_2d,
             samples,
             ground,
@@ -1037,7 +1052,7 @@ impl Gpu {
         // Warm the default material so the first draw does not pay for it.
         gpu.material_bind_group(
             &Scene::default(),
-            &BTreeMap::new(),
+            &Material::default(),
             &mut CacheCounts::default(),
         )
         .map_err(|e| format!("default material: {e}"))?;
@@ -1139,12 +1154,18 @@ impl Gpu {
 
     /// Small copy of a cached texture.
     pub fn small_texture(&self, hash: &str) -> Option<Arc<SmallTexture>> {
-        self.textures.get(hash).map(|t| Arc::clone(&t.small))
+        self.textures
+            .borrow()
+            .get(hash)
+            .map(|t| Arc::clone(&t.small))
     }
 
     /// Detailed copy of a cached texture.
     pub fn full_texture(&self, hash: &str) -> Option<Arc<FullTexture>> {
-        self.textures.get(hash).map(|t| Arc::clone(&t.full))
+        self.textures
+            .borrow()
+            .get(hash)
+            .map(|t| Arc::clone(&t.full))
     }
 
     pub fn mesh(&self, hash: &str) -> Option<Arc<GpuMesh>> {
@@ -1263,16 +1284,18 @@ impl Gpu {
         })
     }
 
-    /// Bind group for a material's texture set (`slot -> texture ID`), uploading
-    /// textures on first use. Keyed by texture content, so identical sets share one.
+    /// Bind group for a material's textures and where they lie, uploading textures on first
+    /// use. Keyed by content, so identical sets share one.
     pub fn material_bind_group(
-        &mut self,
+        &self,
         scene: &Scene,
-        slots: &BTreeMap<String, String>,
+        material: &Material,
         counts: &mut CacheCounts,
     ) -> Result<String, String> {
-        let key = material_key(scene, slots);
-        if self.materials.contains_key(&key) {
+        let slots = &material.textures;
+        let key = material_key(scene, material);
+        let mut textures = self.textures.borrow_mut();
+        if self.materials.borrow().contains_key(&key) {
             // Every texture of a cached set is itself cached.
             counts.texture_hits += SLOTS
                 .iter()
@@ -1288,19 +1311,19 @@ impl Gpu {
             let Some(tex) = slots.get(slot).and_then(|id| scene.textures.get(id)) else {
                 continue;
             };
-            if self.textures.contains_key(&tex.hash) {
+            if textures.contains_key(&tex.hash) {
                 counts.texture_hits += 1;
                 continue;
             }
             counts.texture_uploads += 1;
             let (w, h, rgba) = decode_png(&tex.bytes)?;
             let gt = upload_mips(&self.device, &self.queue, &rgba, w, h);
-            self.textures.insert(tex.hash.clone(), gt);
+            textures.insert(tex.hash.clone(), gt);
         }
         let mut views: Vec<&wgpu::TextureView> = Vec::with_capacity(SLOTS.len());
         for (slot, srgb) in SLOTS {
             let gt = match slots.get(slot).and_then(|id| scene.textures.get(id)) {
-                Some(tex) => &self.textures[&tex.hash],
+                Some(tex) => &textures[&tex.hash],
                 None if slot == "normal" => &self.flat_normal,
                 None => &self.white,
             };
@@ -1318,13 +1341,65 @@ impl Gpu {
             binding: 6,
             resource: wgpu::BindingResource::Sampler(&self.material_sampler),
         });
+        let [a, b, c, d, x, y] = material.place.matrix().map(|v| v as f32);
+        let place = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("texture place"),
+                contents: bytemuck::cast_slice(&[a, b, c, d, x, y, 0.0, 0.0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 7,
+            resource: place.as_entire_binding(),
+        });
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material"),
             layout: &self.material_layout,
             entries: &entries,
         });
-        self.materials.insert(key.clone(), bg);
+        self.materials.borrow_mut().insert(key.clone(), bg);
         Ok(key)
+    }
+
+    /// Makes the texture sets that only this moment of `ids` needs, and lets go of those that
+    /// only the moment before (`passing`) needed.
+    pub fn pass_materials(
+        &self,
+        now: &Scene,
+        ids: &[String],
+        passing: &mut Passing,
+    ) -> Result<(), ErrorInfo> {
+        let plain = Material::default();
+        let mut used = Passing::default();
+        for id in ids {
+            let mat = crate::prep::material_of(now, id, &plain);
+            let key = material_key(now, mat);
+            if used.0.contains(&key)
+                || self.materials.borrow().contains_key(&key) && !passing.0.contains(&key)
+            {
+                continue;
+            }
+            for t in mat.textures.values().filter_map(|t| now.textures.get(t)) {
+                if !self.textures.borrow().contains_key(&t.hash) || passing.1.contains(&t.hash) {
+                    used.1.insert(t.hash.clone());
+                }
+            }
+            let mut counts = CacheCounts::default();
+            self.material_bind_group(now, mat, &mut counts)
+                .map_err(|e| {
+                    ErrorInfo::new(ErrorCode::InvalidValue, format!("node '{id}': {e}")).with_id(id)
+                })?;
+            used.0.insert(key);
+        }
+        let old = std::mem::replace(passing, used);
+        self.materials
+            .borrow_mut()
+            .retain(|k, _| !old.0.contains(k) || passing.0.contains(k));
+        self.textures
+            .borrow_mut()
+            .retain(|k, _| !old.1.contains(k) || passing.1.contains(k));
+        Ok(())
     }
 
     /// Make room for the shadow maps of `count` directional lights.
@@ -1341,8 +1416,8 @@ impl Gpu {
         }
     }
 
-    pub fn material(&self, key: &str) -> Option<&wgpu::BindGroup> {
-        self.materials.get(key)
+    pub fn material(&self, key: &str) -> Option<wgpu::BindGroup> {
+        self.materials.borrow().get(key).cloned()
     }
 
     /// The sky of `key`, made if it is not the last one.
@@ -1385,23 +1460,29 @@ impl Gpu {
                 .borrow_mut()
                 .retain(|k, _| k.split(':').nth(1).is_some_and(|w| live.contains(w)));
         }
-        if self.textures.len() > CACHE_SOFT_LIMIT || self.materials.len() > CACHE_SOFT_LIMIT {
+        if self.textures.borrow().len() > CACHE_SOFT_LIMIT
+            || self.materials.borrow().len() > CACHE_SOFT_LIMIT
+        {
             let live: HashSet<&str> = scene.textures.values().map(|t| t.hash.as_str()).collect();
-            self.textures.retain(|k, _| live.contains(k.as_str()));
+            self.textures
+                .borrow_mut()
+                .retain(|k, _| live.contains(k.as_str()));
             let keys: HashSet<String> = scene
                 .materials
                 .values()
-                .map(|m| material_key(scene, &m.textures))
+                .map(|m| material_key(scene, m))
                 .collect();
             self.materials
+                .borrow_mut()
                 .retain(|k, _| k.is_empty() || keys.contains(k));
         }
     }
 }
 
-/// Cache key of a texture set: slot names with texture content hashes. Empty when the
-/// material has no textures.
-pub fn material_key(scene: &Scene, slots: &BTreeMap<String, String>) -> String {
+/// Cache key of a texture set: slot names with texture content hashes, and where they lie.
+/// Empty when the material has no textures.
+pub fn material_key(scene: &Scene, material: &Material) -> String {
+    let slots = &material.textures;
     let mut key = String::new();
     for (slot, _) in SLOTS {
         if let Some(tex) = slots.get(slot).and_then(|id| scene.textures.get(id)) {
@@ -1409,6 +1490,11 @@ pub fn material_key(scene: &Scene, slots: &BTreeMap<String, String>) -> String {
             key.push('=');
             key.push_str(&tex.hash);
             key.push(';');
+        }
+    }
+    if !key.is_empty() && !material.place.is_plain() {
+        for v in material.place.matrix() {
+            key.push_str(&format!("{:x},", (v as f32).to_bits()));
         }
     }
     key

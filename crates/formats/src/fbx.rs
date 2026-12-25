@@ -10,7 +10,7 @@
 use crate::gather::{bound, gather, parts_of, Gathered, Part};
 use engine3d_geometry::Mesh;
 use engine3d_import::document::{
-    Finish, GChannel, GLightKind, GMaterial, GPath, GTarget, GEOMETRY,
+    Finish, GChannel, GLightKind, GMaterial, GPath, GTarget, UvPlace, GEOMETRY,
 };
 use engine3d_import::image;
 use engine3d_import::{FINISH, GLASS, IOR, MOST_CLEAR, TWO_SIDED};
@@ -375,7 +375,8 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
     let materials: Vec<i64> = doc
         .materials
         .iter()
-        .map(|m| w.material(m, &mut pictures))
+        .enumerate()
+        .map(|(i, m)| w.material(i, m, &mut pictures))
         .collect::<Result<_, _>>()?;
     for (i, id) in materials.iter().enumerate() {
         w.turns(i, *id);
@@ -1107,7 +1108,12 @@ impl Writer<'_> {
         channel
     }
 
-    fn material(&mut self, m: &GMaterial, seen: &mut Pictures) -> Result<i64, ErrorInfo> {
+    fn material(
+        &mut self,
+        index: usize,
+        m: &GMaterial,
+        seen: &mut Pictures,
+    ) -> Result<i64, ErrorInfo> {
         let name = m.name.as_deref().unwrap_or("material");
         let picture = |slot: &str| m.textures.iter().find(|t| t.0 == slot).map(|t| t.1);
         let base = [m.base_color[0], m.base_color[1], m.base_color[2]];
@@ -1209,12 +1215,32 @@ impl Writer<'_> {
         }
         add("NormalMap", picture("normal"), String::new(), as_is());
         add("EmissiveColor", picture("emissive"), String::new(), as_is());
+        let (place, exact) = lie(&m.place);
+        if !slots.is_empty() {
+            if !exact {
+                self.warnings.push(format!(
+                    "material '{name}': FBX cannot turn pictures that repeat more often one way \
+                     than the other; they are a little off"
+                ));
+            }
+            if place[1][2].abs() > 1e-9 {
+                self.warnings.push(format!(
+                    "material '{name}': its pictures are turned, which Blender reads wrongly \
+                     from FBX (degrees as radians); GLB and USD come out right there"
+                ));
+            }
+            if !self.g.places(index).is_empty() {
+                self.warnings.push(format!(
+                    "material '{name}': its pictures move over it here, but not in the file"
+                ));
+            }
+        }
         for (to, i, how, make) in slots {
-            let key = (i, how.clone());
+            let key = (i, format!("{how} {place:?}"));
             let texture = match seen.made.get(&key) {
                 Some(t) => *t,
                 None => {
-                    let t = self.texture(i, &how, &make)?;
+                    let t = self.texture(i, &how, &make, &place)?;
                     seen.made.insert(key, t);
                     t
                 }
@@ -1224,7 +1250,13 @@ impl Writer<'_> {
         Ok(id)
     }
 
-    fn texture(&mut self, image: usize, how: &str, make: &Make) -> Result<i64, ErrorInfo> {
+    fn texture(
+        &mut self,
+        image: usize,
+        how: &str,
+        make: &Make,
+        place: &[[f64; 3]; 3],
+    ) -> Result<i64, ErrorInfo> {
         let img = &self.g.doc.images[image];
         let name = img.name.as_deref().unwrap_or("picture");
         let name = format!("{name}{how}");
@@ -1245,10 +1277,22 @@ impl Writer<'_> {
             text("Type", "TextureVideoClip"),
             int("Version", 202),
             text("TextureName", &format!("{name}\0\x01Texture")),
-            props(vec![
-                yes("UseMaterial", true),
-                prop("UVSet", "KString", "", "", vec![P::Str("UVMap".into())]),
-            ]),
+            props({
+                let mut all = vec![
+                    yes("UseMaterial", true),
+                    prop("UVSet", "KString", "", "", vec![P::Str("UVMap".into())]),
+                ];
+                let names = ["Translation", "Rotation", "Scaling"];
+                if *place != PLAIN {
+                    all.extend(
+                        names
+                            .iter()
+                            .zip(place)
+                            .map(|(name, v)| prop(name, "Vector", "", "A", v.map(P::F64).into())),
+                    );
+                }
+                all
+            }),
             text("Media", &format!("{name}\0\x01Video")),
             text("FileName", &file),
             text("RelativeFilename", &file),
@@ -1260,6 +1304,42 @@ impl Writer<'_> {
         self.link(video, texture);
         Ok(texture)
     }
+}
+
+const PLAIN: [[f64; 3]; 3] = [[0.0; 3], [0.0; 3], [1.0; 3]];
+
+/// Translation, rotation and scaling of a texture as FBX programs take them: moved back, then
+/// turned, then repeated; and whether that says it exactly.
+fn lie(p: &UvPlace) -> ([[f64; 3]; 3], bool) {
+    if p.is_plain() {
+        return (PLAIN, true);
+    }
+    let (shift, turn, [a, b]) = p.to_bottom();
+    let (s, c) = turn.sin_cos();
+    // First repeated, then turned, as here.
+    let m = [[c * a, -s * b], [s * a, c * b]];
+    let det = a * b;
+    let back = [
+        (m[1][1] * shift[0] - m[0][1] * shift[1]) / det,
+        (m[0][0] * shift[1] - m[1][0] * shift[0]) / det,
+    ];
+    let mut by = [
+        m[0][0].hypot(m[0][1]),
+        m[1][0].hypot(m[1][1]) * det.signum(),
+    ];
+    let mut turned = (m[1][0] / by[1]).atan2(m[0][0] / by[0]).to_degrees();
+    if turned.abs() > 90.0 + 1e-9 {
+        // The same with less turning, or none.
+        by = by.map(|v| -v);
+        turned -= 180.0f64.copysign(turned);
+    }
+    let skew = m[0][0] * m[1][0] + m[0][1] * m[1][1];
+    let place = [
+        [-back[0] + 0.0, -back[1] + 0.0, 0.0],
+        [0.0, 0.0, turned],
+        [by[0], by[1], 1.0],
+    ];
+    (place, skew.abs() < 1e-6 * det.abs())
 }
 
 fn hex(v: f64) -> u8 {

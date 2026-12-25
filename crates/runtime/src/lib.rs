@@ -1290,7 +1290,9 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
         }
     }
     cmp(&mut ch, &a.meshes, &b.meshes, |x, y| x.hash == y.hash);
-    cmp(&mut ch, &a.textures, &b.textures, |x, y| x.hash == y.hash);
+    cmp(&mut ch, &a.textures, &b.textures, |x, y| {
+        x.hash == y.hash && x.film == y.film
+    });
     cmp(&mut ch, &a.materials, &b.materials, |x, y| {
         Arc::ptr_eq(x, y) || x == y
     });

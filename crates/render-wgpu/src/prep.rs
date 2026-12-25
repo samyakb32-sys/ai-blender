@@ -270,7 +270,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         } else {
             (0.0, !0)
         };
-        let key = (material_key(scene, &mat.textures), asset.hash.as_str());
+        let key = (material_key(scene, mat), asset.hash.as_str());
         let [coat, sheen, under] = finish_bits(mat);
         let instance = Instance {
             model: world.as_mat4().to_cols_array_2d(),

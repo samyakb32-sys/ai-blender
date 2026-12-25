@@ -496,9 +496,19 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
             }
             s.push('\n');
         }
-        for [a, b] in p.mesh.faces.iter().flat_map(|f| &f.uvs) {
-            // Pictures begin at the bottom there, at the top here.
-            let _ = writeln!(s, "vt {a:.6} {:.6}", 1.0 - b);
+        let look = p.look_of_faces();
+        for (f, k) in p.mesh.faces.iter().zip(&look) {
+            let of = p
+                .looks
+                .get(*k)
+                .and_then(|l| scene.materials.get(l.0.as_ref()?));
+            let place = of.map(|m| m.place).filter(|p| !p.is_plain());
+            for uv in &f.uvs {
+                let uv = uv.map(f64::from);
+                let [a, b] = place.map_or(uv, |p| p.at(uv));
+                // Pictures begin at the bottom there, at the top here.
+                let _ = writeln!(s, "vt {a:.6} {:.6}", 1.0 - b);
+            }
         }
         let normals = crate::gather::normals(&p.mesh);
         for [x, y, z] in &normals {
@@ -513,7 +523,6 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
             }
             vt += f.uvs.len();
         }
-        let look = p.look_of_faces();
         let mut order: Vec<usize> = (0..look.len())
             .filter(|i| p.mesh.faces[*i].indices.len() >= 3)
             .collect();

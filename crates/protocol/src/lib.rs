@@ -2087,6 +2087,14 @@ pub struct NodePattern {
     pub prefix: Option<String>,
 }
 
+/// One number for both directions, or one for each.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Each {
+    Both(f64),
+    Two([f64; 2]),
+}
+
 /// Metallic-roughness PBR material (glTF 2.0 semantics). Texture paths resolve under the
 /// configured asset root.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2151,6 +2159,17 @@ pub struct MaterialCreate {
     pub occlusion_texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<String>,
+    /// How often the pictures repeat across what they covered: 4, or `[4, 2]` for across and
+    /// down. Bricks, tiles, cloth: more is finer. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_scale: Option<Each>,
+    /// Moves the pictures to the right and down on the surface, in widths of a picture. Scroll
+    /// with `value.animate`: belts, water, screens, tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_offset: Option<[f64; 2]>,
+    /// Turns the pictures anticlockwise about the middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_turn_deg: Option<f64>,
     /// How solid it is, 0 (gone) to 1, default 1: ghosts, holograms, tinted film, decals. The
     /// same as the fourth number of `base_color`. Things behind show through unbent; for glass
     /// and water use `transmission`. To fade over time: `node.fade`.
@@ -2176,8 +2195,8 @@ pub struct MaterialCreate {
     pub double_sided: Option<bool>,
 }
 
-/// An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG under
-/// the runtime's asset root) or `data_base64` (PNG bytes). The bytes are read once and
+/// An image resource for material texture slots. Give exactly one of `pattern` (drawn by formula), `path` (a PNG, JPEG,
+/// TGA, BMP, SVG or GIF under the runtime's asset root) or `data_base64` (the bytes of such a file), or `frames`. The bytes are read once and
 /// stored content-hashed, so later edits to the file do not change the scene; a replay
 /// whose file changed is caught by the scene hash. Colour space follows the slot:
 /// `base_color` and `emissive` are sRGB, the others linear.
@@ -2195,9 +2214,23 @@ pub struct TextureCreate {
     /// leaves empty is see-through with a material's `alpha_blend`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svg: Option<String>,
-    /// Pixels on the longer side of an SVG's picture, default 1024.
+    /// Pixels on the longer side of an SVG's picture, default 1024; the most there are of a
+    /// moving picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<u32>,
+    /// Pictures that follow one another (files under the asset root), for a screen, a sign, a
+    /// flame: at most 600. An animated GIF or PNG in `path` moves by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<String>>,
+    /// Pictures per second. Default: as the file says, 12 for `frames`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// The scene's frame at which a moving picture starts, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// It stops at its last picture. Default false: it starts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<bool>,
 }
 
 /// Hair, fur or grass: thin strands that grow out of a mesh, as one new mesh in the same place.
@@ -2722,6 +2755,17 @@ pub struct MaterialUpdate {
         deserialize_with = "nullable"
     )]
     pub emissive_texture: Option<Nullable<String>>,
+    /// How often the pictures repeat across what they covered: 4, or `[4, 2]` for across and
+    /// down. Bricks, tiles, cloth: more is finer. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_scale: Option<Each>,
+    /// Moves the pictures to the right and down on the surface, in widths of a picture. Scroll
+    /// with `value.animate`: belts, water, screens, tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_offset: Option<[f64; 2]>,
+    /// Turns the pictures anticlockwise about the middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_turn_deg: Option<f64>,
 }
 
 /// A node in the transform hierarchy, optionally drawing a mesh with a material.
@@ -4428,7 +4472,8 @@ pub struct Flicker {
 /// `range`, `radius`, `angle_deg`, `blend`, `size`, `roll_deg`; a sun also `elevation_deg` (-18
 /// to 198: past 90 it goes down on the other side) and `azimuth_deg`, with the light and colour it
 /// has there. Materials: `base_color`, `opacity`, `metallic`, `roughness`, `emissive`,
-/// `transmission`, `ior`, `coat`, `coat_roughness`, `sheen`, `sheen_roughness`.
+/// `transmission`, `ior`, `coat`, `coat_roughness`, `sheen`, `sheen_roughness`, `texture_offset` (scrolls), `texture_scale`,
+/// `texture_turn_deg`.
 ///
 /// The exposure stays the same meanwhile, so that lamps are seen to go on and off; it follows
 /// the height of the sun in part, as an eye does. `exposure_ev100` sets it. A light made anew
@@ -6222,6 +6267,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
     let meant = match name {
         "mesh.pillow" | "mesh.superellipsoid" => "mesh.cushion",
         "sky.night" | "sky.stars" | "light.stars" | "light.night" | "moon.create" => "light.moon",
+        "texture.animate" | "texture.video" | "texture.sequence" | "texture.gif"
+        | "texture.movie" | "texture.load" => "texture.create",
+        "texture.scroll" | "uv.animate" | "texture.move" => "value.animate",
+        "texture.transform" | "texture.tile" | "material.mapping" => "material.update",
         "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
         "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
