@@ -1,6 +1,6 @@
 //! Readers for interchange formats.
 //!
-//! [`obj`] and [`stl`] give one [`Mesh`]; [`gltf`], `fbx` and `usd` give a neutral
+//! [`obj`], [`stl`], [`ply`] and [`threemf`] give one [`Mesh`]; [`gltf`], `fbx` and `usd` give a neutral
 //! [`document::Document`] (meshes, materials, images, node tree, cameras, lights,
 //! animation) that the scene turns into resources. Every
 //! reader welds corners with bit-identical positions so closed models come out closed,
@@ -18,8 +18,10 @@ pub mod fbx;
 pub mod gltf;
 pub mod image;
 pub mod obj;
+pub mod ply;
 pub mod stl;
 pub mod svg;
+pub mod threemf;
 #[cfg(feature = "usd")]
 pub mod usd;
 
@@ -40,6 +42,8 @@ pub enum Format {
     Fbx,
     Usd,
     Bvh,
+    Ply,
+    ThreeMf,
 }
 
 impl Format {
@@ -52,6 +56,8 @@ impl Format {
             "fbx" => Some(Format::Fbx),
             "usd" | "usda" | "usdc" | "usdz" => Some(Format::Usd),
             "bvh" => Some(Format::Bvh),
+            "ply" => Some(Format::Ply),
+            "3mf" => Some(Format::ThreeMf),
             _ => None,
         }
     }
@@ -60,6 +66,12 @@ impl Format {
     pub fn from_path(path: &str) -> Option<Format> {
         path.rsplit_once('.')
             .and_then(|(_, ext)| Format::parse(ext))
+    }
+
+    /// Holds one mesh, not a scene.
+    pub fn one_mesh(self) -> bool {
+        use Format::*;
+        matches!(self, Obj | Stl | Ply | ThreeMf)
     }
 
     pub fn name(self) -> &'static str {
@@ -71,6 +83,8 @@ impl Format {
             Format::Fbx => "fbx",
             Format::Usd => "usd",
             Format::Bvh => "bvh",
+            Format::Ply => "ply",
+            Format::ThreeMf => "3mf",
         }
     }
 }
@@ -116,7 +130,7 @@ pub fn read_scene(
         Format::Fbx => fbx::parse(bytes, load)?,
         #[cfg(feature = "usd")]
         Format::Usd => usd::parse(bytes, name, load)?,
-        Format::Obj | Format::Stl => return Err("holds one mesh, not a scene".into()),
+        f if f.one_mesh() => return Err("holds one mesh, not a scene".into()),
         #[allow(unreachable_patterns)]
         other => return Err(format!("this build was made without {}", other.name())),
     };
@@ -145,6 +159,11 @@ impl Welder {
             self.positions.push(p);
             next
         })
+    }
+
+    pub fn find(&self, p: [f64; 3]) -> Option<u32> {
+        let key = p.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        self.index.get(&key).copied()
     }
 
     /// Append a face, dropping repeated corners; faces with fewer than 3 corners are skipped.
@@ -179,6 +198,16 @@ impl Welder {
     }
 }
 
+/// A stored colour value as light.
+pub(crate) fn from_srgb(v: u8) -> f32 {
+    let v = f64::from(v) / 255.0;
+    if v <= 0.04045 {
+        (v / 12.92) as f32
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4) as f32
+    }
+}
+
 /// Matrix converting a file's frame to engine units: `scale` metres per unit, and a
 /// Z-up source rotated to Y-up (x, y, z) -> (x, z, -y).
 pub fn unit_matrix(scale: f64, z_up: bool) -> DMat4 {
@@ -190,8 +219,9 @@ pub fn unit_matrix(scale: f64, z_up: bool) -> DMat4 {
     }
 }
 
-/// Warn about common problems that make an imported mesh unusable for booleans.
-pub fn check_solid(mesh: &Mesh, warnings: &mut Vec<String>) {
+/// Warn about common problems that make an imported mesh unusable for booleans, and turn a
+/// closed one that is inside out.
+pub fn check_solid(mesh: &mut Mesh, warnings: &mut Vec<String>) {
     let t = mesh.topology();
     if mesh.faces.is_empty() {
         warnings.push("the file has no faces".into());
@@ -201,5 +231,11 @@ pub fn check_solid(mesh: &Mesh, warnings: &mut Vec<String>) {
              and bevels will refuse it",
             t.boundary_edges
         ));
+    } else if mesh.volume() < 0.0 {
+        for f in &mut mesh.faces {
+            f.indices.reverse();
+            f.uvs.reverse();
+        }
+        warnings.push("the file was inside out: its faces looked inwards and were turned".into());
     }
 }

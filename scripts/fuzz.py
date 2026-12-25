@@ -9,7 +9,7 @@ Use a debug build: it stops on integer overflow. Three parts share the time:
   a refused request must leave the scene hash alone and name a path; an accepted one must
   undo and redo to the same hashes and be reported; inspect must hold no null (a
   non-finite number); a GLB export must import again.
-- files: a valid GLB, OBJ and STL with random damage, imported and inspected.
+- files: a valid GLB, OBJ, STL, PLY and 3MF with random damage, imported and inspected.
 - films: random cards, titles and sounds from the schema, joined to a small video.
 
 A crash, a reply slower than 15 s or more than 6 GB of memory is a failure too. Exits 1
@@ -502,13 +502,25 @@ def fuzz_files(server, rng, end):
     size = struct.unpack("<I", glb[12:16])[0]
     doc, bin_chunk = json.loads(glb[20 : 20 + size]), glb[28 + size :]
     # The other formats, from the same scene. Text is damaged as text too.
-    others = {}
+    others, single = {}, {}
     for fmt in ("stl", "3mf", "obj", "ply"):
         out = {"kind": "export", "format": fmt, "frame": 10, "size_mm": 100, "inline": True}
         r = server.apply("source", [], [out, {**out, "solid": True, "detail": 40}])
         for o in r["outputs"]:
             if not o["ok"]:
                 finding("export", json.dumps(o["error"]), SOURCE)
+        if fmt in ("3mf", "ply"):
+            single[fmt] = base64.b64decode(r["outputs"][0]["artifacts"][0]["data_base64"])
+    # What is inside the package, damaged as text.
+    inside = {n: zipfile.ZipFile(io.BytesIO(single["3mf"])).read(n) for n in ("_rels/.rels", "3D/3dmodel.model")}
+
+    def packed(files):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        return out.getvalue()
+
     for fmt in ("fbx", "usda", "usdz"):
         r = server.apply("source", [], [{"kind": "export", "format": fmt, "inline": True}])
         out = r["outputs"][0]
@@ -526,7 +538,7 @@ def fuzz_files(server, rng, end):
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", *others])
+        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "xml", *single, *others])
         if kind == "svg":
             op = {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
             try:
@@ -546,10 +558,12 @@ def fuzz_files(server, rng, end):
             "glb": lambda: damage_bytes(rng, glb),
             "obj": lambda: damage_bytes(rng, OBJ),
             "stl": lambda: damage_bytes(rng, STL),
+            "xml": lambda: packed({k: damage_text(rng, v.decode()) for k, v in inside.items()}),
+            **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in single.items()},
         }[kind]()
         data = base64.b64encode(data).decode()
-        fmt = {"text": "usda"}.get(kind, kind if kind in ("obj", "stl", *others) else "glb")
-        if fmt not in ("obj", "stl") and rng.random() < 0.7:
+        fmt = {"text": "usda", "xml": "3mf"}.get(kind, kind if kind in ("obj", "stl", *single, *others) else "glb")
+        if fmt not in ("obj", "stl", *single) and rng.random() < 0.7:
             views = rng.random() < 0.5
             ops = [{"op": "scene.import", "format": fmt, "data_base64": data, "lights_and_cameras": views}]
             if fmt == "bvh" and views:

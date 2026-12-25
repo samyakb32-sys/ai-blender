@@ -17,7 +17,7 @@ Goals:
 2. **Fewer agent calls and tokens**: one request can build, check and render.
 3. **Good images**: GPU rendering with PBR materials, shadows, and opt-in quality options.
 4. **Animation and rigging**: keyframes, rigid rigs, skinned meshes.
-5. **Interchange**: glTF/GLB, FBX and USD import and export, OBJ and STL import, STL/3MF/OBJ/PLY of one moment (closed for 3D printers on request), plus a Blender bridge.
+5. **Interchange**: glTF/GLB, FBX and USD import and export, OBJ, STL, PLY and 3MF import, STL/3MF/OBJ/PLY of one moment (closed for 3D printers on request), plus a Blender bridge.
 6. **A render feedback loop**: agents see what is on screen (pixel counts, bounds, IDs).
 
 ## Roles
@@ -40,7 +40,7 @@ same scene hash through each.
 |---|---|
 | `protocol` | Request and response types, JSON Schemas (`schemas/*.json`), op catalogue, parse hints |
 | `geometry` | f64 polygon meshes with face tags, primitives, bevel, selectors, booleans (Manifold or boolmesh), topology (closed, genus, volume) |
-| `import` | OBJ, STL, glTF/GLB, FBX, USD readers |
+| `import` | OBJ, STL, PLY, 3MF, glTF/GLB, FBX, USD readers |
 | `sound` | Made noises, tunes from notes, WAV/MP3/Ogg reading, mixing, Opus |
 | `scene` | Scene graph, transactional ops, undo/redo history, BLAKE3 scene hash, animation evaluation, inspect, scene check |
 | `formats` | GLB, FBX and USD export, including animation and skins; STL, 3MF, OBJ and PLY of one moment |
@@ -137,7 +137,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 71 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 72 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

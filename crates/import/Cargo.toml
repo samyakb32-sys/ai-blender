@@ -1,6 +1,6 @@
 [package]
 name = "engine3d-import"
-description = "Readers for OBJ, STL, glTF/GLB, FBX and USD into editable meshes and a neutral scene description."
+description = "Readers for OBJ, STL, PLY, 3MF, glTF/GLB, FBX and USD into editable meshes and a neutral scene description."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,7 @@ glam.workspace = true
 base64.workspace = true
 resvg = { version = "0.51", default-features = false, features = ["text"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
+flate2 = "1.1"
 ufbx = { version = "0.11.8", optional = true }
 openusd = { version = "0.9.0", optional = true }
 

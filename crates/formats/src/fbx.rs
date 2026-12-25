@@ -479,7 +479,10 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
     }
 
     // Skins: which points each joint moves, and where both stood when bound.
-    let mut poses: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    // Programs take one such place for each joint. Where skins disagree about it, further joints
+    // that go along with the first stand in for it.
+    let mut poses: Vec<(i64, Vec<f64>)> = Vec::new();
+    let mut stands: BTreeMap<usize, Vec<(i64, Vec<f64>)>> = BTreeMap::new();
     for (node, m, geometry) in hung {
         let (Some(k), Some(skin)) = (doc.nodes[node].skin, g.parts[m].skin) else {
             continue;
@@ -510,7 +513,35 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
                 worlds[*joint]
             };
             let stood = scaled(&stood.to_cols_array());
-            poses.entry(*joint).or_insert_with(|| stood.clone());
+            let name = doc.nodes[*joint].name.as_deref().unwrap_or("joint");
+            let known = stands.entry(*joint).or_default();
+            let alike = |p: &&(i64, Vec<f64>)| {
+                let near = |(k, (a, b)): (usize, (&f64, &f64))| {
+                    (a - b).abs() <= if k < 12 { 1e-5 } else { 1e-3 }
+                };
+                at.is_empty() || p.1.iter().zip(&stood).enumerate().all(near)
+            };
+            let mover = match known.iter().find(alike) {
+                Some(p) => p.0,
+                None => {
+                    let model = if known.is_empty() {
+                        models[*joint]
+                    } else {
+                        let name = format!("{name}__{}", known.len() + 1);
+                        let (o, one) = (DVec3::ZERO, DVec3::ONE);
+                        let model = w.model(&name, "LimbNode", o, DQuat::IDENTITY, one);
+                        let size = props(vec![double("Size", 5.0)]);
+                        let kids = vec![size, text("TypeFlags", "Skeleton")];
+                        let a = w.add("NodeAttribute", &name, "NodeAttribute", "LimbNode", kids);
+                        w.link(a, model);
+                        w.link(model, models[*joint]);
+                        model
+                    };
+                    known.push((model, stood.clone()));
+                    poses.push((model, stood.clone()));
+                    model
+                }
+            };
             let kids = vec![
                 int("Version", 100),
                 e(
@@ -523,12 +554,11 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
                 list("Transform", scaled(&k.inverse_bind[j])),
                 list("TransformLink", stood),
             ];
-            let name = doc.nodes[*joint].name.as_deref().unwrap_or("joint");
             let cluster = w.add("Deformer", name, "SubDeformer", "Cluster", kids);
             w.link(cluster, deformer);
-            w.link(models[*joint], cluster);
+            w.link(mover, cluster);
         }
-        poses.insert(node, scaled(&base.to_cols_array()));
+        poses.push((models[node], scaled(&base.to_cols_array())));
     }
     if !poses.is_empty() {
         let mut kids = vec![
@@ -536,8 +566,8 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
             int("Version", 100),
             int("NbPoseNodes", poses.len() as i32),
         ];
-        kids.extend(poses.into_iter().map(|(i, m)| {
-            let kids = vec![one("Node", P::I64(models[i])), list("Matrix", m)];
+        kids.extend(poses.into_iter().map(|(model, m)| {
+            let kids = vec![one("Node", P::I64(model)), list("Matrix", m)];
             e("PoseNode", Vec::new(), kids)
         }));
         w.add("Pose", "BIND_POSES", "Pose", "BindPose", kids);

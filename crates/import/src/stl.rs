@@ -37,12 +37,12 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
     if bad > 0 {
         warnings.push(format!("{bad} degenerate triangles dropped"));
     }
-    let mesh = Mesh {
+    let mut mesh = Mesh {
         positions: weld.positions,
         faces,
         colors: Vec::new(),
     };
-    check_solid(&mesh, &mut warnings);
+    check_solid(&mut mesh, &mut warnings);
     Ok(Imported { mesh, warnings })
 }
 

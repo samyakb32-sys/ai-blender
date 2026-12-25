@@ -259,6 +259,49 @@ fn cloth_moves_in_every_format() {
     }
 }
 
+/// Two meshes that were bound to the same joints in different poses. A program that keeps one
+/// such pose for each joint needs a joint of its own for each.
+#[test]
+fn skins_that_disagree_about_a_joint_get_one_each_in_fbx() {
+    let rt = Runtime::new(Config::default());
+    let tube = json!({"radius":0.1,"height":2,"segments":12,"rings":16});
+    let skin = |id: &str| {
+        [
+            json!({"op":"node.create","id":id,"mesh":"tube","translation":[0,1,0]}),
+            json!({"op":"skin.create","id":format!("{id}_skin"),"node":id,"joints":["hip","knee"]}),
+        ]
+    };
+    let mut mesh = json!({"op":"mesh.cylinder","id":"tube"});
+    let own = mesh.as_object_mut().unwrap();
+    own.extend(tube.as_object().unwrap().clone());
+    let mut ops = vec![
+        mesh,
+        json!({"op":"node.create","id":"hip"}),
+        json!({"op":"node.create","id":"knee","parent":"hip","translation":[0,1,0]}),
+    ];
+    ops.extend(skin("bare"));
+    ops.push(json!({"op":"node.update","id":"knee","rotation_euler_deg":[0,0,30]}));
+    ops.extend(skin("trousers"));
+    ops.push(
+        json!({"op":"track.set","node":"knee","path":"rotation_euler_deg",
+        "keys":[[0,[0,0,0]],[30,[0,0,90]]]}),
+    );
+    good(&rt, "s", json!(ops), json!([]));
+    again(&rt, "s", "fbx");
+    let (a, b) = (looks(&rt, "s", &[0, 20]), looks(&rt, "fbx", &[0, 20]));
+    for (a, b) in a.iter().zip(&b) {
+        let (a, b) = (by_id(&a["nodes"]), by_id(&b["nodes"]));
+        let twins: Vec<&String> = b.keys().filter(|k| k.ends_with("__2")).collect();
+        assert_eq!(twins, ["knee__2"]);
+        for id in ["bare", "trousers"] {
+            for end in ["min", "max"] {
+                let of = |n: &BTreeMap<String, Value>| list(&n[id]["world_bounds"][end]);
+                near(&of(&a), &of(&b), 1e-4, id);
+            }
+        }
+    }
+}
+
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("engine3d_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

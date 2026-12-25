@@ -105,12 +105,12 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
             "{bad} degenerate faces (fewer than 3 distinct corners) dropped"
         ));
     }
-    let mesh = Mesh {
+    let mut mesh = Mesh {
         positions: weld.positions,
         faces,
         colors: Vec::new(),
     };
-    check_solid(&mesh, &mut warnings);
+    check_solid(&mut mesh, &mut warnings);
     Ok(Imported { mesh, warnings })
 }
 

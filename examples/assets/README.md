@@ -4,3 +4,6 @@
 CC0 (public domain), scaled down to 1024 x 512.
 
 `logo.svg`: a made-up mountain badge, drawn for this project, free to use.
+
+`shell.ply` (as from a 3D scanner) and `gears.3mf` (as from a printing program): made by
+`scripts/scan_files.py`, free to use.

@@ -827,7 +827,7 @@ fn import_format(
             .with_hint(if f.eq_ignore_ascii_case("svg") {
                 "A drawing becomes solids with model.svg."
             } else {
-                "Use obj, stl, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh."
+                "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh."
             })
         });
     }
@@ -840,7 +840,7 @@ fn import_format(
                 "format",
                 "cannot tell the format; set `format`",
             )
-            .with_hint("obj, stl, gltf, glb, fbx, usd or bvh; for an SVG use model.svg.")
+            .with_hint("obj, stl, ply, 3mf, gltf, glb, fbx, usd or bvh; for an SVG use model.svg.")
         })
 }
 
@@ -898,6 +898,11 @@ pub(super) fn mesh_import(
     let parsed = match format {
         Format::Obj => import::obj::parse(&bytes, &m),
         Format::Stl => import::stl::parse(&bytes, &m),
+        Format::Ply => import::ply::parse(&bytes, &m),
+        // The file itself says how large it is, and Z is up unless told otherwise.
+        Format::ThreeMf => {
+            import::threemf::parse(&bytes, o.scale, o.up.is_none_or(|a| a == Axis::Z))
+        }
         _ => import::read_scene(format, &bytes, name, &loader)
             .map(|d| import::document::flatten(&d, &m)),
     }
@@ -961,11 +966,11 @@ pub(super) fn scene_import(
     assets: &dyn AssetLoader,
 ) -> Result<(), ErrorInfo> {
     let format = import_format(cx, &o.format, &o.path, Some(Format::Glb))?;
-    if matches!(format, Format::Obj | Format::Stl) {
+    if format.one_mesh() {
         return Err(cx.err(
             ErrorCode::InvalidValue,
             "format",
-            "scene.import reads glTF/GLB, FBX, USD and BVH; use mesh.import for OBJ and STL",
+            "scene.import reads glTF/GLB, FBX, USD and BVH; use mesh.import for OBJ, STL, PLY and 3MF",
         ));
     }
     if let Some(parent) = &o.parent {

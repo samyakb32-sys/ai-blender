@@ -539,7 +539,7 @@ pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
     if colors.iter().all(|c| *c == [1.0; 3]) {
         colors.clear();
     }
-    let mesh = Mesh {
+    let mut mesh = Mesh {
         positions: weld.positions,
         faces,
         colors,
@@ -551,6 +551,6 @@ pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
     if doc.meshes.iter().any(|m| !m.shapes.is_empty()) {
         warnings.push("mesh.import leaves out the shapes (morph targets) of the file; use scene.import to keep them".into());
     }
-    crate::check_solid(&mesh, &mut warnings);
+    crate::check_solid(&mut mesh, &mut warnings);
     Imported { mesh, warnings }
 }

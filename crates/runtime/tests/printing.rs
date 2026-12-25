@@ -149,3 +149,37 @@ fn wrong_wishes_are_named() {
         assert_eq!(path, &json!(format!("/outputs/0/{at}")), "{more}: {v}");
     }
 }
+
+#[test]
+fn ply_and_3mf_come_back_as_they_went_out() {
+    let out = |f: &str| json!({"kind":"export","format":f,"nodes":["box"],"inline":true});
+    let v = run(ops(), json!([out("ply"), out("3mf")]));
+    let data = |i: usize| v["outputs"][i]["artifacts"][0]["data_base64"].clone();
+    let v = run(
+        json!([
+            {"op":"mesh.import","id":"scan","format":"ply","data_base64":data(0)},
+            {"op":"mesh.import","id":"print","format":"3mf","data_base64":data(1)},
+            {"op":"material.create","id":"white","base_color":[1,1,1,1]},
+            {"op":"node.create","id":"a","mesh":"scan","material":"white"},
+            {"op":"node.create","id":"b","mesh":"print","material":"white"}]),
+        json!([{"kind":"inspect"},{"kind":"export","format":"ply","inline":true}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["warnings"].as_array().is_none_or(Vec::is_empty), "{v}");
+    for n in [0, 1] {
+        let n = &v["outputs"][0]["inspect"]["nodes"][n];
+        let (min, max) = (&n["world_bounds"]["min"], &n["world_bounds"]["max"]);
+        for (k, size) in [2.0, 1.0, 0.5].into_iter().enumerate() {
+            let got = max[k].as_f64().unwrap() - min[k].as_f64().unwrap();
+            assert!((got - size).abs() < 1e-6, "{n}");
+        }
+        assert!((min[1].as_f64().unwrap()).abs() < 1e-6, "{n}");
+        assert!((n["topology"]["volume"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    }
+    // Both are red still: the colour is in the points.
+    let ply = bytes(&v, 1, 0);
+    let from = ply.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    for i in 0..16 {
+        assert_eq!(ply[from + i * 15 + 12..from + i * 15 + 15], [255, 0, 0]);
+    }
+}

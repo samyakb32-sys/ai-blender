@@ -511,6 +511,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "engine3d-geometry",
+ "flate2",
  "glam 0.30.10",
  "image",
  "openusd",

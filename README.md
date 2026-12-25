@@ -615,9 +615,12 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   nodes: `node.pattern` replaces a node with copies named `{prefix}_{i}`.
 - `node.scatter`, `node.break`: spreads up to 5000 copies at random `on` another node: `count`, `seed`,
   `scale` range, `min_distance`, `max_slope_deg` (60), `align` to the surface, `sink`.
-- `mesh.import`: one mesh from OBJ, STL or glTF/GLB (`path` under the asset root, or
+- `mesh.import`: one mesh from OBJ, STL, PLY, 3MF or glTF/GLB (`path` under the asset root, or
   `data_base64`), with `scale` and `up` (`y` or `z`). STL has no units, so `scale` is
-  required. FBX and USD files work too, flattened to one mesh. `scene.import` brings in a whole
+  required. PLY is what 3D scanners write: text or binary, the colours of its points are kept, and a
+  cloud of points without faces is refused. 3MF is what printing programs write: it says itself how
+  large it is, is turned to Y up, and parts made of parts are put together, with their colours. A
+  closed OBJ, STL, PLY or 3MF that is inside out is turned, with a warning. FBX and USD files work too, flattened to one mesh. `scene.import` brings in a whole
   scene from glTF, FBX or USD: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
   Anything not imported is listed in `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
@@ -1822,7 +1825,7 @@ kept) and says so in `warnings`.
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
 | `crates/people` | Ready-made people: body data, clothes, hair, face shapes (no scene types) |
 | `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
-| `crates/import` | OBJ, STL, glTF/GLB, FBX, USD and BVH readers (no scene types) |
+| `crates/import` | OBJ, STL, PLY, 3MF, glTF/GLB, FBX, USD and BVH readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`), FBX and USD writers |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |

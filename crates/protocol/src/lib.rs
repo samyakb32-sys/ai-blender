@@ -799,8 +799,8 @@ pub struct MeshBoolean {
     pub tools: Vec<Operand>,
 }
 
-/// Import one mesh from a file: OBJ, STL, or glTF/GLB, FBX or USD (all of the file's meshes
-/// merged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
+/// Import one mesh from a file: OBJ, STL, PLY (scans), 3MF, or glTF/GLB, FBX or USD (all of the
+/// file's meshes merged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshImport {
@@ -809,14 +809,14 @@ pub struct MeshImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `obj`, `stl`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.
+    /// `obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);
-    /// default 1 for the other formats.
+    /// default 1 for the other formats; a 3MF says itself how large it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
-    /// The file's up axis: `y` (default) or `z` (converted to Y-up).
+    /// The file's up axis: `y` (default; `z` for 3MF) or `z` (converted to Y-up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up: Option<Axis>,
 }
