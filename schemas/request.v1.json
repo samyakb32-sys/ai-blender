@@ -744,6 +744,130 @@
       ],
       "type": "object"
     },
+    "Grade": {
+      "anyOf": [
+        {
+          "description": "`film`, `warm`, `cold`, `vintage`, `noir`, `dream` or `blockbuster`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/GradeLook"
+        }
+      ],
+      "description": "Colours of the finished picture: a style, or an object with a `style` and changes to it."
+    },
+    "GradeLook": {
+      "additionalProperties": false,
+      "description": "Every field left out is as the style has it; without a style nothing changes.",
+      "properties": {
+        "contrast": {
+          "description": "1 leaves it, 0.2 to 4. Black and white stay black and white.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "exposure": {
+          "description": "Stops brighter (1: twice the light) or darker, -8 to 8. Bright parts still roll off.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fringe": {
+          "description": "Coloured seams towards the edges, as from a cheap lens, 0 to 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "grain": {
+          "description": "Grain of film, 0 to 1; new in every frame.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "highlights": {
+          "description": "Colour that the bright parts lean to.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "saturation": {
+          "description": "1 leaves it, 0 is black and white, at most 4.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "shadows": {
+          "description": "Colour that the dark parts lean to, RGB 0..1: `[0, 0.4, 0.5]` is teal. Grey does\nnothing.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sharpen": {
+          "description": "Crisper detail, 0 to 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "style": {
+          "description": "`film`: a little contrast, warm lights, cool shadows, fine grain. `warm`: evening sun.\n`cold`: winter, hospitals. `vintage`: faded, yellowish, grainy, dark corners. `noir`:\nblack and white, hard. `dream`: soft and pale. `blockbuster`: orange lights on teal\nshadows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tint": {
+          "description": "-1 (green) to 1 (magenta).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vignette": {
+          "description": "Darker corners, 0 to 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "warmth": {
+          "description": "-1 (blue) to 1 (orange).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HairKind": {
       "oneOf": [
         {
@@ -2862,6 +2986,17 @@
                 "boolean",
                 "null"
               ]
+            },
+            "grade": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Grade"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`film`, `noir`, `vintage`, ..."
             },
             "ground": {
               "type": [
@@ -7817,6 +7952,17 @@
                 "null"
               ]
             },
+            "grade": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Grade"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Colours of the finished picture: `\"film\"`, `\"warm\"`, `\"cold\"`, `\"vintage\"`, `\"noir\"`,\n`\"dream\"`, `\"blockbuster\"`, or an object with `style`, `exposure`, `contrast`,\n`saturation`, `warmth`, `tint`, `shadows`, `highlights`, `vignette`, `grain`, `sharpen`\nand `fringe`. Changes only the colour pass."
+            },
             "ground": {
               "description": "Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and\nfades into the background, so objects read as standing on something. Not counted\nas an object. Default false.",
               "type": [
@@ -8643,6 +8789,17 @@
             "boolean",
             "null"
           ]
+        },
+        "grade": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Grade"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`film`, `noir`, `vintage`, ..."
         },
         "ground": {
           "type": [

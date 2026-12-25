@@ -35,6 +35,7 @@ is printed per request.
 | `particles.jsonl` | Sparks from a grinder, a cabin in the snow, a burst of confetti (`mesh.particles`); one rejected request |
 | `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
 | `follow.jsonl` | A camera that goes along behind a man who walks between columns (`camera.move` with `follow`), as a GIF; `follow` together with `orbit` is rejected |
+| `grade.jsonl` | The café in black and white, faded, in orange and teal, and in a grade of its own (`grade`); too much contrast is rejected |
 | `cartoon.jsonl` | A woman and a dog walk through a meadow, as a cartoon (GIF), in ink, in pencil and as a poster with thick violet lines (`drawn`); an unknown style is rejected |
 | `finishes.jsonl` | A lacquered toy car, a velvet cushion, a jade rabbit and a burning wax candle on a varnished table (`coat`, `sheen`, `subsurface`), exported as GLB, FBX and USDZ; light travelling 3 m under a surface is rejected. PNG |
 | `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; a horse that should sit is rejected |

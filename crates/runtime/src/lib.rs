@@ -100,6 +100,24 @@ pub struct RenderJob {
     pub motion_blur: f64,
     /// Looks drawn instead of photographed.
     pub drawn: Option<Drawn>,
+    /// Colours of the finished picture.
+    pub grade: Option<Grade>,
+}
+
+/// `GradeLook` of the protocol, with what was left out filled in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grade {
+    pub exposure: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub warmth: f64,
+    pub tint: f64,
+    pub shadows: Option<[f64; 3]>,
+    pub highlights: Option<[f64; 3]>,
+    pub vignette: f64,
+    pub grain: f64,
+    pub sharpen: f64,
+    pub fringe: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,6 +997,19 @@ impl Runtime {
             focus: req.focus.clone(),
             motion_blur: req.motion_blur.unwrap_or(0.0),
             drawn,
+            grade: req.grade.as_ref().and_then(|g| g.look()).map(|l| Grade {
+                exposure: l.exposure.unwrap_or(0.0),
+                contrast: l.contrast.unwrap_or(1.0),
+                saturation: l.saturation.unwrap_or(1.0),
+                warmth: l.warmth.unwrap_or(0.0),
+                tint: l.tint.unwrap_or(0.0),
+                shadows: l.shadows,
+                highlights: l.highlights,
+                vignette: l.vignette.unwrap_or(0.0),
+                grain: l.grain.unwrap_or(0.0),
+                sharpen: l.sharpen.unwrap_or(0.0),
+                fringe: l.fringe.unwrap_or(0.0),
+            }),
         };
         let out = if views.iter().all(|v| v.lights.is_empty()) {
             let moved = views.into_iter().map(|v| v.cameras).collect();

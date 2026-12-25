@@ -3788,6 +3788,147 @@ pub struct DrawnLook {
     pub bands: Option<u32>,
 }
 
+/// Colours of the finished picture: a style, or an object with a `style` and changes to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Grade {
+    /// `film`, `warm`, `cold`, `vintage`, `noir`, `dream` or `blockbuster`.
+    Style(String),
+    With(Box<GradeLook>),
+}
+
+/// Every field left out is as the style has it; without a style nothing changes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GradeLook {
+    /// `film`: a little contrast, warm lights, cool shadows, fine grain. `warm`: evening sun.
+    /// `cold`: winter, hospitals. `vintage`: faded, yellowish, grainy, dark corners. `noir`:
+    /// black and white, hard. `dream`: soft and pale. `blockbuster`: orange lights on teal
+    /// shadows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Stops brighter (1: twice the light) or darker, -8 to 8. Bright parts still roll off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f64>,
+    /// 1 leaves it, 0.2 to 4. Black and white stay black and white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+    /// 1 leaves it, 0 is black and white, at most 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
+    /// -1 (blue) to 1 (orange).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmth: Option<f64>,
+    /// -1 (green) to 1 (magenta).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<f64>,
+    /// Colour that the dark parts lean to, RGB 0..1: `[0, 0.4, 0.5]` is teal. Grey does
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<[f64; 3]>,
+    /// Colour that the bright parts lean to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<[f64; 3]>,
+    /// Darker corners, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vignette: Option<f64>,
+    /// Grain of film, 0 to 1; new in every frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<f64>,
+    /// Crisper detail, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen: Option<f64>,
+    /// Coloured seams towards the edges, as from a cheap lens, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fringe: Option<f64>,
+}
+
+impl Grade {
+    /// All that is set, the style's fields included. `None`: there is no such style.
+    pub fn look(&self) -> Option<GradeLook> {
+        let own = match self {
+            Grade::Style(s) => GradeLook {
+                style: Some(s.clone()),
+                ..Default::default()
+            },
+            Grade::With(l) => (**l).clone(),
+        };
+        let plain = GradeLook::default();
+        let base = match own.style.as_deref() {
+            None => plain,
+            Some("film") => GradeLook {
+                contrast: Some(1.15),
+                warmth: Some(0.08),
+                shadows: Some([0.25, 0.42, 0.5]),
+                highlights: Some([0.6, 0.5, 0.38]),
+                vignette: Some(0.25),
+                grain: Some(0.25),
+                ..plain
+            },
+            Some("warm") => GradeLook {
+                warmth: Some(0.45),
+                contrast: Some(1.08),
+                saturation: Some(1.1),
+                ..plain
+            },
+            Some("cold") => GradeLook {
+                warmth: Some(-0.4),
+                saturation: Some(0.8),
+                contrast: Some(1.1),
+                ..plain
+            },
+            Some("vintage") => GradeLook {
+                contrast: Some(0.82),
+                saturation: Some(0.65),
+                warmth: Some(0.3),
+                shadows: Some([0.5, 0.35, 0.3]),
+                highlights: Some([0.6, 0.55, 0.3]),
+                vignette: Some(0.55),
+                grain: Some(0.5),
+                fringe: Some(0.3),
+                ..plain
+            },
+            Some("noir") => GradeLook {
+                saturation: Some(0.0),
+                contrast: Some(1.6),
+                vignette: Some(0.6),
+                grain: Some(0.45),
+                ..plain
+            },
+            Some("dream") => GradeLook {
+                exposure: Some(0.5),
+                contrast: Some(0.75),
+                saturation: Some(0.85),
+                highlights: Some([0.6, 0.45, 0.55]),
+                ..plain
+            },
+            Some("blockbuster") => GradeLook {
+                contrast: Some(1.25),
+                saturation: Some(1.1),
+                shadows: Some([0.0, 0.5, 0.65]),
+                highlights: Some([0.85, 0.5, 0.2]),
+                vignette: Some(0.3),
+                ..plain
+            },
+            Some(_) => return None,
+        };
+        Some(GradeLook {
+            style: own.style,
+            exposure: own.exposure.or(base.exposure),
+            contrast: own.contrast.or(base.contrast),
+            saturation: own.saturation.or(base.saturation),
+            warmth: own.warmth.or(base.warmth),
+            tint: own.tint.or(base.tint),
+            shadows: own.shadows.or(base.shadows),
+            highlights: own.highlights.or(base.highlights),
+            vignette: own.vignette.or(base.vignette),
+            grain: own.grain.or(base.grain),
+            sharpen: own.sharpen.or(base.sharpen),
+            fringe: own.fringe.or(base.fringe),
+        })
+    }
+}
+
 /// The look every render of this scene has unless the request says otherwise: fields left out
 /// of a `render` output come from here. Kept with the scene, so undo and replay know it.
 /// Sending it again replaces all of it; without any field it is cleared. Fields mean what
@@ -3837,6 +3978,9 @@ pub struct RenderSettings {
     /// `cartoon`, `ink` or `pencil`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
+    /// `film`, `noir`, `vintage`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Grade>,
 }
 
 impl RenderSettings {
@@ -3869,6 +4013,7 @@ impl RenderSettings {
         r.focus = r.focus.or_else(|| self.focus.clone());
         r.motion_blur = r.motion_blur.or(self.motion_blur);
         r.drawn = r.drawn.or_else(|| self.drawn.clone());
+        r.grade = r.grade.or_else(|| self.grade.clone());
         r
     }
 }
@@ -3912,6 +4057,39 @@ impl RenderRequest {
             return Err(
                 bad("/motion_blur", "must be 0 to 4".into()).with_hint("0.5 is a film camera's.")
             );
+        }
+        if let Some(g) = &self.grade {
+            let Some(l) = g.look() else {
+                let at = match g {
+                    Grade::Style(_) => "/grade",
+                    Grade::With(_) => "/grade/style",
+                };
+                return Err(bad(at, "unknown grade style".into()).with_hint(
+                    "Styles are film, warm, cold, vintage, noir, dream and blockbuster.",
+                ));
+            };
+            for (field, v, low, high) in [
+                ("exposure", l.exposure, -8.0, 8.0),
+                ("contrast", l.contrast, 0.2, 4.0),
+                ("saturation", l.saturation, 0.0, 4.0),
+                ("warmth", l.warmth, -1.0, 1.0),
+                ("tint", l.tint, -1.0, 1.0),
+                ("vignette", l.vignette, 0.0, 1.0),
+                ("grain", l.grain, 0.0, 1.0),
+                ("sharpen", l.sharpen, 0.0, 1.0),
+                ("fringe", l.fringe, 0.0, 1.0),
+            ] {
+                if v.is_some_and(|v| !(low..=high).contains(&v)) {
+                    let m = format!("must be {low} to {high}");
+                    return Err(bad(&format!("/grade/{field}"), m));
+                }
+            }
+            for (field, c) in [("shadows", l.shadows), ("highlights", l.highlights)] {
+                if c.is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                    let m = "must be 0 to 1 per colour".into();
+                    return Err(bad(&format!("/grade/{field}"), m));
+                }
+            }
         }
         if let Some(d) = &self.drawn {
             let l = d.look();
@@ -4116,6 +4294,12 @@ pub struct RenderRequest {
     /// pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
+    /// Colours of the finished picture: `"film"`, `"warm"`, `"cold"`, `"vintage"`, `"noir"`,
+    /// `"dream"`, `"blockbuster"`, or an object with `style`, `exposure`, `contrast`,
+    /// `saturation`, `warmth`, `tint`, `shadows`, `highlights`, `vignette`, `grain`, `sharpen`
+    /// and `fringe`. Changes only the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Grade>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,

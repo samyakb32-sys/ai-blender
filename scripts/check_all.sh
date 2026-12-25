@@ -65,6 +65,7 @@ run example_follow example examples/follow.jsonl INVALID_VALUE
 run example_animals example examples/animals.jsonl INVALID_VALUE
 run example_finishes example examples/finishes.jsonl INVALID_VALUE
 run example_cartoon example examples/cartoon.jsonl INVALID_VALUE
+run example_grade example examples/grade.jsonl INVALID_VALUE
 run example_hero example examples/hero.jsonl INVALID_VALUE
 run example_water example examples/water.jsonl ""
 run example_floating example examples/floating.jsonl INVALID_VALUE

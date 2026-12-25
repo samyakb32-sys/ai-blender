@@ -102,6 +102,7 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 | `ground: true` | Shadow-catching floor that fades into the background |
 | `ao` | Screen-space ambient occlusion (contact shadows); on with `high` when `bounce` is off |
 | `bounce` | Bounced light traced on the CPU through the whole scene: many bounces, shadows, emissive materials as lamps, environment light only where it can reach; on by default with `high` |
+| `grade` | Colours of the finished picture: `film`, `noir`, `vintage`, ... or exposure, contrast, saturation, warmth, vignette, grain |
 | `drawn` | `cartoon`, `ink` or `pencil`: outlines, light in bands, hatching |
 | `reflections` | Metal and glossy objects reflect the scene, traced per pixel; on by default with `high`. Glass (`transmission`, `ior`) and light under the surface (`subsurface`) are traced at any quality; `coat` adds lacquer, `sheen` the edges of cloth |
 | `glow` | Soft halo round bright emissive materials (flames, bulbs, neon); on by default with `high` |
@@ -137,7 +138,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 60 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 61 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

@@ -28,6 +28,7 @@ mod drawn;
 mod gi;
 mod glow;
 mod gpu;
+mod grade;
 mod output;
 mod photo;
 mod prep;
@@ -511,6 +512,11 @@ fn render(
                 }
                 readback.count_pixels(&mut objects);
                 let (ci, fi) = (index / nf, index % nf);
+                if let Some(g) = &job.grade {
+                    // Slow motion has several pictures of one frame.
+                    let moment = (job.time(fi) * 960.0) as i64;
+                    grade::apply(&mut readback, g, job.tonemap, moment);
+                }
                 let images = passes
                     .iter()
                     .enumerate()

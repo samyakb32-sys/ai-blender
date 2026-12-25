@@ -279,6 +279,24 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 - Pictures are rendered at twice the size, as with `quality: "high"`. IDs and depth do not
   change.
 
+### Colour grading
+
+![The café as it is, in black and white, faded, and with orange lights on teal shadows](docs/images/grade.jpg)
+*[`examples/grade.jsonl`](examples/grade.jsonl): the same picture as it is, `noir`, `vintage` and `blockbuster`.*
+
+```json
+{"kind": "render", "camera": "cam", "quality": "high", "grade": "blockbuster"}
+{"kind": "film", "path": "short.mp4", "look": {"grade": {"style": "film", "exposure": 0.3, "grain": 0.1}}, "shots": [{"camera": "cam", "from": 0, "to": 90}]}
+```
+
+- Styles: `film`, `warm`, `cold`, `vintage`, `noir`, `dream`, `blockbuster`. An object takes a
+  `style` and changes to it, or starts from nothing.
+- `exposure` (stops), `contrast`, `saturation`, `warmth` (blue -1 to orange 1), `tint` (green -1
+  to magenta 1), `shadows` and `highlights` (colours the dark and bright parts lean to),
+  `vignette`, `grain`, `sharpen` and `fringe` (0 to 1).
+- It is the last step, on the picture as shown: light that was burnt out stays white. Set
+  `exposure_ev100` for that. The grain is new in every frame and the same in every run.
+
 ### Lacquer, velvet and wax
 
 ![A lacquered toy car, a jade rabbit on a velvet cushion and a burning candle on a varnished table](docs/images/finishes.jpg)
