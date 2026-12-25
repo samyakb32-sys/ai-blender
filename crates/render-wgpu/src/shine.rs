@@ -17,6 +17,9 @@ use crate::gi::{lattice, spread, Around, Lighting, Scene};
 use crate::par;
 use crate::{glow, prep};
 
+mod caustics;
+pub mod paths;
+
 /// Surfaces a ray is followed over at most. Light caught in the wall of a glass meets many.
 const DEPTH: u8 = 32;
 /// Neighbouring samples of a smooth surface that differ by less than this, as shown on screen
@@ -392,6 +395,17 @@ impl Surface {
     }
 }
 
+/// What a glass surface does with light.
+struct Bend {
+    /// Share that is mirrored, off a facet that faces this way.
+    f: f32,
+    m: Vec3,
+    /// Colour and direction of the rest, and what it is inside of then.
+    tint: Vec3,
+    through: Vec3,
+    inside: Inside,
+}
+
 /// Everything a ray needs to know.
 pub struct Tracer<'a> {
     scene: &'a Scene,
@@ -409,6 +423,10 @@ pub struct Tracer<'a> {
 }
 
 impl<'a> Tracer<'a> {
+    pub fn scene(&self) -> &'a Scene {
+        self.scene
+    }
+
     pub fn new(
         scene: &'a Scene,
         light: &'a Lighting<'a>,
@@ -939,8 +957,13 @@ impl<'a> Tracer<'a> {
         sum + self.light.around.light(n, 1.0) * (self.light.env * sky) + bounced
     }
 
-    /// Light a ray brings back.
-    fn follow(&self, org: Vec3, dir: Vec3, p: Path) -> Vec3 {
+    /// The surface a ray meets first, or the light of a lamp it runs into, or nothing.
+    fn meet(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        p: &Path,
+    ) -> Result<(crate::bvh::Hit, Surface), Option<Vec3>> {
         let hit = self.scene.trace_past(org, dir, |h| {
             if p.gone > 0 && self.scene.object(h.tri).source.fade.0 == p.gone {
                 return true;
@@ -961,12 +984,10 @@ impl<'a> Tracer<'a> {
             {
                 // Few of the rays from a rough surface would find it.
                 let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
-                return c.min(Vec3::splat(most));
+                return Err(Some(c.min(Vec3::splat(most))));
             }
         }
-        let Some(mut h) = hit else {
-            return self.nothing(org, dir, p.straight);
-        };
+        let mut h = hit.ok_or(None)?;
         // A glass on a table: both are at the same place, and rounding would say which is met
         // first. It is always the glass that ends.
         if let Some(own) = p.inside.object().filter(|o| *o != self.scene.index(h.tri)) {
@@ -984,6 +1005,16 @@ impl<'a> Tracer<'a> {
         let s = Surface {
             fine: p.weight > 0.1,
             ..self.surface(&h, org, dir)
+        };
+        Ok((h, s))
+    }
+
+    /// Light a ray brings back.
+    fn follow(&self, org: Vec3, dir: Vec3, p: Path) -> Vec3 {
+        let (h, s) = match self.meet(org, dir, &p) {
+            Ok(met) => met,
+            Err(Some(light)) => return light,
+            Err(None) => return self.nothing(org, dir, p.straight),
         };
         let p = Path {
             crossed: p.crossed.and((s.object, s.front), h.t),
@@ -1191,9 +1222,8 @@ impl<'a> Tracer<'a> {
         self.follow(org, r, p)
     }
 
-    /// Everything seen in and through glass, except the lamps' highlights and what its own
-    /// solid part scatters.
-    fn glass(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+    /// Where light goes at a glass surface.
+    fn bend(&self, s: &Surface, dir: Vec3, p: &Path) -> Bend {
         let (before, after, inside) = if s.thin {
             (1.0, s.ior, p.inside)
         } else if s.front {
@@ -1230,6 +1260,41 @@ impl<'a> Tracer<'a> {
             let t2 = (1.0 - eta * eta * (1.0 - cos * cos)).max(0.0);
             dir * eta + m * (eta * cos - t2.sqrt())
         };
+        let over = (through.dot(s.geo) + 2e-3).max(0.0);
+        let through = if through.dot(s.geo) > -1e-3 {
+            through - s.geo * over
+        } else {
+            through
+        };
+        Bend {
+            f,
+            m,
+            tint,
+            through: through.normalize(),
+            inside,
+        }
+    }
+
+    /// From where a ray that goes through a surface in direction `t` goes on, and as what.
+    fn across(&self, s: &Surface, t: Vec3, mut p: Path) -> (Vec3, Path) {
+        let skin = self.scene.skin(s.pos);
+        if p.crossed.surfaces[0].is_none() {
+            p.crossed.surfaces[0] = Some((s.object, s.front));
+        }
+        p.crossed.reach = 4.0 * skin / (-t.dot(s.geo)).max(1e-3);
+        (s.pos + s.geo * skin, p)
+    }
+
+    /// Everything seen in and through glass, except the lamps' highlights and what its own
+    /// solid part scatters.
+    fn glass(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let Bend {
+            f,
+            m,
+            tint,
+            through,
+            inside,
+        } = self.bend(s, dir, &p);
         let mut sum = Vec3::ZERO;
         let q = p.next(f);
         if q.weight > FAINT && q.depth < DEPTH {
@@ -1243,18 +1308,8 @@ impl<'a> Tracer<'a> {
             ..p.next(k.max_element())
         };
         if q.weight > FAINT && q.depth < DEPTH {
-            let mut t = through;
-            if t.dot(s.geo) > -1e-3 {
-                t -= s.geo * (t.dot(s.geo) + 2e-3);
-            }
-            let t = t.normalize();
-            let skin = self.scene.skin(s.pos);
-            let mut q = q;
-            if q.crossed.surfaces[0].is_none() {
-                q.crossed.surfaces[0] = Some((s.object, s.front));
-            }
-            q.crossed.reach = 4.0 * skin / -t.dot(s.geo);
-            sum += k * self.follow(s.pos + s.geo * skin, t, q);
+            let (org, q) = self.across(s, through, q);
+            sum += k * self.follow(org, through, q);
         }
         sum
     }
@@ -1294,17 +1349,12 @@ impl<'a> Tracer<'a> {
     }
 
     /// What shows straight through a surface.
-    fn beyond(&self, s: &Surface, dir: Vec3, mut p: Path) -> Vec3 {
+    fn beyond(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
         if p.weight <= FAINT || p.depth >= DEPTH {
             return Vec3::ZERO;
         }
-        let skin = self.scene.skin(s.pos);
-        if p.crossed.surfaces[0].is_none() {
-            p.crossed.surfaces[0] = Some((s.object, s.front));
-        }
-        let along = -dir.dot(s.geo);
-        p.crossed.reach = 4.0 * skin / along.max(1e-3);
-        self.follow(s.pos + s.geo * skin, dir, p)
+        let (org, p) = self.across(s, dir, p);
+        self.follow(org, dir, p)
     }
 
     /// Light a surface sends back along `dir`: `shade` in shader.wgsl.

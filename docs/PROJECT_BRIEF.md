@@ -98,6 +98,7 @@ map, 4x MSAA, physical exposure, ACES tone mapping. Opt-in options keep the defa
 | Option | Effect |
 |---|---|
 | `quality: "high"` | 2x2 supersampling and contact-hardening (PCSS) soft shadows, for the sun and for lamps (bulb `radius`) |
+| `quality: "final"` | Whole light paths for each pixel, as Cycles makes its pictures, noise removed: soft shadows, all bounces, light gathered by glass and mirrors (caustics), a real lens. Slow: for the last picture |
 | `tonemap: "neutral"` / `"agx"` | Khronos PBR Neutral keeps base colours as set; AgX is Blender's photographic look |
 | `ground: true` | Shadow-catching floor that fades into the background |
 | `ao` | Screen-space ambient occlusion (contact shadows); on with `high` when `bounce` is off |
@@ -115,7 +116,7 @@ objects in the sun, and close to Cycles in a lamp-lit room, bounced light includ
 of the room are within about 8 sRGB levels of a converged Cycles render on average). A glass
 of juice is within 7 levels on average.
 
-Known gaps against Blender: no caustics (light focused by glass or mirrors), fades only in our own pictures and films, area lights
+Known gaps against Blender: caustics (light focused by glass or mirrors) only at `final` and only from lamps and glowing things, not from the sky, fades only in our own pictures and films, area lights
 are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows). Physics has rigid bodies, joints, cloth and
 liquids that things float in, soft bodies, things that break, smoke and fire, but pieces do not break again, and soft bodies and cloth do not meet liquid. Smoke does not show in mirrors or through glass. Loose hair strands sway in the wind; only the hair of ready-made characters swings. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
 hand-made UV seams, and a user interface.
@@ -137,7 +138,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 91 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 92 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

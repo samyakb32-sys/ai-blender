@@ -28,6 +28,12 @@ pub struct Lens {
 }
 
 impl Lens {
+    /// How wide it is open, as a radius in metres, and how far away it is sharp.
+    pub fn opening(&self) -> (f64, f64) {
+        let aperture = 0.012 / self.tan_v / self.f_stop;
+        (aperture / 2.0, self.focus - self.shift)
+    }
+
     /// Radius of the disc a point becomes, as a share of the picture's height: below 0 in
     /// front of the focus. The sensor is 24 mm high.
     fn radius(&self, depth: f64) -> f64 {

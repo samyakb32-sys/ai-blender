@@ -5019,7 +5019,7 @@
               ]
             },
             "quality": {
-              "description": "`standard` or `high`.",
+              "description": "`standard`, `high` or `final`.",
               "type": [
                 "string",
                 "null"
@@ -5028,6 +5028,15 @@
             "reflections": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "samples": {
+              "description": "Light paths for each pixel with `final`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
                 "null"
               ]
             },
@@ -12176,7 +12185,7 @@
           ]
         },
         "quality": {
-          "description": "`standard` or `high`.",
+          "description": "`standard`, `high` or `final`.",
           "type": [
             "string",
             "null"
@@ -12185,6 +12194,15 @@
         "reflections": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "samples": {
+          "description": "Light paths for each pixel with `final`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -12284,6 +12302,12 @@
         },
         "traced_objects": {
           "description": "Shiny and glass objects drawn with traced rays, most in any frame.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "traced_paths": {
+          "description": "Light paths followed for `quality: \"final\"`.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

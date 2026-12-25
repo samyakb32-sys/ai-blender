@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bytemuck::{Pod, Zeroable};
 use engine3d_geometry::DrawMesh;
 use engine3d_protocol::{ErrorCode, ErrorInfo};
-use engine3d_scene::model::Material;
+use engine3d_scene::model::{Material, TextureAsset};
 use engine3d_scene::Scene;
 use wgpu::util::DeviceExt;
 
-use crate::textures::{decode_png, mip_chain, FullTexture, SmallTexture};
+use crate::textures::{decode_png, mip_chain, FullTexture, SmallTexture, REFLECTED, WHOLE};
 use crate::AdapterSummary;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -227,6 +227,8 @@ struct GpuTexture {
     srgb: wgpu::TextureView,
     small: Arc<SmallTexture>,
     full: Arc<FullTexture>,
+    /// The same with every texel, if larger than that and once asked for.
+    whole: std::cell::OnceCell<Arc<FullTexture>>,
 }
 
 impl Instance {
@@ -1270,6 +1272,23 @@ impl Gpu {
             .map(|t| Arc::clone(&t.full))
     }
 
+    /// The same with every texel, which takes much memory.
+    pub fn whole_texture(&self, tex: &TextureAsset) -> Option<Arc<FullTexture>> {
+        let known = self.textures.borrow();
+        let t = known.get(&tex.hash)?;
+        if tex.width.max(tex.height) <= REFLECTED {
+            return Some(Arc::clone(&t.full));
+        }
+        let make = || {
+            let read = decode_png(&tex.bytes).ok();
+            read.map_or_else(
+                || Arc::clone(&t.full),
+                |(w, h, rgba)| Arc::new(FullTexture::new(&mip_chain(&rgba, w, h), WHOLE)),
+            )
+        };
+        Some(Arc::clone(t.whole.get_or_init(make)))
+    }
+
     pub fn mesh(&self, hash: &str) -> Option<Arc<GpuMesh>> {
         self.meshes.borrow().get(hash).cloned()
     }
@@ -1652,6 +1671,7 @@ fn views(tex: &wgpu::Texture, small: SmallTexture, full: FullTexture) -> GpuText
     GpuTexture {
         small: Arc::new(small),
         full: Arc::new(full),
+        whole: std::cell::OnceCell::new(),
         linear: tex.create_view(&Default::default()),
         srgb: tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
@@ -1693,7 +1713,7 @@ fn upload_mips(
     views(
         &tex,
         SmallTexture::new(rgba, w, h),
-        FullTexture::new(&chain),
+        FullTexture::new(&chain, REFLECTED),
     )
 }
 

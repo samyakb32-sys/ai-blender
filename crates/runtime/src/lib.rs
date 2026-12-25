@@ -86,6 +86,8 @@ pub struct RenderJob {
     pub brightest: Option<[Arc<Scene>; 2]>,
     /// 2x2 supersampling and soft shadows (`quality: "high"`).
     pub high_quality: bool,
+    /// Light paths a pixel, for pictures traced as a whole (`quality: "final"`).
+    pub samples: Option<u32>,
     /// Khronos PBR Neutral instead of ACES.
     pub tonemap: Tonemap,
     /// Colour behind everything (linear), shown as set; `None` for the default.
@@ -272,6 +274,7 @@ fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
     a.shadow_maps_rendered += b.shadow_maps_rendered;
     a.shadow_maps_reused += b.shadow_maps_reused;
     a.traced_objects = a.traced_objects.max(b.traced_objects);
+    a.traced_paths += b.traced_paths;
     a.slots = a.slots.max(b.slots);
     a.ms += b.ms;
 }
@@ -1053,7 +1056,8 @@ impl Runtime {
                     .with_id(node));
             }
         }
-        let high_quality = req.quality.as_deref() == Some("high");
+        let whole = req.quality.as_deref() == Some("final");
+        let high_quality = whole || req.quality.as_deref() == Some("high");
         let tonemap = match req.tonemap.as_deref() {
             Some("neutral") => Tonemap::Neutral,
             Some("agx") => Tonemap::Agx,
@@ -1170,7 +1174,7 @@ impl Runtime {
             }
         });
         // Traced light darkens corners and contacts by itself.
-        let bounce = req.bounce.unwrap_or(high_quality);
+        let bounce = whole || req.bounce.unwrap_or(high_quality);
         let mut job = RenderJob {
             cameras,
             frames: frames.to_vec(),
@@ -1201,6 +1205,7 @@ impl Runtime {
             exposure_ev100: req.exposure_ev100,
             brightest: None,
             high_quality,
+            samples: whole.then(|| req.samples.unwrap_or(64)),
             tonemap,
             background: req.background,
             transparent: req.transparent,

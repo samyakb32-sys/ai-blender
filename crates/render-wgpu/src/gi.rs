@@ -66,6 +66,8 @@ const CORNER_RAYS: usize = 144;
 const SHELVES: usize = 256;
 /// Triangles beyond this are too many to trace.
 pub const MAX_TRIANGLES: usize = 3_000_000;
+/// The same for pictures traced as a whole, which take their time.
+pub const MOST_TRIANGLES: usize = 12_000_000;
 
 /// A ray that left the scene, or one that started below the surface.
 const MISS: u32 = u32::MAX;
@@ -179,6 +181,12 @@ pub struct Arriving {
     pub max: f32,
 }
 
+impl Object {
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        self.bounds
+    }
+}
+
 impl Lighting<'_> {
     pub fn panel(&self, i: usize) -> Option<&Panel> {
         self.panels.get(i)?.as_ref()
@@ -256,7 +264,7 @@ pub struct Scene {
     pub objects: Vec<Object>,
     patch_tri: Vec<u32>,
     /// Bounding radius of the objects.
-    radius: f32,
+    pub radius: f32,
 }
 
 /// Part of the light that small, very bright surfaces send out.
@@ -423,6 +431,75 @@ impl Around {
             self.mean
         };
         (Vec3::from_slice(&c), c[3])
+    }
+
+    /// What one of those around has, picked by `u` as often as it counts in [`Around::at`]:
+    /// the same on average for a fraction of the work.
+    pub fn any(&self, scene: &Scene, side: u32, pos: Vec3, n: Vec3, mut u: f32) -> (Vec3, f32) {
+        const MOST: usize = 48;
+        let g = pos / self.size - 0.5;
+        let (base, f) = (g.floor(), g - g.floor());
+        let mut found: [(f32, Option<&Spot>, bool); MOST] = [(0.0, None, false); MOST];
+        let mut count = 0;
+        for axis in 0..3 {
+            let part = n[axis] * n[axis];
+            if part < 0.02 {
+                continue;
+            }
+            let face = axis as u8 * 2 + (n[axis] < 0.0) as u8;
+            for k in 0..8 {
+                let o = Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2) as f32);
+                let w = part * (Vec3::ONE - (f - o).abs()).element_product();
+                let key = ((base + o).as_ivec3().to_array(), face);
+                let Some(spots) = self.cells.get(&key).filter(|_| w > 0.0) else {
+                    continue;
+                };
+                let near = |s: &Spot| 1.0 / (s.head.0.distance_squared(pos) + self.size * 1e-3);
+                let total: f32 = spots.iter().map(near).sum();
+                for s in spots.iter().take(MOST - count) {
+                    found[count] = (w * near(s) / total, Some(s), spots.len() == 1);
+                    count += 1;
+                }
+            }
+        }
+        let found = &mut found[..count];
+        let mut own = None;
+        for _ in 0..4 {
+            let total: f32 = found.iter().map(|f| f.0).sum();
+            if total < 1e-4 {
+                break;
+            }
+            let mut left = u * total;
+            let mut at = 0;
+            for (i, f) in found.iter().enumerate().filter(|(_, f)| f.0 > 0.0) {
+                at = i;
+                if left < f.0 {
+                    break;
+                }
+                left -= f.0;
+            }
+            let (w, Some(s), alone) = found[at] else {
+                break;
+            };
+            let seen = alone || {
+                let room = self.room(scene, side);
+                if room != NOWHERE {
+                    self.open(scene, s, room)
+                } else {
+                    let own = own.get_or_insert_with(|| scene.head(pos, n, self.size));
+                    scene.together(s.head, *own)
+                }
+            };
+            if seen {
+                return (Vec3::from_slice(&s.light), s.light[3]);
+            }
+            u = (left / w).clamp(0.0, 0.999_999);
+            found[at].0 = 0.0;
+        }
+        if self.cells.is_empty() {
+            return (Vec3::ZERO, 1.0);
+        }
+        (Vec3::from_slice(&self.mean), self.mean[3])
     }
 
     /// The same as [`Around::at`] in just this place, for things smaller than a coarse cell:
@@ -626,13 +703,13 @@ struct Fan {
 }
 
 impl Scene {
-    /// `None` when there are more triangles than [`MAX_TRIANGLES`].
-    pub fn new(mut sources: Vec<Source>, radius: f32) -> Option<Scene> {
+    /// `None` when there are more triangles than `most`.
+    pub fn new(mut sources: Vec<Source>, radius: f32, most: usize) -> Option<Scene> {
         // Glass first: a ray inside one that stands on a table leaves the glass before it
         // meets the table, though both are at the same distance.
         sources.sort_by_key(|s| !s.instance.is_clear());
         let total: usize = sources.iter().map(|s| s.mesh.indices.len() / 3).sum();
-        if total > MAX_TRIANGLES {
+        if total > most {
             return None;
         }
         let mut tris = Vec::with_capacity(total);
@@ -785,6 +862,16 @@ impl Scene {
         &self.objects[self.index(tri) as usize]
     }
 
+    /// Things that glow: their first triangle, the one after their last, and their colour.
+    pub fn shining(&self) -> impl Iterator<Item = (u32, u32, Vec3)> + '_ {
+        self.objects.iter().enumerate().filter_map(|(i, o)| {
+            let end = self.objects.get(i + 1).map(|n| n.first_tri);
+            let c = Vec3::from_slice(&o.source.instance.shines());
+            let own = c.max_element() > 0.0 && !o.ground;
+            own.then(|| (o.first_tri, end.unwrap_or(self.tris.len() as u32), c))
+        })
+    }
+
     /// What a ray meets first, straight through clear glass unless `glass` is set. With `any`,
     /// anything on the way will do.
     pub fn trace(
@@ -840,7 +927,12 @@ impl Scene {
 
     /// Colour of white light after the glass between two points; `None` if something solid is
     /// in the way.
-    fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {
+    pub fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {
+        self.passes_but(org, dir, max, &[])
+    }
+
+    /// The same where some objects let nothing through, though they are of glass.
+    pub fn passes_but(&self, org: Vec3, dir: Vec3, max: f32, shut: &[bool]) -> Option<Vec3> {
         let tint = std::cell::Cell::new(Vec3::ONE);
         // Metres in glass times what it takes: from where it is entered to where it is left.
         let taken = std::cell::Cell::new(Vec3::ZERO);
@@ -849,6 +941,9 @@ impl Scene {
             let o = self.object(h.tri);
             if !o.clear {
                 return self.solid(o, h);
+            }
+            if !shut.is_empty() && shut[self.index(h.tri) as usize] {
+                return true;
             }
             let inst = &o.source.instance;
             let solid = if o.blends {
@@ -1149,9 +1244,25 @@ impl Scene {
     /// Light every view: solve the light between patches, then fill the views' images. With
     /// `everywhere`, also find the light in places no view shows.
     pub fn solve(&self, views: &[View], l: &Lighting, everywhere: bool) -> (Vec<Image>, Around) {
+        self.solved(views, l, everywhere, true)
+    }
+
+    /// Only what is known everywhere, for pictures traced as a whole.
+    pub fn around(&self, views: &[View], l: &Lighting) -> Around {
+        self.solved(views, l, true, false).1
+    }
+
+    fn solved(
+        &self,
+        views: &[View],
+        l: &Lighting,
+        everywhere: bool,
+        images: bool,
+    ) -> (Vec<Image>, Around) {
         let (radiance, bright, mut around) = self.radiance(views, l, everywhere);
         let images = views
             .iter()
+            .filter(|_| images)
             .map(|v| v.image(self, &radiance, &bright, l))
             .collect();
         if everywhere {
@@ -2103,6 +2214,7 @@ mod tests {
                 source(bright, [albedo; 3], [emission; 3]),
             ],
             1.0,
+            MAX_TRIANGLES,
         )
         .unwrap();
         let exact = emission * share / (1.0 - albedo);
@@ -2148,7 +2260,7 @@ mod tests {
             if blocked {
                 sources.push(source(screen.clone(), [0.0; 3], [0.0; 3]));
             }
-            let scene = Scene::new(sources, 3.0).unwrap();
+            let scene = Scene::new(sources, 3.0, MAX_TRIANGLES).unwrap();
             // Straight down on a spot half a metre from the screen: no wall in view.
             let eye = DVec3::new(-1.0, 0.4, 0.0);
             let view = scene.view(
@@ -2198,6 +2310,7 @@ mod tests {
                 source(floor, [0.8; 3], [0.0; 3]),
             ],
             5.6,
+            MAX_TRIANGLES,
         )
         .unwrap();
         let view = scene.view(
@@ -2223,7 +2336,7 @@ mod tests {
             weights: [0.75, 0.25, 0.0, 0.0],
         };
         s.skin = Some((vec![joint], vec![vertex; 6]));
-        let scene = Scene::new(vec![s], 1.0).unwrap();
+        let scene = Scene::new(vec![s], 1.0, MAX_TRIANGLES).unwrap();
         let hit = |org, dir| scene.trace(org, dir, 10.0, false, false);
         assert!(hit(Vec3::new(0.5, 0.5, 3.0), Vec3::NEG_Z).is_none());
         let h = hit(Vec3::new(3.0, 2.5, -0.5), Vec3::NEG_X).unwrap();
@@ -2234,7 +2347,7 @@ mod tests {
     #[test]
     fn every_patch_has_its_centre_inside_it() {
         let t = quad(Vec3::ZERO, Vec3::X * 3.0, Vec3::Y * 2.0);
-        let scene = Scene::new(vec![source(t, [1.0; 3], [0.0; 3])], 1.0).unwrap();
+        let scene = Scene::new(vec![source(t, [1.0; 3], [0.0; 3])], 1.0, MAX_TRIANGLES).unwrap();
         assert!(scene.patch_tri.len() > 10_000);
         for p in 0..scene.patch_tri.len() as u32 {
             let (tri, u, v) = scene.patch_center(p);

@@ -21,6 +21,8 @@ const TWIG: f32 = 0.08;
 const HUGE: f32 = 0.25;
 /// Twigs do not grow by more than this.
 const LONGEST: f32 = 2.0;
+/// The share of leaves of what stands outside the picture, for tracing light.
+const UNSEEN: f64 = 0.06;
 /// How large a leaf may become, in pixels.
 const PIXELS: f64 = 1.0;
 
@@ -244,15 +246,31 @@ impl Eye {
     /// Which level of a leafy mesh does for something within these bounds: `size` is that of its
     /// leaves in the world. 0 is all of them.
     pub fn level(&self, b: &Aabb, size: f64) -> usize {
+        let share = self.share(b, size);
+        SHARES.iter().take_while(|s| **s >= share).count()
+    }
+
+    /// The same as an index of [`TRACED`]. What it does not see still throws shadows.
+    pub fn traced(&self, b: &Aabb, size: f64) -> usize {
+        let share = if self.misses(b) {
+            UNSEEN
+        } else {
+            self.share(b, size)
+        };
+        let enough = TRACED.iter().take_while(|s| **s >= share).count();
+        enough.saturating_sub(1)
+    }
+
+    /// The share of leaves of this size that has to be there.
+    fn share(&self, b: &Aabb, size: f64) -> f64 {
         let (up, w) = (self.clip.row(1).truncate(), self.clip.row(3));
         let mid = b.center();
         let near = w.truncate().dot(mid) + w.w - w.truncate().length() * (b.max - mid).length();
         if near <= 0.0 || !near.is_finite() {
-            return 0;
+            return 1.0;
         }
         let leaf = size * up.length() * self.pixels / 2.0 / near;
-        let share = (leaf / PIXELS).powi(2);
-        SHARES.iter().take_while(|s| **s >= share).count()
+        (leaf / PIXELS).powi(2).min(1.0)
     }
 }
 

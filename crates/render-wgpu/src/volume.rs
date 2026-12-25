@@ -565,14 +565,30 @@ impl Seen {
     /// At a place in the picture (0 to 1) up to a depth in metres; 0 is all the way.
     pub fn at(&self, u: f32, v: f32, depth: f32) -> [f32; 4] {
         let [w, h] = self.size;
-        let x = ((u * w as f32) as usize).min(w - 1);
-        let y = ((v * h as f32) as usize).min(h - 1);
+        // Between the middles of the cells, as the graphics card blends them.
+        let axis = |v: f32, n: usize| {
+            let p = (v * n as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+            let i = (p as usize).min(n.saturating_sub(2));
+            (i, (i + 1).min(n - 1), p - i as f32)
+        };
+        let ((x0, x1, fx), (y0, y1, fy)) = (axis(u, w), axis(v, h));
         let d = if depth > 0.0 { depth } else { f32::MAX };
         let k = ((d - self.near) / (self.far - self.near)).clamp(0.0, 1.0) * SLICES as f32;
         let a = (k as usize).min(SLICES - 1);
         let f = k - a as f32;
-        let i = a * w * h + y * w + x;
-        let (p, q) = (self.data[i], self.data[i + w * h]);
-        [0, 1, 2, 3].map(|c| p[c] + (q[c] - p[c]) * f)
+        let mut out = [0.0; 4];
+        for (x, y, k) in [
+            (x0, y0, (1.0 - fx) * (1.0 - fy)),
+            (x1, y0, fx * (1.0 - fy)),
+            (x0, y1, (1.0 - fx) * fy),
+            (x1, y1, fx * fy),
+        ] {
+            let i = a * w * h + y * w + x;
+            let (p, q) = (self.data[i], self.data[i + w * h]);
+            for (c, o) in out.iter_mut().enumerate() {
+                *o += (p[c] + (q[c] - p[c]) * f) * k;
+            }
+        }
+        out
     }
 }

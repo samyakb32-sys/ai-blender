@@ -353,6 +353,27 @@ impl Readback {
         }
     }
 
+    /// Puts a traced picture in place of the colours, where it has any. `veil`: light of smoke
+    /// before it, and the share that comes through, for each pixel and depth.
+    pub fn repaint(
+        &mut self,
+        light: &[Option<glam::Vec3>],
+        tonemap: engine3d_runtime::Tonemap,
+        veil: Option<&crate::volume::Seen>,
+    ) {
+        let w = self.w as usize;
+        for (i, c) in light.iter().enumerate() {
+            let Some(mut c) = *c else { continue };
+            if let Some(v) = veil {
+                let part = |k: usize, n: u32| (k as f32 + 0.5) / n as f32;
+                let s = v.at(part(i % w, self.w), part(i / w, self.h), self.depth[i]);
+                c = c * s[3] + glam::Vec3::from_slice(&s);
+            }
+            let c = crate::glow::displayed(tonemap, c).to_array().map(to_srgb);
+            self.color[i * 4..i * 4 + 3].copy_from_slice(&c);
+        }
+    }
+
     /// Fill in visible pixel counts from the ID plane.
     pub fn count_pixels(&self, objects: &mut [VisibleObject]) {
         let mut counts = vec![0u64; objects.len() + 1];

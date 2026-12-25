@@ -104,7 +104,11 @@ impl SmallTexture {
     }
 }
 
-/// A texture for traced reflections: 8-bit RGBA, at most 1024 texels a side.
+/// Most texels a side of what reflections are traced with, and of what whole pictures are.
+pub const REFLECTED: u32 = 1024;
+pub const WHOLE: u32 = 16_384;
+
+/// A texture for tracing: 8-bit RGBA.
 pub struct FullTexture {
     /// Each half as large as the one before.
     levels: Vec<Level>,
@@ -117,11 +121,11 @@ struct Level {
 }
 
 impl FullTexture {
-    /// From a full mip chain.
-    pub fn new(chain: &[(u32, u32, Vec<u8>)]) -> FullTexture {
+    /// From a full mip chain, without what has more texels a side than `most`.
+    pub fn new(chain: &[(u32, u32, Vec<u8>)], most: u32) -> FullTexture {
         let levels = chain
             .iter()
-            .filter(|(w, h, _)| *w <= 1024 && *h <= 1024)
+            .filter(|(w, h, _)| *w <= most && *h <= most)
             .map(|(w, h, texels)| Level {
                 w: *w as usize,
                 h: *h as usize,

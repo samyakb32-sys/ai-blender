@@ -5402,9 +5402,12 @@ pub struct RenderSettings {
     pub hdri: Option<Hdri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure_ev100: Option<f64>,
-    /// `standard` or `high`.
+    /// `standard`, `high` or `final`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    /// Light paths for each pixel with `final`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
     /// `aces`, `neutral` or `agx`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tonemap: Option<String>,
@@ -5467,6 +5470,8 @@ impl RenderSettings {
         r.haze = r.haze.or(self.haze);
         r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
         r.quality = r.quality.or_else(|| self.quality.clone());
+        let whole = r.quality.as_deref() == Some("final");
+        r.samples = r.samples.or(self.samples.filter(|_| whole));
         r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
         r.background = r.background.or(self.background.filter(|_| !r.transparent));
         r.ground = r.ground.or(self.ground);
@@ -5494,6 +5499,20 @@ impl RenderRequest {
         if self.size.is_some_and(|s| s.contains(&0)) {
             return Err(bad("/size", "size must be at least 1 per side".into()));
         }
+        if let Some(n) = self.samples {
+            if !(4..=4096).contains(&n) {
+                return Err(bad("/samples", "samples must be 4 to 4096".into()));
+            }
+        }
+        let whole = self.quality.as_deref() == Some("final");
+        if self.samples.is_some() && !whole {
+            let m = "samples are the light paths of quality 'final'".to_owned();
+            return Err(bad("/samples", m).with_hint("Add \"quality\": \"final\"."));
+        }
+        if self.drawn.is_some() && whole {
+            let m = "a drawn look has no light paths: quality 'final' is for real ones".to_owned();
+            return Err(bad("/quality", m).with_hint("Use \"quality\": \"high\" with drawn."));
+        }
         type Choice<'a> = (&'a str, &'a Option<String>, &'a [&'a str], &'a str);
         let choices: [Choice; 3] = [
             (
@@ -5505,8 +5524,8 @@ impl RenderRequest {
             (
                 "quality",
                 &self.quality,
-                &["standard", "high"],
-                "Qualities are standard and high.",
+                &["standard", "high", "final"],
+                "Qualities are standard, high and final.",
             ),
             (
                 "tonemap",
@@ -5814,8 +5833,16 @@ pub struct RenderRequest {
     /// `high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap
     /// shadow filter, for final images; costs about 4x the pixel work. Stats
     /// (`projected_bounds`, `visible_pixels`) are identical at either quality.
+    /// `final`: every pixel made of whole light paths, as Blender's Cycles does, for the last
+    /// picture of a scene: true soft shadows, reflections in reflections, light through rooms
+    /// and a real lens for `focus`. Tens of seconds to minutes a picture without a fast
+    /// processor; see `samples`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    /// Light paths for each pixel with `quality: "final"`, 4 to 4096, default 64: more takes
+    /// longer and shows finer shadows and reflections. What noise is left is taken out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
     /// `aces` (default): filmic, rolls off and desaturates bright colours. `neutral`
     /// (Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.
     /// `agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.
@@ -6429,6 +6456,9 @@ pub struct RenderStats {
     /// Shiny and glass objects drawn with traced rays, most in any frame.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub traced_objects: usize,
+    /// Light paths followed for `quality: "final"`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub traced_paths: usize,
     /// Exposure actually used.
     pub exposure_ev100: f64,
     /// Views in flight at once.

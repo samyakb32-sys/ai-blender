@@ -6,6 +6,7 @@
 //! in linear light so that it never clips. Object IDs and depth are untouched.
 
 use engine3d_runtime::Tonemap;
+use glam::{Mat3, Vec3};
 
 use crate::output::{srgb_level, srgb_lut, Readback};
 
@@ -54,6 +55,41 @@ pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
     }
 }
 
+/// What a tone mapper shows (linear) for a colour: `tone_mapped` in shader.wgsl.
+pub fn displayed(tonemap: Tonemap, c: Vec3) -> Vec3 {
+    let c = c.max(Vec3::ZERO);
+    let each = |c: Vec3| Vec3::from_array(c.to_array().map(|x| shown(tonemap, x)));
+    let out = match tonemap {
+        Tonemap::Aces => each(c),
+        Tonemap::Neutral => {
+            let (start, desat) = (0.76, 0.15);
+            let x = c.min_element();
+            let c = c - if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+            let peak = c.max_element();
+            if peak < start {
+                c
+            } else {
+                let d = 1.0 - start;
+                let new = 1.0 - d * d / (peak + d - start);
+                let g = 1.0 - 1.0 / (desat * (peak - new) + 1.0);
+                (c * (new / peak)).lerp(Vec3::splat(new), g)
+            }
+        }
+        Tonemap::Agx => {
+            let inset = Mat3::from_cols_array(&[
+                0.550072, 0.130886, 0.097774, 0.350751, 0.742883, 0.194801, 0.099177, 0.126231,
+                0.707425,
+            ]);
+            let outset = Mat3::from_cols_array(&[
+                1.934331, -0.268404, -0.198292, -0.781215, 1.336024, -0.286134, -0.153116,
+                -0.067620, 1.484426,
+            ]);
+            outset * each(inset * c)
+        }
+    };
+    out.clamp(Vec3::ZERO, Vec3::ONE)
+}
+
 /// The inverse of [`shown`]. All three curves rise; the top stands for everything above.
 pub fn exposed(tonemap: Tonemap, level: f32) -> f32 {
     let (mut lo, mut hi) = (0.0, MAX_EMISSION);
@@ -75,6 +111,35 @@ pub struct Source {
     rgb: Vec<[f32; 3]>,
 }
 
+/// Brightness that shows as nearly white: AgX still tells brighter colours apart there.
+fn white(tonemap: Tonemap) -> f32 {
+    match tonemap {
+        Tonemap::Aces => 2.0,
+        Tonemap::Neutral => 1.0,
+        Tonemap::Agx => 4.0,
+    }
+}
+
+/// As [`source`], from the light of a finished picture: that of blurred lamps is spread already.
+pub fn spread(light: &[Option<glam::Vec3>], rw: usize, tonemap: Tonemap) -> Option<Source> {
+    let rh = light.len() / rw;
+    let (w, h) = (rw.div_ceil(2), rh.div_ceil(2));
+    let white = white(tonemap);
+    let mut rgb = vec![[0.0f32; 3]; w * h];
+    let mut any = false;
+    for (i, c) in light.iter().enumerate() {
+        let Some(c) = c.filter(|c| c.max_element() > white) else {
+            continue;
+        };
+        let peak = c.max_element();
+        let c = c * ((peak.min(MAX_EMISSION) - white) / peak) * 0.25;
+        let out = &mut rgb[(i / rw / 2) * w + (i % rw) / 2];
+        out.iter_mut().zip(c.to_array()).for_each(|(o, c)| *o += c);
+        any = true;
+    }
+    any.then_some(Source { w, h, rgb })
+}
+
 /// Collect the emission of the visible glowing objects. `ss` is the supersampling factor of
 /// `r`, `halo` the emissive colour per object ID. `None` when nothing in view glows.
 pub fn source(
@@ -88,12 +153,7 @@ pub fn source(
     let (rw, rh) = (r.w as usize, r.h as usize);
     let (w, h) = (rw.div_ceil(f), rh.div_ceil(f));
     let exposed = exposed_lut(tonemap);
-    // Brightness that shows as nearly white: AgX still tells brighter colours apart there.
-    let white = match tonemap {
-        Tonemap::Aces => 2.0,
-        Tonemap::Neutral => 1.0,
-        Tonemap::Agx => 4.0,
-    };
+    let white = white(tonemap);
     let mut rgb = vec![[0.0f32; 3]; w * h];
     let mut any = false;
     for (i, &id) in r.ids.iter().enumerate() {

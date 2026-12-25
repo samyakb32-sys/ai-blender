@@ -4318,7 +4318,7 @@
               ]
             },
             "quality": {
-              "description": "`standard` or `high`.",
+              "description": "`standard`, `high` or `final`.",
               "type": [
                 "string",
                 "null"
@@ -4327,6 +4327,15 @@
             "reflections": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "samples": {
+              "description": "Light paths for each pixel with `final`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
                 "null"
               ]
             },
@@ -10852,7 +10861,7 @@
               ]
             },
             "quality": {
-              "description": "`standard` (default): 4x MSAA, 3x3 shadow filter; the speed the benchmarks report.\n`high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap\nshadow filter, for final images; costs about 4x the pixel work. Stats\n(`projected_bounds`, `visible_pixels`) are identical at either quality.",
+              "description": "`standard` (default): 4x MSAA, 3x3 shadow filter; the speed the benchmarks report.\n`high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap\nshadow filter, for final images; costs about 4x the pixel work. Stats\n(`projected_bounds`, `visible_pixels`) are identical at either quality.\n`final`: every pixel made of whole light paths, as Blender's Cycles does, for the last\npicture of a scene: true soft shadows, reflections in reflections, light through rooms\nand a real lens for `focus`. Tens of seconds to minutes a picture without a fast\nprocessor; see `samples`.",
               "type": [
                 "string",
                 "null"
@@ -10862,6 +10871,15 @@
               "description": "Scene reflections: metal and glossy objects reflect the other objects and the floor,\nnot just the studio environment, found by tracing rays from every pixel. Default on\nwith `quality: \"high\"`, off otherwise. Glass (`transmission`) is always traced.",
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "samples": {
+              "description": "Light paths for each pixel with `quality: \"final\"`, 4 to 4096, default 64: more takes\nlonger and shows finer shadows and reflections. What noise is left is taken out.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
                 "null"
               ]
             },
@@ -11892,7 +11910,7 @@
           ]
         },
         "quality": {
-          "description": "`standard` or `high`.",
+          "description": "`standard`, `high` or `final`.",
           "type": [
             "string",
             "null"
@@ -11901,6 +11919,15 @@
         "reflections": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "samples": {
+          "description": "Light paths for each pixel with `final`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },

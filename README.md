@@ -235,7 +235,7 @@ quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
 |---|---|---|
-| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
+| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away); `final`: whole light paths, for the last picture, see [below](#final-quality-light-followed-path-by-path) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
 | `transparent` | `false` | `true`: a PNG (also `apng`, `gif`) with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
@@ -263,6 +263,37 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | `standard` | `high`, `ground`, `neutral` |
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
+### Final quality: light followed path by path
+
+![A red goblet, a glass ball, a green vase and a gold ring on a table, fairy lights out of focus behind](docs/images/final.jpg)
+*[`examples/final.jsonl`](examples/final.jsonl) with 128 samples: the bright spot in the ball's shadow and the red streak are light that went through the glass.*
+
+```json
+{"kind": "render", "camera": "cam", "size": [1080, 720], "quality": "final", "samples": 128, "tonemap": "agx", "focus": {"node": "ball", "f_stop": 1}}
+```
+
+`standard` and `high` draw the scene and add shadows, reflections and bounced light to it one by
+one. `final` makes every pixel out of `samples` light paths (4 to 4096, default 64) that turn
+at whatever they meet, as Blender's Cycles does, and then takes out the noise that is left.
+
+- So everything that light does comes together: soft shadows of every lamp and glowing thing, rough
+  reflections in rough reflections, coloured light between things, and light that glass and
+  polished metal gather into bright spots and lines (caustics), in the shadow they really have.
+- `focus` is a real lens: lamps out of focus become discs, and what is behind an edge shows.
+- Draw with `standard` or `high` until the scene is right. `final` takes tens of seconds to
+  minutes for a picture: the one above took 157 s on 4 processor cores (no graphics card).
+  16 samples show how it will look; 128 to 400 make smooth glass and dim rooms.
+- Everything else is as at `high`: sky, haze, clouds, smoke, fur, landscapes, people, `transparent`, 360 degree
+  and flat cameras, films. IDs, depth and statistics are the same. `render.traced_paths` counts the paths.
+- A box with a lamp, glass, gold and glossy blue, against 1024 samples of Cycles 4.0.2: 1.7 of 255
+  levels apart on average with 256 samples, 6.8 at the worst hundredth of the pixels (`high`: 2.1 and 15.4).
+- Limits: light is gathered only by glass and polished metal up to 24 m across, the 48 largest,
+  and only from lamps, the sun and glowing things, not from the sky. Thin sheets (window panes)
+  let light straight through. Smoke and fire are laid over the picture and do not show in mirrors or
+  glass, nor do the moon and stars. Leaves of far trees are thinned to what the picture can show. After a
+  few turns a path ends in the bounced light that `high` uses. `samples` needs `final`, and `drawn` looks
+  have no paths.
 
 ### Glass and reflections
 

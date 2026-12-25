@@ -29,6 +29,7 @@ mod ao;
 mod area;
 mod blur;
 mod clouds;
+mod denoise;
 mod drawn;
 mod gi;
 mod glow;
@@ -253,6 +254,8 @@ struct Pending {
     blur: (Option<blur::Lens>, Option<blur::Moves>),
     /// How far the camera stands behind its place.
     back: f32,
+    /// The picture traced as a whole, to be shown instead.
+    traced: Option<shine::paths::Picture>,
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -270,6 +273,8 @@ struct EncodeJob {
     blur: (Option<blur::Lens>, Option<blur::Moves>),
     /// How far the camera stands behind its place.
     back: f32,
+    /// The picture traced as a whole, to be shown instead.
+    traced: Option<shine::paths::Picture>,
     objects: Vec<VisibleObject>,
 }
 
@@ -641,6 +646,7 @@ fn render(
                     veil,
                     blur,
                     back,
+                    traced,
                     mut objects,
                 }) = next
                 else {
@@ -668,6 +674,11 @@ fn render(
                 }
                 // Emission per output pixel, before downsampling merges object IDs.
                 let flames = veil.0.as_deref().filter(|_| veil.1);
+                let light = traced.as_ref().map(denoise::clean);
+                let soft = traced.as_ref().is_some_and(|t| t.soft) && halo.is_some();
+                let spread = (light.as_ref().filter(|_| soft))
+                    .and_then(|l| glow::spread(l, (readback.w / ss) as usize, job.tonemap));
+                let halo = halo.filter(|_| !soft);
                 let halo = (halo.is_some() || flames.is_some())
                     .then(|| {
                         let halo = halo.as_deref().map_or(&[][..], |h| h);
@@ -675,7 +686,10 @@ fn render(
                     })
                     .flatten();
                 let mut readback = readback.downsample(ss);
-                if let Some(source) = halo {
+                if let Some(light) = &light {
+                    readback.repaint(light, job.tonemap, veil.0.as_deref());
+                }
+                for source in [halo, spread].into_iter().flatten() {
                     glow::apply(&mut readback, source);
                 }
                 // The halo too: what is out of focus has a wide one.
@@ -740,6 +754,7 @@ fn render(
                 veil: p.veil,
                 blur: p.blur,
                 back: p.back,
+                traced: p.traced,
                 objects: p.objects,
             });
             Ok(())
@@ -880,10 +895,35 @@ fn render(
                 };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
                 // Everything traced: bounced light, reflections and glass.
-                let traced = job.bounce || !shiny.is_empty() || medium.is_some();
+                let paths = job.samples.filter(|_| job.drawn.is_none());
+                let traced = job.bounce || !shiny.is_empty() || medium.is_some() || paths.is_some();
                 let world = if traced && !draw.bounds.is_empty() {
-                    let sources = gi_sources(gpu, scene, &draw_ids, &draw, !shiny.is_empty());
-                    let world = gi::Scene::new(sources, r as f32);
+                    let detail = match paths {
+                        Some(_) => Detail::All,
+                        None if shiny.is_empty() => Detail::Light,
+                        None => Detail::Mirrors,
+                    };
+                    let most = match paths {
+                        Some(_) => gi::MOST_TRIANGLES,
+                        None => gi::MAX_TRIANGLES,
+                    };
+                    let eyes: Vec<_> = cameras
+                        .iter()
+                        .map(|cam| thin::Eye {
+                            clip: cam.projection(aspect) * cam.view(),
+                            pixels: f64::from(h),
+                        })
+                        .collect();
+                    let world = |detail| {
+                        let sources = gi_sources(gpu, scene, &draw_ids, &draw, detail, &eyes);
+                        gi::Scene::new(sources, r as f32, most)
+                    };
+                    let world = {
+                        let full = world(detail);
+                        // Better with less hair than not at all.
+                        let less = || (detail == Detail::All).then(|| world(Detail::Mirrors))?;
+                        full.or_else(less)
+                    };
                     *too_big |= world.is_none();
                     world
                 } else {
@@ -939,6 +979,18 @@ fn render(
                     m.light(&lighting, world.as_ref());
                 }
                 let (traced, near_light) = match &world {
+                    Some(world) if paths.is_some() => {
+                        // What is seen gets its light from paths; they end in what is known here.
+                        let size = [w, h].map(|n| (n / 4).max(64));
+                        let views: Vec<_> = cameras
+                            .iter()
+                            .map(|cam| {
+                                let vp = cam.projection(aspect) * cam.view();
+                                world.view(vp, size, around, true)
+                            })
+                            .collect();
+                        (Vec::new(), world.around(&views, &lighting))
+                    }
                     Some(world) if job.bounce || glass => {
                         let views: Vec<_> = cameras
                             .iter()
@@ -987,10 +1039,17 @@ fn render(
                     let view = cam.view();
                     let gi = traced.get(ci);
                     let view_proj = cam.projection(aspect) * view;
-                    let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
+                    let wanted = !shiny.is_empty() || paths.is_some();
+                    let tracer = world.as_ref().filter(|_| wanted).map(|world| {
                         let eye = viewer(cam).as_vec4();
                         let lens = cam.projection(aspect);
-                        let wide = (2.0 / (lens.y_axis.y * f64::from(h * ss))) as f32;
+                        // Many paths share a pixel: each sees finer things than it would alone.
+                        let share = if paths.is_some() {
+                            0.25
+                        } else {
+                            1.0 / f64::from(ss)
+                        };
+                        let wide = (2.0 / (lens.y_axis.y * f64::from(h)) * share) as f32;
                         let pixel = if lens.w_axis.w == 1.0 {
                             (0.0, wide)
                         } else {
@@ -1006,7 +1065,7 @@ fn render(
                             (eye, pixel),
                         )
                     });
-                    let shine = tracer.as_ref().and_then(|t| {
+                    let shine = tracer.as_ref().filter(|_| paths.is_none()).and_then(|t| {
                         let samples = if ss == 1 { 4 } else { 1 };
                         t.image(view_proj, [w * ss, h * ss], &shiny, samples)
                     });
@@ -1143,6 +1202,27 @@ fn render(
                             }
                         }
                     });
+                    let whole_picture = tracer.as_ref().zip(paths).map(|(t, samples)| {
+                        let burning: Vec<usize> = fires.iter().map(|f| f.0).collect();
+                        let smoke = medium.as_ref().map(|m| (m, &burning[..]));
+                        let open = lens.map(|l| {
+                            let (radius, focus) = l.opening();
+                            shine::paths::Lens {
+                                radius: radius as f32,
+                                focus: focus as f32,
+                            }
+                        });
+                        let extra = shine::paths::Extra::new(
+                            t,
+                            smoke,
+                            u64::from(w * h) * u64::from(samples),
+                        );
+                        let eye = (view, cam.projection(aspect));
+                        t.picture(&extra, eye, [w, h], open, samples)
+                    });
+                    stats.traced_paths += whole_picture.as_ref().map_or(0, |p| p.samples as usize);
+                    // Its lens is a real one.
+                    let lens = lens.filter(|_| whole_picture.is_none());
                     let moves = shutter.as_ref().and_then(|ends| {
                         let [a, b] = ends;
                         let vp = |views: &std::collections::BTreeMap<
@@ -1189,6 +1269,7 @@ fn render(
                         veil: (seen.map(|s| s.0), job.glow),
                         blur: (lens, moves),
                         back: back[ci] as f32,
+                        traced: whole_picture,
                         submission,
                         mapped,
                         objects,
@@ -1228,7 +1309,7 @@ fn render(
     if too_big {
         warnings.push(format!(
             "no bounced light, traced reflections or real glass: the scene has more than {} million triangles",
-            gi::MAX_TRIANGLES / 1_000_000
+            if job.samples.is_some() { gi::MOST_TRIANGLES } else { gi::MAX_TRIANGLES } / 1_000_000
         ));
     }
     Ok(RenderOutput {
@@ -1251,24 +1332,40 @@ fn absorbs(attenuation: Option<([f64; 3], f64)>) -> Option<glam::Vec3> {
     Some(glam::DVec3::from_array(color.map(|c| -c.max(1e-4).ln() / distance)).as_vec3())
 }
 
-/// Everything drawn in a frame, for tracing light. `detailed`: with full textures.
+/// How much of what is drawn matters for tracing.
+#[derive(Clone, Copy, PartialEq)]
+enum Detail {
+    /// Only the light it passes on.
+    Light,
+    /// Mirrors show it: with full textures.
+    Mirrors,
+    /// The camera sees it: every hair, and every leaf that is not smaller than a pixel.
+    All,
+}
+
+/// Everything drawn in a frame, for tracing light.
 fn gi_sources(
     gpu: &Gpu,
     scene: &Scene,
     draw_ids: &[String],
     draw: &FrameDraw,
-    detailed: bool,
+    detail: Detail,
+    eyes: &[thin::Eye],
 ) -> Vec<gi::Source> {
     let default_material = Material::default();
     let source = |mesh: &gpu::GpuMesh, instance: gpu::Instance| {
         let id = (instance.object_id & 0xffff) as usize;
-        let hash = |slot: &str| {
+        let asset = |slot: &str| {
             let mat =
                 prep::material_of(scene, draw_ids.get(id.checked_sub(1)?)?, &default_material);
-            Some(&scene.textures.get(mat.textures.get(slot)?)?.hash)
+            scene.textures.get(mat.textures.get(slot)?)
         };
-        let texture = |slot| gpu.small_texture(hash(slot)?);
-        let full = |slot| gpu.full_texture(hash(slot).filter(|_| detailed)?);
+        let texture = |slot| gpu.small_texture(&asset(slot)?.hash);
+        let full = |slot| match detail {
+            Detail::Light => None,
+            Detail::Mirrors => gpu.full_texture(&asset(slot)?.hash),
+            Detail::All => gpu.whole_texture(asset(slot)?),
+        };
         let place = id
             .checked_sub(1)
             .and_then(|i| prep::material_of(scene, draw_ids.get(i)?, &default_material).into())
@@ -1318,11 +1415,50 @@ fn gi_sources(
             woods.iter().map(of).sum::<usize>() <= room
         })
         .unwrap_or(thin::TRACED.len() - 1);
+    // What a camera sees traced has as many leaves as it can tell apart there.
+    let wanted = |m: &gpu::GpuMesh, i: u32, more: usize| -> usize {
+        let Some(size) = m.parts().map(|p| p.size) else {
+            return 0;
+        };
+        let [x, y, z, _] = draw.instances[i as usize].model;
+        let long = [x, y, z].map(|c| glam::Vec4::from_array(c).length());
+        let size = size * f64::from(long.into_iter().fold(0.0, f32::max));
+        let level = eyes.iter().map(|e| e.traced(place(draw, i), size)).min();
+        (level.unwrap_or(0) + more).min(thin::TRACED.len() - 1)
+    };
+    let more = if detail == Detail::All {
+        let total = |more: usize| -> usize {
+            (draw.batches.iter())
+                .filter_map(|b| Some((b, gpu.mesh(&b.mesh_hash)?)))
+                .filter_map(|(b, m)| {
+                    let parts = m.parts()?;
+                    let of = |i| parts.count(thin::TRACED[wanted(&m, i, more)]);
+                    Some((b.first..b.first + b.count).map(of).sum::<usize>())
+                })
+                .sum()
+        };
+        let room = gi::MOST_TRIANGLES.saturating_sub(others) * 9 / 10;
+        let levels = 0..thin::TRACED.len() - 1;
+        levels
+            .into_iter()
+            .find(|more| total(*more) <= room)
+            .unwrap_or(thin::TRACED.len() - 1)
+    } else {
+        0
+    };
     for b in &draw.batches {
         if let Some(m) = gpu.mesh(&b.mesh_hash) {
             let range = b.first as usize..(b.first + b.count) as usize;
             let first = out.len();
             out.extend(draw.instances[range].iter().map(|i| source(&m, *i)));
+            if detail == Detail::All {
+                if m.parts().is_some() {
+                    for (s, i) in out[first..].iter_mut().zip(b.first..) {
+                        s.mesh = m.few(wanted(&m, i, more));
+                    }
+                }
+                continue;
+            }
             if level > 0 && m.parts().is_some() {
                 let few = m.few(level);
                 for s in &mut out[first..] {
