@@ -2321,6 +2321,25 @@
         },
         {
           "additionalProperties": false,
+          "description": "Faces that meet at less than `smooth_deg` are shaded as one round surface, others show\ntheir edge. 0: every facet shows (low-poly look), 180: none does; 40 if never given.",
+          "properties": {
+            "kind": {
+              "const": "shade",
+              "type": "string"
+            },
+            "smooth_deg": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "smooth_deg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is\nclosed by a lid tagged `cut`. `keep: \"both\"` only adds edges there, to pull or bend at.",
           "properties": {
             "across": {
@@ -4745,7 +4764,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Import a glTF/GLB, FBX or USD scene: meshes, materials, textures, the node hierarchy,\nskins, shapes and the first animation. Units and the up axis are turned to metres and Y\nup. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.",
+          "description": "Import a glTF/GLB, FBX, USD or OBJ (with its .mtl) scene: meshes, materials, textures, the node\nhierarchy, skins, shapes and the first animation. STL, PLY and 3MF come in as one node. Units and the up axis are turned to metres and Y\nup. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.",
           "properties": {
             "data_base64": {
               "type": [
@@ -4754,7 +4773,7 @@
               ]
             },
             "format": {
-              "description": "`gltf`, `glb`, `fbx`, `usd` (any kind of USD) or `bvh` (a recorded movement: joints without\na mesh). Default: from the path's extension, else `glb`.",
+              "description": "`gltf`, `glb`, `fbx`, `usd` (any kind of USD), `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded\nmovement: joints without a mesh). Default: from the path's extension, else `glb`.",
               "type": [
                 "string",
                 "null"
@@ -4791,6 +4810,14 @@
                 "null"
               ]
             },
+            "scale": {
+              "description": "Metres per file unit, only for OBJ (default 1), STL (required), PLY and 3MF: the others say\nit themselves.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "sidecar": {
               "anyOf": [
                 {
@@ -4808,6 +4835,17 @@
                 "string",
                 "null"
               ]
+            },
+            "up": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`y` or `z`, the up axis of the file; only for the same formats."
             }
           },
           "required": [
