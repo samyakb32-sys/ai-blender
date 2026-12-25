@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12355b"/><stop offset="1" stop-color="#1f6f8b"/></linearGradient></defs>
+  <rect width="240" height="240" fill="#ffffff"/>
+  <circle cx="120" cy="120" r="108" fill="url(#sky)"/>
+  <circle cx="120" cy="120" r="98" fill="none" stroke="#f4e9cd" stroke-width="5"/>
+  <circle cx="120" cy="86" r="24" fill="#ff9f1c"/>
+  <g stroke="#ff9f1c" stroke-width="6" stroke-linecap="round">
+    <path d="M120 44V52M78 86H86M154 86H162M90.300 56.300l5.700 5.700M144 62l5.700-5.700"/>
+  </g>
+  <path d="M34 160 L84 92 L112 130 L138 100 L206 160 Q120 236 34 160Z" fill="#2ec4b6"/>
+  <path d="M84 92 L70 111 L80 118 L88 108 L96 119 L101 115Z M138 100 L124 116 L134 123 L141 114 L150 122 L157 117Z" fill="#ffffff"/>
+  <path d="M48 170 C70 158 90 182 118 168 S170 160 194 170" fill="none" stroke="#f4e9cd" stroke-width="6" stroke-linecap="round"/>
+  <text x="120" y="200" font-size="24" text-anchor="middle" fill="#ffffff">PEAK</text>
+</svg>

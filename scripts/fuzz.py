@@ -44,6 +44,11 @@ INTEGERS = [0, 1, -1, 10**5, 10**6, 2**31, 2**32 - 1, 2**53, -(2**53), 2**63 - 1
 JUNK = [*NUMBERS, *INTEGERS, 2**63, 2**64 - 1, None, True, "", "x" * 300, "a\nb", [], {}, "SCALAR", "MAT4", "CUBICSPLINE", 5121, 5125]
 TAGS = ["all", "top", "bottom", "side", "left", "right", "surface"]
 
+SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60"><defs><clipPath id="c"><circle cx="30" cy="30" r="20"/></clipPath>
+<linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs>
+<rect width="80" height="60" fill="#fff"/><g clip-path="url(#c)" transform="rotate(10)"><path id="p" d="M5 5C20 0 40 60 60 10Q70 30 50 50A9 9 0 1 1 20 40Z" fill="url(#g)"/></g>
+<use href="#p" x="9" fill="none" stroke="#0a0" stroke-width="3" stroke-dasharray="4 2"/><text x="9" y="50" font-size="14">Ab</text></svg>"""
+
 START = [
     {"op": "mesh.box", "id": "m_b"},
     {"op": "mesh.cylinder", "id": "m_c", "rings": 3},
@@ -105,6 +110,7 @@ START = [
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
     {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
+    {"op": "model.svg", "id": "badge", "svg": SVG, "without": ["background"], "width": 0.5, "depth": 0.05, "raise": 0.01, "bevel": 0.004, "at": [0, 3, 0], "facing_deg": 20},
     {"op": "model.create", "id": "taxi", "kind": "car", "at": [15, 0, 0], "facing_deg": 20, "size": [1.8, 1.4, 4.2], "color": [0.8, 0.4, 0.02], "second_color": [0.5, 0.5, 0.5], "lit": True, "seed": 5},
     {"op": "model.create", "id": "home", "kind": "house", "at": [30, 0, 0], "floors": 2, "lit": True},
     {"op": "node.move", "id": "taxi", "path": [[15, 0, 0], [15, 0, 9]], "to": 9, "wheels": ["taxi_wheel_*"], "steers": ["taxi_wheel_f*"]},
@@ -517,7 +523,17 @@ def fuzz_files(server, rng, end):
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", *others])
+        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", *others])
+        if kind == "svg":
+            op = {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
+            try:
+                r = server.apply("drawing", [{k: v for k, v in op.items() if v is not None}], [{"kind": "inspect"}])
+                if not r["ok"] and (not r["error"].get("path") or r["error"]["code"] == "INTERNAL"):
+                    finding("error", json.dumps(r["error"]), op)
+                server.apply("drawing", [{"op": "history.undo"}])
+            except Dead as e:
+                finding("dead", str(e), op)
+            continue
         data = {
             "text": lambda: damage_text(rng, text).encode(),
             **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in others.items()},

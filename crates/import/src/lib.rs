@@ -19,6 +19,7 @@ pub mod gltf;
 pub mod image;
 pub mod obj;
 pub mod stl;
+pub mod svg;
 #[cfg(feature = "usd")]
 pub mod usd;
 

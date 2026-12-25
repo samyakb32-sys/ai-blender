@@ -7117,6 +7117,107 @@
         },
         {
           "additionalProperties": false,
+          "description": "A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.\nMakes a group `id` with, for each colour, a node such as `{id}_ff8800`, its mesh\n`{id}_ff8800_mesh` and material `{id}_ff8800_mat`. Fills, strokes, holes, clips and text are\ntaken; a gradient becomes its mean colour. What lies over something else is let into it.",
+          "properties": {
+            "at": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "bevel": {
+              "description": "Round the edges by this many metres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "depth": {
+              "description": "Thickness in metres, default a twentieth of the longer side.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "model.svg",
+              "type": "string"
+            },
+            "path": {
+              "description": "Asset path of the file. Give this or `svg`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "raise": {
+              "description": "Metres that each layer of the drawing stands out over the one it lies on, default 0: all\nflush.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "svg": {
+              "description": "The drawing itself: `<svg ...>...</svg>`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width of what is drawn in metres. Give this or `height`; default: the longer side is 1 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "without": {
+              "description": "What to leave out: `\"background\"` (a rectangle behind everything else) or colours such as\n`\"#ffffff\"`.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group\n`id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that\n`material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for\n`node.move`), doors and drawers (`track.set`). The answer's note names them.",
           "properties": {
             "at": {

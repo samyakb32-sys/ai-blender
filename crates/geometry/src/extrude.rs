@@ -445,10 +445,19 @@ pub fn extrude(regions: &[Region], depth: f64, round: Option<Rounding>) -> Resul
 
 /// Sort loose outlines into regions: one inside an odd number of others is a hole.
 pub fn regions(lines: Vec<Vec<DVec2>>) -> Vec<Region> {
+    let boxes: Vec<(DVec2, DVec2)> = lines
+        .iter()
+        .map(|l| {
+            l.iter()
+                .fold((l[0], l[0]), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
+        })
+        .collect();
     let inside: Vec<Vec<usize>> = (0..lines.len())
         .map(|i| {
+            let p = lines[i][0];
+            let near = |j: usize| p.cmpge(boxes[j].0).all() && p.cmple(boxes[j].1).all();
             (0..lines.len())
-                .filter(|&j| j != i && contains(&lines[j], lines[i][0]))
+                .filter(|&j| j != i && near(j) && contains(&lines[j], p))
                 .collect()
         })
         .collect();

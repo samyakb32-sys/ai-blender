@@ -65,6 +65,7 @@ run example_follow example examples/follow.jsonl INVALID_VALUE
 run example_animals example examples/animals.jsonl INVALID_VALUE
 run example_models example examples/models.jsonl INVALID_VALUE
 run example_printing example examples/printing.jsonl INVALID_VALUE
+run example_logos example examples/logos.jsonl EMPTY_RESULT examples/assets
 run example_cutout example examples/cutout.jsonl INVALID_VALUE
 run example_speak example examples/speak.jsonl INVALID_VALUE
 run example_finishes example examples/finishes.jsonl INVALID_VALUE

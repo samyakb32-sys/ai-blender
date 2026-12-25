@@ -790,6 +790,26 @@ keyframes:
 - Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
   curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
 
+### Logos and drawings (SVG)
+
+![A mountain badge, a gold gear and a red heart, made from SVG drawings](docs/images/logos.jpg)
+*`examples/logos.jsonl`: a file and two drawings written in the request*
+
+```json
+{"op":"model.svg","id":"logo","path":"logo.svg","without":["background"],"height":1.6,"depth":0.08,"raise":0.03,"bevel":0.008}
+{"op":"model.svg","id":"star","svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path fill='gold' d='M5 0L6 4H10L7 6L8 10L5 7.500L2 10L3 6L0 4H4Z'/></svg>"}
+```
+
+- Makes a group with one solid for each colour: node `logo_ff9f1c`, material `logo_ff9f1c_mat` for
+  `material.update`. Centred on `at`, readable from +Z, turned with `facing_deg`.
+- What lies over something else is let into it, so nothing flickers and it can be printed or exported.
+  `raise` lets each layer stand out over the one below.
+- `width` or `height` is the size of what is drawn, not of the page. `without` leaves out the
+  `"background"` rectangle or colours.
+- Takes fills, strokes with their ends, dashes, holes, clips, `use`, transforms, CSS and text (in the built-in
+  font). Not masks, filters, patterns and pictures; a gradient becomes its mean colour, and half
+  transparent parts become solid. The answer warns of what was not taken over. Up to 4,000 shapes and 200 colours.
+
 ### Characters that move by themselves
 
 ![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)
@@ -1744,7 +1764,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

@@ -831,6 +831,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,

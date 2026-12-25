@@ -55,6 +55,8 @@ pub(super) mod shape_ops;
 pub(super) mod soft_ops;
 #[path = "speak_ops.rs"]
 pub(super) mod speak_ops;
+#[path = "svg_ops.rs"]
+pub(super) mod svg_ops;
 #[path = "swing_ops.rs"]
 pub(super) mod swing_ops;
 #[path = "thing_ops.rs"]
@@ -820,7 +822,11 @@ fn import_format(
                 "format",
                 format!("unknown format {f:?}"),
             )
-            .with_hint("Use obj, stl, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh.")
+            .with_hint(if f.eq_ignore_ascii_case("svg") {
+                "A drawing becomes solids with model.svg."
+            } else {
+                "Use obj, stl, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh."
+            })
         });
     }
     path.as_deref()
@@ -832,6 +838,7 @@ fn import_format(
                 "format",
                 "cannot tell the format; set `format`",
             )
+            .with_hint("obj, stl, gltf, glb, fbx, usd or bvh; for an SVG use model.svg.")
         })
 }
 

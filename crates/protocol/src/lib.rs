@@ -156,6 +156,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "model.svg")]
+    ModelSvg(ModelSvg),
     #[serde(rename = "model.create")]
     ModelCreate(ModelCreate),
     #[serde(rename = "animal.create")]
@@ -279,6 +281,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::ModelSvg(_) => "model.svg",
             Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
@@ -3208,6 +3211,46 @@ pub enum ModelKind {
     Room,
 }
 
+/// A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.
+/// Makes a group `id` with, for each colour, a node such as `{id}_ff8800`, its mesh
+/// `{id}_ff8800_mesh` and material `{id}_ff8800_mat`. Fills, strokes, holes, clips and text are
+/// taken; a gradient becomes its mean colour. What lies over something else is let into it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSvg {
+    pub id: String,
+    /// Asset path of the file. Give this or `svg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The drawing itself: `<svg ...>...</svg>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// Width of what is drawn in metres. Give this or `height`; default: the longer side is 1 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Thickness in metres, default a twentieth of the longer side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// Metres that each layer of the drawing stands out over the one it lies on, default 0: all
+    /// flush.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raise: Option<f64>,
+    /// Round the edges by this many metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<f64>,
+    /// What to leave out: `"background"` (a rectangle behind everything else) or colours such as
+    /// `"#ffffff"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+}
+
 /// Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group
 /// `id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that
 /// `material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for
@@ -5584,6 +5627,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "model.svg" => {
+            r#"{"op":"model.svg","id":"logo","path":"logo.svg","width":0.4,"depth":0.02,"bevel":0.001}"#
+        }
         "model.create" => {
             r#"{"op":"model.create","id":"seat","kind":"chair","at":[0,0,1],"facing_deg":180}"#
         }
@@ -5689,6 +5735,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "sofa.create" | "bed.create" | "lamp.create" | "vehicle.create" | "car.create"
         | "bus.create" | "truck.create" | "boat.create" | "building.create" | "house.create"
         | "room.create" => "model.create",
+        "mesh.svg" | "svg" | "svg.import" | "svg.create" | "import.svg" | "scene.svg"
+        | "node.svg" | "curve.import" | "curve.svg" | "mesh.logo" | "logo" | "logo.create"
+        | "model.logo" | "drawing.import" => "model.svg",
         "animal" | "animal.add" | "animal.make" | "character.animal" | "mesh.animal"
         | "animal.dog" | "animal.cat" | "animal.fox" | "animal.horse" | "animal.cow"
         | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "creature.create"
