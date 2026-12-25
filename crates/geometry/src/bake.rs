@@ -5,7 +5,7 @@ use crate::bvh::{Bvh, Tri};
 use crate::expr::{Probe, Program, BATCH};
 use crate::{par, DrawMesh, Mesh};
 use glam::{DVec2, DVec3, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Empty border around each part of an atlas, as a share of the picture's width.
 const MARGIN: f64 = 1.0 / 160.0;
@@ -25,9 +25,47 @@ fn flat(p: DVec3, axis: usize) -> DVec2 {
     }
 }
 
+/// Cells across the whole surface to tell whether a part folds over itself.
+const CELLS: f64 = 1024.0;
+
+/// The cells of a part's plane whose middles lie in a polygon.
+fn covers(q: &[DVec2], cell: f64, mut on: impl FnMut([i32; 2])) {
+    let q: Vec<DVec2> = q.iter().map(|p| *p / cell).collect();
+    let lo = q.iter().fold(DVec2::INFINITY, |a, p| a.min(*p));
+    let hi = q.iter().fold(DVec2::NEG_INFINITY, |a, p| a.max(*p));
+    for y in (lo.y - 0.5).ceil() as i32..=(hi.y - 0.5).floor() as i32 {
+        let at = f64::from(y) + 0.5;
+        // Where the sides cross this row: between the first and the second it is inside, ...
+        let mut cuts: Vec<f64> = (0..q.len())
+            .map(|i| (q[i], q[(i + 1) % q.len()]))
+            .filter(|(a, b)| (a.y <= at) != (b.y <= at))
+            // The same sum for both faces at a side.
+            .map(|(a, b)| {
+                if (a.y, a.x) < (b.y, b.x) {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
+            })
+            .map(|(a, b)| a.x + (b.x - a.x) * (at - a.y) / (b.y - a.y))
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        for c in cuts.chunks_exact(2) {
+            for x in (c[0] - 0.5).ceil() as i32..(c[1] - 0.5).ceil() as i32 {
+                on([x, y]);
+            }
+        }
+    }
+}
+
 /// The mesh with UVs that give every part of its surface a place of its own in the picture.
 /// Parts are what one sees from one of six sides, all at one scale.
 pub fn atlas(mesh: &Mesh) -> Mesh {
+    atlas_with(mesh, |_| 1.0)
+}
+
+/// Like [`atlas`]; a face takes `scale` times as much of the picture's width as others.
+pub fn atlas_with(mesh: &Mesh, scale: impl Fn(usize) -> f64) -> Mesh {
     let n = mesh.faces.len();
     let normals: Vec<DVec3> = (0..n).map(|i| mesh.face_normal(i)).collect();
     let mut side: Vec<usize> = normals
@@ -70,7 +108,19 @@ pub fn atlas(mesh: &Mesh) -> Mesh {
             }
         }
     }
-    // Connected faces of one side are a part.
+    let large: Vec<f64> = (0..n).map(scale).collect();
+    let seen = |f: usize| -> Vec<DVec2> {
+        let at = |v: &u32| flat(DVec3::from_array(mesh.positions[*v as usize]), side[f]);
+        let all = mesh.faces[f].indices.iter();
+        all.map(|v| at(v) * large[f]).collect()
+    };
+    let area = |f: usize| {
+        let q = seen(f);
+        let turn = |k: usize| q[k].perp_dot(q[(k + 1) % q.len()]);
+        (0..q.len()).map(turn).sum::<f64>().abs() / 2.0
+    };
+    let cell = ((0..n).map(area).sum::<f64>().sqrt() / CELLS).max(1e-300);
+    // Connected faces of one side are a part, as long as none lies over another.
     let mut part = vec![NONE; n];
     let mut boxes: Vec<(DVec2, DVec2)> = Vec::new();
     let mut open = Vec::new();
@@ -82,15 +132,27 @@ pub fn atlas(mesh: &Mesh) -> Mesh {
         let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
         part[i] = id;
         open.push(i);
+        let mut taken: HashSet<[i32; 2]> = HashSet::new();
+        covers(&seen(i), cell, |c| {
+            taken.insert(c);
+        });
         while let Some(f) = open.pop() {
-            for v in &mesh.faces[f].indices {
-                let p = flat(DVec3::from_array(mesh.positions[*v as usize]), side[f]);
+            for p in seen(f) {
                 lo = lo.min(p);
                 hi = hi.max(p);
             }
             for j in &beside[f] {
                 let j = *j as usize;
-                if part[j] == NONE && side[j] == side[f] {
+                if part[j] == NONE && side[j] == side[f] && large[j] == large[f] {
+                    let (mut cells, mut over) = (Vec::new(), 0);
+                    covers(&seen(j), cell, |c| {
+                        cells.push(c);
+                        over += usize::from(taken.contains(&c));
+                    });
+                    if over > 0 {
+                        continue;
+                    }
+                    taken.extend(cells);
                     part[j] = id;
                     open.push(j);
                 }
@@ -139,11 +201,9 @@ pub fn atlas(mesh: &Mesh) -> Mesh {
             continue;
         }
         let k = part[i] as usize;
-        f.uvs = f
-            .indices
-            .iter()
-            .map(|v| {
-                let p = flat(DVec3::from_array(mesh.positions[*v as usize]), side[i]);
+        f.uvs = seen(i)
+            .into_iter()
+            .map(|p| {
                 let q = at[k] + (p - boxes[k].0) * low;
                 [q.x as f32, q.y as f32]
             })
@@ -233,6 +293,35 @@ impl Texels {
         let used = out.at.iter().filter(|a| a.0 != NONE).count();
         out.texel = (area / used.max(1) as f32).sqrt();
         out
+    }
+
+    /// The mesh as it is drawn.
+    pub fn draw(&self) -> &DrawMesh {
+        &self.draw
+    }
+
+    /// Metres from one texel to the next, about.
+    pub fn texel(&self) -> f32 {
+        self.texel
+    }
+
+    /// What a texel shows: the triangle, the place, and the ways right, up and out in which a
+    /// normal map is read there. `None`: nothing.
+    pub fn place(&self, i: usize) -> Option<(u32, Vec3, [Vec3; 3])> {
+        let s = self.spot(i)?;
+        let t = self.at[i].0;
+        let q = self.corners(t);
+        let uv = |k: usize| {
+            let v = self.draw.indices[t as usize * 3 + k] as usize;
+            glam::Vec2::from_array(self.draw.uvs[v])
+        };
+        let (a, b) = (uv(1) - uv(0), uv(2) - uv(0));
+        let turn = a.perp_dot(b).signum();
+        let right = ((q[1] - q[0]) * b.y - (q[2] - q[0]) * a.y) * turn;
+        let right = (right - s.n * right.dot(s.n)).normalize_or_zero();
+        // Down the picture is +v.
+        let up = s.n.cross(right) * -turn;
+        Some((t, s.p, [right, up, s.n]))
     }
 
     fn corners(&self, t: u32) -> [Vec3; 3] {
@@ -535,8 +624,13 @@ pub fn normals(height: &[Vec3], size: usize, on: Option<&Texels>, wide: f64) -> 
 /// Fills what the mesh does not use from what is next to it, so that nothing else shows at the
 /// borders, even from afar.
 pub fn spread(map: &mut [Vec3], on: &Texels) {
-    let n = on.size;
-    let mut known: Vec<bool> = on.at.iter().map(|a| a.0 != NONE).collect();
+    let known = on.at.iter().map(|a| a.0 != NONE).collect();
+    fill(map, known, on.size, 8);
+}
+
+/// Fills what is not known from what is next to it, `rounds` texels far, and the rest with the
+/// mean.
+pub fn fill(map: &mut [Vec3], mut known: Vec<bool>, n: usize, rounds: usize) {
     let count = known.iter().filter(|k| **k).count().max(1);
     let mean = map
         .iter()
@@ -546,7 +640,7 @@ pub fn spread(map: &mut [Vec3], on: &Texels) {
         .sum::<DVec3>()
         / count as f64;
     let mut rim: Vec<usize> = (0..n * n).collect();
-    for _ in 0..8 {
+    for _ in 0..rounds {
         let mut new = Vec::new();
         rim.retain(|i| {
             if known[*i] {
@@ -668,6 +762,36 @@ mod tests {
             let used = taken.iter().filter(|t| **t == 1).count() as f64 / (n * n) as f64;
             assert!(used > 0.4, "{used}");
         }
+    }
+
+    #[test]
+    fn what_winds_over_itself_is_cut() {
+        // A ramp of two turns: all of it faces up, and the second lies over the first.
+        let n = 48u32;
+        let at = |i: u32| std::f64::consts::TAU * 2.0 * f64::from(i) / f64::from(n);
+        let ring = |i: u32| [0.3, 1.0].map(|r| [r * at(i).cos(), at(i) * 0.05, -r * at(i).sin()]);
+        let ramp = Mesh {
+            positions: (0..=n).flat_map(ring).collect(),
+            faces: (0..n)
+                .map(|i| crate::Face {
+                    indices: vec![2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2],
+                    uvs: Vec::new(),
+                    tag: None,
+                })
+                .collect(),
+            colors: Vec::new(),
+        };
+        let a = atlas(&ramp);
+        let mut taken = HashSet::new();
+        for f in &a.faces {
+            let q: Vec<DVec2> = f
+                .uvs
+                .iter()
+                .map(|u| glam::Vec2::from_array(*u).as_dvec2())
+                .collect();
+            covers(&q, 1.0 / 300.0, |c| assert!(taken.insert(c), "{c:?} twice"));
+        }
+        assert!(taken.len() > 20_000, "{}", taken.len());
     }
 
     fn painted(m: &Mesh, text: &str) -> (Texels, Vec<Vec3>) {

@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[path = "along_ops.rs"]
 pub(super) mod along_ops;
+#[path = "bake_ops.rs"]
+pub(super) mod bake_ops;
 #[path = "beast_ops.rs"]
 mod beast_ops;
 #[path = "break_ops.rs"]

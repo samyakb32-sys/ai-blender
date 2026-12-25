@@ -535,8 +535,14 @@ fn surface(in: VertexOut, front: bool) -> Surface {
     // glTF normal map points up the image (against v), but t must follow u.
     let t = -(dp2perp * duv1.x + dp1perp * duv2.x);
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
-    let perturbed = normalize(t * inv * tn.x + b * inv * tn.y + n * tn.z);
+    // As glTF has it: t goes where u grows on the surface, b stands square to it, and both are
+    // as long as n, also where the picture lies askew.
+    var along = cross(b, n);
+    along = along * select(-1.0, 1.0, dot(along, t) >= 0.0);
+    var across = cross(n, along);
+    across = across * select(-1.0, 1.0, dot(across, b) >= 0.0);
+    let inv = inverseSqrt(max(dot(along, along), 1e-20));
+    let perturbed = normalize((along * tn.x + across * tn.y) * inv + n * tn.z);
     // Without UV variation there is no frame; keep the geometric normal.
     s.n = select(n, perturbed, max(dot(t, t), dot(b, b)) > 1e-20);
     let mr = textureSample(t_mr, s_mat, in.uv);

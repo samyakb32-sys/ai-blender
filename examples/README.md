@@ -46,6 +46,7 @@ is printed per request.
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
+| `bake.jsonl` | `node.bake`: a car and a walking, talking person, each beside its double baked into one light mesh with one set of pictures; the person as GLB; pictures too large are rejected |
 | `scans.jsonl` | `mesh.import` of a coloured PLY scan and of a 3MF print file in inches with parts made of parts; a cloud of points without faces is rejected (needs `--assets examples/assets`) |
 | `layers.jsonl` | One view as a picture and as `base_color`, `normal`, `surface`, `depth` and `object_id`, for work in other programs; an unknown pass is rejected |
 | `speak.jsonl` | `character.speak`: a woman and a dog talk, in English and Hindi, as a film with made voices (`say`) and subtitles; saying nothing is rejected |

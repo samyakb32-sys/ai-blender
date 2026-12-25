@@ -7268,6 +7268,70 @@
         },
         {
           "additionalProperties": false,
+          "description": "Many parts and materials become one light mesh with one material, as games and the web want\nthem: far fewer triangles, and pictures that keep colour, bumps, shine, glow and the shade of\nnooks. Joints, turning wheels, faces that smile and talk go on working. Makes a node `id` below\n`node`, with `{id}_mesh`, `{id}_mat` and pictures `{id}_color`, `{id}_normal`, `{id}_surface`\n(red shade, green roughness, blue metal) and, if it glows, `{id}_glow`. It takes the place of\nthe parts, unless `keep`.",
+          "properties": {
+            "frame": {
+              "description": "Frame at whose pose it is made, default none: at rest.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "keep": {
+              "description": "Leaves the parts as they are, beside the new node. Default false: they go.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "node": {
+              "description": "A node with a mesh, or a group: `model.create`, a character, an animal, an import. All\nthat is visible below it goes in.",
+              "type": "string"
+            },
+            "occlusion": {
+              "description": "Shade in nooks where little light gets in. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "node.bake",
+              "type": "string"
+            },
+            "size": {
+              "description": "Side of the pictures in pixels, 64 to 2048. Default 1024.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "triangles": {
+              "description": "Triangles to end up with, about. Default an eighth of what there is, 1000 to 15000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.\nMakes a group `id` with, for each colour, a node such as `{id}_ff8800`, its mesh\n`{id}_ff8800_mesh` and material `{id}_ff8800_mat`. Fills, strokes, holes, clips and text are\ntaken; a gradient becomes its mean colour. What lies over something else is let into it.",
           "properties": {
             "at": {

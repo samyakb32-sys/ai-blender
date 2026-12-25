@@ -903,7 +903,7 @@ pub fn decimate(m: &Mesh, target: usize) -> Mesh {
 }
 
 /// The point of a triangle nearest to `p`.
-fn nearest(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
+pub fn nearest(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {

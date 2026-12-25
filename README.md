@@ -863,6 +863,27 @@ keyframes:
   part: a number across a gap between two nodes needs two. It does not follow the shapes of a face (a smile), and
   nothing sticks to liquids.
 
+### One light mesh for games and the web
+
+![A car of 37,954 triangles beside its baked double of 5,000, and a walking person of 151,000 beside one of 8,000](docs/images/bake.jpg)
+*`examples/bake.jsonl`: left the full things, right what `node.bake` made of them. A car goes from 20 parts and 37,954
+triangles to one mesh of 5,000, a person from 9 parts and 151,226 to one of 8,000 that still walks and talks*
+
+```json
+{"op":"node.bake","id":"mia_light","node":"mia","triangles":8000}
+```
+
+- Everything visible below `node` becomes one mesh with one material and pictures of its own: colour, normal,
+  surface (shade of nooks, roughness, metal) and glow. UVs do not overlap. `size` is their side (64 to 2048, default 1024).
+- It takes the parts' place: `character.move`, `character.speak`, `shape.set`, `node.move` with wheels and tracks go on
+  working, before or after. With `keep` the parts stay too.
+- Fur, eyebrows and pictures stuck on are painted onto what they lie on; a head of hair gets a shell of its own. Faces that
+  no one can see from outside are left out, and faces that talk get more of the picture.
+- Bumps smaller than the triangles are in the normal map, so only the outline is coarser.
+- Glass is painted with what is behind it. Cloth, liquids and hair in the wind stay as they are at `frame`. Things
+  of many loose bits, such as leaves, cannot get much lighter; the answer warns when `triangles` was not reached.
+- The person as GLB with its movement is 2.2 MB.
+
 ### Characters that move by themselves
 
 ![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)
@@ -1819,7 +1840,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `node.decal`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

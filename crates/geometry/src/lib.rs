@@ -22,6 +22,7 @@ pub mod fracture;
 pub mod hair;
 pub mod modify;
 pub mod noise;
+pub mod onto;
 pub mod par;
 pub mod particles;
 pub mod path;

@@ -158,6 +158,8 @@ pub enum Op {
     CameraLookAt(CameraLookAt),
     #[serde(rename = "node.decal")]
     NodeDecal(NodeDecal),
+    #[serde(rename = "node.bake")]
+    NodeBake(NodeBake),
     #[serde(rename = "model.svg")]
     ModelSvg(ModelSvg),
     #[serde(rename = "model.create")]
@@ -284,6 +286,7 @@ impl Op {
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
             Op::NodeDecal(_) => "node.decal",
+            Op::NodeBake(_) => "node.bake",
             Op::ModelSvg(_) => "model.svg",
             Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
@@ -3299,6 +3302,36 @@ pub struct NodeDecal {
     pub frame: Option<u32>,
 }
 
+/// Many parts and materials become one light mesh with one material, as games and the web want
+/// them: far fewer triangles, and pictures that keep colour, bumps, shine, glow and the shade of
+/// nooks. Joints, turning wheels, faces that smile and talk go on working. Makes a node `id` below
+/// `node`, with `{id}_mesh`, `{id}_mat` and pictures `{id}_color`, `{id}_normal`, `{id}_surface`
+/// (red shade, green roughness, blue metal) and, if it glows, `{id}_glow`. It takes the place of
+/// the parts, unless `keep`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeBake {
+    pub id: String,
+    /// A node with a mesh, or a group: `model.create`, a character, an animal, an import. All
+    /// that is visible below it goes in.
+    pub node: String,
+    /// Triangles to end up with, about. Default an eighth of what there is, 1000 to 15000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triangles: Option<u32>,
+    /// Side of the pictures in pixels, 64 to 2048. Default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// Shade in nooks where little light gets in. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion: Option<bool>,
+    /// Leaves the parts as they are, beside the new node. Default false: they go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
+    /// Frame at whose pose it is made, default none: at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+}
+
 /// A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.
 /// Makes a group `id` with, for each colour, a node such as `{id}_ff8800`, its mesh
 /// `{id}_ff8800_mesh` and material `{id}_ff8800_mat`. Fills, strokes, holes, clips and text are
@@ -5720,6 +5753,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "node.decal" => {
             r#"{"op":"node.decal","id":"label","node":"bottle","path":"label.png","width":0.12,"wrap":true}"#
         }
+        "node.bake" => {
+            r#"{"op":"node.bake","id":"car_light","node":"car","triangles":5000,"size":1024}"#
+        }
         "model.svg" => {
             r#"{"op":"model.svg","id":"logo","path":"logo.svg","width":0.4,"depth":0.02,"bevel":0.001}"#
         }
@@ -5831,6 +5867,10 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "decal" | "decal.create" | "mesh.decal" | "material.decal" | "sticker" | "node.sticker"
         | "sticker.create" | "label.create" | "node.label" | "texture.project" | "node.project"
         | "decal.project" | "node.paint" => "node.decal",
+        "bake" | "mesh.bake" | "node.lowpoly" | "mesh.lowpoly" | "node.join" | "mesh.join"
+        | "node.merge" | "mesh.merge" | "node.optimize" | "mesh.optimize" | "node.simplify"
+        | "mesh.lod" | "node.lod" | "mesh.atlas" | "material.merge" | "material.atlas"
+        | "node.flatten" | "model.bake" | "character.bake" => "node.bake",
         "mesh.svg" | "svg" | "svg.import" | "svg.create" | "import.svg" | "scene.svg"
         | "node.svg" | "curve.import" | "curve.svg" | "mesh.logo" | "logo" | "logo.create"
         | "model.logo" | "drawing.import" => "model.svg",
