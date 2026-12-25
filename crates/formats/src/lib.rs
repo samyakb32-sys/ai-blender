@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub mod fbx;
 mod gather;
 pub mod glb;
+pub mod still;
 pub mod usd;
 
 /// A file with what lies beside it.

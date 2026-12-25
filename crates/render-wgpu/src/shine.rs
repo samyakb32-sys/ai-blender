@@ -389,6 +389,8 @@ pub struct Tracer<'a> {
     tonemap: Tonemap,
     /// Light that shows as the background, unless that is the sky.
     background: Option<Vec3>,
+    /// The floor is not there for eyes that look straight at it.
+    bare_floor: bool,
     /// Where the picture is taken from.
     eye: Vec3,
 }
@@ -400,6 +402,7 @@ impl<'a> Tracer<'a> {
         around: &'a Around,
         tonemap: Tonemap,
         background: Option<[f64; 3]>,
+        bare_floor: bool,
         eye: Vec3,
     ) -> Tracer<'a> {
         Tracer {
@@ -407,6 +410,7 @@ impl<'a> Tracer<'a> {
             light,
             around,
             tonemap,
+            bare_floor,
             eye,
             background: background.map(|b| {
                 Vec3::from_array(b.map(|c| {
@@ -872,14 +876,33 @@ impl<'a> Tracer<'a> {
                 return c.min(Vec3::splat(most));
             }
         }
-        let Some(h) = hit else {
+        let Some(mut h) = hit else {
             return self.nothing(dir, p.straight);
         };
+        // A glass on a table: both are at the same place, and rounding would say which is met
+        // first. It is always the glass that ends.
+        if let Some(own) = p.inside.object().filter(|o| *o != self.scene.index(h.tri)) {
+            let skin = self.scene.skin(org + dir * h.t);
+            let near = 2.0 * skin / self.scene.geometric(h.tri).dot(dir).abs().max(1e-3);
+            let end = self
+                .scene
+                .trace_own(org, dir, (h.t - near, h.t + near), own);
+            let leaves = |e: &crate::bvh::Hit| {
+                let out = self.scene.geometric(e.tri).dot(dir) >= 0.0;
+                out && !(e.t < p.crossed.reach && p.crossed.has((own, false)))
+            };
+            h = end.filter(leaves).unwrap_or(h);
+        }
         let s = self.surface(&h, org, dir);
         let p = Path {
             crossed: p.crossed.and((s.object, s.front), h.t),
             ..p
         };
+        // Out of the bottom of a glass that stands on it the floor is still seen.
+        let bare = self.bare_floor && p.straight && p.inside.object().is_none();
+        if bare && self.scene.object(h.tri).ground {
+            return self.nothing(dir, true);
+        }
         let mut c = self.shade(&s, dir, p);
         if let Some(k) = p.inside.object().and_then(|o| {
             let o = &self.scene.objects[o as usize];

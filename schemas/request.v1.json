@@ -507,6 +507,26 @@
           "const": "usda",
           "description": "USD as text; textures are written beside it.",
           "type": "string"
+        },
+        {
+          "const": "stl",
+          "description": "For 3D printers: shape only, in millimetres, Z up, standing on the plate.",
+          "type": "string"
+        },
+        {
+          "const": "3mf",
+          "description": "For 3D printers, with the colours of the materials; otherwise as `stl`.",
+          "type": "string"
+        },
+        {
+          "const": "obj",
+          "description": "Shape, materials (`.mtl` beside it) and pictures of one moment, in metres, Y up.",
+          "type": "string"
+        },
+        {
+          "const": "ply",
+          "description": "Shape and point colours of one moment, in metres, Y up.",
+          "type": "string"
         }
       ]
     },
@@ -8779,6 +8799,11 @@
                 "null"
               ]
             },
+            "transparent": {
+              "default": false,
+              "description": "Nothing behind the objects: a PNG with alpha, to lay over web pages, slides or other\npictures. Soft edges, glass, smoke and glow are as see-through as they should be; with\n`ground: true` only the shadows of the floor are left. The sky or photo still gives light.\nRenders everything twice.",
+              "type": "boolean"
+            },
             "video": {
               "anyOf": [
                 {
@@ -8806,8 +8831,25 @@
                 "null"
               ]
             },
+            "detail": {
+              "description": "With `solid`: cells along the longest side, 16 to 500. Default 200.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "format": {
               "$ref": "#/$defs/ExportFormat"
+            },
+            "frame": {
+              "description": "stl, 3mf, obj, ply: the moment to write. Default: the pose without keys.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "inline": {
               "default": false,
@@ -8817,6 +8859,16 @@
             "kind": {
               "const": "export",
               "type": "string"
+            },
+            "nodes": {
+              "description": "stl, 3mf, obj, ply: only these nodes and what is below them.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "path": {
               "description": "File path relative to the output root. Without it the artifact is kept in memory only.",
@@ -8828,6 +8880,19 @@
             "sidecar": {
               "default": false,
               "description": "GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to\n`path` as `<stem>.sidecar.json`.",
+              "type": "boolean"
+            },
+            "size_mm": {
+              "description": "stl, 3mf, obj, ply: the longest side in millimetres. Default: life size.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "solid": {
+              "default": false,
+              "description": "stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps\ngo, sheets (cloth, hair, leaves) become thin walls, hollows are filled.",
               "type": "boolean"
             }
           },

@@ -9314,6 +9314,17 @@
           ],
           "description": "For renders: what the renderer did and reused."
         },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For stl, 3mf, obj and ply files: what is in them."
+        },
         "warnings": {
           "items": {
             "type": "string"
@@ -10418,6 +10429,43 @@
       "required": [
         "at",
         "radius"
+      ],
+      "type": "object"
+    },
+    "ShapeReport": {
+      "properties": {
+        "closed": {
+          "description": "Every mesh is closed, as slicers want it.",
+          "type": "boolean"
+        },
+        "size_mm": {
+          "description": "Width, height and depth as the scene stands, in millimetres.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "triangles": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "volume_cm3": {
+          "description": "How much a closed body holds; several bodies are added up.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "size_mm",
+        "triangles",
+        "closed"
       ],
       "type": "object"
     },

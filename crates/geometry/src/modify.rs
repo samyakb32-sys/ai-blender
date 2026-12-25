@@ -1033,6 +1033,169 @@ fn distances(tris: &[[DVec3; 3]], lo: DVec3, cell: f64, n: [usize; 3]) -> Vec<f6
     out
 }
 
+/// One closed skin round everything there is, open sheets and overlapping parts included, with
+/// `detail` cells along the longest side. What cannot be reached from outside is filled. It lies
+/// about half a cell outside of the surfaces, so that sheets become thin walls.
+pub fn envelope(m: &Mesh, detail: u32) -> Option<Mesh> {
+    let b = m.local_bounds();
+    let tris = corners(m);
+    if tris.is_empty() || size(&b) <= 0.0 {
+        return None;
+    }
+    let cell = size(&b) / f64::from(detail);
+    // More than a cell, so that no step of the grid goes through a sheet to its other side.
+    let half = 1.02 * cell;
+    let lo = b.min - cell * 3.5;
+    let n = ((b.max + cell * 3.5 - lo) / cell).ceil() + 1.0;
+    let n = n.to_array().map(|v| v as usize);
+    let mut values = near_field(&tris, lo, cell, n, cell * 2.2);
+    values.iter_mut().for_each(|v| *v -= half);
+
+    // From a corner into all that is free; the rest is solid.
+    let step = [1, n[0], n[0] * n[1]];
+    let mut free = vec![false; values.len()];
+    let mut open = vec![0usize];
+    free[0] = true;
+    while let Some(i) = open.pop() {
+        let at = [i % n[0], i / n[0] % n[1], i / step[2]];
+        for a in 0..3 {
+            let sides = [
+                (at[a] > 0).then(|| i.wrapping_sub(step[a])),
+                (at[a] + 1 < n[a]).then(|| i + step[a]),
+            ];
+            for j in sides.into_iter().flatten() {
+                if !free[j] && values[j] > 0.0 {
+                    free[j] = true;
+                    open.push(j);
+                }
+            }
+        }
+    }
+    for (v, f) in values.iter_mut().zip(&free) {
+        if !f {
+            *v = -v.abs().max(cell * 1e-3);
+        }
+    }
+    drop(free);
+
+    // Where solid cells meet only along an edge or at a corner the skin would touch itself:
+    // one more is filled, until there is no such place.
+    let mut fill: Vec<usize> = (0..values.len()).collect();
+    while !fill.is_empty() {
+        let mut next = Vec::new();
+        for i in fill {
+            let at = [i % n[0], i / n[0] % n[1], i / step[2]];
+            if (0..3).any(|a| at[a] + 1 >= n[a]) {
+                continue;
+            }
+            let of = |c: usize| {
+                i + (0..3)
+                    .map(|a| if c >> a & 1 == 1 { step[a] } else { 0 })
+                    .sum::<usize>()
+            };
+            let solid = |values: &[f64], c: usize| values[of(c)] < 0.0;
+            let first = solid(&values, 0);
+            if (1..8).all(|c| solid(&values, c) == first) {
+                continue;
+            }
+            let mut found = None;
+            for (a, b) in [(1, 2), (1, 4), (2, 4)] {
+                for side in [0, 7 - a - b] {
+                    let c = [side, side + a, side + b, side + a + b].map(|c| solid(&values, c));
+                    if c[0] == c[3] && c[1] == c[2] && c[0] != c[1] {
+                        found = Some(if c[0] { side + a } else { side });
+                    }
+                }
+            }
+            for c in 0..4 {
+                let count = (0..8).filter(|c| solid(&values, *c)).count();
+                let two = solid(&values, c) && solid(&values, 7 - c) && count == 2;
+                let six = !solid(&values, c) && !solid(&values, 7 - c) && count == 6;
+                if two {
+                    found = found.or(Some(c ^ 1));
+                } else if six {
+                    found = found.or(Some(c));
+                }
+            }
+            if let Some(c) = found {
+                let j = of(c);
+                values[j] = -cell * 0.05;
+                // Everything round it is looked at again.
+                for d in 0..8usize {
+                    let back = (0..3).map(|a| if d >> a & 1 == 1 { step[a] } else { 0 });
+                    next.push(j.saturating_sub(back.sum::<usize>()));
+                }
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        fill = next;
+    }
+    let (mut points, quads) = crate::sculpt::surface(lo, cell, n, values);
+    // Half of what it stands off is taken back.
+    let mut up = vec![DVec3::ZERO; points.len()];
+    for q in &quads {
+        let p = q.map(|i| points[i as usize]);
+        let n = (p[2] - p[0]).cross(p[3] - p[1]);
+        q.iter().for_each(|i| up[*i as usize] += n);
+    }
+    for (p, n) in points.iter_mut().zip(up) {
+        *p -= n.normalize_or_zero() * (half * 0.5);
+    }
+    Some(Mesh {
+        positions: points.iter().map(|p| p.to_array()).collect(),
+        faces: quads
+            .iter()
+            .map(|q| Face {
+                indices: q.to_vec(),
+                uvs: Vec::new(),
+                tag: None,
+            })
+            .collect(),
+        colors: Vec::new(),
+    })
+}
+
+/// Distance to the nearest triangle on a grid, at most `band`.
+fn near_field(tris: &[[DVec3; 3]], lo: DVec3, cell: f64, n: [usize; 3], band: f64) -> Vec<f64> {
+    let mut out = vec![band; n[0] * n[1] * n[2]];
+    for t in tris {
+        let (min, max) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+        let first = ((min - band - lo) / cell)
+            .ceil()
+            .max(DVec3::ZERO)
+            .to_array();
+        let last = ((max + band - lo) / cell).floor().to_array();
+        let up = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        for k in first[2] as usize..=(last[2] as usize).min(n[2] - 1) {
+            for j in first[1] as usize..=(last[1] as usize).min(n[1] - 1) {
+                let row = (k * n[1] + j) * n[0];
+                let p = lo + DVec3::new(0.0, j as f64, k as f64) * cell;
+                // Only as far along the row as its plane is near.
+                let (off, tilt) = ((p - t[0]).dot(up), up.x * cell);
+                let (mut a, mut b) = (first[0], last[0].min((n[0] - 1) as f64));
+                if tilt.abs() > 1e-9 * cell {
+                    let (u, v) = ((-band - off) / tilt, (band - off) / tilt);
+                    a = a.max(u.min(v).floor());
+                    b = b.min(u.max(v).ceil());
+                } else if off.abs() > band {
+                    continue;
+                }
+                if a > b {
+                    continue;
+                }
+                for i in a as usize..=b as usize {
+                    let p = p + DVec3::X * (i as f64 * cell);
+                    let d = nearest(p, *t).distance(p);
+                    let o = &mut out[row + i];
+                    *o = o.min(d);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Puts points onto the nearest spot of another surface, `off` in front of it. Only those
 /// within `reach`.
 pub fn wrap(m: &Mesh, onto: &Mesh, off: f64, reach: f64) -> Mesh {
@@ -1130,6 +1293,41 @@ mod tests {
         assert!(t.closed_manifold, "{t:?}");
         let v = m.volume();
         assert!((v - volume).abs() <= off, "{v} is not {volume}");
+    }
+
+    #[test]
+    fn an_envelope_closes_what_is_open() {
+        // A sheet becomes a wall, a box without a lid a cup, a closed one is filled.
+        let sheet = Mesh::plane([1.0, 1.0], 1);
+        let e = envelope(&sheet, 50).unwrap();
+        closed(&e, 0.0204 * 1.0204 * 1.0204, 0.003);
+        let mut cup = cube();
+        cup.faces.remove(0);
+        let e = envelope(&cup, 40).unwrap();
+        assert!(e.volume() < 0.25, "{}", e.volume());
+        closed(&e, e.volume(), 0.0);
+        let shell = shell(&cube(), 0.05, -1.0);
+        closed(&envelope(&shell, 40).unwrap(), 1.0255f64.powi(3), 0.01);
+        // Many needles that touch and cross at all angles.
+        let mut many = Mesh::cuboid([0.01; 3]);
+        for k in 0..60 {
+            let a = f64::from(k);
+            let mut one = Mesh::cuboid([0.004, 0.9, 0.004]);
+            let turn = glam::DQuat::from_euler(glam::EulerRot::XYZ, a, a * 1.7, a * 0.3);
+            for p in &mut one.positions {
+                *p = (turn * DVec3::from_array(*p)).to_array();
+            }
+            let first = many.positions.len() as u32;
+            many.positions.extend(one.positions);
+            for mut f in one.faces {
+                f.indices.iter_mut().for_each(|i| *i += first);
+                many.faces.push(f);
+            }
+        }
+        for detail in [30, 61, 90] {
+            let e = envelope(&many, detail).unwrap();
+            closed(&e, e.volume(), 0.0);
+        }
     }
 
     #[test]

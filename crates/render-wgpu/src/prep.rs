@@ -785,6 +785,8 @@ pub struct ViewSetup<'a> {
     pub bands: u32,
     /// Colour behind everything (linear), unless the sky shows there.
     pub background: Option<[f64; 3]>,
+    /// The floor shows only the shadows on it.
+    pub bare_floor: bool,
 }
 
 /// Environment luminance follows the key light: 0.3 of a white surface's luminance under it,
@@ -836,7 +838,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     }
     u.gi[0] = v.gi_texel as f32;
     if let Some([r, g, b]) = v.background.map(|b| b.map(|c| c as f32)) {
-        u.background = [r, g, b, 1.0];
+        u.background = [r, g, b, if v.bare_floor { 2.0 } else { 1.0 }];
     } else {
         let mut turn = v.view;
         turn.w_axis = glam::DVec4::W;

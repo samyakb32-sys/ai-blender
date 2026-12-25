@@ -21,6 +21,7 @@
 //! 2, `E3_RENDER_SLOTS` overrides) so GPU work, readback and PNG encoding (on worker
 //! threads) overlap. Responses report what was reused in `RenderStats`.
 
+mod alpha;
 mod ao;
 mod area;
 mod blur;
@@ -141,6 +142,9 @@ impl RenderBackend for GpuRenderer {
     fn render(&self, scene: &Scene, job: &RenderJob) -> Result<RenderOutput, ErrorInfo> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let gpu = ensure(&mut st)?;
+        if job.transparent {
+            return alpha::render(scene, job, |job| render(gpu, scene, job, self.slots));
+        }
         render(gpu, scene, job, self.slots)
     }
 }
@@ -790,6 +794,7 @@ fn render(
                             &near_light,
                             job.tonemap,
                             background,
+                            job.transparent,
                             eye,
                         )
                     });
@@ -825,6 +830,7 @@ fn render(
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                         traced_panels,
                         background,
+                        bare_floor: job.transparent,
                         bands,
                     });
                     if let Some((s, _)) = &seen {

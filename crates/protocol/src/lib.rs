@@ -4360,7 +4360,7 @@ impl RenderSettings {
         r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
         r.quality = r.quality.or_else(|| self.quality.clone());
         r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
-        r.background = r.background.or(self.background);
+        r.background = r.background.or(self.background.filter(|_| !r.transparent));
         r.ground = r.ground.or(self.ground);
         r.ao = r.ao.or(self.ao);
         r.reflections = r.reflections.or(self.reflections);
@@ -4517,6 +4517,32 @@ impl RenderRequest {
             let m = "background must be linear RGB with values from 0 to 1".to_owned();
             return Err(bad(&format!("/background/{i}"), m));
         }
+        if self.transparent {
+            let paper = self.drawn.as_ref().map(|d| d.look().style);
+            let paper = paper.is_some_and(|s| matches!(s.as_deref(), Some("ink" | "pencil")));
+            for (wrong, name, why) in [
+                (
+                    self.background.is_some(),
+                    "background",
+                    "is a colour behind everything",
+                ),
+                (
+                    self.gif.is_some(),
+                    "gif",
+                    "cannot be see-through; use frames, one PNG each",
+                ),
+                (
+                    self.video.is_some(),
+                    "video",
+                    "cannot be see-through; use frames, one PNG each",
+                ),
+                (paper, "drawn", "is on paper; with transparent use cartoon"),
+            ] {
+                if wrong {
+                    return Err(bad(&format!("/{name}"), format!("{name} {why}")));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -4609,6 +4635,12 @@ pub struct RenderRequest {
     /// light and is not seen in reflections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<[f64; 3]>,
+    /// Nothing behind the objects: a PNG with alpha, to lay over web pages, slides or other
+    /// pictures. Soft edges, glass, smoke and glow are as see-through as they should be; with
+    /// `ground: true` only the shadows of the floor are left. The sky or photo still gives light.
+    /// Renders everything twice.
+    #[serde(default)]
+    pub transparent: bool,
     /// Draw a matte floor at y = 0 (or under the lowest object) that receives shadows and
     /// fades into the background, so objects read as standing on something. Not counted
     /// as an object. Default false.
@@ -4873,6 +4905,15 @@ pub enum ExportFormat {
     Usdz,
     /// USD as text; textures are written beside it.
     Usda,
+    /// For 3D printers: shape only, in millimetres, Z up, standing on the plate.
+    Stl,
+    /// For 3D printers, with the colours of the materials; otherwise as `stl`.
+    #[serde(rename = "3mf")]
+    ThreeMf,
+    /// Shape, materials (`.mtl` beside it) and pictures of one moment, in metres, Y up.
+    Obj,
+    /// Shape and point colours of one moment, in metres, Y up.
+    Ply,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -4888,6 +4929,22 @@ pub struct ExportRequest {
     /// Include the bytes as base64 in the response.
     #[serde(default)]
     pub inline: bool,
+    /// stl, 3mf, obj, ply: the moment to write. Default: the pose without keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<f64>,
+    /// stl, 3mf, obj, ply: only these nodes and what is below them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+    /// stl, 3mf, obj, ply: the longest side in millimetres. Default: life size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mm: Option<f64>,
+    /// stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps
+    /// go, sheets (cloth, hair, leaves) become thin walls, hollows are filled.
+    #[serde(default)]
+    pub solid: bool,
+    /// With `solid`: cells along the longest side, 16 to 500. Default 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
     /// GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to
     /// `path` as `<stem>.sidecar.json`.
     #[serde(default)]
@@ -5071,10 +5128,25 @@ pub struct OutputResult {
     pub render: Option<RenderStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film: Option<FilmReport>,
+    /// For stl, 3mf, obj and ply files: what is in them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ShapeReport {
+    /// Width, height and depth as the scene stands, in millimetres.
+    pub size_mm: [f64; 3],
+    pub triangles: usize,
+    /// Every mesh is closed, as slicers want it.
+    pub closed: bool,
+    /// How much a closed body holds; several bodies are added up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_cm3: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

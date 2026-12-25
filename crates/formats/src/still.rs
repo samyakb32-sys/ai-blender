@@ -1,0 +1,541 @@
+//! One moment of a scene as plain shapes: STL and 3MF for 3D printers, OBJ and PLY for
+//! everything else that knows no scenes.
+
+use crate::Files;
+use engine3d_geometry::{modify, Face, Mesh};
+use engine3d_protocol::{ErrorCode, ErrorInfo, ShapeReport};
+use engine3d_scene::model::Material;
+use engine3d_scene::{Pose, Scene};
+use glam::DVec3;
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Stl,
+    ThreeMf,
+    Obj,
+    Ply,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub frame: Option<f64>,
+    pub nodes: Option<Vec<String>>,
+    pub size_mm: Option<f64>,
+    pub solid: bool,
+    pub detail: Option<u32>,
+}
+
+struct Part {
+    name: String,
+    mesh: Mesh,
+    /// Corners of the triangles, by point.
+    triangles: Vec<[u32; 3]>,
+    material: Option<String>,
+}
+
+fn bad(field: &str, m: String) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{field}"))
+}
+
+/// Writes one moment. `stem` names the files beside it.
+pub fn export(
+    scene: &Scene,
+    kind: Kind,
+    o: &Options,
+    stem: &str,
+) -> Result<(Files, ShapeReport), ErrorInfo> {
+    if let Some(s) = o.size_mm.filter(|s| !(0.1..=1e6).contains(s)) {
+        return Err(bad("size_mm", format!("must be 0.1 to 1000000, got {s}")));
+    }
+    if o.detail.is_some() && !o.solid {
+        return Err(bad("detail", "goes with solid: true".into()));
+    }
+    let detail = o.detail.unwrap_or(200);
+    if !(16..=500).contains(&detail) {
+        return Err(bad("detail", format!("must be 16 to 500, got {detail}")));
+    }
+    if let Some(f) = o.frame.filter(|f| !f.is_finite() || f.abs() > 1e7) {
+        return Err(bad("frame", format!("{f} is no frame")));
+    }
+    let mut parts = gather(scene, o)?;
+    if parts.is_empty() {
+        let e = ErrorInfo::new(ErrorCode::InvalidValue, "there is no visible mesh to write");
+        return Err(match &o.nodes {
+            Some(_) => e.with_path("/nodes"),
+            None => e,
+        });
+    }
+    let mut warnings = Vec::new();
+    if o.solid {
+        let mut all = Mesh {
+            positions: Vec::new(),
+            faces: Vec::new(),
+            colors: Vec::new(),
+        };
+        for p in &parts {
+            let first = all.positions.len() as u32;
+            all.positions.extend(&p.mesh.positions);
+            all.faces.extend(p.triangles.iter().map(|t| Face {
+                indices: t.map(|i| i + first).to_vec(),
+                uvs: Vec::new(),
+                tag: None,
+            }));
+        }
+        let one = modify::envelope(&all, detail);
+        let one = one.ok_or_else(|| bad("solid", "there is nothing to join".into()))?;
+        let name = match parts.as_slice() {
+            [p] => p.name.clone(),
+            _ => stem.to_owned(),
+        };
+        let first = parts[0].material.clone();
+        let same = parts.iter().all(|p| p.material == first);
+        parts = vec![part(name, one, first.filter(|_| same))];
+        if kind != Kind::Stl && !same {
+            warnings.push("one body has one colour: those of its parts are left out".into());
+        }
+    }
+
+    let (mut lo, mut hi) = (DVec3::MAX, DVec3::MIN);
+    for p in parts.iter().flat_map(|p| &p.mesh.positions) {
+        let p = DVec3::from_array(*p);
+        (lo, hi) = (lo.min(p), hi.max(p));
+    }
+    let longest = (hi - lo).max_element();
+    if !longest.is_finite() || longest <= 0.0 {
+        return Err(bad("nodes", "what there is has no size".into()));
+    }
+    // Millimetres for one metre of the scene.
+    let mm = o.size_mm.map_or(1000.0, |s| s / longest);
+    let printer = matches!(kind, Kind::Stl | Kind::ThreeMf);
+    if printer && o.size_mm.is_none() && longest > 0.5 {
+        warnings.push(format!(
+            "{:.0} mm long, as in the scene; size_mm makes it fit a printer",
+            longest * 1000.0
+        ));
+    }
+    let open: Vec<bool> = parts
+        .iter()
+        .map(|p| {
+            modify::weld(&p.mesh, longest * 1e-7)
+                .topology()
+                .boundary_edges
+                > 0
+        })
+        .collect();
+    if printer && open.contains(&true) {
+        let names: Vec<&str> = parts
+            .iter()
+            .zip(&open)
+            .filter(|(_, o)| **o)
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        let more = names.len().saturating_sub(8);
+        warnings.push(format!(
+            "not closed, so a slicer may leave holes: {}{}; solid:true makes one closed body",
+            names[..names.len() - more].join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let closed = !open.contains(&true);
+    let volume = |p: &Part| -> f64 {
+        let at = |i: u32| DVec3::from_array(p.mesh.positions[i as usize]) - lo;
+        let of = |t: &[u32; 3]| at(t[0]).dot(at(t[1]).cross(at(t[2]))) / 6.0;
+        p.triangles.iter().map(of).sum()
+    };
+    let report = ShapeReport {
+        size_mm: ((hi - lo) * mm)
+            .to_array()
+            .map(|v| (v * 100.0).round() / 100.0),
+        triangles: parts.iter().map(|p| p.triangles.len()).sum(),
+        closed,
+        volume_cm3: closed.then(|| {
+            let v: f64 = parts.iter().map(volume).sum();
+            let v = v * mm.powi(3) / 1000.0;
+            (v * 1000.0).round() / 1000.0
+        }),
+    };
+
+    // Printers: Z up, on the plate, in its middle. Others keep the place, in metres.
+    let mid = (lo + hi) / 2.0;
+    for p in parts.iter_mut().flat_map(|p| &mut p.mesh.positions) {
+        let q = DVec3::from_array(*p);
+        *p = if printer {
+            let q = (q - DVec3::new(mid.x, lo.y, mid.z)) * mm;
+            [q.x, -q.z, q.y]
+        } else {
+            (q * (mm / 1000.0)).to_array()
+        };
+    }
+    let mut files = match kind {
+        Kind::Stl => stl(&parts),
+        Kind::ThreeMf => three_mf(scene, &parts),
+        Kind::Obj => obj(scene, &parts, stem),
+        Kind::Ply => ply(scene, &parts),
+    }?;
+    warnings.append(&mut files.warnings);
+    files.warnings = warnings;
+    Ok((files, report))
+}
+
+fn part(name: String, mesh: Mesh, material: Option<String>) -> Part {
+    let d = mesh.to_draw_mesh();
+    let at = |i: &u32| d.source_vertex[*i as usize];
+    Part {
+        triangles: d
+            .indices
+            .chunks_exact(3)
+            .map(|t| [at(&t[0]), at(&t[1]), at(&t[2])])
+            .collect(),
+        name,
+        mesh,
+        material,
+    }
+}
+
+/// Every visible mesh in the world as at that moment.
+fn gather(scene: &Scene, o: &Options) -> Result<Vec<Part>, ErrorInfo> {
+    let wanted = match &o.nodes {
+        None => None,
+        Some(ids) => {
+            for (k, id) in ids.iter().enumerate() {
+                if !scene.nodes.contains_key(id) {
+                    let m = format!("no node named '{id}'");
+                    return Err(
+                        ErrorInfo::new(ErrorCode::UnknownNode, m).with_path(format!("/nodes/{k}"))
+                    );
+                }
+            }
+            Some(ids.iter().map(String::as_str).collect::<BTreeSet<_>>())
+        }
+    };
+    let posed = scene.posed(o.frame);
+    let pose = Pose::evaluate(&posed, o.frame);
+    let mut out = Vec::new();
+    for (id, node) in &posed.nodes {
+        let Some(asset) = node.mesh.as_ref().and_then(|m| posed.meshes.get(m)) else {
+            continue;
+        };
+        if let Some(w) = &wanted {
+            let mut up = Some(id.as_str());
+            while up.is_some_and(|u| !w.contains(u)) {
+                up = up.and_then(|u| posed.nodes.get(u)?.parent.as_deref());
+            }
+            if up.is_none() {
+                continue;
+            }
+        }
+        let Some(world) = pose.world.get(id) else {
+            continue;
+        };
+        if !posed.effectively_visible(id) || asset.mesh.faces.is_empty() {
+            continue;
+        }
+        let mut mesh = Mesh::clone(&asset.mesh);
+        match pose.skinned_positions(&posed, id) {
+            Some(points) => {
+                mesh.positions = points.iter().map(DVec3::to_array).collect();
+            }
+            None => {
+                for p in &mut mesh.positions {
+                    *p = world.transform_point3(DVec3::from_array(*p)).to_array();
+                }
+                if world.determinant() < 0.0 {
+                    for f in &mut mesh.faces {
+                        f.indices.reverse();
+                        f.uvs.reverse();
+                    }
+                }
+            }
+        }
+        out.push(part(id.clone(), mesh, node.material.clone()));
+    }
+    Ok(out)
+}
+
+fn files(bytes: Vec<u8>) -> Files {
+    Files {
+        bytes,
+        beside: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn stl(parts: &[Part]) -> Result<Files, ErrorInfo> {
+    let mut out = vec![b' '; 80];
+    let head = b"engine3d, millimetres, Z up";
+    out[..head.len()].copy_from_slice(head);
+    out.extend([0; 4]);
+    let mut n = 0u32;
+    for p in parts {
+        for t in &p.triangles {
+            let [a, b, c] = t.map(|i| DVec3::from_array(p.mesh.positions[i as usize]));
+            let up = (b - a).cross(c - a);
+            if up.length_squared() == 0.0 {
+                continue;
+            }
+            for v in [up.normalize(), a, b, c] {
+                for x in v.to_array() {
+                    out.extend((x as f32).to_le_bytes());
+                }
+            }
+            out.extend([0, 0]);
+            n += 1;
+        }
+    }
+    out[80..84].copy_from_slice(&n.to_le_bytes());
+    Ok(files(out))
+}
+
+fn material<'a>(scene: &'a Scene, p: &Part) -> Option<&'a Material> {
+    scene.materials.get(p.material.as_ref()?).map(|m| &**m)
+}
+
+/// A linear colour as bytes that screens show.
+fn shown(c: [f64; 3]) -> [u8; 3] {
+    c.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        let v = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (v * 255.0).round() as u8
+    })
+}
+
+/// Colour of each point: that of the material times that of the mesh.
+fn colors(scene: &Scene, p: &Part) -> Vec<[u8; 3]> {
+    let plain = Material::default();
+    let base = material(scene, p).unwrap_or(&plain).base_color;
+    let of = |i: usize| {
+        let own = p.mesh.colors.get(i).map_or([1.0; 3], |c| c.map(f64::from));
+        shown([0, 1, 2].map(|k| base[k] * own[k]))
+    };
+    (0..p.mesh.positions.len()).map(of).collect()
+}
+
+fn xml(s: &str) -> String {
+    let clean = s.chars().filter(|c| !c.is_control());
+    let mut out = String::new();
+    for c in clean {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn three_mf(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n<metadata name=\"Application\">engine3d</metadata>\n<resources>\n",
+    );
+    // One colour for each triangle: of its first corner.
+    let shades: Vec<Vec<[u8; 3]>> = parts.iter().map(|p| colors(scene, p)).collect();
+    let mut all: BTreeSet<[u8; 3]> = BTreeSet::new();
+    // Slicers offer a filament for each: keep them few.
+    let coarse = |c: [u8; 3]| c.map(|v| (f64::from(v) / 51.0).round() as u8 * 51);
+    let plain = |k: usize| parts[k].mesh.colors.is_empty();
+    let shade = |k: usize, i: u32| {
+        let c = shades[k][i as usize];
+        if plain(k) {
+            c
+        } else {
+            coarse(c)
+        }
+    };
+    for (k, p) in parts.iter().enumerate() {
+        all.extend(p.triangles.iter().map(|t| shade(k, t[0])));
+    }
+    let all: Vec<[u8; 3]> = all.into_iter().collect();
+    s.push_str("<basematerials id=\"1\">\n");
+    for [r, g, b] in &all {
+        let _ = writeln!(
+            s,
+            "<base name=\"#{r:02X}{g:02X}{b:02X}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>"
+        );
+    }
+    s.push_str("</basematerials>\n");
+    for (k, p) in parts.iter().enumerate() {
+        let _ = writeln!(
+            s,
+            "<object id=\"{}\" type=\"model\" name=\"{}\" pid=\"1\" pindex=\"0\"><mesh><vertices>",
+            k + 2,
+            xml(&p.name)
+        );
+        for [x, y, z] in &p.mesh.positions {
+            let _ = writeln!(s, "<vertex x=\"{x:.5}\" y=\"{y:.5}\" z=\"{z:.5}\"/>");
+        }
+        s.push_str("</vertices><triangles>\n");
+        for t in &p.triangles {
+            let [a, b, c] = t;
+            if a == b || b == c || a == c {
+                continue;
+            }
+            let i = all.binary_search(&shade(k, *a)).unwrap_or(0);
+            let _ = writeln!(
+                s,
+                "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\" pid=\"1\" p1=\"{i}\"/>"
+            );
+        }
+        s.push_str("</triangles></mesh></object>\n");
+    }
+    s.push_str("</resources>\n<build>\n");
+    for k in 0..parts.len() {
+        let _ = writeln!(s, "<item objectid=\"{}\"/>", k + 2);
+    }
+    s.push_str("</build>\n</model>\n");
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>\n";
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>\n";
+    let bytes = crate::usd::zip(&[
+        ("[Content_Types].xml".into(), types.into()),
+        ("_rels/.rels".into(), rels.into()),
+        ("3D/3dmodel.model".into(), s.into_bytes()),
+    ])?;
+    Ok(files(bytes))
+}
+
+/// A name that OBJ readers take as one word.
+fn word(s: &str) -> String {
+    let of = |c: char| {
+        if c.is_whitespace() || c.is_control() || c == '#' {
+            '_'
+        } else {
+            c
+        }
+    };
+    s.chars().map(of).collect()
+}
+
+fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
+    let stem = word(stem);
+    let mut s = format!("# engine3d, metres, Y up\nmtllib {stem}.mtl\n");
+    let (mut v, mut vt, mut vn) = (1usize, 1usize, 1usize);
+    let mut used: BTreeSet<Option<&String>> = BTreeSet::new();
+    for p in parts {
+        used.insert(p.material.as_ref());
+        let _ = writeln!(s, "o {}", word(&p.name));
+        for (i, [x, y, z]) in p.mesh.positions.iter().enumerate() {
+            let _ = write!(s, "v {x:.6} {y:.6} {z:.6}");
+            if let Some(c) = p.mesh.colors.get(i) {
+                let [r, g, b] = shown(c.map(f64::from)).map(|v| f64::from(v) / 255.0);
+                let _ = write!(s, " {r:.4} {g:.4} {b:.4}");
+            }
+            s.push('\n');
+        }
+        for [a, b] in p.mesh.faces.iter().flat_map(|f| &f.uvs) {
+            // Pictures begin at the bottom there, at the top here.
+            let _ = writeln!(s, "vt {a:.6} {:.6}", 1.0 - b);
+        }
+        let normals = crate::gather::normals(&p.mesh);
+        for [x, y, z] in &normals {
+            let _ = writeln!(s, "vn {x:.4} {y:.4} {z:.4}");
+        }
+        let _ = writeln!(s, "usemtl {}\ns 1", name_of(p.material.as_ref()));
+        for f in &p.mesh.faces {
+            let k = f.indices.len();
+            if k < 3 {
+                continue;
+            }
+            s.push('f');
+            for (c, i) in f.indices.iter().enumerate() {
+                let i = v + *i as usize;
+                let n = vn + c;
+                let _ = if f.uvs.len() == k {
+                    write!(s, " {i}/{}/{n}", vt + c)
+                } else {
+                    write!(s, " {i}//{n}")
+                };
+            }
+            s.push('\n');
+            vn += k;
+            vt += f.uvs.len();
+        }
+        v += p.mesh.positions.len();
+    }
+    let mut out = files(s.into_bytes());
+    let plain = Material::default();
+    let mut m = String::from("# engine3d\n");
+    for id in used {
+        let of = id.and_then(|i| scene.materials.get(i));
+        let of = of.map_or(&plain, |m| &**m);
+        let [r, g, b, a] = of.base_color;
+        let [er, eg, eb] = of.emissive;
+        let clear = (a * (1.0 - of.transmission)).max(0.05);
+        let shine = 1000.0 * (1.0 - of.roughness).powi(2);
+        let _ = write!(
+            m,
+            "\nnewmtl {}\nKd {r:.4} {g:.4} {b:.4}\nKs 0.5 0.5 0.5\nKe {er:.4} {eg:.4} {eb:.4}\nNs {shine:.1}\nNi {:.3}\nd {clear:.3}\nillum 2\nPr {:.3}\nPm {:.3}\n",
+            name_of(id),
+            of.ior,
+            of.roughness,
+            of.metallic
+        );
+        let picture = of.textures.get("base_color");
+        if let Some((t, asset)) = picture.and_then(|t| Some((t, scene.textures.get(t)?))) {
+            let end = if asset.mime.contains("png") {
+                "png"
+            } else {
+                "jpg"
+            };
+            let file = format!("{stem}_{}.{end}", word(t).replace(['/', '\\', ':'], "_"));
+            let _ = writeln!(m, "map_Kd {file}");
+            if !out.beside.iter().any(|b| b.0 == file) {
+                out.beside.push((file, asset.bytes.to_vec()));
+            }
+        }
+    }
+    out.beside
+        .insert(0, (format!("{stem}.mtl"), m.into_bytes()));
+    Ok(out)
+}
+
+fn name_of(id: Option<&String>) -> String {
+    id.map_or_else(|| "plain".into(), |i| word(i))
+}
+
+fn ply(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
+    let points: usize = parts.iter().map(|p| p.mesh.positions.len()).sum();
+    let faces: usize = parts.iter().map(|p| p.triangles.len()).sum();
+    let mut out = format!(
+        "ply\nformat binary_little_endian 1.0\ncomment engine3d, metres, Y up\nelement vertex {points}\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face {faces}\nproperty list uchar int vertex_indices\nend_header\n"
+    )
+    .into_bytes();
+    let mut pictures = BTreeSet::new();
+    for p in parts {
+        for (at, c) in p.mesh.positions.iter().zip(colors(scene, p)) {
+            at.iter()
+                .for_each(|x| out.extend((*x as f32).to_le_bytes()));
+            out.extend(c);
+        }
+        if material(scene, p).is_some_and(|m| m.textures.contains_key("base_color")) {
+            pictures.insert(p.name.as_str());
+        }
+    }
+    let mut first = 0u32;
+    for p in parts {
+        for t in &p.triangles {
+            out.push(3);
+            t.iter().for_each(|i| out.extend((i + first).to_le_bytes()));
+        }
+        first += p.mesh.positions.len() as u32;
+    }
+    let mut out = files(out);
+    if !pictures.is_empty() {
+        let names: Vec<&str> = pictures.into_iter().take(8).collect();
+        out.warnings.push(format!(
+            "PLY keeps no pictures (obj does): {}",
+            names.join(", ")
+        ));
+    }
+    Ok(out)
+}

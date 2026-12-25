@@ -207,6 +207,7 @@ quality for final pictures without slowing the defaults:
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
+| `transparent` | `false` | `true`: a PNG with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
@@ -282,6 +283,28 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   liquid: thin parts stay pale, deep ones get strong. The object must be closed.
 - Materials keep all this in GLB, foil and soft pictures also in FBX and USD (FBX: `opacity` only).
   No file format holds a fade: exports say which nodes are solid in them.
+
+### Cut-outs: nothing behind the objects
+
+![A dog and a glass bowl over a checkerboard, a poster and stripes](docs/images/cutout.jpg)
+*`examples/cutout.jsonl`: two PNGs with alpha, laid over other pictures afterwards (the backgrounds are not from the engine)*
+
+```json
+{"kind":"render","camera":"cam","transparent":true,"ground":true,"quality":"high","path":"dog"}
+```
+
+- For web pages, slides, thumbnails, stickers and game icons. The colour picture gets an alpha
+  channel (not premultiplied); the other passes stay as they are.
+- `ground: true` leaves only the shadows of the floor, from the sun, lamps, area lights and glass.
+- Edges, fur, glass, smoke, glow, blur and `fade` are as see-through as they should be. Laid over a colour in
+  linear light it is the picture with that `background`: within 3 of 255 levels for solid things in
+  the tests, 20 for glass, and more at blurred edges. Coloured glass is see-through equally for all three
+  colours, since a PNG has one alpha. Most programs and browsers blend in sRGB, which makes soft
+  shadows a little darker.
+- The sky or photo gives light and reflections but does not show. The floor still shows in mirrors.
+- It renders everything twice, so it takes twice as long. `grade` works on the objects alone.
+- Not with `background`, `gif`, `video`, films, or `drawn` ink and pencil (those are on paper; cartoon works).
+  For something that moves, ask for `frames`: one PNG each.
 
 ### Cartoons, ink and pencil
 
@@ -1641,6 +1664,36 @@ and the MCP preview.
   Autodesk's own library, Unity, Unreal and Apple devices, none of which run here.
 - FBX is read with ufbx (C code, compiled in) and USD with openusd (Rust). Both can be left out:
   see [Requirements and licences](#requirements-and-licences).
+
+### Files for 3D printers, and plain shapes
+
+![A person and a house, joined into one body each and read back from their STL files](docs/images/printing.jpg)
+*Two STL files that this engine wrote with `solid`, read back and rendered. Files as in `examples/printing.jsonl`*
+
+```json
+{"kind":"export","format":"stl","path":"figure.stl","frame":40,"size_mm":120,"solid":true}
+```
+
+| Format | What is in it | Units |
+|---|---|---|
+| `stl` | Shape only | millimetres, Z up, standing in the middle of the plate |
+| `3mf` | Shape, one object for each node, the plain colours of the materials | the same |
+| `obj` | Shape, corner normals, UVs, `.mtl` and pictures beside it | metres, Y up, in its place |
+| `ply` | Shape with colours of points | the same |
+
+- They hold one moment: `frame` picks it, with bent skins, shape keys, cloth and liquids as they are then.
+- `nodes` takes only these and what is below them. `size_mm` is the longest side; without it a
+  house comes out life size, and a warning says so.
+- **`solid: true` makes it printable.** Characters, trees and furniture consist of many parts that
+  cross, with open edges at sleeves and leaves. This lays one closed skin round all of it: overlaps go,
+  thin sheets become walls, hollows that cannot be reached from outside are filled. `detail` is the
+  number of cells along the longest side (16 to 500, default 200): 120 mm at 300 gives 0.4 mm. Parts
+  that touch nothing stay apart from each other. A joined body has one colour.
+- The answer's `shape` tells `size_mm`, `triangles`, `closed` and, for closed shapes, `volume_cm3`;
+  open meshes are named in a warning.
+- Tested: Blender 4.0.2 reads STL, OBJ and PLY at the right size, finds not one faulty edge in the joined
+  figure, and measures the same volume. 3MF was only checked for its structure: no slicer runs here.
+  Nothing looks for overhangs or for walls too thin for your nozzle; the slicer does.
 
 ### Blender bridge
 

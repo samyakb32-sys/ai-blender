@@ -494,6 +494,12 @@ def fuzz_files(server, rng, end):
     doc, bin_chunk = json.loads(glb[20 : 20 + size]), glb[28 + size :]
     # The other formats, from the same scene. Text is damaged as text too.
     others = {}
+    for fmt in ("stl", "3mf", "obj", "ply"):
+        out = {"kind": "export", "format": fmt, "frame": 10, "size_mm": 100, "inline": True}
+        r = server.apply("source", [], [out, {**out, "solid": True, "detail": 40}])
+        for o in r["outputs"]:
+            if not o["ok"]:
+                finding("export", json.dumps(o["error"]), SOURCE)
     for fmt in ("fbx", "usda", "usdz"):
         r = server.apply("source", [], [{"kind": "export", "format": fmt, "inline": True}])
         out = r["outputs"][0]
@@ -578,12 +584,14 @@ def fuzz_films(server, rng, end):
             kind = rng.choice([{"make": rng.choice(["step", "wind", "bell", "rain"])}, {"tune": tune, "instrument": "piano", "bpm": 200}])
             more = {"at": 0.1, "volume": rng.uniform(0, 2), "fade_in": 0.1, "fade_out": 0.1, "pan": rng.uniform(-1, 1), "pitch": rng.uniform(0.5, 2)}
             sounds.append(bent({**kind, **more}, "Sound"))
+        cut = {"kind": "render", "size": [32, 32], "camera": "cc", "transparent": True, "inline": True}
+        cut |= {k: v for k, v in {"ground": True, "quality": "high", "drawn": "cartoon", "grade": "noir"}.items() if rng.random() < 0.4}
         film = {"kind": "film", "size": [32, 32], "inline": True, "wav": True, "shots": shots, "sound": sounds}
         try:
-            r = server.apply("film", [], [film])
+            r = server.apply("film", [], [film, cut])
             for out in r["outputs"] or [r]:
                 if out["ok"]:
-                    for at in nulls(out["film"]):
+                    for at in nulls(out.get("film", {})):
                         finding("null", at, film)
                 elif not out["error"].get("path") or out["error"]["code"] == "INTERNAL":
                     finding("error", json.dumps(out["error"]), film)

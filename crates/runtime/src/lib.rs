@@ -84,6 +84,8 @@ pub struct RenderJob {
     pub tonemap: Tonemap,
     /// Colour behind everything (linear), shown as set; `None` for the default.
     pub background: Option<[f64; 3]>,
+    /// Nothing behind the objects: colour pictures with alpha. The floor leaves only its shadows.
+    pub transparent: bool,
     /// Shadow-catching floor.
     pub ground: bool,
     /// Screen-space ambient occlusion (contact shadows).
@@ -582,6 +584,7 @@ impl Runtime {
             artifacts: vec![],
             render: None,
             film: None,
+            shape: None,
             error: None,
             warnings: vec![],
         };
@@ -615,6 +618,28 @@ impl Runtime {
         req: &p::ExportRequest,
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
+        use engine3d_formats::still::Kind;
+        let still = match req.format {
+            p::ExportFormat::Stl => Some((Kind::Stl, "model/stl")),
+            p::ExportFormat::ThreeMf => Some((Kind::ThreeMf, "model/3mf")),
+            p::ExportFormat::Obj => Some((Kind::Obj, "model/obj")),
+            p::ExportFormat::Ply => Some((Kind::Ply, "application/octet-stream")),
+            _ => None,
+        };
+        if let Some((kind, mime)) = still {
+            return self.export_still(scene, req, kind, mime, result);
+        }
+        let only = [
+            (req.frame.is_some(), "frame"),
+            (req.nodes.is_some(), "nodes"),
+            (req.size_mm.is_some(), "size_mm"),
+            (req.solid, "solid"),
+            (req.detail.is_some(), "detail"),
+        ];
+        if let Some((_, name)) = only.iter().find(|o| o.0) {
+            let m = format!("{name} goes with stl, 3mf, obj and ply");
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}")));
+        }
         if req.format != p::ExportFormat::Glb {
             return self.export_other(scene, req, result);
         }
@@ -646,6 +671,39 @@ impl Runtime {
         Ok(())
     }
 
+    /// One moment as plain shapes.
+    fn export_still(
+        &self,
+        scene: &Scene,
+        req: &p::ExportRequest,
+        kind: engine3d_formats::still::Kind,
+        mime: &str,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        for (set, name) in [
+            (req.sidecar, "sidecar"),
+            (req.animation == Some(true), "animation"),
+        ] {
+            if set {
+                let m = format!("this format holds one moment, and no {name}");
+                return Err(
+                    ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}"))
+                );
+            }
+        }
+        let options = engine3d_formats::still::Options {
+            frame: req.frame,
+            nodes: req.nodes.clone(),
+            size_mm: req.size_mm,
+            solid: req.solid,
+            detail: req.detail,
+        };
+        let (out, shape) =
+            engine3d_formats::still::export(scene, kind, &options, stem(req.path.as_deref()))?;
+        result.shape = Some(shape);
+        self.store_files(out, mime, req, result)
+    }
+
     /// FBX and USD.
     fn export_other(
         &self,
@@ -659,11 +717,7 @@ impl Runtime {
         }
         let animation = req.animation.unwrap_or(true);
         let path = req.path.as_deref();
-        let name = path
-            .and_then(|p| p.rsplit(['/', '\\']).next())
-            .unwrap_or("");
-        let stem = name.rsplit_once('.').map_or(name, |s| s.0);
-        let stem = if stem.is_empty() { "scene" } else { stem };
+        let stem = stem(path);
         let (out, mime) = match req.format {
             p::ExportFormat::Fbx => (
                 engine3d_formats::fbx::export(scene, animation)?,
@@ -678,6 +732,18 @@ impl Runtime {
                 "model/vnd.usdz+zip",
             ),
         };
+        self.store_files(out, mime, req, result)
+    }
+
+    /// A file and what lies beside it.
+    fn store_files(
+        &self,
+        out: engine3d_formats::Files,
+        mime: &str,
+        req: &p::ExportRequest,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        let path = req.path.as_deref();
         result.warnings.extend(out.warnings);
         let art = self.store(out.bytes, mime, path, req.inline)?;
         result.artifacts.push(art);
@@ -685,7 +751,12 @@ impl Runtime {
         let folder = path.and_then(|p| p.rfind(['/', '\\']).map(|i| &p[..=i]));
         for (name, bytes) in out.beside {
             let to = path.map(|_| format!("{}{name}", folder.unwrap_or("")));
-            let art = self.store(bytes, "image/png", to.as_deref(), req.inline)?;
+            let mime = match name.rsplit('.').next() {
+                Some("mtl") => "model/mtl",
+                Some("jpg") => "image/jpeg",
+                _ => "image/png",
+            };
+            let art = self.store(bytes, mime, to.as_deref(), req.inline)?;
             result.artifacts.push(art);
         }
         Ok(())
@@ -989,6 +1060,7 @@ impl Runtime {
             high_quality,
             tonemap,
             background: req.background,
+            transparent: req.transparent,
             ground: req.ground.unwrap_or(false),
             ao: req.ao.unwrap_or(high_quality && !bounce && drawn.is_none()),
             reflections: req.reflections.unwrap_or(high_quality),
@@ -1321,7 +1393,7 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
                          {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb|fbx|usdz|usda\",\"path\"?}, {\"kind\":\"check\"}."
+                         {\"kind\":\"export\",\"format\":\"glb|fbx|usdz|usda|stl|3mf|obj|ply\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);
@@ -1331,4 +1403,14 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
     }
     serde_json::from_value(value)
         .map_err(|e| ErrorInfo::new(ErrorCode::InvalidRequest, e.to_string()))
+}
+
+/// Name of the file without its end; `scene` when there is none.
+fn stem(path: Option<&str>) -> &str {
+    let name = path.and_then(|p| p.rsplit(['/', '\\']).next());
+    let name = name.unwrap_or("");
+    match name.rsplit_once('.').map_or(name, |s| s.0) {
+        "" => "scene",
+        s => s,
+    }
 }

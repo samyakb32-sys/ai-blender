@@ -810,7 +810,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let side_n = flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0);
 
     // On the land of a photo: the light it had when the photo was taken.
-    let on_photo = in.ground > 0.5 && frame.disc_dir.w > 0.5;
+    // On a floor that only shows its shadows: all the light it would have with nothing on it.
+    let bare = in.ground > 0.5 && frame.background.w > 1.5;
+    let on_photo = bare || (in.ground > 0.5 && frame.disc_dir.w > 0.5);
     let coat_v = max(dot(side_n, v), 1e-4);
     let coat_f = coat * (0.04 + 0.96 * pow(1.0 - min(coat_v, 1.0), 5.0));
     let coat_a2 = coat_rough * coat_rough * coat_rough * coat_rough;
@@ -856,6 +858,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 continue;
             }
             got = got * frame.light_color[i].rgb;
+            open = open + got;
             let layer = i32(frame.light_color[i].w) - 1;
             if (layer >= 0 && clear <= 0.5) {
                 let seen = panel_shadow(layer, in.clip, in.world_pos, side_n);
@@ -943,8 +946,8 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let got = sent * n_dot_l * frame.light_color[i].rgb;
         direct = direct + got * shade;
         white = white + n_dot_l / PI * shade * frame.light_color[i].rgb;
-        if (on_photo && ld.w < 0.5 && dot(l, frame.disc_dir.xyz) > 0.99999) {
-            open = open + got;
+        if (bare || (on_photo && ld.w < 0.5 && dot(l, frame.disc_dir.xyz) > 0.99999)) {
+            open = open + got * atten;
         }
     }
 
@@ -1007,7 +1010,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     }
     o.alpha = 1.0;
     o.plain = 0.0;
-    if (frame.counts.y > 0u) {
+    if (frame.counts.y > 0u && !bare) {
         white = white * around.through + irradiance * s.occlusion;
         if (under) {
             white = p.rgb;
@@ -1116,6 +1119,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     let sh = shade(in, front);
     let veil = veiled(in.clip, in.view_depth);
     var out: ColorOut;
+    if (in.ground > 0.5 && frame.background.w > 1.5) {
+        // Nothing but the shadow on what is behind.
+        let left = mix(vec3<f32>(1.0), min(sh.hdr, vec3<f32>(1.0)), sh.alpha);
+        out.color = vec4<f32>(min(frame.background.rgb * left * veil.a + tone_mapped(veil.rgb), vec3<f32>(1.0)), 1.0);
+        return out;
+    }
     if (in.ground > 0.5 && frame.disc_dir.w > 0.5) {
         // The land in the photo, darker where objects keep its light off.
         let d = normalize(in.world_pos - frame.camera_pos.xyz);

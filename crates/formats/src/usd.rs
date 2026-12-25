@@ -384,14 +384,14 @@ fn crc(bytes: &[u8]) -> u32 {
 }
 
 /// A package: files as they are, each starting at a multiple of 64.
-fn zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, ErrorInfo> {
+pub(crate) fn zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, ErrorInfo> {
     let mut out: Vec<u8> = Vec::new();
     let mut index: Vec<u8> = Vec::new();
     let total: usize = files.iter().map(|f| f.1.len() + 300).sum();
     if total as u64 >= u64::from(u32::MAX) {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidValue,
-            "the scene is too large for one USD package (4 GB)",
+            "the scene is too large for one file (4 GB)",
         ));
     }
     for (name, bytes) in files {

@@ -202,6 +202,13 @@ impl Readback {
         let (w, h) = (self.w, self.h);
         match pass {
             "color" => encode_rgb8(&self.color, w, h),
+            "rgba" => encode(
+                &self.color,
+                w,
+                h,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+            ),
             "object_id" => encode_gray16(self.ids.iter().map(|&v| v as u16), w, h),
             "depth" => encode_gray16(
                 self.depth.iter().map(|&d| {
