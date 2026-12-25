@@ -657,6 +657,11 @@ pub struct Camera {
     pub target: [f64; 3],
     pub up: [f64; 3],
     pub vertical_fov_deg: f64,
+    /// Without perspective: metres from the bottom of the picture to its top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f64>,
+    /// Nothing nearer is seen. 0 (without perspective only): everything is, even what is behind
+    /// the eye.
     pub near: f64,
     pub far: f64,
     /// The way it takes, in order of time. Empty: it stands still.
@@ -676,6 +681,8 @@ pub struct CameraKey {
     pub eye: [f64; 3],
     pub target: [f64; 3],
     pub vertical_fov_deg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f64>,
 }
 
 impl Camera {
@@ -689,7 +696,8 @@ impl Camera {
         let next = keys.partition_point(|k| k.ticks as f64 <= t);
         let all = |k: &CameraKey| {
             let (e, a) = (k.eye, k.target);
-            [e[0], e[1], e[2], a[0], a[1], a[2], k.vertical_fov_deg]
+            let high = k.ortho_height.or(self.ortho_height).unwrap_or(0.0);
+            [e[0], e[1], e[2], a[0], a[1], a[2], k.vertical_fov_deg, high]
         };
         let now = if next == 0 || next == keys.len() {
             all(&keys[next.saturating_sub(1)])
@@ -704,14 +712,14 @@ impl Camera {
                 let (lo, hi) = (k.saturating_sub(1), (k + 1).min(keys.len() - 1));
                 let end = k == 0 || k == keys.len() - 1;
                 if end && self.gentle {
-                    return [0.0; 7];
+                    return [0.0; 8];
                 }
                 let time = (keys[hi].ticks - keys[lo].ticks) as f64;
                 let (p, q) = (all(&keys[lo]), all(&keys[hi]));
-                [0, 1, 2, 3, 4, 5, 6].map(|c| (q[c] - p[c]) / time)
+                [0, 1, 2, 3, 4, 5, 6, 7].map(|c| (q[c] - p[c]) / time)
             };
             let (sa, sb) = (slope(i), slope(i + 1));
-            [0, 1, 2, 3, 4, 5, 6].map(|c| {
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|c| {
                 if self.even {
                     return va[c] + (vb[c] - va[c]) * u;
                 }
@@ -726,6 +734,13 @@ impl Camera {
         cam.target = [now[3], now[4], now[5]];
         // A curve may swing a little beyond its keys.
         cam.vertical_fov_deg = now[6].clamp(1.0, 170.0);
+        if cam.ortho_height.is_some() {
+            let least = keys
+                .iter()
+                .filter_map(|k| k.ortho_height)
+                .fold(f64::MAX, f64::min);
+            cam.ortho_height = Some(now[7].max(least * 0.5));
+        }
         // Not where it cannot look anywhere.
         if DVec3::from_array(cam.eye).distance(DVec3::from_array(cam.target)) < 1e-9 {
             cam.target = self.target;
@@ -742,8 +757,17 @@ impl Camera {
         )
     }
 
+    /// Which way it looks.
+    pub fn ahead(&self) -> DVec3 {
+        (DVec3::from_array(self.target) - DVec3::from_array(self.eye)).normalize_or(DVec3::NEG_Z)
+    }
+
     /// View-to-clip matrix with depth in 0..1 (wgpu convention).
     pub fn projection(&self, aspect: f64) -> DMat4 {
+        if let Some(high) = self.ortho_height {
+            let (x, y) = (high * 0.5 * aspect, high * 0.5);
+            return DMat4::orthographic_rh(-x, x, -y, y, self.near, self.far);
+        }
         DMat4::perspective_rh(
             self.vertical_fov_deg.to_radians(),
             aspect,

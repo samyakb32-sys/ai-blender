@@ -184,8 +184,13 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
         aim(&(*under * worlds[node]))
     };
     let (eye, ahead, up) = world(None)?;
+    // A picture without perspective is as much larger as what it shows.
+    let size = under.transform_vector3(DVec3::Y).length();
     let or = |v: f64, or: f64| if v.is_finite() { v } else { or };
-    let near = or(lens.near, 0.05).clamp(1e-6, 1e9);
+    let mut near = or(lens.near, 0.05).clamp(1e-6, 1e9);
+    if lens.ortho_height.is_some() && near <= 1e-3 {
+        near = 0.0;
+    }
     let mut cam = Camera {
         eye: eye.to_array(),
         target: (eye + ahead).to_array(),
@@ -199,8 +204,11 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
             up.to_array()
         },
         vertical_fov_deg: or(lens.fov_y_deg, 40.0).clamp(0.1, 179.0),
+        ortho_height: lens
+            .ortho_height
+            .map(|v| or(v * size, 1.0).clamp(1e-6, 1e9)),
         near,
-        far: or(lens.far, 1000.0).clamp(near * 2.0, MAX_VALUE),
+        far: or(lens.far, 1000.0).clamp((near * 2.0).max(1e-3), MAX_VALUE),
         moves: Vec::new(),
         even: false,
         gentle: false,
@@ -219,6 +227,7 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
             eye: eye.to_array(),
             target: (eye + ahead).to_array(),
             vertical_fov_deg: cam.vertical_fov_deg,
+            ortho_height: cam.ortho_height,
         });
     }
     // Straight on between keys that all lie on one line in time.

@@ -131,7 +131,7 @@ pub struct FrameUniform {
     /// The disc of the sun in the sky: direction to it and radiance times exposure.
     pub disc_dir: [f32; 4],
     pub disc_color: [f32; 4],
-    /// x: how much of the stars is seen.
+    /// x: how much of the stars is seen; y: how far apart traced places are without perspective.
     pub night: [f32; 4],
     /// Direction to the moon, and the share of it that is lit (0: no moon).
     pub moon_dir: [f32; 4],

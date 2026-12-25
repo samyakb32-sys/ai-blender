@@ -59,6 +59,59 @@ use prep::{FrameDraw, ViewSetup};
 
 /// Default number of views in flight.
 pub const DEFAULT_SLOTS: usize = 2;
+/// Where a camera is, and 1; or without perspective the way back to the viewer, and 0.
+fn viewer(cam: &engine3d_scene::model::Camera) -> glam::DVec4 {
+    match cam.ortho_height {
+        Some(_) => (-cam.ahead()).extend(0.0),
+        None => DVec3::from_array(cam.eye).extend(1.0),
+    }
+}
+
+/// Without perspective, and unless it is to cut things open, it shows what is behind it too:
+/// how far back it must be for that, and for the way to the floor.
+fn step_back(
+    cam: &engine3d_scene::model::Camera,
+    seen: &engine3d_geometry::Aabb,
+    floor: Option<f64>,
+) -> f64 {
+    let Some(high) = cam.ortho_height.filter(|_| cam.near == 0.0) else {
+        return 0.0;
+    };
+    let (eye, ahead) = (DVec3::from_array(cam.eye), cam.ahead());
+    if seen.is_empty() {
+        return high;
+    }
+    let size = (seen.max - seen.min).length();
+    let nearest = (seen.center() - eye).dot(ahead) - size;
+    let mut back = -nearest;
+    if let Some(y) = floor.filter(|_| ahead.y < -0.01) {
+        let lowest = eye.y - high * 0.5 * (1.0 - ahead.y * ahead.y).max(0.0).sqrt();
+        back = back.max((y - lowest) / -ahead.y + size * 0.1);
+    }
+    back.max(0.0)
+}
+
+fn stand_back(cam: &engine3d_scene::model::Camera, by: f64) -> engine3d_scene::model::Camera {
+    let eye = DVec3::from_array(cam.eye) - cam.ahead() * by;
+    engine3d_scene::model::Camera {
+        eye: eye.to_array(),
+        target: (eye + cam.ahead()).to_array(),
+        far: cam.far + by,
+        ..cam.clone()
+    }
+}
+
+/// Half the height of the picture at a depth of one metre.
+fn half(cam: &engine3d_scene::model::Camera) -> f64 {
+    let wide = || (cam.vertical_fov_deg.to_radians() * 0.5).tan();
+    cam.ortho_height.map_or_else(wide, |m| m * 0.5)
+}
+
+fn seen_by(cam: &engine3d_scene::model::Camera, aspect: f64) -> blur::Seen {
+    let view = cam.view();
+    (cam.projection(aspect) * view, -view.row(2))
+}
+
 /// Linear background colour unless the request names one.
 /// How much darker a picture gets as the sun goes down, in stops: at first this share of what
 /// is lost, and never more than this many.
@@ -164,6 +217,8 @@ struct Pending {
     /// Smoke and fire, and whether flames get a halo.
     veil: (Option<Arc<volume::Seen>>, bool),
     blur: (Option<blur::Lens>, Option<blur::Moves>),
+    /// How far the camera stands behind its place.
+    back: f32,
     submission: Option<wgpu::SubmissionIndex>,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     objects: Vec<VisibleObject>,
@@ -179,6 +234,8 @@ struct EncodeJob {
     halo: Option<Arc<Vec<[f32; 3]>>>,
     veil: (Option<Arc<volume::Seen>>, bool),
     blur: (Option<blur::Lens>, Option<blur::Moves>),
+    /// How far the camera stands behind its place.
+    back: f32,
     objects: Vec<VisibleObject>,
 }
 
@@ -483,6 +540,7 @@ fn render(
         color: d.line_color.map(|c| output::srgb_level(c as f32)),
         stroke: ((h as f32 / 110.0).max(3.0) * ss as f32).round(),
         tan_v: 0.0,
+        flat: false,
         strands,
     });
     let mut results: Vec<Option<Result<Vec<RenderedImage>, String>>> =
@@ -515,6 +573,7 @@ fn render(
                     halo,
                     veil,
                     blur,
+                    back,
                     mut objects,
                 }) = next
                 else {
@@ -555,6 +614,13 @@ fn render(
                 // The halo too: what is out of focus has a wide one.
                 if blur.0.is_some() || blur.1.is_some() {
                     blur::apply(&mut readback, blur.0, blur.1.as_ref(), job.tonemap);
+                }
+                for d in readback
+                    .depth
+                    .iter_mut()
+                    .filter(|d| back > 0.0 && **d > 0.0)
+                {
+                    *d = (*d - back).max(1e-3);
                 }
                 readback.count_pixels(&mut objects);
                 let (ci, fi) = (index / nf, index % nf);
@@ -606,6 +672,7 @@ fn render(
                 halo: p.halo,
                 veil: p.veil,
                 blur: p.blur,
+                back: p.back,
                 objects: p.objects,
             });
             Ok(())
@@ -686,6 +753,18 @@ fn render(
                         .push(prep::ground_instance(&draw.bounds, ground_color));
                     draw.instances.len() as u32 - 1
                 });
+                // Cameras without perspective stand back far enough.
+                let floor = ground.map(|_| prep::ground_height(&draw.bounds));
+                let back: Vec<f64> = cameras
+                    .iter()
+                    .map(|c| step_back(c, &draw.bounds, floor))
+                    .collect();
+                let stepped: Vec<_> = cameras
+                    .iter()
+                    .zip(&back)
+                    .map(|(c, by)| stand_back(c, *by))
+                    .collect();
+                let cameras: Vec<&engine3d_scene::Camera> = stepped.iter().collect();
                 // Glass, and with `reflections` metal and glossy objects, are traced.
                 let shiny = prep::mark_shiny(&mut draw, job.reflections);
                 let glass = draw.instances.iter().any(|i| i.is_clear());
@@ -834,7 +913,7 @@ fn render(
                     let gi = traced.get(ci);
                     let view_proj = cam.projection(aspect) * view;
                     let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
-                        let eye = DVec3::from_array(cam.eye).as_vec3();
+                        let eye = viewer(cam).as_vec4();
                         shine::Tracer::new(
                             world,
                             &lighting,
@@ -864,7 +943,7 @@ fn render(
                     let mut uniform = prep::frame_uniform(&ViewSetup {
                         view_proj,
                         view,
-                        eye: DVec3::from_array(cam.eye),
+                        eye: viewer(cam),
                         lights: &lights,
                         exposure,
                         env,
@@ -927,7 +1006,8 @@ fn render(
                             o.pixels_through_glass;
                     }
                     let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
-                        tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
+                        tan_v: half(cam) as f32,
+                        flat: cam.ortho_height.is_some(),
                         aspect: aspect as f32,
                         radius: ao::radius_for((draw.bounds.max - draw.bounds.min).length() * 0.5),
                         glow: glow.clone(),
@@ -937,12 +1017,28 @@ fn render(
                         let eye = DVec3::from_array(cam.eye);
                         let ahead = (DVec3::from_array(cam.target) - eye).normalize_or_zero();
                         let aim = focus.flatten().unwrap_or(DVec3::from_array(cam.target));
-                        let far = f.distance.unwrap_or((aim - eye).dot(ahead));
+                        let far = f.distance.map(|d| d + back[ci]);
+                        let far = far.unwrap_or((aim - eye).dot(ahead));
                         *behind |= far < cam.near;
-                        blur::Lens {
-                            tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan(),
-                            focus: far.max(cam.near),
-                            f_stop: f.f_stop.unwrap_or(2.8),
+                        let focus = far.max(cam.near);
+                        let f_stop = f.f_stop.unwrap_or(2.8);
+                        match cam.ortho_height {
+                            None => blur::Lens {
+                                tan_v: half(cam),
+                                focus,
+                                shift: 0.0,
+                                f_stop,
+                            },
+                            Some(high) => {
+                                let tan_v = 20f64.to_radians().tan();
+                                let from = high * 0.5 / tan_v;
+                                blur::Lens {
+                                    tan_v,
+                                    focus: from,
+                                    shift: from - focus,
+                                    f_stop,
+                                }
+                            }
                         }
                     });
                     let moves = shutter.as_ref().and_then(|ends| {
@@ -951,8 +1047,10 @@ fn render(
                             String,
                             engine3d_scene::model::Camera,
                         >| {
-                            let c = views.get(&job.cameras[ci]).unwrap_or(cam);
-                            c.projection(aspect) * c.view()
+                            match views.get(&job.cameras[ci]) {
+                                Some(c) => seen_by(&stand_back(c, back[ci]), aspect),
+                                None => seen_by(cam, aspect),
+                            }
                         };
                         let moment = |e| {
                             let (scene, pose): (&Scene, &Pose) = e;
@@ -973,7 +1071,7 @@ fn render(
                             &moment((scene, &pose)),
                             [&moment((&a.0, &a.1)), &moment((&b.0, &b.1))],
                             &ids,
-                            [view_proj, vp(&a.2), vp(&b.2)],
+                            [seen_by(cam, aspect), vp(&a.2), vp(&b.2)],
                             [w, h],
                         )
                     });
@@ -981,12 +1079,14 @@ fn render(
                         index: ci * nf + fi,
                         ao,
                         drawn: drawn.as_ref().map(|d| drawn::Params {
-                            tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
+                            tan_v: half(cam) as f32,
+                            flat: cam.ortho_height.is_some(),
                             ..d.clone()
                         }),
                         halo: halo.clone(),
                         veil: (seen.map(|s| s.0), job.glow),
                         blur: (lens, moves),
+                        back: back[ci] as f32,
                         submission,
                         mapped,
                         objects,

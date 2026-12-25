@@ -833,7 +833,8 @@ pub struct LampShadow {
 pub struct ViewSetup<'a> {
     pub view_proj: DMat4,
     pub view: DMat4,
-    pub eye: DVec3,
+    /// Where the eye is, and 1. Without perspective: the way towards the viewer, and 0.
+    pub eye: glam::DVec4,
     pub lights: &'a [RenderLight],
     pub exposure: f64,
     /// Factor for the light from around, and what is there.
@@ -873,7 +874,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     u.counts[1] = v.bands;
     u.view_proj = v.view_proj.as_mat4().to_cols_array_2d();
     u.view = v.view.as_mat4().to_cols_array_2d();
-    u.camera_pos = v.eye.as_vec3().extend(1.0).to_array();
+    u.camera_pos = v.eye.as_vec4().to_array();
     for (i, l) in v.lights.iter().enumerate() {
         u.light_dir[i] = match l.kind {
             LightKind::Directional(d) => d.as_vec3().extend(0.0).to_array(),
@@ -909,15 +910,29 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         }
     }
     u.gi[0] = v.gi_texel as f32;
+    if v.eye.w == 0.0 {
+        // As at 40 degrees where the picture is as high.
+        let high = 2.0 / (v.view_proj * v.view.inverse()).y_axis.y;
+        u.night[1] = (high * 0.0137) as f32;
+    }
     if let Some([r, g, b]) = v.background.map(|b| b.map(|c| c as f32)) {
         u.background = [r, g, b, if v.bare_floor { 2.0 } else { 1.0 }];
     } else {
         let mut turn = v.view;
         turn.w_axis = glam::DVec4::W;
-        u.rays = (v.view_proj * v.view.inverse() * turn)
-            .inverse()
-            .as_mat4()
-            .to_cols_array_2d();
+        let rays = if v.eye.w == 0.0 {
+            // The same everywhere in the picture.
+            let ahead = (-v.eye.truncate()).extend(1.0);
+            DMat4::from_cols(
+                glam::DVec4::ZERO,
+                glam::DVec4::ZERO,
+                glam::DVec4::ZERO,
+                ahead,
+            )
+        } else {
+            (v.view_proj * v.view.inverse() * turn).inverse()
+        };
+        u.rays = rays.as_mat4().to_cols_array_2d();
         let photo = v.around.photo();
         u.disc_dir[3] = f32::from(photo.is_some());
         let suns = v.lights.iter().filter(|l| l.is_sun());

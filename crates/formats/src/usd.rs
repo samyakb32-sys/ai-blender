@@ -628,6 +628,17 @@ impl Writer<'_> {
             tuple(&[c.near, c.far])
         ));
         o.line(format_args!("float focalLength = {}", num(long)));
+        if let Some(m) = c.ortho_height {
+            // In tenths of a metre.
+            let up = m * 10.0;
+            o.line(format_args!(
+                "float horizontalAperture = {}",
+                num(up * 16.0 / 9.0)
+            ));
+            o.line(format_args!("float verticalAperture = {}", num(up)));
+            o.line("token projection = \"orthographic\"");
+            return;
+        }
         o.line("float horizontalAperture = 36");
         o.line(format_args!("float verticalAperture = {high}"));
         o.line("token projection = \"perspective\"");

@@ -761,21 +761,34 @@ fn lens(c: &engine3d_import::document::GCamera) -> Vec<E> {
     let (wide, high) = (36.0, 20.25);
     let long = high * 0.5 / (c.fov_y_deg.to_radians() * 0.5).tan();
     let across = 2.0 * (wide * 0.5 / long).atan().to_degrees();
+    let mut flat = Vec::new();
+    if let Some(m) = c.ortho_height {
+        // As Blender writes and reads it: the width of the picture in metres.
+        flat = vec![
+            choice("CameraProjectionType", 1),
+            double("OrthoZoom", m * wide / high),
+        ];
+    }
     vec![
-        props(vec![
-            choice("AspectRatioMode", 2),
-            double("AspectWidth", 1920.0),
-            double("AspectHeight", 1080.0),
-            double("FilmWidth", wide / 25.4),
-            double("FilmHeight", high / 25.4),
-            double("FilmAspectRatio", wide / high),
-            choice("ApertureMode", 3),
-            choice("GateFit", 2),
-            prop("FieldOfView", "FieldOfView", "", "A", vec![P::F64(across)]),
-            prop("FocalLength", "Number", "", "A", vec![P::F64(long)]),
-            double("NearPlane", c.near * CM),
-            double("FarPlane", c.far * CM),
-        ]),
+        props(
+            vec![
+                choice("AspectRatioMode", 2),
+                double("AspectWidth", 1920.0),
+                double("AspectHeight", 1080.0),
+                double("FilmWidth", wide / 25.4),
+                double("FilmHeight", high / 25.4),
+                double("FilmAspectRatio", wide / high),
+                choice("ApertureMode", 3),
+                choice("GateFit", 2),
+                prop("FieldOfView", "FieldOfView", "", "A", vec![P::F64(across)]),
+                prop("FocalLength", "Number", "", "A", vec![P::F64(long)]),
+                double("NearPlane", c.near * CM),
+                double("FarPlane", c.far * CM),
+            ]
+            .into_iter()
+            .chain(flat)
+            .collect(),
+        ),
         text("TypeFlags", "Camera"),
         int("GeometryVersion", 124),
     ]

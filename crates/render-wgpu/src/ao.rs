@@ -20,8 +20,10 @@ use crate::par;
 /// Camera and scale for one view.
 #[derive(Debug, Clone)]
 pub struct AoParams {
-    /// tan(vertical fov / 2).
+    /// tan(vertical fov / 2); without perspective half the height of the picture in metres.
     pub tan_v: f32,
+    /// No perspective.
+    pub flat: bool,
     /// Width / height.
     pub aspect: f32,
     /// World-space reach in metres: occluders further than this have no effect.
@@ -57,13 +59,15 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         let d = rb.depth[i];
         d != 0.0 && d.is_finite()
     };
+    // How much larger the picture is at a depth than at one metre.
+    let grown = |d: f32| if p.flat { 1.0 } else { d };
     // View space: camera looks down -z.
     let pos: Vec<[f32; 3]> = par::map(w * h, |i| {
         let d = depth(i);
         let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
         [
-            (2.0 * x / w as f32 - 1.0) * tan_h * d,
-            (1.0 - 2.0 * y / h as f32) * p.tan_v * d,
+            (2.0 * x / w as f32 - 1.0) * tan_h * grown(d),
+            (1.0 - 2.0 * y / h as f32) * p.tan_v * grown(d),
             -d,
         ]
     });
@@ -113,7 +117,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         }
         let mut n = [n[0] / len, n[1] / len, n[2] / len];
         // Face the camera (the origin).
-        if dot(n, c) > 0.0 {
+        if if p.flat { n[2] < 0.0 } else { dot(n, c) > 0.0 } {
             n = [-n[0], -n[1], -n[2]];
         }
         n
@@ -143,7 +147,7 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
             return NONE;
         }
         let d = depth(i);
-        let px = p.radius / (d * p.tan_v) * (h as f32 * 0.5);
+        let px = p.radius / (grown(d) * p.tan_v) * (h as f32 * 0.5);
         if px < 1.0 {
             return NONE;
         }
@@ -269,6 +273,7 @@ mod tests {
             &mut rb,
             &AoParams {
                 tan_v,
+                flat: false,
                 aspect: 1.0,
                 radius: 1.0,
                 glow: Arc::new(Vec::new()),
@@ -311,6 +316,7 @@ mod tests {
             &mut rb,
             &AoParams {
                 tan_v: 0.35,
+                flat: false,
                 aspect: 1.5,
                 radius: 0.9,
                 glow: Arc::new(vec![glow]),

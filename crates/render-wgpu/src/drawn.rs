@@ -23,8 +23,10 @@ pub struct Params {
     pub color: [f32; 3],
     /// Rendered pixels between the strokes of the hatching.
     pub stroke: f32,
-    /// tan(vertical fov / 2).
+    /// tan(vertical fov / 2); without perspective half the height of the picture in metres.
     pub tan_v: f32,
+    /// No perspective.
+    pub flat: bool,
     /// Per object: whether it is made of thin strands (hair and fur have no lines inside, nor
     /// towards what they grow on), and a number that parts of one body share.
     pub strands: Arc<Vec<(bool, usize)>>,
@@ -77,10 +79,20 @@ impl Shape<'_> {
         inside.then(|| self.r.ids[(y * self.r.w as i64 + x) as usize])
     }
 
-    /// One over the depth, if the pixel shows this object.
+    /// What grows evenly over a flat surface, if the pixel shows this object: one over the
+    /// depth, or without perspective the depth.
     fn near(&self, x: i64, y: i64, id: u32) -> Option<f32> {
         (self.id(x, y)? == id)
-            .then(|| 1.0 / self.r.depth[(y * self.r.w as i64 + x) as usize].max(1e-6))
+            .then(|| self.turned(self.r.depth[(y * self.r.w as i64 + x) as usize].max(1e-6)))
+    }
+
+    /// From a depth to what `near` gives, and back.
+    fn turned(&self, v: f32) -> f32 {
+        if self.p.flat {
+            v
+        } else {
+            1.0 / v
+        }
     }
 
     fn strands(&self, id: u32) -> bool {
@@ -99,6 +111,9 @@ impl Shape<'_> {
         let (dx, dy) = (dx as f32, dy as f32);
         let gx = along * dx - across * dy;
         let gy = along * dy + across * dx;
+        if self.p.flat {
+            return Some(glam::Vec3::new(gx, gy, -1.0).normalize());
+        }
         let (px, py) = (
             (x as f32 + 0.5 - w * 0.5) * per,
             (y as f32 + 0.5 - h * 0.5) * per,
@@ -125,13 +140,16 @@ impl Shape<'_> {
         }
         let q = |k: i64| self.near(x + k * dx, y + k * dy, a);
         let (q0, q1) = (q(0)?, q(1)?);
-        let (z0, z1) = (1.0 / q0, 1.0 / q1);
+        let (z0, z1) = (self.turned(q0), self.turned(q1));
         // The size of a pixel there.
-        let size = z0.min(z1) * 2.0 * self.p.tan_v / self.r.h as f32;
+        let grown = if self.p.flat { 1.0 } else { z0.min(z1) };
+        let size = grown * 2.0 * self.p.tan_v / self.r.h as f32;
         if (z0 - z1).abs() > size * JUMP {
             // As far off the slope on either side?
             let off = |a: Option<f32>, b: f32, c: f32| {
-                a.is_none_or(|a| (1.0 / (2.0 * b - a).max(1e-6) - 1.0 / c).abs() > size * JUMP)
+                a.is_none_or(|a| {
+                    (self.turned((2.0 * b - a).max(1e-6)) - self.turned(c)).abs() > size * JUMP
+                })
             };
             if off(q(-1), q0, q1) && off(q(2), q1, q0) {
                 return Some(Kind::Inside);

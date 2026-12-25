@@ -396,8 +396,8 @@ pub struct Tracer<'a> {
     background: Option<Vec3>,
     /// The floor is not there for eyes that look straight at it.
     bare_floor: bool,
-    /// Where the picture is taken from.
-    eye: Vec3,
+    /// Where the picture is taken from, and 1; the way to the viewer and 0 without perspective.
+    eye: glam::Vec4,
 }
 
 impl<'a> Tracer<'a> {
@@ -408,7 +408,7 @@ impl<'a> Tracer<'a> {
         tonemap: Tonemap,
         background: Option<[f64; 3]>,
         bare_floor: bool,
-        eye: Vec3,
+        eye: glam::Vec4,
     ) -> Tracer<'a> {
         Tracer {
             scene,
@@ -943,7 +943,10 @@ impl<'a> Tracer<'a> {
             if self.scene.object(h.tri).ground && self.background.is_none() {
                 // The land in the photo with the shadows of the scene on it: `fs_main`.
                 let share = c / (photo.open * self.light.env).max(Vec3::splat(1e-6));
-                let land = self.light.around.light((s.pos - self.eye).normalize(), 0.0);
+                let land = self
+                    .light
+                    .around
+                    .light((s.pos * self.eye.w - self.eye.truncate()).normalize(), 0.0);
                 return land * self.light.env * Vec3::ONE.lerp(share, s.cover);
             }
         }

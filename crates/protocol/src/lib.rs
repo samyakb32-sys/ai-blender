@@ -3378,7 +3378,13 @@ pub struct CameraLookAt {
     /// Default 40.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical_fov_deg: Option<f64>,
-    /// Default 0.05 m.
+    /// No perspective (orthographic): the picture shows this many metres from bottom to top,
+    /// near and far things alike. Instead of `vertical_fov_deg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f64>,
+    /// Nothing nearer is seen. Default 0.05 m. Without perspective all is seen by default,
+    /// wherever on its line of sight the camera stands; set it to cut things open, such as a
+    /// house from above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<f64>,
     /// Default 1000 m.
@@ -3398,6 +3404,9 @@ pub struct CameraKey {
     pub target: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical_fov_deg: Option<f64>,
+    /// Of a camera without perspective, which has it from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f64>,
 }
 
 /// A turn of the camera round what it looks at.
@@ -4186,7 +4195,19 @@ pub struct CameraFrame {
     /// (+Z) and a little above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<Vec3>,
-    /// Default `[0,1,0]`.
+    /// A usual view in place of `direction`, without perspective unless `ortho` is false or
+    /// `vertical_fov_deg` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<CameraView>,
+    /// No perspective (orthographic): near and far things come out in the same size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho: Option<bool>,
+    /// Opens things up for a floor plan or a section: a straight `view` shows only what lies
+    /// beyond this height (top, bottom), x (left, right) or z (front, back), in metres.
+    /// `"view":"top","cut":1.4` looks into the rooms of a house.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<f64>,
+    /// Default `[0,1,0]`; for `view` top and bottom -Z and +Z.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up: Option<Vec3>,
     /// Default 40.
@@ -4216,6 +4237,21 @@ pub struct CameraFrame {
     /// Fixed far clip distance (with `near`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far: Option<f64>,
+}
+
+/// Where a camera stands: `isometric` at the corner +X +Y +Z; `front` at +Z, `back` at -Z,
+/// `right` at +X, `left` at -X, like the face tags of a box; `top` with +X to the right and -Z
+/// up (a floor plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraView {
+    Isometric,
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 /// Animated node property.
@@ -4952,7 +4988,8 @@ impl RenderSettings {
         if r.camera.is_none() && r.cameras.is_none() {
             r.camera.clone_from(&self.camera);
         }
-        r.size = r.size.or(self.size);
+        // The scene's shape is not that of a picture all around.
+        r.size = r.size.or(self.size.filter(|_| !r.panorama));
         // Whichever of the two the request names wins over the scene's.
         if r.preset.is_none() && r.hdri.is_none() {
             r.preset.clone_from(&self.preset);
@@ -4967,9 +5004,13 @@ impl RenderSettings {
         r.reflections = r.reflections.or(self.reflections);
         r.bounce = r.bounce.or(self.bounce);
         r.glow = r.glow.or(self.glow);
-        r.focus = r.focus.or_else(|| self.focus.clone());
+        r.focus = r
+            .focus
+            .or_else(|| self.focus.clone().filter(|_| !r.panorama));
         r.motion_blur = r.motion_blur.or(self.motion_blur);
-        r.drawn = r.drawn.or_else(|| self.drawn.clone());
+        r.drawn = r
+            .drawn
+            .or_else(|| self.drawn.clone().filter(|_| !r.panorama));
         r.grade = r.grade.or_else(|| self.grade.clone());
         r
     }
@@ -5118,6 +5159,26 @@ impl RenderRequest {
             let m = "background must be linear RGB with values from 0 to 1".to_owned();
             return Err(bad(&format!("/background/{i}"), m));
         }
+        if self.panorama {
+            for (wrong, name, why) in [
+                (
+                    self.size.is_some_and(|[w, h]| h.checked_mul(2) != Some(w)),
+                    "size",
+                    "of a panorama is twice as wide as high, such as [2048,1024]",
+                ),
+                (
+                    self.passes.is_some(),
+                    "passes",
+                    "do not go with panorama, which shows colours only",
+                ),
+                (self.focus.is_some(), "focus", "does not go with panorama"),
+                (self.drawn.is_some(), "drawn", "does not go with panorama"),
+            ] {
+                if wrong {
+                    return Err(bad(&format!("/{name}"), format!("{name} {why}")));
+                }
+            }
+        }
         if self.transparent {
             let paper = self.drawn.as_ref().map(|d| d.look().style);
             let paper = paper.is_some_and(|s| matches!(s.as_deref(), Some("ink" | "pencil")));
@@ -5201,6 +5262,13 @@ pub struct RenderRequest {
     /// than a GIF. Sides are at least 16 pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<GifRange>,
+    /// Everything around the camera in one picture (360 degrees, equirectangular), for viewers
+    /// that let you look around and for VR: twice as
+    /// wide as high, default `[2048,1024]`. The way the camera looks, at eye level, is in the
+    /// middle. Also as `gif`, `apng` or `video`. Takes six renders; shows colours only, and has
+    /// no `focus`, `drawn` or vignette.
+    #[serde(default)]
+    pub panorama: bool,
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
@@ -5933,6 +6001,9 @@ pub struct CameraReport {
     /// Solved up vector (unit, at right angles to the view direction).
     pub up: Vec3,
     pub vertical_fov_deg: f64,
+    /// Metres from bottom to top of a camera without perspective, whose angle does not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f64>,
     /// The eye, target and up the agent authored, present only when a constraint
     /// drives this camera (then `eye`, `target` and `up` are the solved values).
     #[serde(default, skip_serializing_if = "Option::is_none")]

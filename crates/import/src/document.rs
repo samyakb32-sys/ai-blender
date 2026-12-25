@@ -291,11 +291,13 @@ pub struct GNode {
     pub light: Option<usize>,
 }
 
-/// A perspective camera.
+/// A camera, in general with perspective.
 #[derive(Debug, Clone, Default)]
 pub struct GCamera {
     pub name: Option<String>,
     pub fov_y_deg: f64,
+    /// Without perspective: metres from the bottom of the picture to its top.
+    pub ortho_height: Option<f64>,
     pub near: f64,
     pub far: f64,
 }

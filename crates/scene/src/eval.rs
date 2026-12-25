@@ -430,6 +430,7 @@ pub fn inspect(
                         target: clean3(DVec3::from_array(c.target)),
                         up: clean3(solved_up(c)),
                         vertical_fov_deg: c.vertical_fov_deg,
+                        ortho_height: c.ortho_height,
                         base,
                     }
                 })

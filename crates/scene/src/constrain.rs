@@ -1187,6 +1187,7 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
                             scene, pose, cid, c, &cam, *direction, *up, *margin, *aspect, *bounds,
                         )?;
                         cam.eye = fit.eye.to_array();
+                        cam.ortho_height = fit.ortho_height;
                         cam.target = fit.center.to_array();
                         cam.up = *up;
                     }
@@ -1255,6 +1256,7 @@ fn frame_fit(
         direction: DVec3::from_array(direction),
         up: DVec3::from_array(up),
         fov_deg: cam.vertical_fov_deg,
+        ortho: cam.ortho_height.is_some(),
         aspect,
         margin,
         clip: Clip::Fixed {

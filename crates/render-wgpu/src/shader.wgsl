@@ -54,7 +54,7 @@ struct Frame {
     // The disc of the sun in the sky: direction to it, radiance times exposure.
     disc_dir: vec4<f32>,
     disc_color: vec4<f32>,
-    // x: how much of the stars is seen
+    // x: how much of the stars is seen; y: `pixel_reach` without perspective
     night: vec4<f32>,
     // Direction to the moon; w: share of it that is lit, negative from the left (0: no moon).
     moon_dir: vec4<f32>,
@@ -213,6 +213,19 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     out.ground = inst.emissive.w;
     out.finish = vec4<f32>(inst.n0.w, inst.n1.w, inst.n2.w, select(0.0, 1.0, normal.w < 0.0));
     return out;
+}
+
+// The way from a place to the eye; without perspective it is the same everywhere.
+fn to_viewer(pos: vec3<f32>) -> vec3<f32> {
+    return normalize(frame.camera_pos.xyz - pos * frame.camera_pos.w);
+}
+
+// How far apart places are that two neighbouring texels of the traced light see, or so.
+fn pixel_reach(pos: vec3<f32>) -> f32 {
+    if (frame.camera_pos.w == 0.0) {
+        return frame.night.y;
+    }
+    return distance(pos, frame.camera_pos.xyz) * 0.01;
 }
 
 // ---- shadow pass (depth only) ----------------------------------------------------------
@@ -671,7 +684,7 @@ fn panel_shadow(layer: i32, clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> ve
     let at = clip.xy / frame.gi.x - 0.5;
     let size = vec2<i32>(textureDimensions(gi_surface));
     let base = vec2<i32>(floor(at));
-    let reach = distance(pos, frame.camera_pos.xyz) * 0.01 + 1e-5;
+    let reach = pixel_reach(pos) + 1e-5;
     var acc = vec3<f32>(0.0);
     var sum = 0.0;
     for (var ring = 0; ring < 2; ring = ring + 1) {
@@ -744,7 +757,7 @@ fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> Around {
     let at = clip.xy / frame.gi.x - 0.5;
     let size = vec2<i32>(textureDimensions(gi_light));
     let base = vec2<i32>(floor(at));
-    let reach = distance(pos, frame.camera_pos.xyz) * 0.01 + 1e-5;
+    let reach = pixel_reach(pos) + 1e-5;
     var acc = vec4<f32>(0.0);
     var through = vec3<f32>(0.0);
     var sum = 0.0;
@@ -839,7 +852,7 @@ fn cartoon(body: vec3<f32>, white: vec3<f32>, gloss: f32, glint: f32, glow: vec3
 fn shade(in: VertexOut, front: bool) -> Shaded {
     let s = surface(in, front);
     let n = s.n;
-    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let v = to_viewer(in.world_pos);
     let n_dot_v = max(dot(n, v), 1e-4);
     let a = s.rough * s.rough;
     let a2 = a * a;
@@ -1288,7 +1301,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     }
     if (in.ground > 0.5 && frame.disc_dir.w > 0.5) {
         // The land in the photo, darker where objects keep its light off.
-        let d = normalize(in.world_pos - frame.camera_pos.xyz);
+        let d = -to_viewer(in.world_pos);
         let land = environment(d, 0.0) * frame.env.x * mix(vec3<f32>(1.0), sh.hdr, sh.alpha);
         out.color = vec4<f32>(tone_mapped(land * veil.a + veil.rgb), 1.0);
         return out;
@@ -1300,7 +1313,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     }
     // Fade the floor into the background towards its edge.
     if (sh.alpha < 1.0) {
-        ldr = mix(backdrop(normalize(in.world_pos - frame.camera_pos.xyz), in.clip), ldr, sh.alpha);
+        ldr = mix(backdrop(-to_viewer(in.world_pos), in.clip), ldr, sh.alpha);
     }
     out.color = vec4<f32>(ldr, 1.0);
     return out;

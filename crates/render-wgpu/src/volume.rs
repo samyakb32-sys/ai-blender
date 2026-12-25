@@ -344,17 +344,17 @@ impl Medium {
         fires: &[usize],
     ) -> Shade {
         let size = [w.div_ceil(4), h.div_ceil(4)];
-        let back = (projection * view).inverse();
-        let eye = view.inverse().transform_point3(DVec3::ZERO);
+        let sight = Sight::new(view, projection);
         let data = par::map((size[0] * size[1]) as usize, |i| {
             let i = i as u32;
             let at = |k: u32, n: u32| (f64::from(k) + 0.5) / f64::from(n) * 2.0 - 1.0;
             let at = DVec3::new(at(i % size[0], size[0]), -at(i / size[0], size[1]), 0.5);
-            let dir = (back.project_point3(at) - eye).normalize().as_vec3();
-            let hit = world.trace(eye.as_vec3(), dir, f32::INFINITY, false, true);
+            let (org, dir) = sight.ray(at);
+            let (org, dir) = (org.as_vec3(), dir.normalize().as_vec3());
+            let hit = world.trace(org, dir, f32::INFINITY, false, true);
 
             hit.map_or(1.0, |hit| {
-                self.shade(l, eye.as_vec3() + dir * (hit.t * 0.9999), fires)
+                self.shade(l, org + dir * (hit.t * 0.9999), fires)
             })
         });
         Shade {
@@ -379,10 +379,7 @@ impl Medium {
             return None;
         }
         let near = near.max(0.0);
-        let back = (projection * view).inverse();
-        let eye = view.inverse().transform_point3(DVec3::ZERO);
-        let ahead = view.inverse().transform_vector3(DVec3::NEG_Z);
-        let org = eye.as_vec3();
+        let sight = Sight::new(view, projection);
         let gap = ((far - near) / SLICES as f64) as f32;
         let near = near as f32;
         let columns = par::map(w * h, |i| {
@@ -391,9 +388,8 @@ impl Medium {
                 1.0 - (i / w) as f64 / h as f64 * 2.0 - 1.0 / h as f64,
                 0.5,
             );
-            let to = back.project_point3(at) - eye;
-            // As long as one metre of depth.
-            let dir = (to / to.dot(ahead)).as_vec3();
+            let (org, dir) = sight.ray(at);
+            let (org, dir) = (org.as_vec3(), dir.as_vec3());
             let long = dir.length();
             let spans: Vec<(f32, f32)> = self
                 .parts
@@ -458,6 +454,37 @@ impl Medium {
             far: near + gap * SLICES as f32,
             data,
         })
+    }
+}
+
+/// Lines of sight of a camera.
+struct Sight {
+    back: DMat4,
+    eye: DVec3,
+    ahead: DVec3,
+    /// No perspective.
+    flat: bool,
+}
+
+impl Sight {
+    fn new(view: DMat4, projection: DMat4) -> Sight {
+        let out = view.inverse();
+        Sight {
+            back: (projection * view).inverse(),
+            eye: out.transform_point3(DVec3::ZERO),
+            ahead: out.transform_vector3(DVec3::NEG_Z),
+            flat: projection.w_axis.w == 1.0,
+        }
+    }
+
+    /// From where, and which way for one metre of depth, through a place in the picture.
+    fn ray(&self, at: DVec3) -> (DVec3, DVec3) {
+        let to = self.back.project_point3(at) - self.eye;
+        let deep = to.dot(self.ahead);
+        if self.flat {
+            return (self.eye + to - self.ahead * deep, self.ahead);
+        }
+        (self.eye, to / deep)
     }
 }
 

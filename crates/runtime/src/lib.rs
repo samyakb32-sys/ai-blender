@@ -19,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+mod around;
 pub mod artifacts;
 mod film;
 mod moving;
@@ -215,6 +216,15 @@ pub struct RenderedImage {
 }
 
 /// Add the counts of `b` to `a`; per-view figures keep the larger value.
+/// The size of a render that names none.
+fn usual_size(req: &p::RenderRequest) -> [u32; 2] {
+    if req.panorama {
+        [2048, 1024]
+    } else {
+        [512, 512]
+    }
+}
+
 fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
     a.images += b.images;
     a.views += b.views;
@@ -779,7 +789,7 @@ impl Runtime {
             }
             None => req,
         };
-        let size = req.size.unwrap_or([512, 512]);
+        let size = req.size.unwrap_or(usual_size(req));
         let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
         // (field, range, step, most pictures)
         let most = self.config.max_images_per_request;
@@ -914,7 +924,7 @@ impl Runtime {
                 return Err(e);
             }
         }
-        let size = req.size.unwrap_or([512, 512]);
+        let size = req.size.unwrap_or(usual_size(req));
         let max = self.config.max_render_size;
         if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
             return Err(ErrorInfo::new(
@@ -972,6 +982,9 @@ impl Runtime {
                     self.config.max_images_per_request
                 ),
             ));
+        }
+        if req.panorama {
+            return self.all_around(scene, req, &cameras, frames, times, size, result);
         }
         // Every frame must solve before anything is rendered, so a failed frame leaves
         // no partial set of images. Constrained cameras and spot lights are kept per frame.
@@ -1151,6 +1164,82 @@ impl Runtime {
             all.images = tagged.into_iter().map(|(_, i)| i).collect();
             all
         };
+        Ok(out)
+    }
+
+    /// `pictures` of everything around `cameras`.
+    #[allow(clippy::too_many_arguments)]
+    fn all_around(
+        &self,
+        scene: &Scene,
+        req: &p::RenderRequest,
+        cameras: &[String],
+        frames: &[i64],
+        times: &[f64],
+        size: [u32; 2],
+        result: &mut OutputResult,
+    ) -> Result<RenderOutput, ErrorInfo> {
+        let n = around::side_size(size[0]);
+        let names = [0, 1, 2, 3, 4, 5].map(|i| format!("{i}"));
+        let mut six = p::RenderRequest {
+            panorama: false,
+            camera: None,
+            cameras: Some(names.to_vec()),
+            size: Some([n, n]),
+            ..req.clone()
+        };
+        if let Some(mut l) = req.grade.as_ref().and_then(|g| g.look()) {
+            // These belong to the edges of a picture.
+            (l.vignette, l.fringe) = (Some(0.0), Some(0.0));
+            six.grade = Some(p::Grade::With(Box::new(l)));
+        }
+        let mut out = RenderOutput::default();
+        for camera in cameras {
+            for (j, frame) in frames.iter().enumerate() {
+                let time = times.get(j).copied().unwrap_or(*frame as f64);
+                let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(time), &[])?;
+                let views = engine3d_scene::constrain::solve_views(scene, &pose);
+                let views = views.map_err(|e| e.info)?;
+                let cam = views.cameras.get(camera.as_str());
+                let cam = cam.unwrap_or(&scene.cameras[camera.as_str()]);
+                let mut with = scene.clone();
+                for (name, side) in names.iter().zip(around::sides(cam)) {
+                    with.cameras.insert(name.clone(), Arc::new(side));
+                }
+                let mut notes = OutputResult {
+                    warnings: vec![],
+                    ..result.clone()
+                };
+                let one = self.pictures(&with, &six, &[*frame], &[time], &mut notes)?;
+                for w in notes.warnings {
+                    if !result.warnings.contains(&w) {
+                        result.warnings.push(w);
+                    }
+                }
+                for w in one.warnings {
+                    if !out.warnings.contains(&w) {
+                        out.warnings.push(w);
+                    }
+                }
+                let sides: Vec<&[u8]> = one.images.iter().map(|i| &i.png[..]).collect();
+                let png = around::join(cam, &sides, n, size)
+                    .map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+                let made = out.images.len();
+                if made == 0 {
+                    out.stats = one.stats;
+                } else {
+                    merge_stats(&mut out.stats, &one.stats);
+                }
+                out.images.push(RenderedImage {
+                    camera: camera.clone(),
+                    frame: *frame,
+                    pass: "color".to_owned(),
+                    png,
+                    objects: vec![],
+                });
+                out.stats.images = made + 1;
+            }
+        }
         Ok(out)
     }
 

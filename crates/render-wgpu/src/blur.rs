@@ -21,6 +21,9 @@ pub struct Lens {
     /// Tangent of half the vertical field of view.
     pub tan_v: f64,
     pub focus: f64,
+    /// What to add to a depth: without perspective the camera stands anywhere, so the lens is
+    /// that of a camera with perspective that shows as much at the focus.
+    pub shift: f64,
     pub f_stop: f64,
 }
 
@@ -31,7 +34,8 @@ impl Lens {
         let aperture = 0.012 / self.tan_v / self.f_stop;
         // Without a depth it is infinitely far.
         let off = if depth > 0.0 {
-            (depth - self.focus) / depth
+            let depth = depth + self.shift;
+            (depth - self.focus) / depth.max(self.focus * 1e-3)
         } else {
             1.0
         };
@@ -54,7 +58,7 @@ pub struct Moves {
     movers: Vec<Mover>,
     /// Picture back to the world, and the world to the picture at the start and the end, if
     /// the camera moves.
-    camera: Option<(DMat4, [DMat4; 2])>,
+    camera: Option<(DMat4, DVec4, [Seen; 2])>,
 }
 
 /// A scene and its pose at a moment.
@@ -77,8 +81,11 @@ fn points(m: &Moment, id: &str) -> Option<Vec<DVec3>> {
     Some(mesh.positions.iter().map(at).collect())
 }
 
+/// World to picture, and the row that gives the distance along the view.
+pub type Seen = (DMat4, DVec4);
+
 /// Pixels, and how far along the view.
-fn project(vp: &DMat4, p: DVec4, w: f64, h: f64) -> [f64; 3] {
+fn project((vp, along): &Seen, p: DVec4, w: f64, h: f64) -> [f64; 3] {
     let c = *vp * p;
     if c.w <= 1e-9 {
         return [0.0; 3];
@@ -86,7 +93,7 @@ fn project(vp: &DMat4, p: DVec4, w: f64, h: f64) -> [f64; 3] {
     [
         (c.x / c.w * 0.5 + 0.5) * w,
         (0.5 - c.y / c.w * 0.5) * h,
-        c.w,
+        along.dot(p),
     ]
 }
 
@@ -97,7 +104,7 @@ impl Moves {
         now: &Moment,
         ends: [&Moment; 2],
         ids: &[(u32, &str)],
-        views: [DMat4; 3],
+        views: [Seen; 3],
         [w, h]: [u32; 2],
     ) -> Option<Moves> {
         let (w, h) = (f64::from(w), f64::from(h));
@@ -145,7 +152,7 @@ impl Moves {
             });
         }
         let still = views[0] == views[1] && views[0] == views[2];
-        let camera = (!still).then(|| (views[0].inverse(), [views[1], views[2]]));
+        let camera = (!still).then(|| (views[0].0.inverse(), views[0].1, [views[1], views[2]]));
         (camera.is_some() || !movers.is_empty()).then_some(Moves { movers, camera })
     }
 
@@ -153,7 +160,7 @@ impl Moves {
     fn field(&self, r: &Readback) -> Vec<([f32; 2], bool)> {
         let (w, h) = (r.w as usize, r.h as usize);
         let mut out = vec![([0.0f32; 2], false); w * h];
-        if let Some((back, ends)) = &self.camera {
+        if let Some((back, along, ends)) = &self.camera {
             let (fw, fh) = (w as f64, h as f64);
             let mut rows: Vec<_> = out.chunks_mut(w).enumerate().collect();
             par::for_each(&mut rows, |(y, row)| {
@@ -168,8 +175,7 @@ impl Moves {
                     let (near, far) = (near / near.w, far / far.w);
                     let depth = f64::from(r.depth[*y * w + x]);
                     let point = if depth > 0.0 {
-                        let at = |p: DVec4| (back.inverse() * p).w;
-                        let (dn, df) = (at(near), at(far));
+                        let (dn, df) = (along.dot(near), along.dot(far));
                         near + (far - near) * ((depth - dn) / (df - dn))
                     } else {
                         (far - near).truncate().extend(0.0)
@@ -760,6 +766,7 @@ mod tests {
     const LENS: Lens = Lens {
         tan_v: 0.36,
         focus: 1.0,
+        shift: 0.0,
         f_stop: 2.0,
     };
 
@@ -780,6 +787,7 @@ mod tests {
         apply(
             &mut r,
             Some(Lens {
+                shift: 0.0,
                 f_stop: 0.2,
                 ..LENS
             }),
@@ -798,6 +806,7 @@ mod tests {
         apply(
             &mut r,
             Some(Lens {
+                shift: 0.0,
                 f_stop: 0.4,
                 ..LENS
             }),
@@ -827,6 +836,7 @@ mod tests {
         apply(
             &mut r,
             Some(Lens {
+                shift: 0.0,
                 f_stop: 0.6,
                 ..LENS
             }),
@@ -849,6 +859,7 @@ mod tests {
         apply(
             &mut r,
             Some(Lens {
+                shift: 0.0,
                 f_stop: 0.7,
                 ..LENS
             }),
@@ -867,6 +878,7 @@ mod tests {
             (if (x, y) == (100, 100) { 255 } else { 0 }, 0.0, 0)
         });
         let lens = Lens {
+            shift: 0.0,
             f_stop: 0.25,
             ..LENS
         };
@@ -886,11 +898,13 @@ mod tests {
         let project = DMat4::perspective_rh(0.7, 160.0 / 120.0, 0.1, 100.0);
         let view = |t: f64| {
             let eye = DVec3::new(t * 0.2, 0.0, t * 0.3);
-            project * DMat4::look_to_rh(eye, DVec3::new(t * 0.1, 0.0, -1.0), DVec3::Y)
+            let view = DMat4::look_to_rh(eye, DVec3::new(t * 0.1, 0.0, -1.0), DVec3::Y);
+            (project * view, -view.row(2))
         };
+        let (to, along) = view(0.0);
         let moves = Moves {
             movers: Vec::new(),
-            camera: Some((view(0.0).inverse(), [view(-0.5), view(0.5)])),
+            camera: Some((to.inverse(), along, [view(-0.5), view(0.5)])),
         };
         let far = moves.field(&r)[60 * 160 + 80].0[0].abs();
         assert!(far > 10.0, "{far}");

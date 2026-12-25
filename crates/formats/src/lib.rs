@@ -677,11 +677,27 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     let mut view_index: BTreeMap<&str, usize> = BTreeMap::new();
     let mut cameras: Vec<Value> = Vec::new();
     for (id, cam) in &viewed.cameras {
-        cameras.push(json!({
-            "name": id,
-            "type": "perspective",
-            "perspective": {"yfov": cam.vertical_fov_deg.to_radians(), "znear": cam.near, "zfar": cam.far},
-        }));
+        let zooms = scene.cameras.get(id).is_some_and(|c| {
+            let wide = |k: &engine3d_scene::model::CameraKey| (k.vertical_fov_deg, k.ortho_height);
+            c.moves.windows(2).any(|k| wide(&k[0]) != wide(&k[1]))
+        });
+        if zooms {
+            warnings.push(format!(
+                "camera '{id}' zooms; the file has its way, but only one angle"
+            ));
+        }
+        cameras.push(match cam.ortho_height {
+            Some(high) => json!({
+                "name": id,
+                "type": "orthographic",
+                "orthographic": {"xmag": high * 8.0 / 9.0, "ymag": high / 2.0, "znear": cam.near, "zfar": cam.far},
+            }),
+            None => json!({
+                "name": id,
+                "type": "perspective",
+                "perspective": {"yfov": cam.vertical_fov_deg.to_radians(), "znear": cam.near, "zfar": cam.far},
+            }),
+        });
         let world = cam.view().inverse();
         let (_, r, t) = world.to_scale_rotation_translation();
         nodes.push(json!({"name": id, "camera": cameras.len() - 1, "translation": t.to_array(), "rotation": r.normalize().to_array()}));

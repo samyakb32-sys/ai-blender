@@ -120,12 +120,18 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
 }
 
 fn camera(doc: &mut Document, c: &ufbx::Camera) -> Option<usize> {
-    if c.projection_mode != ufbx::ProjectionMode::Perspective {
-        let n = &*c.element.name;
-        doc.warnings
-            .push(format!("camera '{n}' has no perspective; left out"));
-        return None;
-    }
+    // As Blender writes and reads it: the width of the picture in metres.
+    let flat = (c.projection_mode != ufbx::ProjectionMode::Perspective).then(|| {
+        let zoom = c.element.props.find_prop("OrthoZoom");
+        let wide = zoom.map_or(1.0, |p| p.value_vec4.x);
+        let film = c.film_size_inch;
+        let aspect = if film.x > 0.0 && film.y > 0.0 {
+            (film.x / film.y).max(1.0)
+        } else {
+            16.0 / 9.0
+        };
+        wide / aspect
+    });
     let near = if c.near_plane > 0.0 {
         c.near_plane
     } else {
@@ -134,6 +140,7 @@ fn camera(doc: &mut Document, c: &ufbx::Camera) -> Option<usize> {
     doc.cameras.push(GCamera {
         name: name(&c.element),
         fov_y_deg: c.field_of_view_deg.y,
+        ortho_height: flat,
         near,
         far: if c.far_plane > near {
             c.far_plane

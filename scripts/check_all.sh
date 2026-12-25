@@ -108,6 +108,7 @@ run example_cuts example examples/cuts.jsonl INVALID_VALUE
 run example_animate example examples/animate.jsonl INVALID_VALUE
 run example_night example examples/night.jsonl INVALID_VALUE
 run example_screens example examples/screens.jsonl INVALID_VALUE
+run example_flat example examples/flat.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

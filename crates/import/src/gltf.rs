@@ -612,13 +612,18 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     })
 }
 
-/// The perspective cameras, and which of them each camera of the file is.
+/// The cameras, and which of them each camera of the file is.
 fn read_cameras(doc: &Value, warnings: &mut Vec<String>) -> (Vec<GCamera>, Vec<Option<usize>>) {
     let (mut out, mut index) = (Vec::new(), Vec::new());
     for (i, c) in arr(doc, "cameras").iter().enumerate() {
-        let lens = &c["perspective"];
-        let Some(fov) = lens["yfov"].as_f64() else {
-            warnings.push(format!("camera {i} has no perspective; left out"));
+        let flat = c["orthographic"]["ymag"].as_f64();
+        let lens = &c[if flat.is_some() {
+            "orthographic"
+        } else {
+            "perspective"
+        }];
+        let Some(fov) = lens["yfov"].as_f64().or(flat.map(|_| 0.7)) else {
+            warnings.push(format!("camera {i} has no lens; left out"));
             index.push(None);
             continue;
         };
@@ -627,6 +632,7 @@ fn read_cameras(doc: &Value, warnings: &mut Vec<String>) -> (Vec<GCamera>, Vec<O
         out.push(GCamera {
             name: c["name"].as_str().map(str::to_owned),
             fov_y_deg: fov.to_degrees(),
+            ortho_height: flat.map(|m| m.abs() * 2.0),
             near,
             far: lens["zfar"].as_f64().unwrap_or(near.max(0.1) * 1e4),
         });

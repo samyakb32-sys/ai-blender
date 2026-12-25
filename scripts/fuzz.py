@@ -154,6 +154,9 @@ START = [
     {"op": "character.hold", "character": "eve", "node": "pot", "hand": "both", "from": 5, "carry": "up"},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
+    {"op": "camera.frame", "id": "cp", "view": "top", "cut": 0.5, "aspect": 2, "margin": 0.1, "ortho": True},
+    {"op": "camera.look_at", "id": "co", "eye": [3, 3, 5], "target": [0, 0, 0], "ortho_height": 4, "near": 1},
+    {"op": "camera.move", "camera": "co", "keys": [{"frame": 0}, {"frame": 9, "ortho_height": 1}]},
     {"op": "camera.move", "camera": "cc", "follow": {"node": "eve", "from": 1, "to": 20, "turn": True, "smooth": 0.2}},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
@@ -190,6 +193,7 @@ SOURCE = [
     {"op": "node.create", "id": "face", "mesh": "f"},
     {"op": "shape.set", "node": "face", "weights": {"up": 0.5}, "keys": {"all": [[0, 0], [10, 1]]}},
     {"op": "camera.look_at", "id": "eye", "eye": [2, 1, 3], "target": [0, 0, 0]},
+    {"op": "camera.look_at", "id": "plan", "eye": [0, 5, 0], "target": [0, 0, 0], "up": [0, 0, -1], "ortho_height": 4},
     {"op": "light.spot", "id": "spot", "position": [0, 3, 0], "direction": [0, -1, 0], "lumens": 900},
     {"op": "light.area", "id": "panel", "position": [1, 3, 0], "direction": [0, -1, 0], "size": [1, 2], "lumens": 900},
 ]  # fmt: skip

@@ -6,7 +6,7 @@
 use crate::model::Scene;
 use engine3d_geometry::Aabb;
 use engine3d_protocol::BoundsMode;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 
 /// How the near and far clip distances are chosen.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,6 +24,8 @@ pub struct FitParams {
     pub direction: DVec3,
     pub up: DVec3,
     pub fov_deg: f64,
+    /// No perspective: the height of the picture is found instead of the distance.
+    pub ortho: bool,
     /// Width / height the fit must hold for.
     pub aspect: f64,
     /// Padding fraction, 0..=4.
@@ -37,8 +39,11 @@ pub struct Fit {
     pub center: DVec3,
     pub near: f64,
     pub far: f64,
+    /// Metres from the bottom to the top of the picture, without perspective.
+    pub ortho_height: Option<f64>,
     /// Distance from the eye to the closest corner, along the view.
     pub nearest_depth: f64,
+    pub farthest_depth: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,12 +99,13 @@ pub fn fit(boxes: &[Aabb], p: &FitParams) -> Result<Fit, FitError> {
         all = all.union(b);
     }
     let margin = 1.0 + p.margin;
-    let center = (all.min + all.max) * 0.5;
+    let mut center = (all.min + all.max) * 0.5;
     let tan_v = (p.fov_deg.to_radians() * 0.5).tan() / margin;
     let tan_h = tan_v * p.aspect;
     // Camera at center + back * d. A point at offset q from the centre has depth
     // d - q.back and must satisfy |q.right| <= depth * tan_h and |q.up| <= depth * tan_v.
     let mut d: f64 = 0.0;
+    let (mut low, mut top) = (DVec2::MAX, DVec2::MIN);
     let mut nearest = f64::INFINITY;
     let mut farthest = f64::NEG_INFINITY;
     for b in boxes {
@@ -111,14 +117,29 @@ pub fn fit(boxes: &[Aabb], p: &FitParams) -> Result<Fit, FitError> {
             );
             let q = corner - center;
             let z = q.dot(back);
-            d = d.max(q.dot(right).abs() / tan_h + z);
-            d = d.max(q.dot(cam_up).abs() / tan_v + z);
+            if p.ortho {
+                let at = DVec2::new(q.dot(right), q.dot(cam_up));
+                (low, top) = (low.min(at), top.max(at));
+            } else {
+                d = d.max(q.dot(right).abs() / tan_h + z);
+                d = d.max(q.dot(cam_up).abs() / tan_v + z);
+            }
             nearest = nearest.min(-z);
             farthest = farthest.max(-z);
         }
     }
     let radius = (all.max - all.min).length() * 0.5;
+    let mut high = 0.0;
     let mut d = d.max(radius * 1e-3).max(1e-3);
+    if p.ortho {
+        // Well outside; how far does not show.
+        d = radius.max(1.0) - nearest;
+        let size = (top - low) * margin;
+        high = (size.x / p.aspect).max(size.y).max(radius * 1e-3).max(1e-3);
+        // What is seen goes in the middle of the picture, wherever the middle of the box is.
+        let mid = (low + top) * 0.5;
+        center += right * mid.x + cam_up * mid.y;
+    }
     let (near, far) = match p.clip {
         Clip::Auto => {
             let near_depth = d + nearest;
@@ -141,6 +162,8 @@ pub fn fit(boxes: &[Aabb], p: &FitParams) -> Result<Fit, FitError> {
         center,
         near,
         far,
+        ortho_height: p.ortho.then_some(high),
         nearest_depth: d + nearest,
+        farthest_depth: d + farthest,
     })
 }

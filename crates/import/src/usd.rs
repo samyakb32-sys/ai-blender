@@ -766,13 +766,7 @@ impl<'a> Reader<'a> {
     }
 
     fn camera(&mut self, prim: &usd::Prim, id: usize) {
-        if self.word(prim, "projection").as_deref() == Some("orthographic") {
-            self.doc.warnings.push(format!(
-                "camera '{}' has no perspective; left out",
-                title(prim)
-            ));
-            return;
-        }
+        let flat = self.word(prim, "projection").as_deref() == Some("orthographic");
         let long = self.number(prim, "focalLength").unwrap_or(50.0);
         let high = self.number(prim, "verticalAperture").unwrap_or(15.2908);
         let clip = self.list(prim, "clippingRange");
@@ -785,6 +779,8 @@ impl<'a> Reader<'a> {
         let camera = GCamera {
             name: self.doc.nodes[id].name.clone(),
             fov_y_deg: 2.0 * (high / (2.0 * long.max(1e-6))).atan().to_degrees(),
+            // In tenths of the unit of the file.
+            ortho_height: flat.then_some(high * 0.1 * self.metres),
             near,
             far: (clip[1] * self.metres).max(near * 2.0),
         };

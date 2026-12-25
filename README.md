@@ -502,6 +502,31 @@ Images become textures with `texture.create`, then go in material slots:
   are read from both. FBX and OBJ have the place, not the motion. Blender takes the angle of a turned
   picture from FBX wrongly; a warning says so. A picture that plays goes out as its first one.
 
+### Plans, isometric views and 360° pictures
+
+![A room as an isometric picture, as a floor plan and all around, and the front of a house](docs/images/views.jpg)
+*`examples/flat.jsonl`*
+
+```json
+{"op":"camera.frame","id":"iso","view":"isometric"}
+{"op":"camera.frame","id":"plan","view":"top","cut":1.4}
+{"op":"camera.look_at","id":"near_wall","eye":[0,1,5],"target":[0,1,0],"ortho_height":3}
+{"kind":"render","camera":"middle","panorama":true,"size":[2048,1024]}
+```
+
+- `view` is `isometric`, `front`, `back`, `left`, `right`, `top` or `bottom`. It fits the nodes (default all) and
+  has no perspective: near and far things come out in the same size. With `vertical_fov_deg` or
+  `"ortho":false` it is the same view with perspective.
+- `cut` opens things up: a plan from above shows only what is below that height, a section from the
+  front only what is behind that z. Walls and other solids are open where they are cut.
+- `ortho_height` on `camera.look_at` is the height of the picture in metres; `camera.move` zooms with it. Where
+  such a camera stands along its line of sight does not matter, unless `near` is given.
+- Everything a picture can have works without perspective too: glass, mirrors, smoke, blur, outlines.
+- `panorama` shows everything around the camera, level, with the way it looks in the middle (2:1,
+  equirectangular). The PNG carries the note by which photo viewers know it as a 360° picture. It takes six
+  renders, and shows colours only. `gif` and `video` work as well (a video does not carry the note).
+- Cameras without perspective are written to and read from GLB, FBX and USD. A zoom is in none of these files.
+
 ### Materials by formula
 
 ![Rust on a pot, moss on a rock, glowing cracks, bricks](docs/images/materials.jpg)

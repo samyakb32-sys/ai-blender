@@ -873,7 +873,18 @@ pub fn apply_op_with(
             let fov = finite(&cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
             let near = finite(&cx, "near", o.near.unwrap_or(0.05))?;
             let far = finite(&cx, "far", o.far.unwrap_or(1000.0))?;
-            let cam = make_camera(&cx, &o.id, eye, target, o.up, fov, near, far)?;
+            let mut cam = make_camera(&cx, &o.id, eye, target, o.up, fov, near, far)?;
+            if let Some(v) = o.ortho_height {
+                if o.vertical_fov_deg.is_some() {
+                    let m = "send ortho_height (no perspective) or vertical_fov_deg, not both";
+                    let e = cx.err(ErrorCode::InvalidValue, "ortho_height", m);
+                    return Err(e.with_id(&o.id));
+                }
+                cam.ortho_height = Some(ortho_height(&cx, &o.id, "ortho_height", v)?);
+                if o.near.is_none() {
+                    cam.near = 0.0;
+                }
+            }
             scene.cameras.insert(o.id.clone(), Arc::new(cam));
             if existed {
                 ch.update(&o.id)
@@ -1085,12 +1096,23 @@ fn make_camera(
         target,
         up,
         vertical_fov_deg: fov,
+        ortho_height: None,
         near,
         far,
         moves: Vec::new(),
         even: false,
         gentle: false,
     })
+}
+
+/// The height of a picture without perspective.
+fn ortho_height(cx: &Ctx, id: &str, field: &str, v: f64) -> Result<f64, ErrorInfo> {
+    let v = finite(cx, field, v)?;
+    if !(1e-6..=1e9).contains(&v) {
+        let m = format!("the height of the picture in metres must be above 0, got {v}");
+        return Err(cx.err(ErrorCode::InvalidValue, field, m).with_id(id));
+    }
+    Ok(v)
 }
 
 /// `camera.move`: keys of a camera's way.
@@ -1141,13 +1163,14 @@ fn move_camera(
                 eye: (target + turn * (eye - target)).to_array(),
                 target: cam.target,
                 vertical_fov_deg: cam.vertical_fov_deg,
+                ortho_height: cam.ortho_height,
             });
         }
     }
     if let Some(f) = &o.follow {
         keys = geo::follow_ops::keys(scene, cx, &cam, o, f, ch)?;
     }
-    let mut now = (cam.eye, cam.target, cam.vertical_fov_deg);
+    let mut now = (cam.eye, cam.target, cam.vertical_fov_deg, cam.ortho_height);
     for (i, k) in o.keys.iter().enumerate() {
         let field = |f: &str| format!("keys/{i}/{f}");
         if far(k.frame) || (i > 0 && k.frame <= o.keys[i - 1].frame) {
@@ -1163,7 +1186,21 @@ fn move_camera(
             now.1 = finite3(cx, &field("target"), v)?;
         }
         if let Some(v) = k.vertical_fov_deg {
+            if cam.ortho_height.is_some() {
+                let m = format!(
+                    "'{}' has no perspective, so no angle; use ortho_height",
+                    o.camera
+                );
+                return Err(bad(&field("vertical_fov_deg"), m));
+            }
             now.2 = finite(cx, &field("vertical_fov_deg"), v)?;
+        }
+        if let Some(v) = k.ortho_height {
+            if cam.ortho_height.is_none() {
+                let m = format!("'{}' has perspective; give it ortho_height first", o.camera);
+                return Err(bad(&field("ortho_height"), m));
+            }
+            now.3 = Some(ortho_height(cx, &o.camera, &field("ortho_height"), v)?);
         }
         // The same checks as for a camera that stands still.
         make_camera(
@@ -1173,7 +1210,8 @@ fn move_camera(
             now.1,
             Some(cam.up),
             now.2,
-            cam.near,
+            // 0 without perspective.
+            cam.near.max(f64::MIN_POSITIVE),
             cam.far,
         )
         .map_err(|mut e| {
@@ -1186,6 +1224,7 @@ fn move_camera(
             eye: now.0,
             target: now.1,
             vertical_fov_deg: now.2,
+            ortho_height: now.3,
         });
     }
     cam.moves = keys;
@@ -1267,16 +1306,36 @@ fn frame_camera(
             Clip::Fixed { near, far }
         }
     };
-    let dir = DVec3::from_array(finite3(
-        cx,
-        "direction",
-        o.direction.unwrap_or([0.0, 0.5, 1.0]),
-    )?);
-    let up = DVec3::from_array(finite3(cx, "up", o.up.unwrap_or([0.0, 1.0, 0.0]))?);
+    let bad = |field: &str, m: &str| Err(cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.id));
+    if o.view.is_some() && o.direction.is_some() {
+        return bad("view", "send a view or a direction, not both");
+    }
+    let ortho = o
+        .ortho
+        .unwrap_or(o.view.is_some() && o.vertical_fov_deg.is_none());
+    if ortho && o.vertical_fov_deg.is_some() {
+        let m = "without perspective there is no angle of view; leave vertical_fov_deg out";
+        return bad("vertical_fov_deg", m);
+    }
+    let (from, top) = match o.view {
+        None => ([0.0, 0.5, 1.0], [0.0, 1.0, 0.0]),
+        Some(v) => match v {
+            p::CameraView::Isometric => ([1.0, 1.0, 1.0], [0.0, 1.0, 0.0]),
+            p::CameraView::Front => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            p::CameraView::Back => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+            p::CameraView::Right => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            p::CameraView::Left => ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            p::CameraView::Top => ([0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            p::CameraView::Bottom => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        },
+    };
+    let dir = DVec3::from_array(finite3(cx, "direction", o.direction.unwrap_or(from))?);
+    let up = DVec3::from_array(finite3(cx, "up", o.up.unwrap_or(top))?);
     let params = FitParams {
         direction: dir,
         up,
         fov_deg: fov,
+        ortho,
         aspect,
         margin: padding,
         clip,
@@ -1357,7 +1416,7 @@ fn frame_camera(
             o.id, fit.nearest_depth
         )
     });
-    let cam = make_camera(
+    let mut cam = make_camera(
         cx,
         &o.id,
         fit.eye.to_array(),
@@ -1367,6 +1426,32 @@ fn frame_camera(
         fit.near,
         fit.far,
     )?;
+    cam.ortho_height = fit.ortho_height;
+    if ortho && o.near.is_none() {
+        cam.near = 0.0;
+    }
+    if let Some(cut) = o.cut {
+        let cut = finite(cx, "cut", cut)?;
+        // The axis it looks along.
+        let k = match o.view {
+            Some(p::CameraView::Left | p::CameraView::Right) => 0,
+            Some(p::CameraView::Top | p::CameraView::Bottom) => 1,
+            Some(p::CameraView::Front | p::CameraView::Back) => 2,
+            _ => {
+                let m = "a cut needs a view: front, back, left, right, top or bottom";
+                return bad("cut", m);
+            }
+        };
+        if !ortho || o.near.is_some() {
+            return bad("cut", "a cut does not go with near or with perspective");
+        }
+        let deep = (cut - cam.eye[k]) * cam.ahead().to_array()[k];
+        if deep >= fit.farthest_depth - 1e-9 {
+            let m = format!("nothing lies beyond {cut}");
+            return bad("cut", &m);
+        }
+        cam.near = deep.max(0.0);
+    }
     Ok((cam, warning))
 }
 
