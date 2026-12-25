@@ -4364,6 +4364,104 @@
         },
         {
           "additionalProperties": false,
+          "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope: show it with a white material of\nroughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, a road with `roads`.",
+          "properties": {
+            "colors": {
+              "description": "False leaves it without colours, for a material of your own. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "Cells along the longest side, 16 to 768. Default 256.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres from the lowest ground to the highest. Default a share of the size: mountains and valley 0.28,\nisland 0.15, canyon 0.14, hills 0.07, dunes 0.045.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/TerrainKind"
+            },
+            "level": {
+              "description": "Places made level.",
+              "items": {
+                "$ref": "#/$defs/TerrainLevel"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "mesh.terrain",
+              "type": "string"
+            },
+            "roads": {
+              "description": "Roads; their surface is a second mesh, `ID_road`.",
+              "items": {
+                "$ref": "#/$defs/TerrainRoad"
+              },
+              "type": "array"
+            },
+            "seed": {
+              "description": "Another number, another landscape. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Metres along x and z, 1 to 100000. Default `[400, 400]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "snow": {
+              "description": "Snow lies from this height up. Default: from 0.62 of the height on mountains and round a\nvalley, none elsewhere; 0 covers all but the steepest.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wear": {
+              "description": "0: sharp and fresh; 1 (default): worn by rivers and rain; up to 3: old.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on\nit from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.\nWith `islands` the surface is cut open and laid out flat, every part with a place of its own\nin one picture: to paint labels, faces and packaging. The response notes where each part\nis; an export with format `svg` draws it.",
           "properties": {
             "angle_deg": {
@@ -5947,11 +6045,47 @@
                 "null"
               ]
             },
+            "avoid": {
+              "description": "Not on, over or under these nodes and what is below them, seen from above: roads, houses,\na pond.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "between_y": {
+              "description": "Only where the surface is between these world heights: trees above the beach and below the snow.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "clear": {
+              "description": "How many metres they keep from the nodes in `avoid`. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "count": {
               "description": "How many in all, 1..=5000.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "groves": {
+              "description": "They stand in groves about this many metres wide, with clearings between them.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "id": {
               "type": "string"
@@ -7193,6 +7327,133 @@
             "op",
             "id",
             "a"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform, and a\ndark blue-green smooth material (`[0.01,0.05,0.07,1]`, roughness 0.12). It has no bottom and no\nshore; land and rocks simply stand in it. `mesh.liquid` is for water in vessels, splashes and surf.",
+          "properties": {
+            "at": {
+              "description": "The level of the calm water, and the place where its net is finest: what the camera looks\nat. Default `[0, 0, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "choppy": {
+              "description": "How sharp the crests are, 0 to 1. Default 0.8.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "Points on every ring of its net, 32 to 512. Default 200: cells of 3 cm at one metre\nfrom `at`, 30 cm at ten.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "floats": {
+              "description": "Nodes that ride on it: they get keyframes that heave, roll and drift with the waves, on top of\nthe way they already go (`node.move`). Place them as they lie in calm water.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "foam": {
+              "description": "White caps, a second mesh `ID_foam` to show with a white material: 1 is as much as such a\nwind makes (nearly none below 6 m/s), up to 20. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame of the motion, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "heading_deg": {
+              "description": "Where the waves run to: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres from trough to crest of the higher waves, if not what the wind makes; up to 2.5 times that.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.ocean",
+              "type": "string"
+            },
+            "reach": {
+              "description": "Metres from `at` to its edge, 5 to 20000. Default 2000: the horizon.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "repeat": {
+              "description": "The last frame is as the first, for a GIF that goes on and on. Best with 6 seconds or more.\nDefault false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number, another sea. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame of the motion. Without `from` and `to` it stands still, for one picture.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Metres per second, 0.5 to 25, default 7. 2: a calm lake; 5: a breeze, waves of half a metre;\n8: 1.4 m and white caps; 12: 3 m, rough; 18: a storm with 7 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -12306,6 +12567,105 @@
           "type": "string"
         }
       ]
+    },
+    "TerrainKind": {
+      "description": "What a landscape is like.",
+      "oneOf": [
+        {
+          "const": "mountains",
+          "description": "Ridges and peaks with valleys that rivers cut, low at all edges; snow on top.",
+          "type": "string"
+        },
+        {
+          "const": "hills",
+          "description": "Round and green.",
+          "type": "string"
+        },
+        {
+          "const": "valley",
+          "description": "Low and flat along Z through the middle, mountains on both sides.",
+          "type": "string"
+        },
+        {
+          "const": "island",
+          "description": "Beaches at y = 0, a hilly inside, the sea floor beyond: for `mesh.ocean`.",
+          "type": "string"
+        },
+        {
+          "const": "dunes",
+          "description": "Sand, blown towards +X.",
+          "type": "string"
+        },
+        {
+          "const": "canyon",
+          "description": "High plains with gorges whose walls go down in steps.",
+          "type": "string"
+        }
+      ]
+    },
+    "TerrainLevel": {
+      "additionalProperties": false,
+      "description": "A place made level, for a house or a village.",
+      "properties": {
+        "at": {
+          "description": "x and z, metres from the middle.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "height": {
+          "description": "Metres above the lowest ground. Default: what the ground there is on average.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "radius": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "at",
+        "radius"
+      ],
+      "type": "object"
+    },
+    "TerrainRoad": {
+      "additionalProperties": false,
+      "description": "A road that cuts and fills the ground so that it rises gently.",
+      "properties": {
+        "path": {
+          "description": "Points `[x, z]` that it goes by; bends are rounded.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "Default 6.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "TextAlign": {
       "description": "How lines of text line up.",
