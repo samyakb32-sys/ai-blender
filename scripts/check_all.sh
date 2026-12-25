@@ -113,6 +113,7 @@ run example_unwrap example examples/unwrap.jsonl INVALID_VALUE
 run example_low_poly example examples/low_poly.jsonl INVALID_VALUE
 run example_landscape example examples/landscape.jsonl INVALID_VALUE
 run example_lake example examples/lake.jsonl INVALID_VALUE
+run example_meadow example examples/meadow.jsonl INVALID_VALUE
 run example_ocean example examples/ocean.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE

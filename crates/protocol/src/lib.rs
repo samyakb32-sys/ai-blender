@@ -172,6 +172,8 @@ pub enum Op {
     NodeBake(NodeBake),
     #[serde(rename = "model.svg")]
     ModelSvg(ModelSvg),
+    #[serde(rename = "grass.create")]
+    GrassCreate(GrassCreate),
     #[serde(rename = "model.create")]
     ModelCreate(ModelCreate),
     #[serde(rename = "animal.create")]
@@ -303,6 +305,7 @@ impl Op {
             Op::NodeDecal(_) => "node.decal",
             Op::NodeBake(_) => "node.bake",
             Op::ModelSvg(_) => "model.svg",
+            Op::GrassCreate(_) => "grass.create",
             Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
@@ -3973,6 +3976,59 @@ pub struct ModelSvg {
     pub facing_deg: Option<f64>,
 }
 
+/// A meadow: grass and flowers on the ground, thick near a camera and ever thinner, with wider
+/// blades, away from it, so that all of it looks full. Makes a node `id`, its mesh `{id}_mesh` and
+/// material `{id}_mat`. It takes the colour of the ground and grows only where that is green, not
+/// on the road or water of a `mesh.terrain`, nor where it is steep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrassCreate {
+    pub id: String,
+    /// The nodes it grows on.
+    pub on: Names,
+    /// The camera that looks at it: grass is made only where that sees it, along its whole way if
+    /// it moves. Default the only camera there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Instead of `view`: `[x, z]` of its middle, about as thick everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// How far from the camera or the middle it reaches, metres. Default 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Metres. Default 0.15; a lawn 0.05, a wild meadow 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Blades, 1..=300000. Default 80000. Fewer are wider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Flowers in a square metre close by, in patches. Default 0; a few 5, many 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flowers: Option<f64>,
+    /// Linear colours. Default white, yellow and violet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flower_colors: Option<Vec<[f64; 3]>>,
+    /// Linear colour of the grass instead of that of the ground; then it grows on ground of any
+    /// colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Not on, over or under these nodes: houses, paths, a pond.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
+    /// How many metres it keeps from them. Default 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<f64>,
+    /// Sways in this wind (m/s) from frame `from` to `to`. A breeze is 2, strong wind 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 /// Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group
 /// `id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that
 /// `material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for
@@ -6753,6 +6809,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "model.svg" => {
             r#"{"op":"model.svg","id":"logo","path":"logo.svg","width":0.4,"depth":0.02,"bevel":0.001}"#
         }
+        "grass.create" => {
+            r#"{"op":"grass.create","id":"meadow","on":"land","view":"cam","flowers":8,"avoid":["house"]}"#
+        }
         "model.create" => {
             r#"{"op":"model.create","id":"seat","kind":"chair","at":[0,0,1],"facing_deg":180}"#
         }
@@ -6863,8 +6922,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "material.bake" => "material.nodes",
         "mesh.plant" | "mesh.bush" | "tree.create" | "plant.create" | "node.tree" | "mesh.palm"
         | "mesh.leaves" | "mesh.sapling" | "mesh.forest" => "mesh.tree",
-        "mesh.fur" | "mesh.grass" | "hair.create" | "node.hair" | "mesh.strands"
-        | "particles.hair" | "mesh.fibers" => "mesh.hair",
+        "mesh.grass" | "grass" | "grass.add" | "node.grass" | "mesh.lawn" | "lawn.create"
+        | "mesh.meadow" | "meadow.create" | "mesh.flowers" | "flowers.create" | "terrain.grass"
+        | "ground.cover" => "grass.create",
+        "mesh.fur" | "hair.create" | "node.hair" | "mesh.strands" | "particles.hair"
+        | "mesh.fibers" => "mesh.hair",
         "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"
         | "mesh.snow" | "physics.particles" | "node.particles" | "particles.simulate"
         | "weather.rain" | "weather.snow" | "mesh.confetti" => "mesh.particles",

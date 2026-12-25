@@ -20,6 +20,7 @@ pub mod expr;
 pub mod extrude;
 pub mod flat;
 pub mod fracture;
+pub mod grass;
 pub mod hair;
 pub mod land;
 pub mod modify;
@@ -677,7 +678,13 @@ impl Mesh {
                 if n.length_squared() == 0.0 {
                     n = bevels;
                 }
-                let n = if n.length_squared() > 0.0 {
+                let n = if tag(fi) == Some("grass") {
+                    // Lit as the ground it grows on, whose way up is in its uv.
+                    let [x, z] = f.uvs.get(k).copied().unwrap_or_default();
+                    let y = (1.0 - x * x - z * z).max(0.0).sqrt();
+                    let up = DVec3::new(x.into(), y.into(), z.into());
+                    (up + nf * (0.35 * nf.dot(up).signum())).normalize_or(DVec3::Y)
+                } else if n.length_squared() > 0.0 {
                     n.normalize()
                 } else {
                     nf

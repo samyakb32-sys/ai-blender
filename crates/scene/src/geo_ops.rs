@@ -31,6 +31,8 @@ pub(super) mod break_ops;
 pub(super) mod decal_ops;
 #[path = "follow_ops.rs"]
 pub(super) mod follow_ops;
+#[path = "grass_ops.rs"]
+pub(super) mod grass_ops;
 #[path = "hair_ops.rs"]
 pub(super) mod hair_ops;
 #[path = "hold_ops.rs"]

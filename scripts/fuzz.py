@@ -97,6 +97,7 @@ START = [
     {"op": "mesh.terrain", "id": "m_tn", "kind": "island", "size": [40, 30], "detail": 24, "level": [{"at": [2, 3], "radius": 4}],
      "lakes": [{"at": [-6, 2], "size": [9, 7]}], "rivers": [{"path": [[8, -9], [2, -3], [-5, 2]], "width": 4}],
      "roads": [{"path": [[-9, 0], [0, 4], [9, 0]], "width": 1, "lines": True}]},
+    {"op": "grass.create", "id": "g_gr", "on": "sheet", "at": [0, 0], "radius": 3, "count": 300, "flowers": 5, "height": 0.1, "color": [0.1, 0.2, 0.05], "avoid": ["cork"], "clear": 0.05, "wind": [2, 0, 1], "to": 6},
     {"op": "mesh.ocean", "id": "m_oc", "wind": 9, "foam": 2, "to": 4, "repeat": True, "detail": 32, "reach": 60, "floats": ["cork"]},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},

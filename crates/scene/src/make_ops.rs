@@ -471,7 +471,7 @@ pub fn pattern_png(cx: &Ctx, id: &str, o: &p::TexturePattern) -> Result<Vec<u8>,
 }
 
 /// Ground kept free: the triangles of some nodes seen from above, by square of a grid.
-struct Kept {
+pub(super) struct Kept {
     tris: Vec<[DVec2; 3]>,
     squares: HashMap<[i64; 2], Vec<u32>>,
     side: f64,
@@ -479,7 +479,7 @@ struct Kept {
 }
 
 impl Kept {
-    fn new(
+    pub(super) fn new(
         scene: &Scene,
         pose: &Pose,
         nodes: &[String],
@@ -529,7 +529,7 @@ impl Kept {
         }
     }
 
-    fn holds(&self, p: DVec2) -> bool {
+    pub(super) fn holds(&self, p: DVec2) -> bool {
         let at = (p / self.side).floor();
         let Some(near) = self.squares.get(&[at.x as i64, at.y as i64]) else {
             return false;

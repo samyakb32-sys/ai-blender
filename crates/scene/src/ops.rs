@@ -923,6 +923,7 @@ pub fn apply_op_with(
         Op::NodeDecal(o) => geo::decal_ops::node_decal(scene, &cx, o, ch, assets)?,
         Op::NodeBake(o) => geo::bake_ops::node_bake(scene, &cx, o, ch)?,
         Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
+        Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
@@ -1558,13 +1559,20 @@ fn face_material(
 fn require(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> Result<(), ErrorInfo> {
     match scene.kind_of(id) {
         Some(k) if k == kind => Ok(()),
-        Some(k) => Err(cx
-            .err(
-                ErrorCode::WrongKind,
-                field,
-                format!("'{id}' is a {}, not a {}", k.name(), kind.name()),
-            )
-            .with_id(id)),
+        Some(k) => {
+            let m = format!("'{id}' is a {}, not a {}", k.name(), kind.name());
+            let mut e = cx.err(ErrorCode::WrongKind, field, m).with_id(id);
+            if (k, kind) == (Kind::Mesh, Kind::Node) {
+                let shows = |n: &&String| scene.nodes[*n].mesh.as_deref() == Some(id);
+                let all: Vec<String> = scene.nodes.keys().filter(shows).take(3).cloned().collect();
+                e = match all.first() {
+                    Some(n) => e.with_hint(format!("The node '{n}' shows it.")),
+                    None => e.with_hint("No node shows it yet: node.create gives it one."),
+                };
+                e.candidates = all;
+            }
+            Err(e)
+        }
         None => Err(unknown(scene, cx, field, id, kind)),
     }
 }

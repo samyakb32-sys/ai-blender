@@ -631,13 +631,17 @@ fn surface(in: VertexOut, front: bool) -> Surface {
     }
     var n = normalize(in.normal);
     // A mirroring transform flips the winding, so facing is judged against its sign.
-    if (front != (in.params.z >= 0.0)) {
+    let dp1 = dpdx(in.world_pos);
+    let dp2 = dpdy(in.world_pos);
+    // A normal that lies nearly in its surface has no other side: blades of grass are lit as the
+    // ground below them.
+    let face = cross(dp1, dp2);
+    let edgewise = abs(dot(n, face)) < 0.5 * length(face);
+    if (front != (in.params.z >= 0.0) && !edgewise) {
         n = -n;
     }
     // Normal map in a cotangent frame from screen derivatives (no tangent attribute).
     let tn = textureSample(t_normal, s_mat, in.uv).xyz * 2.0 - 1.0;
-    let dp1 = dpdx(in.world_pos);
-    let dp2 = dpdy(in.world_pos);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
     let dp2perp = cross(dp2, n);

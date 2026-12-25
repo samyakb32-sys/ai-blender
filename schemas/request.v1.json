@@ -8212,6 +8212,161 @@
         },
         {
           "additionalProperties": false,
+          "description": "A meadow: grass and flowers on the ground, thick near a camera and ever thinner, with wider\nblades, away from it, so that all of it looks full. Makes a node `id`, its mesh `{id}_mesh` and\nmaterial `{id}_mat`. It takes the colour of the ground and grows only where that is green, not\non the road or water of a `mesh.terrain`, nor where it is steep.",
+          "properties": {
+            "at": {
+              "description": "Instead of `view`: `[x, z]` of its middle, about as thick everywhere.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "avoid": {
+              "description": "Not on, over or under these nodes: houses, paths, a pond.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "clear": {
+              "description": "How many metres it keeps from them. Default 0.1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Linear colour of the grass instead of that of the ground; then it grows on ground of any\ncolour.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "count": {
+              "description": "Blades, 1..=300000. Default 80000. Fewer are wider.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "flower_colors": {
+              "description": "Linear colours. Default white, yellow and violet.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "flowers": {
+              "description": "Flowers in a square metre close by, in patches. Default 0; a few 5, many 40.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres. Default 0.15; a lawn 0.05, a wild meadow 0.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "on": {
+              "$ref": "#/$defs/Names",
+              "description": "The nodes it grows on."
+            },
+            "op": {
+              "const": "grass.create",
+              "type": "string"
+            },
+            "radius": {
+              "description": "How far from the camera or the middle it reaches, metres. Default 50.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "to": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "view": {
+              "description": "The camera that looks at it: grass is made only where that sees it, along its whole way if\nit moves. Default the only camera there is.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Sways in this wind (m/s) from frame `from` to `to`. A breeze is 2, strong wind 8.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group\n`id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that\n`material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for\n`node.move`), doors and drawers (`track.set`). The answer's note names them.",
           "properties": {
             "at": {

@@ -1319,7 +1319,7 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 - `length`, `density` (where it grows), `comb` and `color` take the formulas of `material.nodes`,
   with `along` (0 at the root, 1 at the tip) and `strand` (a number per strand).
 - `droop` (hangs down, over the body and not through it), `curl` and `turns`, `clump` (locks and
-  tufts), `frizz`, `vary`; `blades` makes flat ones for grass.
+  tufts), `frizz`, `vary`; `blades` makes flat ones. Lawns and meadows: [`grass.create`](#meadows).
 - `wind` with `to` lets it sway in gusts. It is not simulated: this hair does not swing after
   what it grows on. People's own hair does, see `joints.swing`.
 - Strands are real geometry with their colours in the mesh, so they cast shadows on each other and
@@ -1530,8 +1530,8 @@ make no wake; `mesh.liquid` is for splashes and surf.
 - `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
   gets a white material too.
 
-It is one surface of heights: no caves and no overhangs, and right before the camera the cells show: give it more `detail`, or put a smaller
-piece with grass (`mesh.hair`) there.
+It is one surface of heights: no caves and no overhangs, and right before the camera the cells show: give it more `detail`, or grass
+([`grass.create`](#meadows)).
 
 #### Lakes and rivers
 
@@ -1552,6 +1552,24 @@ piece with grass (`mesh.hair`) there.
   on it, `avoid: ["water"]` keeps trees out.
 - Rivers are at least two cells wide (`detail` makes cells smaller). There are no waterfalls, no waves on the shore, and one
   cannot see to the bottom: the water is opaque and only coloured as if it were clear at its edge.
+
+#### Meadows
+
+![A meadow with flowers before a red barn, a cow and a path](docs/images/meadow.jpg)
+*`examples/meadow.jsonl`: the meadow is one `grass.create`*
+
+```json
+{"op":"grass.create","id":"grass","on":"ground","view":"cam","height":0.25,"flowers":25,"avoid":["barn"],"wind":[3,0,1],"to":60}
+```
+
+- It makes node, mesh and material at once. Grass stands only where the camera `view` sees it (the only camera, if there is but
+  one), along its whole way if it moves: thick before it, ever fewer and wider blades away from it, so that 80,000 (`count`)
+  fill `radius` 50 m. Make the camera first, and the grass again if the camera changes. `at` instead of `view` spreads
+  it evenly about a place, for more than one camera.
+- It takes the colour of the ground and grows only where that is green: not on sand, rock, snow or steep ground, nor on
+  the road and water of a `mesh.terrain`. `color` gives it another, and lets it grow on any ground.
+- `flowers` a square metre in patches, in `flower_colors`. `avoid` keeps it out of houses. `wind` with `to` sways it.
+- Nobody treads it down, and nothing pushes it aside.
 
 **Many trees.** What a camera does not see is not drawn, and of trees so far away that a leaf is smaller than a pixel only
 a part of the leaves is drawn, each larger, so that they cover as much. Checked: pictures of the valley above before and after
@@ -2213,7 +2231,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.terrain`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
