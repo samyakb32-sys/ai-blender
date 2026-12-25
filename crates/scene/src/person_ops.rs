@@ -239,7 +239,10 @@ pub(in crate::ops) fn character_create(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let look = look(cx, o)?;
-    let at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
+    let mut at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
+    if let Some(on) = &o.on {
+        at[1] += super::stand_ops::below(scene, cx, on, &o.id, at)?;
+    }
     let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
     let face = o.face.clone().unwrap_or_default();
     for (name, w) in &face {
@@ -427,7 +430,10 @@ pub(in crate::ops) fn animal_create(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     use people::animal::{animal, Kind, Look};
-    let at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
+    let mut at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
+    if let Some(on) = &o.on {
+        at[1] += super::stand_ops::below(scene, cx, on, &o.id, at)?;
+    }
     let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
     let look = Look {
         kind: match o.kind {

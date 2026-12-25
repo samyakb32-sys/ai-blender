@@ -350,7 +350,7 @@ fn wheels(
 }
 
 /// The ground below a point, looking down from this height (or from the sky).
-fn ground(on: &Bvh, x: f64, z: f64, from: Option<f64>) -> Option<f64> {
+pub(super) fn ground(on: &Bvh, x: f64, z: f64, from: Option<f64>) -> Option<f64> {
     let look = |from: f64| {
         let org = DVec3::new(x, from, z).as_vec3();
         on.trace(org, Vec3::NEG_Y, f32::MAX, false, |_| true)

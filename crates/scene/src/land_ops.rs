@@ -46,6 +46,9 @@ pub fn mesh_terrain(
         let m = format!("{height} m is more than twice the size");
         return Err(bad("height", m));
     }
+    if o.closed && kind != Kind::Valley {
+        return Err(bad("closed", "only a valley can be closed".into()));
+    }
     let detail = o.detail.unwrap_or(256);
     if !(16..=768).contains(&detail) {
         return Err(bad("detail", format!("must be 16 to 768, got {detail}")));
@@ -127,6 +130,7 @@ pub fn mesh_terrain(
         seed: u64::from(o.seed.unwrap_or(0)) * 1000,
         detail: detail as usize,
         wear,
+        closed: o.closed,
         snow,
         levels,
         roads,

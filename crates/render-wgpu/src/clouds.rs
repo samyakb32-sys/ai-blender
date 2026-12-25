@@ -275,11 +275,15 @@ mod tests {
     use super::*;
 
     fn field(cover: f64, kind: CloudKind) -> Field {
+        sky(cover, kind, 3)
+    }
+
+    fn sky(cover: f64, kind: CloudKind, seed: u64) -> Field {
         let of = Clouds {
             kind,
             cover,
             height: 1500.0,
-            seed: 3,
+            seed,
         };
         let to_sun = DVec3::new(0.5, 0.7, 0.3).normalize();
         Field::new(&of, to_sun, DVec3::splat(1e5), DVec3::splat(1.5e4))
@@ -297,9 +301,15 @@ mod tests {
 
     #[test]
     fn more_cover_is_more_cloud() {
-        let of = [0.2, 0.5, 0.95].map(|c| covered(&field(c, CloudKind::Heaps)));
-        assert!(of[0] > 0.05 && of[0] < 0.4, "{of:?}");
-        assert!(of[1] > of[0] + 0.1 && of[2] > 0.9, "{of:?}");
+        // One sky has only a few clouds overhead: the mean of many.
+        let mean = |c| {
+            let of = |seed| covered(&sky(c, CloudKind::Heaps, seed));
+            (0..24).map(of).sum::<f64>() / 24.0
+        };
+        let of = [0.2, 0.5, 0.95].map(mean);
+        for (is, asked) in of.iter().zip([0.2, 0.5, 0.95]) {
+            assert!((is - asked).abs() < 0.13, "{of:?}");
+        }
     }
 
     #[test]

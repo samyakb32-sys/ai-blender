@@ -279,7 +279,13 @@ pub fn inspect(
             }
         }
     }
-    let ids: Vec<&str> = match &req.nodes {
+    let heights = match &req.heights {
+        Some(h) => crate::ops::heights(scene, req.frame, h)?,
+        None => Vec::new(),
+    };
+    let only = req.heights.as_ref().map(|_| Vec::new());
+    let wanted = req.nodes.as_ref().or(only.as_ref());
+    let ids: Vec<&str> = match wanted {
         Some(ids) => ids.iter().map(String::as_str).collect(),
         None => scene.nodes_in_order(),
     };
@@ -382,7 +388,7 @@ pub fn inspect(
     let ticks = req
         .frame
         .map(|f| f as f64 * crate::model::TICKS_PER_FRAME as f64);
-    if let Some(ticks) = ticks.filter(|_| req.nodes.is_none()) {
+    if let Some(ticks) = ticks.filter(|_| wanted.is_none()) {
         for ((id, name), track) in &scene.values {
             let now = sample(track, ticks).into_iter().map(clean).collect();
             let own = values.entry(id.clone()).or_default();
@@ -390,6 +396,7 @@ pub fn inspect(
         }
     }
     Ok(p::InspectReport {
+        heights,
         values,
         revision,
         scene_hash: hash.to_owned(),
@@ -406,7 +413,7 @@ pub fn inspect(
         },
         nodes,
         world_bounds: to_bounds(&total),
-        cameras: if req.nodes.is_none() {
+        cameras: if wanted.is_none() {
             solved
                 .cameras
                 .iter()
@@ -438,7 +445,7 @@ pub fn inspect(
         } else {
             Vec::new()
         },
-        lights: if req.nodes.is_none() {
+        lights: if wanted.is_none() {
             solved
                 .lights
                 .iter()
@@ -450,7 +457,7 @@ pub fn inspect(
         volumes: scene
             .volumes
             .iter()
-            .filter(|_| req.nodes.is_none())
+            .filter(|_| wanted.is_none())
             .map(|(id, v)| p::VolumeReport {
                 id: id.clone(),
                 bounds: v.bounds(req.frame).map(|(min, max)| p::Bounds {
@@ -467,12 +474,12 @@ pub fn inspect(
         render: scene
             .render
             .as_deref()
-            .filter(|_| req.nodes.is_none())
+            .filter(|_| wanted.is_none())
             .cloned(),
         constraints: scene
             .constraints
             .iter()
-            .filter(|(_, c)| match &req.nodes {
+            .filter(|(_, c)| match wanted {
                 None => true,
                 Some(ids) => ids.iter().any(|n| c.names(n)),
             })

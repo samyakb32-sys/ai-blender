@@ -11,6 +11,7 @@ pub enum Kind {
     Oak,
     Birch,
     Pine,
+    Spruce,
     Cypress,
     Willow,
     Palm,
@@ -125,6 +126,20 @@ fn habit(kind: Kind) -> Habit {
             leaf: Leaf::Needle(0.27, 0.043),
             green: [0.04, 0.10, 0.04],
             bark: [0.11, 0.062, 0.038],
+        },
+        Kind::Spruce => Habit {
+            height: 16.0,
+            trunk: (0.013, 0.99, 0.01),
+            limbs: (196, 0.055, 7),
+            crown: [0.195, 0.165, 0.122, 0.066, 0.016],
+            lean: (114.0, 24.0),
+            lift: (0.42, -0.25),
+            twigs: (12, 0.42, 50.0),
+            shoots: (0, 0.0),
+            leaves: 20,
+            leaf: Leaf::Needle(0.36, 0.085),
+            green: [0.026, 0.066, 0.030],
+            bark: [0.095, 0.06, 0.042],
         },
         Kind::Cypress => Habit {
             height: 9.0,
@@ -392,6 +407,87 @@ fn bark(kind: Kind, base: DVec3, p: DVec3, scale: f64, seed: u64) -> DVec3 {
     base * (1.0 + 0.55 * n)
 }
 
+/// With less detail than this an evergreen is one ragged surface.
+const FAR: f64 = 0.1;
+
+/// Ragged skirts one over the other, some hundred triangles: an evergreen from afar, and the
+/// dark inside of a dense one. `wide`: share of the length of its limbs.
+fn boughs(out: &mut Parts, h: &Habit, of: &Tree, wide: f64, color: DVec3) {
+    let mut d = Dice(of.seed ^ 0x5b0f, 0);
+    let (rows, sides) = (if h.limbs.1 < 0.05 { 8 } else { 7 }, 9u32);
+    let size = of.height;
+    let long = |t: f64| {
+        let x = t.clamp(0.0, 1.0) * 4.0;
+        let k = (x as usize).min(3);
+        // Limbs that stand up reach less far out.
+        let lean = (h.lean.0 + (h.lean.1 - h.lean.0) * t).to_radians().sin();
+        let long = h.crown[k] + (h.crown[k + 1] - h.crown[k]) * (x - k as f64);
+        1.15 * long * lean * size * wide
+    };
+    let hang = h.lean.0 > 90.0;
+    let ring = |out: &mut Parts, d: &mut Dice, row: usize, y: f64, r: f64, tips: bool| -> u32 {
+        let first = out.mesh.positions.len() as u32;
+        let turn = d.one() * TAU;
+        for k in 0..sides * 2 {
+            // Tips and gaps between them by turns.
+            let tip = tips && k % 2 == 0;
+            let r = d.about(if tips && !tip { r * 0.62 } else { r }, 0.16);
+            let a = turn + (f64::from(k) + (d.one() - 0.5) * 0.5) / f64::from(sides * 2) * TAU;
+            let down = if tip && hang { 0.16 * r } else { 0.0 };
+            let y = (d.about(y, 0.012) - down).max(0.0);
+            let light = if tip { 1.35 } else { 0.7 };
+            let hold = Hold {
+                limb: row as u32,
+                along: r as f32,
+                leaf: 0.0,
+                own: 0.0,
+            };
+            let p = DVec3::new(a.cos() * r, y, a.sin() * r);
+            out.push(p, color * d.about(light, 0.2), hold);
+        }
+        first
+    };
+    let up = |t: f64| (h.limbs.1 + (1.0 - h.limbs.1) * t) * size;
+    let n = sides * 2;
+    let mut above: Option<u32> = None;
+    for row in 0..rows {
+        // Rows are closer together at the top.
+        let at = |k: usize| 1.0 - (1.0 - k as f64 / rows as f64).powf(1.25);
+        let (low, high) = (at(row), at(row + 1));
+        let r = long(low);
+        let foot = ring(out, &mut d, row, up(low), r, true);
+        if let Some(from) = above {
+            // The dark side of these boughs, seen from below.
+            for k in 0..n {
+                let l = (k + 1) % n;
+                out.face(vec![from + k, from + l, foot + l], "leaf");
+                out.face(vec![from + k, foot + l, foot + k], "leaf");
+            }
+        }
+        let y = up(high);
+        if row + 1 == rows {
+            let hold = Hold {
+                limb: row as u32,
+                along: 0.0,
+                leaf: 0.0,
+                own: 0.0,
+            };
+            let top = out.push(DVec3::Y * (size * 0.995), color, hold);
+            for k in 0..n {
+                out.face(vec![foot + k, foot + (k + 1) % n, top], "leaf");
+            }
+        } else {
+            let neck = ring(out, &mut d, row, y, long(high) * 0.42, false);
+            for k in 0..n {
+                let l = (k + 1) % n;
+                out.face(vec![foot + k, foot + l, neck + l], "leaf");
+                out.face(vec![foot + k, neck + l, neck + k], "leaf");
+            }
+            above = Some(neck);
+        }
+    }
+}
+
 pub fn grow(of: &Tree) -> Grown {
     let h = habit(of.kind);
     let size = of.height;
@@ -467,6 +563,25 @@ pub fn grow(of: &Tree) -> Grown {
         },
     );
 
+    let evergreen = matches!(kind, Kind::Pine | Kind::Spruce | Kind::Cypress);
+    let far = evergreen && of.detail < FAR;
+    if of.leaves > 0.0 && (far || kind == Kind::Spruce) {
+        let (wide, color) = if far {
+            (1.0, green * 0.8)
+        } else {
+            (0.5, green * 0.35)
+        };
+        boughs(&mut all, &h, of, wide, color);
+        if far {
+            return Grown {
+                mesh: all.mesh,
+                holds: all.holds,
+                height: size,
+            };
+        }
+    }
+
+    let young = if kind == Kind::Spruce { 0.72 } else { 0.0 };
     // Each limb grows by itself, with its own chance.
     let n = many(h.limbs.0, 3);
     let limbs = par::map(n, |i| {
@@ -514,7 +629,7 @@ pub fn grow(of: &Tree) -> Grown {
                 radius: (limb_r, limb_r * 0.2),
                 winds: match kind {
                     Kind::Palm => 0.0,
-                    Kind::Pine => 0.05,
+                    Kind::Pine | Kind::Spruce => 0.05,
                     Kind::Cypress => 0.08,
                     _ => 0.17,
                 },
@@ -605,7 +720,7 @@ pub fn grow(of: &Tree) -> Grown {
             let (p, along, thick) = limb.at(t);
             let lean = if end { 8.0 } else { d.about(h.twigs.2, 0.25) };
             // Pine limbs are flat: twigs to the left and right.
-            let dir = if kind == Kind::Pine {
+            let dir = if matches!(kind, Kind::Pine | Kind::Spruce) {
                 let side = along.cross(DVec3::Y).normalize_or_zero();
                 let hand = if j % 2 == 0 { 1.0 } else { -1.0 };
                 let (s, c) = lean.to_radians().sin_cos();
@@ -630,7 +745,7 @@ pub fn grow(of: &Tree) -> Grown {
                     steps: if falls { many(9, 5) } else { many(5, 3) },
                     radius: (r, r * 0.25),
                     winds: match kind {
-                        Kind::Pine | Kind::Willow => 0.06,
+                        Kind::Pine | Kind::Spruce | Kind::Willow => 0.06,
                         _ => 0.2,
                     },
                     lift: h.lift.1,
@@ -711,6 +826,8 @@ pub fn grow(of: &Tree) -> Grown {
                         Leaf::Needle(l, w) => {
                             let dir = aside(along, d.about(48.0, 0.3), k as f64 * 2.399_963);
                             let side = dir.cross(d.way()).normalize_or(along);
+                            // Shorter towards the top, which so ends in a point.
+                            let l = l * (1.0 - young * up.powi(3));
                             let (l, w) = (d.about(l * scale, 0.25), w * big);
                             let still = Hold { leaf: 0.0, ..held };
                             let a = out.push(p - side * (w * 0.5), c * 0.7, still);
@@ -726,6 +843,11 @@ pub fn grow(of: &Tree) -> Grown {
     });
     for l in limbs {
         all.join(l);
+    }
+    if kind == Kind::Spruce {
+        // The lowest boughs lie on the ground.
+        let points = &mut all.mesh.positions;
+        points.iter_mut().for_each(|p| p[1] = p[1].max(0.0));
     }
     Grown {
         mesh: all.mesh,
@@ -801,10 +923,11 @@ impl Grown {
 mod tests {
     use super::*;
 
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 8] = [
         Kind::Oak,
         Kind::Birch,
         Kind::Pine,
+        Kind::Spruce,
         Kind::Cypress,
         Kind::Willow,
         Kind::Palm,
@@ -840,12 +963,29 @@ mod tests {
                 );
                 assert!(b.min.y > -0.05 * height, "{kind:?} {}", b.min.y);
                 let n = t.mesh.positions.len();
-                assert!((3_000..200_000).contains(&n), "{kind:?} {n}");
+                assert!((3_000..250_000).contains(&n), "{kind:?} {n}");
                 assert_eq!(n, t.mesh.colors.len());
                 assert!(t.mesh.positions.iter().flatten().all(|v| v.is_finite()));
                 let used = t.mesh.faces.iter().flat_map(|f| &f.indices);
                 assert!(used.max().is_some_and(|i| (*i as usize) < n));
             }
+        }
+    }
+
+    #[test]
+    fn evergreens_far_away_are_a_few_hundred_triangles() {
+        for kind in [Kind::Pine, Kind::Spruce, Kind::Cypress] {
+            let far = grow(&Tree {
+                detail: 0.05,
+                ..plain(kind)
+            });
+            let near = grow(&plain(kind)).mesh.local_bounds();
+            let b = far.mesh.local_bounds();
+            let n = far.mesh.triangle_count();
+            assert!((150..900).contains(&n), "{kind:?} {n}");
+            assert!((b.max.y / near.max.y - 1.0).abs() < 0.1);
+            let wide = (b.max.x - b.min.x) / (near.max.x - near.min.x);
+            assert!((0.6..1.25).contains(&wide), "{kind:?} {wide}");
         }
     }
 

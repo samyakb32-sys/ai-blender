@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
 use engine3d_geometry::DrawMesh;
@@ -179,6 +179,27 @@ pub struct GpuMesh {
     /// Which points belong to leaves; empty if none do.
     pub leaf: Vec<bool>,
     thin: OnceLock<Option<Thin>>,
+    /// For tracing light: its loose parts, and copies with a share of the leaves.
+    parts: OnceLock<Option<crate::thin::Parts>>,
+    few: Mutex<HashMap<usize, Arc<DrawMesh>>>,
+}
+
+impl GpuMesh {
+    /// Its leaves apart from its wood, if it has many.
+    pub fn parts(&self) -> Option<&crate::thin::Parts> {
+        let make = || crate::thin::parts(&self.draw, &self.leaf);
+        self.parts.get_or_init(make).as_ref()
+    }
+
+    /// With this one of the shares of [`crate::thin::TRACED`] of its leaves.
+    pub fn few(&self, level: usize) -> Arc<DrawMesh> {
+        let Some(parts) = self.parts().filter(|_| level > 0) else {
+            return Arc::clone(&self.draw);
+        };
+        let mut few = self.few.lock().expect("no one stops while making it");
+        let make = || Arc::new(parts.few(&self.draw, crate::thin::TRACED[level]));
+        Arc::clone(few.entry(level).or_insert_with(make))
+    }
 }
 
 /// A leafy mesh with fewer and fewer, larger and larger leaves ([`crate::thin`]).
@@ -1021,6 +1042,8 @@ impl Gpu {
                 }),
                 leaf: Vec::new(),
                 thin: OnceLock::new(),
+                parts: OnceLock::new(),
+                few: Default::default(),
             }
         };
         let gi_dummy = GiTextures::new(
@@ -1213,7 +1236,7 @@ impl Gpu {
     /// The mesh with fewer leaves for when it is far away, made when first asked for.
     pub fn thin<'a>(&self, m: &'a GpuMesh) -> Option<&'a Thin> {
         let make = || {
-            let parts = crate::thin::parts(&m.draw, &m.leaf)?;
+            let parts = m.parts()?;
             let all = vertices(&m.draw, &m.leaf);
             let buffer = |contents: &[u8], usage| {
                 let label = Some("few leaves");
@@ -1302,6 +1325,8 @@ impl Gpu {
                     draw: Arc::new(dm),
                     leaf,
                     thin: OnceLock::new(),
+                    parts: OnceLock::new(),
+                    few: Default::default(),
                 }),
             );
         }

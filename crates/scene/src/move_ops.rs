@@ -353,14 +353,14 @@ pub(super) fn floor(
 pub(super) fn surface(
     scene: &Scene,
     cx: &Ctx,
-    on: &[String],
+    on: &p::Names,
     from: i64,
     who: &str,
     own: &BTreeSet<String>,
 ) -> Result<Bvh, ErrorInfo> {
     let mut all: BTreeSet<String> = BTreeSet::new();
-    for (i, id) in on.iter().enumerate() {
-        let field = format!("on/{i}");
+    for (i, id) in on.list().iter().enumerate() {
+        let field = on.field(i);
         require(scene, cx, &field, id, Kind::Node)?;
         let below = subtree(scene, id);
         if below.iter().any(|n| own.contains(n)) || below.iter().any(|n| n == who) {

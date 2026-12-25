@@ -78,6 +78,7 @@ START = [
     {"op": "node.move", "id": "drive", "path": [[0, 0, 5], [4, 0, 6], [6, 1, 9]], "speed": 8, "from": 2, "on": ["n_0"], "lean": 1, "offset": -1, "wheels": ["wheel"], "steers": ["wheel"]},
     {"op": "node.create", "id": "bead", "mesh": "m_s"}, {"op": "node.pattern", "id": "bead", "pattern": {"kind": "path", "path": [[0, 3, 5], [2, 3, 6], [5, 4, 5], [0, 3, 5]], "count": 5, "turn": "full"}},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
+    {"op": "node.create", "id": "stands", "mesh": "m_b", "translation": [1.5, 0.1, 0], "on": ["n_1", "n_0"]},
     {"op": "light.moon", "id": "l_moon", "elevation_deg": 30, "azimuth_deg": 200, "lit": -0.4, "size": 6, "lux": 2},
     {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
     {"op": "node.create", "id": "cork", "mesh": "m_b", "translation": [0, 6.4, 0], "scale": [0.4, 0.4, 0.4]},
@@ -203,7 +204,7 @@ SOURCE = [
 ]  # fmt: skip
 OBJ = b"o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nf 1/1 3/1 2/1\nf 1 2 4\nf -4 -1 -2\nf 2 3 4\n"
 STL = bytes(80) + struct.pack("<I", 2) + (struct.pack("<12f", 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + b"\0\0") * 2
-INSPECT = [{"kind": "inspect"}, {"kind": "inspect", "frame": 7}]
+INSPECT = [{"kind": "inspect"}, {"kind": "inspect", "frame": 7}, {"kind": "inspect", "heights": {"on": "n_0", "at": [[0, 0], [0.2, 0.1], [90, 0]]}}]
 GLB = {"kind": "export", "format": "glb", "inline": True}
 
 
@@ -425,7 +426,8 @@ def nulls(v, at=""):
 def check_outputs(server, reply, request, scene):
     """Inspect holds no nulls, and the exported GLB (last output) imports again."""
     for out in reply["outputs"]:
-        for at in nulls(out.get("inspect", {})):
+        # No height is a right answer: nothing is there.
+        for at in nulls({k: v for k, v in out.get("inspect", {}).items() if k != "heights"}):
             finding("null", at, request)
     glb = reply["outputs"][-1]
     if glb["ok"]:

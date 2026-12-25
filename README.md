@@ -1286,7 +1286,7 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 {"op":"node.create","id":"oak","mesh":"oak_m","material":"plant"}
 ```
 
-- `kind`: `oak`, `birch`, `pine`, `cypress`, `willow`, `palm`, `bush`. Each `seed` grows another one.
+- `kind`: `oak`, `birch`, `pine` (open whorls), `spruce` (dense, 16 m: mountain woods, a Christmas tree), `cypress`, `willow`, `palm`, `bush`. Each `seed` grows another one.
   `height` is met within a quarter. It stands on Y = 0.
 - `leaves` 0 to 1: 0 is winter. `leaf_color` makes an oak a maple in autumn or a cherry in blossom.
 - Bark and leaves have their own colours in the mesh, so give the node a white material. `only`
@@ -1294,7 +1294,8 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 - Sunlight shines through the leaves in our pictures; other programs show them as plain surfaces.
 - `wind` with `to` lets it sway: the crown bends, limbs swing and leaves flutter, each in its own time.
 - About 100,000 to 200,000 corners and 4 to 8 MB each in a GLB. For a wood make two or three with
-  `detail` 0.25 and spread them. Above 3 million triangles in view there is no bounced light.
+  `detail` 0.25 and spread them; what is far away is drawn and lit with fewer leaves by itself. Below `detail` 0.1 a
+  pine, spruce or cypress is one ragged shape of about 600 triangles, for games and small files.
 - Not covered: likeness to a certain species, flowers, fruit, falling leaves (use `mesh.particles`),
   and things that push the leaves.
 
@@ -1493,10 +1494,12 @@ make no wake; `mesh.liquid` is for splashes and surf.
 *`examples/landscape.jsonl`: two `mesh.terrain`, trees by `node.scatter`, the car by `node.move`, the sea by `mesh.ocean`*
 
 ```json
-{"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13,"height":1.2}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7,"lines":true}]},
+{"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7,"lines":true}]},
 {"op":"node.create","id":"ground","mesh":"land","material":"white"},
 {"op":"node.create","id":"road","mesh":"land_road","material":"white"},
-{"op":"node.scatter","id":"pine","on":"ground","count":1500,"between_y":[3,80],"groves":90,"max_slope_deg":38,"avoid":["road","house"],"clear":3}
+{"op":"model.create","id":"house","kind":"house","at":[-24,0,120],"on":"ground"},
+{"op":"camera.look_at","id":"cam","eye":[-4,1.7,196],"target":[-3,8,60],"on":"ground"},
+{"op":"node.scatter","id":"spruce","on":"ground","count":1500,"between_y":[3,80],"groves":90,"max_slope_deg":38,"avoid":["road","house"],"clear":3}
 ```
 
 - `kind`: `mountains`, `hills`, `valley`, `island`, `dunes`, `canyon`. `size` in metres, `height` from the lowest ground
@@ -1505,11 +1508,16 @@ make no wake; `mesh.liquid` is for splashes and surf.
 - It has its own colours by height and slope: grass, woods, rock, sand, and snow from `snow` metres up. Show it with
   a white material of roughness 0.95; `"colors":false` leaves them out.
 - `level` makes places flat for a house, `roads` cuts and fills the ground along a path and makes its surface as a
-  second mesh, `ID_road`. The response notes the heights. Cars drive on it with `node.move` and `"on":["road"]`.
+  second mesh, `ID_road`. The response notes the heights. Cars drive on it with `node.move` and `"on":"road"`.
+- **`on`** stands things on the ground, whatever its height: `model.create`, `character.create`, `animal.create`,
+  `node.create`, `node.update`, `node.pattern` (fence posts) and `camera.look_at` take it. The y given is then how far above
+  the ground. Parked cars tilt with the slope; a house stands at the lowest place below it, with a warning if the ground
+  there is too uneven. It works for tables too: `"on":"table"`. To ask for heights:
+  `{"kind":"inspect","heights":{"on":"ground","at":[[0,0],[12,-40]]}}`.
+- `"closed":true` puts mountains at the far end (-z) of a valley as well.
 - `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
   roads and houses (`avoid`, `clear`).
 - An `island` has its beach at y = 0, where `mesh.ocean` lies, and the sea floor beyond.
-
 - `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
   gets a white material too.
 
@@ -1519,8 +1527,9 @@ piece with grass (`mesh.hair`) there.
 
 **Many trees.** What a camera does not see is not drawn, and of trees so far away that a leaf is smaller than a pixel only
 a part of the leaves is drawn, each larger, so that they cover as much. Checked: pictures of the valley above before and after
-look alike; two frames of 480 x 300 with 1590 trees took 37 s before and 11 s now (one after the
-other on four processor cores that were busy with other work too).
+look alike; two frames of 480 x 300 with 1590 trees (pines then, not spruces) took 37 s before and 11 s after (one after the
+other on four processor cores that were busy with other work too). Bounced light goes through a wood of any size: above
+1.5 million triangles it meets fewer, larger leaves.
 
 ### Things that float
 

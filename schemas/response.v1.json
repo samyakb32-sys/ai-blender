@@ -588,6 +588,68 @@
       ],
       "type": "object"
     },
+    "CloudKind": {
+      "enum": [
+        "heaps",
+        "wisps"
+      ],
+      "type": "string"
+    },
+    "CloudLook": {
+      "additionalProperties": false,
+      "properties": {
+        "cover": {
+          "description": "Share of the sky, 0 to 1. Default 0.4.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Metres above the ground, 200 to 15000; also makes them larger. Default 1400, `wisps` 8000.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`heaps` (default): white heaps with flat bottoms, as on a summer's day; closed and grey\ntowards `cover` 1. `wisps`: thin veils and streaks high up."
+        },
+        "seed": {
+          "description": "Another number, another sky.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Clouds": {
+      "anyOf": [
+        {
+          "description": "0 to 1: 0.2 a few, 0.5 half the sky, 1 all grey.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/CloudLook"
+        }
+      ],
+      "description": "Clouds: how much of the sky they cover, or an object."
+    },
     "CollisionShape": {
       "description": "What stands in for a mesh when things collide.",
       "oneOf": [
@@ -1483,6 +1545,54 @@
         }
       ]
     },
+    "Haze": {
+      "anyOf": [
+        {
+          "description": "Metres at which a dark hill can just be told from the sky: 300 fog, 2000 mist, 10000 a\nsummer's day.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/HazeLook"
+        }
+      ],
+      "description": "Hazy air: how far one sees in metres, or an object."
+    },
+    "HazeLook": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "Linear RGB 0..1, as bright as the horizon: dust, smoke, murky water. Left out: the colour\nof the horizon.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "top": {
+          "description": "Ground fog: metres above y = 0 at which it has thinned to a third, so that hills stand\nout of it. Left out: as thick everywhere, and the sky stays as it is.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "visibility": {
+          "description": "Metres at which a dark hill can just be told from the sky (at y = 0 with `top`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "visibility"
+      ],
+      "type": "object"
+    },
     "Hdri": {
       "additionalProperties": false,
       "description": "A photo of real surroundings, all around (HDRI).",
@@ -1572,6 +1682,17 @@
             "integer",
             "null"
           ]
+        },
+        "heights": {
+          "description": "The height at every place asked for, `null` where nothing is.",
+          "items": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "type": "array"
         },
         "lights": {
           "description": "Every light, when no `nodes` filter was given (as solved at this pose).",
@@ -2869,6 +2990,20 @@
       ],
       "type": "string"
     },
+    "Names": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "One node or several."
+    },
     "NodeReport": {
       "properties": {
         "base_rotation": {
@@ -3686,14 +3821,15 @@
               ]
             },
             "on": {
-              "description": "Nodes to drive on, with what is below them: it follows their height and tilts with\nthem. Heights in `path` are then above the ground.",
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Nodes to drive on, with what is below them: it follows their height and tilts with\nthem. Heights in `path` are then above the ground."
             },
             "op": {
               "const": "node.move",
@@ -4366,6 +4502,11 @@
           "additionalProperties": false,
           "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope: show it with a white material of\nroughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, a road with `roads`.",
           "properties": {
+            "closed": {
+              "default": false,
+              "description": "A valley only: mountains close it at its far end, -z. Default false: open at both.",
+              "type": "boolean"
+            },
             "colors": {
               "description": "False leaves it without colours, for a material of your own. Default true.",
               "type": [
@@ -4739,6 +4880,17 @@
                 "null"
               ]
             },
+            "clouds": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Clouds"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Share of the sky, or an object."
+            },
             "drawn": {
               "anyOf": [
                 {
@@ -4790,6 +4942,17 @@
                 "boolean",
                 "null"
               ]
+            },
+            "haze": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Haze"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Metres one can see, or an object."
             },
             "hdri": {
               "anyOf": [
@@ -5721,6 +5884,17 @@
                 "null"
               ]
             },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands it on these nodes (a terrain, a table), with its lowest point on their surface as\nseen from above. The y in `translation` is then how far above it."
+            },
             "op": {
               "const": "node.create",
               "type": "string"
@@ -5853,6 +6027,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands it on these nodes, such as a terrain or a table, with its lowest point on their\nsurface. The y in `translation`, if given, is how far above it."
             },
             "op": {
               "const": "node.update",
@@ -6011,6 +6196,17 @@
           "properties": {
             "id": {
               "type": "string"
+            },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands every copy, and the node itself, on these nodes, whatever the ground is like: fence\nposts over a hill."
             },
             "op": {
               "const": "node.pattern",
@@ -6744,7 +6940,7 @@
               ]
             },
             "detail": {
-              "description": "How many leaves and twigs: 0.05 (few and larger: far away, or a wood of them) to 1.5.\nDefault 1.",
+              "description": "How many leaves and twigs, 0.05 to 1.5. Default 1. Woods need no less of it: trees far\naway are drawn with fewer leaves by themselves. For games and small files: below 0.1 a\npine, spruce or cypress is one ragged shape of some hundred triangles.",
               "format": "double",
               "type": [
                 "number",
@@ -8319,6 +8515,17 @@
                 "null"
               ]
             },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The heights of `eye` and `target` are above these nodes, such as a terrain: 1.7 is how one\nsees it standing there. A target beside them keeps its height."
+            },
             "op": {
               "const": "camera.look_at",
               "type": "string"
@@ -8730,6 +8937,17 @@
                 "null"
               ]
             },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands it on these nodes, such as a terrain or a table; the y in `at` is then above them.\nVehicles tilt with the slope."
+            },
             "op": {
               "const": "model.create",
               "type": "string"
@@ -8869,6 +9087,17 @@
                 "array",
                 "null"
               ]
+            },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands it on these nodes, such as a terrain; the y in `at` is then above them."
             },
             "op": {
               "const": "animal.create",
@@ -9070,6 +9299,17 @@
                 "null"
               ]
             },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands them on these nodes, such as a terrain; the y in `at` is then above them."
+            },
             "op": {
               "const": "character.create",
               "type": "string"
@@ -9199,14 +9439,15 @@
               "description": "Which joints are the feet and hands, where that is not found by itself."
             },
             "on": {
-              "description": "Nodes to walk on, with what is below them: stairs, hills. Default: the height of the\npoints in `to`.",
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Nodes to walk on, with what is below them: stairs, hills. Default: the height of the\npoints in `to`."
             },
             "op": {
               "const": "character.move",
@@ -11629,6 +11870,17 @@
             "null"
           ]
         },
+        "clouds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Clouds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Share of the sky, or an object."
+        },
         "drawn": {
           "anyOf": [
             {
@@ -11680,6 +11932,17 @@
             "boolean",
             "null"
           ]
+        },
+        "haze": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Haze"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Metres one can see, or an object."
         },
         "hdri": {
           "anyOf": [
@@ -12640,6 +12903,11 @@
       "additionalProperties": false,
       "description": "A road that cuts and fills the ground so that it rises gently.",
       "properties": {
+        "lines": {
+          "default": false,
+          "description": "White lines along both edges and dashes in the middle. The mesh of the roads then has its\nown colours: show it with a white material.",
+          "type": "boolean"
+        },
         "path": {
           "description": "Points `[x, z]` that it goes by; bends are rounded.",
           "items": {
@@ -12909,7 +13177,12 @@
         },
         {
           "const": "pine",
-          "description": "A pointed evergreen with needles: spruce, fir, a Christmas tree.",
+          "description": "A pointed evergreen with open whorls of limbs.",
+          "type": "string"
+        },
+        {
+          "const": "spruce",
+          "description": "Dense and dark with hanging boughs, 16 m: mountain woods, a Christmas tree.",
           "type": "string"
         },
         {

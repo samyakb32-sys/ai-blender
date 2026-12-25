@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 #[path = "geo_ops.rs"]
 mod geo;
+pub use geo::stand_ops::measure as heights;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
 #[path = "constraint_ops.rs"]
 mod constraint_ops;
@@ -389,6 +390,11 @@ pub fn apply_op_with(
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
             ch.create(&o.id);
+            if let Some(on) = &o.on {
+                let lift = o.translation.map_or(0.0, |t| t[1]);
+                let ids = [o.id.clone()];
+                geo::stand_ops::settle(scene, &cx, &ids, on, Some(lift), ch)?;
+            }
         }
         Op::NodeUpdate(o) => {
             let cur = scene
@@ -494,6 +500,11 @@ pub fn apply_op_with(
                 }
             }
             ch.update(&o.id);
+            if let Some(on) = &o.on {
+                let lift = o.translation.map_or(0.0, |t| t[1]);
+                let ids = [o.id.clone()];
+                geo::stand_ops::settle(scene, &cx, &ids, on, Some(lift), ch)?;
+            }
         }
         Op::MeshDelete(o) => {
             if !scene.meshes.contains_key(&o.id) {
@@ -870,8 +881,23 @@ pub fn apply_op_with(
         }
         Op::CameraLookAt(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
-            let eye = finite3(&cx, "eye", o.eye)?;
-            let target = finite3(&cx, "target", o.target)?;
+            let mut eye = finite3(&cx, "eye", o.eye)?;
+            let mut target = finite3(&cx, "target", o.target)?;
+            if let Some(on) = &o.on {
+                let at = [eye, target].map(|v| glam::DVec2::new(v[0], v[2]));
+                let [a, b] = geo::stand_ops::heights_at(scene, &cx, on, &o.id, at)?;
+                let Some(a) = a else {
+                    let m = format!("nothing of {} is below the eye", on.list().join(", "));
+                    let e = cx.err(ErrorCode::InvalidValue, "eye", m);
+                    return Err(e.with_id(&o.id));
+                };
+                eye[1] += a;
+                target[1] += b.unwrap_or(0.0);
+                ch.notes.push(format!(
+                    "{}: eye at y {:.2}, target at y {:.2}",
+                    o.id, eye[1], target[1]
+                ));
+            }
             let fov = finite(&cx, "vertical_fov_deg", o.vertical_fov_deg.unwrap_or(40.0))?;
             let near = finite(&cx, "near", o.near.unwrap_or(0.05))?;
             let far = finite(&cx, "far", o.far.unwrap_or(1000.0))?;

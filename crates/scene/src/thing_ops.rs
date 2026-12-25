@@ -7,10 +7,11 @@ use engine3d_geometry::noise;
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, ModelKind as M};
 use engine3d_things::{make, Kind, Look, Paint};
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 
 use super::super::{attach, finite3, new_id, new_id_at, Changes, Ctx};
 use super::person_ops::{color, seed, within};
+use super::stand_ops;
 use crate::model::{Finish, Light, Material, MeshAsset, Node, Scene, TextureAsset, Trs};
 
 fn kind(k: M) -> Kind {
@@ -74,7 +75,7 @@ pub(in crate::ops) fn model_create(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     new_id(scene, cx, &o.id)?;
-    let at = finite3(cx, "at", o.at.unwrap_or_default())?;
+    let mut at = finite3(cx, "at", o.at.unwrap_or_default())?;
     let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
     if let Some(s) = o.size {
         for (i, v) in s.iter().enumerate() {
@@ -163,10 +164,42 @@ pub(in crate::ops) fn model_create(
         ch.create_quietly(&id);
     }
 
-    let mut bounds = Aabb::EMPTY;
+    let mut q = DQuat::from_rotation_y(turn.to_radians());
     let mut places = vec![DVec3::ZERO; kit.groups.len()];
     for (g, group) in kit.groups.iter().enumerate() {
         places[g] = group.at + group.parent.map_or(DVec3::ZERO, |p| places[p]);
+    }
+    if let Some(on) = &o.on {
+        let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+        let points = kit.solids.iter().flat_map(|((g, _), s)| {
+            let place = places[*g];
+            (s.positions.iter()).map(move |v| DVec3::from_array(*v) + place)
+        });
+        let points: Vec<DVec3> = points.collect();
+        let high = points.iter().fold(0.0, |a: f64, v| a.max(v.y));
+        for v in points.iter().filter(|v| v.y <= 0.05 * high) {
+            (lo, hi) = (lo.min(DVec2::new(v.x, v.z)), hi.max(DVec2::new(v.x, v.z)));
+        }
+        if lo.x > hi.x {
+            (lo, hi) = (DVec2::ZERO, DVec2::ZERO);
+        }
+        let middle = DVec3::from_array(at);
+        let flat = |v: DVec3| DVec2::new(v.x, v.z);
+        let far = lo.abs().max(hi.abs()).length();
+        let (from, to) = (flat(middle) - far, flat(middle) + far);
+        let ground = stand_ops::surface(scene, cx, on, std::slice::from_ref(&o.id), from, to)?;
+        let foot = stand_ops::footing(&ground, cx, on, &o.id, middle, q, lo, hi)?;
+        if matches!(o.kind, M::Car | M::Van | M::Truck | M::Bus) {
+            at[1] += foot.middle;
+            q = foot.tilt * q;
+        } else {
+            at[1] += foot.low;
+            stand_ops::uneven(ch, &o.id, middle, &foot, (hi - lo).max_element());
+        }
+    }
+
+    let mut bounds = Aabb::EMPTY;
+    for (g, group) in kit.groups.iter().enumerate() {
         let mut node = Node {
             parent: group.parent.map(|p| own(&kit.groups[p].name)),
             children: Vec::new(),
@@ -186,7 +219,7 @@ pub(in crate::ops) fn model_create(
         if g == 0 {
             node.one = true;
             node.local.translation = at;
-            node.local.rotation = DQuat::from_rotation_y(turn.to_radians()).to_array();
+            node.local.rotation = q.normalize().to_array();
         }
         let id = own(&group.name);
         let plain = Node {
@@ -251,11 +284,13 @@ pub(in crate::ops) fn model_create(
         };
         says.push_str(&format!("; {n} floor{s}{why}"));
     }
+    if o.on.is_some() {
+        says.push_str(&format!("; stands at y {:.2}", at[1]));
+    }
     for m in &notes.moves {
         says.push_str("; ");
         says.push_str(&m.replace("{}", &o.id));
     }
-    let q = DQuat::from_rotation_y(turn.to_radians());
     let placed = |spot: [f64; 3]| DVec3::from_array(at) + q * DVec3::from_array(spot);
     if !notes.seats.is_empty() {
         let shown = |v: DVec3| format!("[{:.2},{:.2},{:.2}]", v.x, v.y, v.z);

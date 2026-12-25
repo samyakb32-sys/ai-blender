@@ -65,6 +65,8 @@ pub(super) mod shape_ops;
 pub(super) mod soft_ops;
 #[path = "speak_ops.rs"]
 pub(super) mod speak_ops;
+#[path = "stand_ops.rs"]
+pub mod stand_ops;
 #[path = "svg_ops.rs"]
 pub(super) mod svg_ops;
 #[path = "swing_ops.rs"]
@@ -760,6 +762,7 @@ pub(super) fn node_pattern(
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
     let t = DVec3::from_array(src.local.translation);
     let r = DQuat::from_array(src.local.rotation);
+    let mut all = vec![o.id.clone()];
     for (i, m) in mats.iter().enumerate() {
         if i == 0 && *m == DMat4::IDENTITY {
             continue; // the original
@@ -784,6 +787,11 @@ pub(super) fn node_pattern(
         scene.nodes.insert(id.clone(), Arc::new(n));
         attach(scene, &id, src.parent.as_deref());
         ch.create(&id);
+        all.push(id);
+    }
+    if let Some(on) = &o.on {
+        stand_ops::settle(scene, cx, &all, on, Some(0.0), ch)?;
+        ch.update(&o.id);
     }
     Ok(())
 }

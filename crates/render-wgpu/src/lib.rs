@@ -1159,6 +1159,8 @@ fn render(
 
 /// Triangles of one head of hair or lawn that light is traced through.
 const MAX_TRACED_HAIR: usize = 250_000;
+/// Triangles of everything light is traced through, if leaves can be left out for that.
+const MAX_TRACED_WOOD: usize = 1_500_000;
 
 /// How much of each colour glass takes away per metre, as the exponent of e.
 fn absorbs(attenuation: Option<([f64; 3], f64)>) -> Option<glam::Vec3> {
@@ -1213,11 +1215,37 @@ fn gi_sources(
         }
     };
     let mut out = Vec::with_capacity(draw.instances.len());
+    // A wood is traced with fewer, larger leaves, so that all of it fits.
+    let meshes: Vec<(usize, Arc<gpu::GpuMesh>)> = (draw.batches.iter())
+        .filter_map(|b| Some((b.count as usize, gpu.mesh(&b.mesh_hash)?)))
+        .collect();
+    let (woods, others): (Vec<_>, Vec<_>) = meshes.iter().partition(|(_, m)| m.parts().is_some());
+    let others: usize = (others.iter())
+        .map(|(n, m)| n * (m.draw.indices.len() / 3))
+        .sum();
+    // Leaving leaves out does not help where other things take all the room.
+    let room = MAX_TRACED_WOOD.saturating_sub(others).max(MAX_TRACED_HAIR);
+    let level = (0..thin::TRACED.len())
+        .find(|level| {
+            let of = |(n, m): &&(usize, Arc<gpu::GpuMesh>)| match m.parts() {
+                Some(p) if *level > 0 => n * p.count(thin::TRACED[*level]),
+                _ => n * (m.draw.indices.len() / 3),
+            };
+            woods.iter().map(of).sum::<usize>() <= room
+        })
+        .unwrap_or(thin::TRACED.len() - 1);
     for b in &draw.batches {
         if let Some(m) = gpu.mesh(&b.mesh_hash) {
             let range = b.first as usize..(b.first + b.count) as usize;
             let first = out.len();
             out.extend(draw.instances[range].iter().map(|i| source(&m, *i)));
+            if level > 0 && m.parts().is_some() {
+                let few = m.few(level);
+                for s in &mut out[first..] {
+                    s.mesh = Arc::clone(&few);
+                }
+                continue;
+            }
             // Thick hair is traced with fewer, wider strands.
             if m.draw.indices.len() / 3 > MAX_TRACED_HAIR {
                 let node = (out.get(first)).map(|s| (s.instance.object_id & 0xffff) as usize);

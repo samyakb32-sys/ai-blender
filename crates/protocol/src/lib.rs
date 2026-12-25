@@ -1100,6 +1100,9 @@ pub struct MeshTerrain {
     /// island 0.15, canyon 0.14, hills 0.07, dunes 0.045.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
+    /// A valley only: mountains close it at its far end, -z. Default false: open at both.
+    #[serde(default)]
+    pub closed: bool,
     /// Another number, another landscape. Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
@@ -2197,7 +2200,7 @@ pub struct NodeMove {
     /// Nodes to drive on, with what is below them: it follows their height and tilts with
     /// them. Heights in `path` are then above the ground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<Vec<String>>,
+    pub on: Option<Names>,
     /// Nodes below it that roll along: their origin is the hub, the size comes from their mesh.
     /// `car_wheel_*` names all that start so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2217,6 +2220,35 @@ pub struct NodePattern {
     /// Default: the node's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// Stands every copy, and the node itself, on these nodes, whatever the ground is like: fence
+    /// posts over a hill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
+}
+
+/// One node or several.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Names {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Names {
+    pub fn list(&self) -> &[String] {
+        match self {
+            Names::One(s) => std::slice::from_ref(s),
+            Names::Many(v) => v,
+        }
+    }
+
+    /// Where the one with this number stands in a request.
+    pub fn field(&self, i: usize) -> String {
+        match self {
+            Names::One(_) => "on".into(),
+            Names::Many(_) => format!("on/{i}"),
+        }
+    }
 }
 
 /// One number for both directions, or one for each.
@@ -2440,8 +2472,10 @@ pub enum TreeKind {
     Oak,
     /// Slender, white bark with dark marks.
     Birch,
-    /// A pointed evergreen with needles: spruce, fir, a Christmas tree.
+    /// A pointed evergreen with open whorls of limbs.
     Pine,
+    /// Dense and dark with hanging boughs, 16 m: mountain woods, a Christmas tree.
+    Spruce,
     /// A narrow dark column.
     Cypress,
     /// Twigs hang down to near the ground.
@@ -2480,8 +2514,9 @@ pub struct MeshTree {
     pub leaf_color: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bark_color: Option<Vec3>,
-    /// How many leaves and twigs: 0.05 (few and larger: far away, or a wood of them) to 1.5.
-    /// Default 1.
+    /// How many leaves and twigs, 0.05 to 1.5. Default 1. Woods need no less of it: trees far
+    /// away are drawn with fewer leaves by themselves. For games and small files: below 0.1 a
+    /// pine, spruce or cypress is one ragged shape of some hundred triangles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<f64>,
     /// Only the wood or only the leaves, to give each a material of its own. Same seed: they fit.
@@ -2992,6 +3027,10 @@ pub struct NodeCreate {
     /// same content as the skin's mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
+    /// Stands it on these nodes (a terrain, a table), with its lowest point on their surface as
+    /// seen from above. The y in `translation` is then how far above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
 }
 
 /// Value that may be explicitly cleared with JSON `null`.
@@ -3067,6 +3106,10 @@ pub struct NodeUpdate {
         deserialize_with = "nullable"
     )]
     pub skin: Option<Nullable<String>>,
+    /// Stands it on these nodes, such as a terrain or a table, with its lowest point on their
+    /// surface. The y in `translation`, if given, is how far above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
 }
 
 /// Delete a mesh that no node uses, such as the operands of a boolean or a version since
@@ -3577,6 +3620,10 @@ pub struct CameraLookAt {
     /// Default 1000 m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far: Option<f64>,
+    /// The heights of `eye` and `target` are above these nodes, such as a terrain: 1.7 is how one
+    /// sees it standing there. A target beside them keeps its height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
 }
 
 /// One place on a camera's way. What is left out stays as at the key before (at the first: as
@@ -3668,6 +3715,9 @@ pub struct AnimalCreate {
     /// Where it stands, default the origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Vec3>,
+    /// Stands it on these nodes, such as a terrain; the y in `at` is then above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
     /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facing_deg: Option<f64>,
@@ -3895,6 +3945,10 @@ pub struct ModelCreate {
     /// Where its middle stands on the ground, default the origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Vec3>,
+    /// Stands it on these nodes, such as a terrain or a table; the y in `at` is then above them.
+    /// Vehicles tilt with the slope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
     /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facing_deg: Option<f64>,
@@ -3931,6 +3985,9 @@ pub struct CharacterCreate {
     /// Where the feet stand, default the origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Vec3>,
+    /// Stands them on these nodes, such as a terrain; the y in `at` is then above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
     /// Which way they face, in degrees about Y: 0 (default) is +Z, 90 is +X.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facing_deg: Option<f64>,
@@ -4090,7 +4147,7 @@ pub struct CharacterMove {
     /// Nodes to walk on, with what is below them: stairs, hills. Default: the height of the
     /// points in `to`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<Vec<String>>,
+    pub on: Option<Names>,
     /// Walks on the spot, as games want it: the hips do not travel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_place: Option<bool>,
@@ -4889,6 +4946,19 @@ pub struct InspectRequest {
     /// Evaluate animation at this frame; default: rest pose (no tracks applied).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
+    /// How high some nodes are at places. Without `nodes` nothing else is reported then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heights: Option<HeightsAt>,
+}
+
+/// Places to measure from above.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeightsAt {
+    /// These nodes, with what is below them.
+    pub on: Names,
+    /// Up to 10000 places `[x, z]` in the world.
+    pub at: Vec<[f64; 2]>,
 }
 
 /// Review the scene for problems that are hard to see: objects floating above or sunk
@@ -6292,6 +6362,9 @@ pub struct InspectReport {
     /// left out at rest and with a `nodes` filter.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub values: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<f64>>>,
+    /// The height at every place asked for, `null` where nothing is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heights: Vec<Option<f64>>,
 }
 
 /// One constraint and how well the reported pose meets it.

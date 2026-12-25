@@ -20,6 +20,7 @@ pub fn tree(
         p::TreeKind::Oak => Kind::Oak,
         p::TreeKind::Birch => Kind::Birch,
         p::TreeKind::Pine => Kind::Pine,
+        p::TreeKind::Spruce => Kind::Spruce,
         p::TreeKind::Cypress => Kind::Cypress,
         p::TreeKind::Willow => Kind::Willow,
         p::TreeKind::Palm => Kind::Palm,

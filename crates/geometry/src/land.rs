@@ -45,6 +45,8 @@ pub struct Land {
     pub detail: usize,
     /// 0: as it rose; 1: as rivers and rain leave it; up to 3.
     pub wear: f64,
+    /// A valley with mountains at its far end, -z.
+    pub closed: bool,
     /// Snow lies from here up.
     pub snow: Option<f64>,
     pub levels: Vec<Level>,
@@ -185,7 +187,12 @@ impl Land {
             }
             Kind::Valley => {
                 let side = (q.x + 0.22 * (q.y * 3.0 + bend.x * 2.0).sin()).abs();
-                step(0.13, 0.75, side + 0.1 * bend.y) * (0.75 + 0.6 * blocks).max(0.15)
+                let end = if self.closed {
+                    -p.y - 0.35 + 0.25 * bend.x
+                } else {
+                    0.0
+                };
+                step(0.13, 0.75, side.max(end) + 0.1 * bend.y) * (0.75 + 0.6 * blocks).max(0.15)
             }
             Kind::Dunes | Kind::Canyon => 0.0,
         }
@@ -317,6 +324,12 @@ impl Land {
             }
         } else {
             f.h.iter_mut().for_each(|h| *h -= low);
+        }
+        // As high as asked for, whatever was worn off.
+        let top = f.h.iter().fold(f64::MIN, |a, b| a.max(*b));
+        if top > 0.0 {
+            let by = self.height / top;
+            f.h.iter_mut().filter(|h| **h > 0.0).for_each(|h| *h *= by);
         }
         let ways = self.level(&mut f);
         (f, ways)
@@ -503,7 +516,10 @@ impl Land {
                 let c = match self.snow {
                     Some(from) => {
                         let lies = step(-0.06, 0.06, (h - from) / self.height + 0.08 * patch);
-                        c.lerp(SNOW, lies * step(1.25, 0.75, steep))
+                        // High up it lies on steeper ground too, but for walls.
+                        let deep = step(0.0, 0.3, (h - from) / self.height);
+                        let holds = 1.0 - step(0.75 + 0.75 * deep, 1.25 + deep, steep);
+                        c.lerp(SNOW, lies * holds)
                     }
                     None => c,
                 };
@@ -754,6 +770,7 @@ mod tests {
             seed: 4,
             detail: 96,
             wear: 1.0,
+            closed: false,
             snow: None,
             levels: Vec::new(),
             roads: Vec::new(),
