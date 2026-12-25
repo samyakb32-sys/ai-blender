@@ -217,3 +217,57 @@ fn pieces_keep_them() {
     };
     assert!(with("red") >= 2 && with("green") >= 2, "{bits:?}");
 }
+
+/// Other programs know no tags: the faces are then called as their materials.
+#[test]
+fn files_from_elsewhere_come_in_as_one_object() {
+    let rt = new();
+    good(&rt, "s", ops(), json!([]));
+    let one = nodes(&rt, "s");
+    let glb = file(&rt, "s", "glb");
+    let long = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let text = String::from_utf8(glb[20..20 + long].to_vec()).unwrap();
+    // The same length, so that the file stays whole.
+    let plain = text.replace("engine3d_face_tags", "somebody_face_tags");
+    assert_ne!(text, plain);
+    let glb = [&glb[..20], plain.as_bytes(), &glb[20 + long..]].concat();
+    for (name, bytes) in [
+        ("glb", glb),
+        ("fbx", file(&rt, "s", "fbx")),
+        ("usd", file(&rt, "s", "usdz")),
+    ] {
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let op = json!({"op":"scene.import","format":name,"data_base64":data});
+        good(&rt, name, json!([op]), json!([]));
+        let two = nodes(&rt, name);
+        let with: Vec<&Value> = two.iter().filter(|n| !n["mesh"].is_null()).collect();
+        assert_eq!(with.len(), 1, "{name}: {two:?}");
+        let n = with[0];
+        assert_eq!(
+            one[0]["topology"]["triangles"], n["topology"]["triangles"],
+            "{name}"
+        );
+        assert_eq!(n["topology"]["closed_manifold"], true, "{name}: {n}");
+        let mut all: BTreeSet<String> = BTreeSet::from([n["material"].to_string()]);
+        all.extend(
+            n["materials"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(Value::to_string),
+        );
+        assert_eq!(all.len(), 3, "{name}: {n}");
+        // Taking one of them by its tag works.
+        let tag = n["materials"].as_object().unwrap().keys().next().unwrap();
+        let id = &n["id"];
+        good(
+            &rt,
+            name,
+            json!([
+                {"op":"material.create","id":"other","base_color":[0,0,0,1]},
+                {"op":"node.update","id":id,"materials":{tag:"other"}}
+            ]),
+            json!([]),
+        );
+    }
+}

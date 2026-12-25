@@ -1439,8 +1439,10 @@ another give the inside a mesh of its own. `pull` needs points where it pulls: u
 - It stays one object for physics, breaking (the pieces keep their materials), baking, picking and
   the object list of a picture, and there is no seam in the shading where two materials meet.
 - GLB has a primitive for each material and comes back as one node, FBX and OBJ have the material
-  of every face, USD a `GeomSubset` for each, 3MF and PLY the colours. A file from elsewhere with
-  several materials on a mesh is still read as several nodes.
+  of every face, USD a `GeomSubset` for each, 3MF and PLY the colours.
+- `scene.import` brings an object with several materials in as one node, whichever program wrote the
+  file. If its faces have no tags, they get the names of their materials: `{"materials":{"Eyes":"green"}}` then
+  changes one of them. Only pieces that move differently (other shapes or bones) stay nodes of their own.
 
 ### Things that float
 

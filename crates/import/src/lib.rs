@@ -17,6 +17,7 @@ pub mod document;
 pub mod fbx;
 pub mod gltf;
 pub mod image;
+mod join;
 pub mod obj;
 pub mod ply;
 pub mod stl;
@@ -141,6 +142,7 @@ pub fn read_scene(
         doc.fold_geometry();
         doc.name_meshes();
     }
+    doc.join_pieces();
     Ok(doc)
 }
 
