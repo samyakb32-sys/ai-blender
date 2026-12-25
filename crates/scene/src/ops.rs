@@ -802,6 +802,10 @@ pub fn apply_op_with(
             }
         }
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
+        Op::CharacterHold(o) => geo::hold_ops::character_hold(scene, &cx, o, ch)?,
+        Op::CharacterPlay(o) => {
+            geo::play_ops::character_play(scene, &cx, o, ch, assets)?;
+        }
         Op::CharacterMove(o) => geo::move_ops::character_move(scene, &cx, o, ch)?,
         Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {

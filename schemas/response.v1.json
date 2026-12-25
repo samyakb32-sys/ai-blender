@@ -1087,6 +1087,33 @@
       ],
       "type": "object"
     },
+    "HoldCarry": {
+      "oneOf": [
+        {
+          "const": "front",
+          "description": "Before the body, the elbow bent.",
+          "type": "string"
+        },
+        {
+          "const": "side",
+          "description": "The arm hangs and swings: a bag, a stick.",
+          "type": "string"
+        },
+        {
+          "const": "up",
+          "description": "Overhead: a torch, a trophy.",
+          "type": "string"
+        }
+      ]
+    },
+    "HoldHand": {
+      "enum": [
+        "left",
+        "right",
+        "both"
+      ],
+      "type": "string"
+    },
     "InspectReport": {
       "properties": {
         "cameras": {
@@ -3508,7 +3535,7 @@
               ]
             },
             "format": {
-              "description": "`gltf`, `glb`, `fbx` or `usd` (any kind of USD). Default: from the path's extension,\nelse `glb`.",
+              "description": "`gltf`, `glb`, `fbx`, `usd` (any kind of USD) or `bvh` (a recorded movement: joints without\na mesh). Default: from the path's extension, else `glb`.",
               "type": [
                 "string",
                 "null"
@@ -6459,6 +6486,218 @@
             "op",
             "character",
             "steps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Put a recorded movement (motion capture) on a character of any size: from a BVH file, or a\nGLB, FBX or USD file with a moving skeleton, or from another skeleton in the scene. Both\nskeletons are found by themselves, whatever their joints are called and however they were\nbuilt. It begins where the character is at `from`, looking the way it looks there; steps are\nas long as its legs make them, and feet do not slide. Give one of `path`, `data_base64` or\n`source`. The response `notes` tell the frames.",
+          "properties": {
+            "character": {
+              "description": "The skinned mesh node, its hips joint, or a group that holds either.",
+              "type": "string"
+            },
+            "clip": {
+              "description": "Only this part of the recording: from and to, in seconds from its beginning.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "data_base64": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "`bvh`, `glb`, `gltf`, `fbx` or `usd`. Default: from the path's extension, else `bvh`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "Frame it begins at, default 0. What the character does later than that is replaced.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "in_place": {
+              "description": "On the spot: the hips do not travel.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "joints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterJoints"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which joints are the feet and hands, where that is not found by itself."
+            },
+            "op": {
+              "const": "character.play",
+              "type": "string"
+            },
+            "path": {
+              "description": "File under the asset root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "A node of the scene that holds another, moving skeleton.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_joints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterJoints"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The same for the skeleton of the recording."
+            },
+            "speed": {
+              "description": "Default 1; 0.5 is half as fast.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "times": {
+              "description": "How often, one after the other, each going on from where the last ended. Default 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "character"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Have a character take a thing in its hand, carry it and put it down. The arm reaches out in\nthe 0.8 s before `from`; back and knees bend as far as is needed; the fingers close until\nthey touch. Then the thing goes along with the character, upright. Call it after the\n`character.move` and `character.play` that cover these frames. If the thing is out of reach\nat `from`, it is in the hand from then on (with a warning): so a character can just be given\nsomething to hold.",
+          "properties": {
+            "carry": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HoldCarry"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where it is carried, default `front`."
+            },
+            "character": {
+              "description": "The skinned mesh node, its hips joint, or a group that holds either.",
+              "type": "string"
+            },
+            "from": {
+              "description": "Frame the hand closes around it, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "grip": {
+              "description": "The point to hold it at, in the node's own coordinates: the hilt of a sword. Default: its\nmiddle.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "hand": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HoldHand"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `right`. `both` for boxes and trays: a hand on either side."
+            },
+            "joints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterJoints"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which joints are the feet and hands, where that is not found by itself."
+            },
+            "node": {
+              "description": "The thing: a node, with all below it.",
+              "type": "string"
+            },
+            "op": {
+              "const": "character.hold",
+              "type": "string"
+            },
+            "put": {
+              "description": "Where it then stands: the point under its middle.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Frame it is put down at, with `put`. Default: it is held to the end.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "character",
+            "node"
           ],
           "type": "object"
         },

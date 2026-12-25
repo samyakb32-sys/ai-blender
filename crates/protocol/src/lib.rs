@@ -152,6 +152,10 @@ pub enum Op {
     CharacterCreate(CharacterCreate),
     #[serde(rename = "character.move")]
     CharacterMove(CharacterMove),
+    #[serde(rename = "character.play")]
+    CharacterPlay(CharacterPlay),
+    #[serde(rename = "character.hold")]
+    CharacterHold(CharacterHold),
     #[serde(rename = "camera.move")]
     CameraMove(CameraMove),
     #[serde(rename = "camera.frame")]
@@ -257,6 +261,8 @@ impl Op {
             Op::CameraLookAt(_) => "camera.look_at",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
+            Op::CharacterPlay(_) => "character.play",
+            Op::CharacterHold(_) => "character.hold",
             Op::CameraMove(_) => "camera.move",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
@@ -725,8 +731,8 @@ pub struct SceneImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `gltf`, `glb`, `fbx` or `usd` (any kind of USD). Default: from the path's extension,
-    /// else `glb`.
+    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD) or `bvh` (a recorded movement: joints without
+    /// a mesh). Default: from the path's extension, else `glb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Prefix for every new ID, default empty.
@@ -2984,6 +2990,107 @@ pub struct CharacterMove {
     pub joints: Option<CharacterJoints>,
 }
 
+/// Put a recorded movement (motion capture) on a character of any size: from a BVH file, or a
+/// GLB, FBX or USD file with a moving skeleton, or from another skeleton in the scene. Both
+/// skeletons are found by themselves, whatever their joints are called and however they were
+/// built. It begins where the character is at `from`, looking the way it looks there; steps are
+/// as long as its legs make them, and feet do not slide. Give one of `path`, `data_base64` or
+/// `source`. The response `notes` tell the frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterPlay {
+    /// The skinned mesh node, its hips joint, or a group that holds either.
+    pub character: String,
+    /// File under the asset root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// `bvh`, `glb`, `gltf`, `fbx` or `usd`. Default: from the path's extension, else `bvh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// A node of the scene that holds another, moving skeleton.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Frame it begins at, default 0. What the character does later than that is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Only this part of the recording: from and to, in seconds from its beginning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<[f64; 2]>,
+    /// Default 1; 0.5 is half as fast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// How often, one after the other, each going on from where the last ended. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
+    /// On the spot: the hips do not travel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place: Option<bool>,
+    /// Which joints are the feet and hands, where that is not found by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<CharacterJoints>,
+    /// The same for the skeleton of the recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_joints: Option<CharacterJoints>,
+}
+
+/// Have a character take a thing in its hand, carry it and put it down. The arm reaches out in
+/// the 0.8 s before `from`; back and knees bend as far as is needed; the fingers close until
+/// they touch. Then the thing goes along with the character, upright. Call it after the
+/// `character.move` and `character.play` that cover these frames. If the thing is out of reach
+/// at `from`, it is in the hand from then on (with a warning): so a character can just be given
+/// something to hold.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterHold {
+    /// The skinned mesh node, its hips joint, or a group that holds either.
+    pub character: String,
+    /// The thing: a node, with all below it.
+    pub node: String,
+    /// Default `right`. `both` for boxes and trays: a hand on either side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<HoldHand>,
+    /// Frame the hand closes around it, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame it is put down at, with `put`. Default: it is held to the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Where it then stands: the point under its middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put: Option<[f64; 3]>,
+    /// Where it is carried, default `front`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<HoldCarry>,
+    /// The point to hold it at, in the node's own coordinates: the hilt of a sword. Default: its
+    /// middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grip: Option<[f64; 3]>,
+    /// Which joints are the feet and hands, where that is not found by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<CharacterJoints>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldHand {
+    Left,
+    Right,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldCarry {
+    /// Before the body, the elbow bent.
+    Front,
+    /// The arm hangs and swings: a bag, a stick.
+    Side,
+    /// Overhead: a torch, a trophy.
+    Up,
+}
+
 /// The ends of the limbs. The two joints above each are its knee and hip, or elbow and shoulder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -4597,6 +4704,12 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "character.move" => {
             r#"{"op":"character.move","character":"body","steps":[{"kind":"walk","to":[0,0,3]},{"kind":"stand","seconds":2,"arms":"wave"}]}"#
         }
+        "character.play" => {
+            r#"{"op":"character.play","character":"mia","path":"dance.bvh","times":2}"#
+        }
+        "character.hold" => {
+            r#"{"op":"character.hold","character":"mia","node":"cup","hand":"right","from":60,"to":200,"put":[1,0.75,3]}"#
+        }
         "camera.move" => {
             r#"{"op":"camera.move","camera":"cam","keys":[{"frame":0},{"frame":60,"eye":[2,1,3],"target":[0,0.5,0]}]}"#
         }
@@ -4669,9 +4782,15 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.character" | "character.add" | "human" | "person" | "avatar.create"
         | "character.human" | "mesh.humanoid" => "character.create",
         "character.walk" | "character.run" | "character.jump" | "character.sit"
-        | "character.animate" | "motion.walk" | "motion.play" | "motion.create"
-        | "animation.walk" | "animation.play" | "node.walk" | "skin.animate"
-        | "character.motion" | "walk" | "run" => "character.move",
+        | "character.animate" | "motion.walk" | "motion.create" | "animation.walk"
+        | "node.walk" | "skin.animate" | "walk" | "run" => "character.move",
+        "character.grab" | "character.grip" | "character.pick_up" | "character.pickup"
+        | "character.carry" | "character.take" | "character.give" | "character.attach"
+        | "character.reach" | "hand.grip" | "hand.hold" | "node.hold" => "character.hold",
+        "motion.play" | "motion.import" | "motion.retarget" | "animation.play"
+        | "animation.retarget" | "animation.import" | "character.motion" | "character.mocap"
+        | "character.dance" | "character.retarget" | "mocap.import" | "bvh.import"
+        | "skin.retarget" => "character.play",
         "camera.animate" | "camera.orbit" | "camera.track" | "camera.path" | "camera.dolly"
         | "camera.keyframes" | "camera.fly" => "camera.move",
         "volume.fire" | "fire.create" | "smoke.create" | "smoke.simulate" | "fire.simulate"

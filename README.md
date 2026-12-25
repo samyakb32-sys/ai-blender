@@ -648,8 +648,56 @@ keyframes:
 - It goes on from where the character is at frame `from`, and blends out of what it was doing.
   Keys of other joints (fingers, faces) stay. `in_place: true` walks on the spot, for games.
 - The result is ordinary joint keyframes: undo takes them back, GLB carries them.
-- Not covered: animals, recorded motion (motion capture files), hands that grip, and walking
-  around obstacles by itself. Plan the way with the points in `to`.
+- Not covered: animals, and walking around obstacles by itself. Plan the way with the points in
+  `to`.
+
+### Hands that hold things
+
+![A woman takes a cup from a table and carries it to another, a man lifts a box off the floor](docs/images/carry.gif)
+*`examples/carry.jsonl`: two `character.hold` operations on top of two walks.*
+
+```json
+{"op":"character.hold","character":"mia","node":"cup","from":58,"to":236,"put":[2.45,0.75,-0.15]}
+{"op":"character.hold","character":"tom","node":"box","hand":"both","from":78}
+{"op":"character.hold","character":"leo","node":"torch","carry":"up","hand":"left","grip":[0,-0.2,0]}
+```
+
+- The arm reaches out in the 0.8 s before `from`, back and knees bend as far as is needed (down to the
+  floor), and every finger closes until it touches the thing. Feet stay where they are.
+- Then the thing goes along, upright, through whatever the character does: `carry` is `front`, `side`
+  (the arm swings as before: a bag, a stick) or `up`. With `to` and `put` it is put down again.
+- If the thing is out of reach at `from`, it is in the hand from then on, and a warning says where to
+  walk to have it picked up instead. So one operation is enough to give somebody a prop.
+- Call it after the `character.move` and `character.play` that cover these frames: those would write
+  over the arms. A second hold can take over from the first, also in another character's hand.
+- Not covered: things that bend, and arms that avoid tables and the body on their way.
+
+### Recorded movements (motion capture)
+
+![A woman, a tall man and a boy do the same dance, each with steps of their own size](docs/images/dance.gif)
+*`examples/dance.jsonl`: one recording, three `character.play` operations.*
+
+```json
+{"op":"character.play","character":"mia","path":"dance.bvh"}
+{"op":"character.play","character":"tom","path":"kick.fbx","from":120,"clip":[1.5,4],"speed":0.8}
+{"op":"character.play","character":"leo","source":"mia","times":2}
+```
+
+- The recording is a BVH file (what motion capture libraries offer), a GLB, FBX or USD file with a
+  moving skeleton, or another character in the scene (`source`).
+- Both skeletons are found by themselves, by names or by shape. They may be of any size, unit, joint
+  names and pose they were built in. Where that fails, `joints` and `source_joints` name feet and hands.
+- Hips, spine, head, arms, legs, feet and toes turn as recorded. Steps get the length that fits the
+  legs, and a foot that stands in the recording stands here.
+- It begins where the character is at frame `from`, looking the way it looks there, and blends out of
+  what it was doing. So `character.move` and `character.play` can follow each other.
+- `clip` takes a part of the recording in seconds, `speed` changes the pace, `times` repeats it, each
+  round going on from where the last one ended, `in_place` keeps it on the spot.
+- BVH files do not say their unit or which way is up. Both are worked out from the skeleton (Blender
+  writes Z up, most others Y up); `scene.import` warns where it changed something.
+- `scene.import` reads a BVH as a bare skeleton with its keyframes, if that is what you want.
+- Not covered: fingers and wrists, hands that must touch something (their place follows from the
+  length of the arms), and ground that is not level. Look at the licence of recordings you use.
 
 ## Physics
 
@@ -1388,7 +1436,7 @@ kept) and says so in `warnings`.
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
 | `crates/people` | Ready-made people: body data, clothes, hair, face shapes (no scene types) |
 | `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
-| `crates/import` | OBJ, STL, glTF/GLB, FBX and USD readers (no scene types) |
+| `crates/import` | OBJ, STL, glTF/GLB, FBX, USD and BVH readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`), FBX and USD writers |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |

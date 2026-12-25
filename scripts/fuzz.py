@@ -95,6 +95,8 @@ START = [
     *({"op": "node.create", "id": f"w_{j}_{s}", "parent": p + e, "translation": t} for s, x in (("l", 0.1), ("r", -0.1)) for j, p, e, t in (("hip", "w_hips", "", [x, 0, 0]), ("knee", "w_hip_", s, [0, -0.45, 0]), ("foot", "w_knee_", s, [0, -0.45, 0]))),
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
+    {"op": "character.play", "character": "eve", "source": "w_hips", "from": 2, "clip": [0, 1], "speed": 1.5, "times": 2},
+    {"op": "character.hold", "character": "eve", "node": "pot", "hand": "both", "from": 5, "carry": "up"},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
@@ -477,6 +479,9 @@ def fuzz_files(server, rng, end):
         package = zipfile.ZipFile(io.BytesIO(others["usdz"]))
         others["usdc"] = package.read(package.namelist()[0])
     text = others.get("usda", b"").decode()
+    # A second of the recording is enough to break.
+    lines = (ROOT / "examples/assets/dance.bvh").read_text().replace("Frames: 241", "Frames: 30").split("\n")
+    others["bvh"] = "\n".join(lines[: lines.index("MOTION") + 33]).encode()
     n = 0
     while time.time() < end:
         n += 1
@@ -484,6 +489,7 @@ def fuzz_files(server, rng, end):
         data = {
             "text": lambda: damage_text(rng, text).encode(),
             **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in others.items()},
+            "bvh": lambda: damage_text(rng, others["bvh"].decode()).encode(),
             "json": lambda: pack(damage_json(rng, doc), bin_chunk),
             "bin": lambda: pack(doc, damage_bytes(rng, bin_chunk)),
             "glb": lambda: damage_bytes(rng, glb),
@@ -495,6 +501,11 @@ def fuzz_files(server, rng, end):
         if fmt not in ("obj", "stl") and rng.random() < 0.7:
             views = rng.random() < 0.5
             ops = [{"op": "scene.import", "format": fmt, "data_base64": data, "lights_and_cameras": views}]
+            if fmt == "bvh" and views:
+                ops = [
+                    {"op": "character.create", "id": "p", "hair": "bald"},
+                    {"op": "character.play", "character": "p", "data_base64": data, "times": 2},
+                ]
         else:
             scale = rng.choice([1, 0.001, 1e12])
             ops = [

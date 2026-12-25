@@ -78,7 +78,7 @@ pub(super) fn triangles(mesh: &Mesh) -> Vec<[u32; 3]> {
 
 /// Position, turn and stretch of a matrix; None if it is skewed or mirrored by more than one
 /// axis can say.
-fn taken_apart(m: &DMat4) -> Option<(Place, DVec3)> {
+pub(super) fn taken_apart(m: &DMat4) -> Option<(Place, DVec3)> {
     let (scale, turn, at) = m.to_scale_rotation_translation();
     if !turn.is_finite() || scale.min_element().abs().min(scale.max_element().abs()) == 0.0 {
         return None;
@@ -970,7 +970,7 @@ fn report_overlaps(
 }
 
 /// Replace what a node does from a frame on.
-fn write_tracks(scene: &mut Scene, id: &str, from: i64, places: &[Place], size: f64) {
+pub(super) fn write_tracks(scene: &mut Scene, id: &str, from: i64, places: &[Place], size: f64) {
     let mut last = DQuat::from_array([0.0; 4]);
     let turns: Vec<Vec<f64>> = places
         .iter()

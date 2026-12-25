@@ -67,6 +67,8 @@ run example_modify example examples/modify.jsonl INVALID_VALUE
 run example_breaking example examples/breaking.jsonl INVALID_VALUE
 run example_walk example examples/walk.jsonl INVALID_VALUE
 run example_people example examples/people.jsonl INVALID_VALUE
+run example_carry example examples/carry.jsonl INVALID_VALUE
+run example_dance example examples/dance.jsonl INVALID_VALUE examples/assets
 run example_film example examples/film.jsonl INVALID_VALUE
 run example_exchange example examples/exchange.jsonl INVALID_VALUE
 run example_materials example examples/materials.jsonl ""

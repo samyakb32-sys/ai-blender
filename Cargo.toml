@@ -52,6 +52,12 @@ all = { level = "warn", priority = -1 }
 # ErrorInfo is the structured wire error; it is only built on the cold failure path.
 result_large_err = "allow"
 
+# Line numbers in panics, not every variable: the build folder is a third of the size.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+
 # Unoptimised, a second of physics takes minutes.
 [profile.dev.package.rapier3d-f64]
 opt-level = 3

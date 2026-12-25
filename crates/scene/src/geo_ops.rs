@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub(super) mod break_ops;
 #[path = "hair_ops.rs"]
 pub(super) mod hair_ops;
+#[path = "hold_ops.rs"]
+pub(super) mod hold_ops;
 #[path = "liquid_ops.rs"]
 pub(super) mod liquid_ops;
 #[path = "make_ops.rs"]
@@ -39,6 +41,8 @@ pub(super) mod particle_ops;
 pub(super) mod person_ops;
 #[path = "physics_ops.rs"]
 pub(super) mod physics_ops;
+#[path = "play_ops.rs"]
+pub(super) mod play_ops;
 #[path = "shape_ops.rs"]
 pub(super) mod shape_ops;
 #[path = "soft_ops.rs"]
@@ -785,7 +789,7 @@ fn import_format(
                 "format",
                 format!("unknown format {f:?}"),
             )
-            .with_hint("Use obj, stl, gltf, glb, fbx or usd (also usda, usdc, usdz).")
+            .with_hint("Use obj, stl, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh.")
         });
     }
     path.as_deref()
@@ -921,7 +925,7 @@ pub(super) fn scene_import(
         return Err(cx.err(
             ErrorCode::InvalidValue,
             "format",
-            "scene.import reads glTF/GLB, FBX and USD; use mesh.import for OBJ and STL",
+            "scene.import reads glTF/GLB, FBX, USD and BVH; use mesh.import for OBJ and STL",
         ));
     }
     if let Some(parent) = &o.parent {

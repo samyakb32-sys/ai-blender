@@ -13,22 +13,22 @@ use engine3d_protocol::{self as p, ErrorInfo, MoveKind, TrackPath};
 use glam::{DMat4, DQuat, DVec2, DVec3, Vec3};
 use std::collections::BTreeSet;
 
-const MAX_FRAMES: usize = 6000;
+pub(super) const MAX_FRAMES: usize = 6000;
 const MAX_STEPS: usize = 200;
 const MAX_POINTS: usize = 500;
 
 /// The joints that do the moving.
 #[derive(Debug, Default)]
-struct Skeleton {
-    hips: String,
+pub(super) struct Skeleton {
+    pub(super) hips: String,
     /// From above the hips to the chest, and from above the chest to the head.
-    spine: Vec<String>,
-    neck: Vec<String>,
+    pub(super) spine: Vec<String>,
+    pub(super) neck: Vec<String>,
     /// Hip, knee and foot, and the toes if there are any.
-    legs: [[String; 3]; 2],
-    toes: [Option<String>; 2],
+    pub(super) legs: [[String; 3]; 2],
+    pub(super) toes: [Option<String>; 2],
     /// Shoulder, elbow and hand.
-    arms: [Option<[String; 3]>; 2],
+    pub(super) arms: [Option<[String; 3]>; 2],
 }
 
 /// The parts of a name: `mixamorig:LeftFoot` is `mixamorig`, `left`, `foot`.
@@ -56,21 +56,27 @@ fn words(id: &str) -> Vec<String> {
 fn side(words: &[String]) -> Option<usize> {
     let has = |all: &[&str]| words.iter().any(|w| all.contains(&w.as_str()));
     let in_one = |s: &str| words.iter().any(|w| w.starts_with(s) || w.ends_with(s));
-    if has(&["l", "left"]) || in_one("left") {
+    // `lfoot`, `RHand`: one letter written together with the part.
+    let parts = ["foot", "ankle", "toe", "hand", "wrist"];
+    let joined = |c: char| {
+        let mut rest = words.iter().filter_map(|w| w.strip_prefix(c));
+        rest.any(|w| parts.iter().any(|p| w.starts_with(p)))
+    };
+    if has(&["l", "left"]) || in_one("left") || joined('l') {
         Some(0)
-    } else if has(&["r", "right"]) || in_one("right") {
+    } else if has(&["r", "right"]) || in_one("right") || joined('r') {
         Some(1)
     } else {
         None
     }
 }
 
-struct Rig<'a> {
-    scene: &'a Scene,
+pub(super) struct Rig<'a> {
+    pub(super) scene: &'a Scene,
     /// The character's ID, which its joints' names may begin with: no hint of what they are.
-    name: &'a str,
-    joints: BTreeSet<String>,
-    rest: &'a Pose,
+    pub(super) name: &'a str,
+    pub(super) joints: BTreeSet<String>,
+    pub(super) rest: &'a Pose,
 }
 
 impl Rig<'_> {
@@ -127,12 +133,15 @@ impl Rig<'_> {
 
     /// The two ends of chains that lie furthest along a direction, one on either side.
     fn ends(&self, far: impl Fn(DVec3) -> f64) -> [Option<String>; 2] {
+        // `.._end` marks where the last bone ends; nothing turns there.
+        let tip = |id: &String| id.to_lowercase().ends_with("_end");
         let mut leaves: Vec<&String> = self
             .joints
             .iter()
             .filter(|id| {
-                let below = &self.scene.nodes[*id].children;
-                !below.iter().any(|c| self.joints.contains(c)) && self.line(id).len() > 2
+                let mut below = self.scene.nodes[*id].children.iter();
+                let last = !below.any(|c| self.joints.contains(c) && !tip(c));
+                last && !tip(id) && self.line(id).len() > 2
             })
             .collect();
         leaves.sort_by(|a, b| far(self.at(b)).total_cmp(&far(self.at(a))));
@@ -155,14 +164,21 @@ fn common(lines: &[Vec<String>]) -> Option<String> {
     first.iter().find(shared).cloned()
 }
 
-fn skeleton(cx: &Ctx, o: &p::CharacterMove, rig: &Rig) -> Result<Skeleton, ErrorInfo> {
-    let given = o.joints.clone().unwrap_or_default();
+/// `fields` are those of the request that name the character and its joints.
+pub(super) fn skeleton(
+    cx: &Ctx,
+    who: &str,
+    fields: (&str, &str),
+    given: Option<&p::CharacterJoints>,
+    rig: &Rig,
+) -> Result<Skeleton, ErrorInfo> {
+    let given = given.cloned().unwrap_or_default();
     let check = |name: &str, id: &Option<String>| -> Result<(), ErrorInfo> {
         let Some(id) = id else { return Ok(()) };
-        let field = format!("joints/{name}");
+        let field = format!("{}/{name}", fields.1);
         require(rig.scene, cx, &field, id, Kind::Node)?;
         if !rig.joints.contains(id) {
-            let m = format!("node '{id}' is no joint of '{}'", o.character);
+            let m = format!("node '{id}' is no joint of '{who}'");
             return Err(invalid(cx, &field, id, m));
         }
         if name != "head" && rig.line(id).len() < 3 {
@@ -186,21 +202,19 @@ fn skeleton(cx: &Ctx, o: &p::CharacterMove, rig: &Rig) -> Result<Skeleton, Error
         // The end of a foot rather than its ankle.
         for f in feet.iter_mut().flatten() {
             let l = rig.line(f);
-            if l.len() > 3 {
-                let long = |i: usize| (rig.at(&l[i]) - rig.at(&l[i + 1])).length();
-                if long(0) < 0.5 * long(1) {
-                    *f = l[1].clone();
-                }
-            }
+            let long = |i: usize| (rig.at(&l[i]) - rig.at(&l[i + 1])).length();
+            let up = (0..l.len() - 1).find(|i| i + 3 >= l.len() || long(*i) >= 0.5 * long(i + 1));
+            *f = l[up.unwrap_or(0)].clone();
         }
     }
     let [l, r] = feet;
     let feet = [given.left_foot.or(l), given.right_foot.or(r)];
     let lost = |what: &str| {
-        let m = format!("no {what} found in the skeleton of '{}'", o.character);
-        invalid(cx, "character", &o.character, m).with_hint(
-            "Say which joints they are: \"joints\":{\"left_foot\":\"..\",\"right_foot\":\"..\",\"left_hand\":\"..\",\"right_hand\":\"..\"}. Each needs two joints above it: hip > knee > foot. A mesh needs a skeleton first: joint nodes and skin.create.",
-        )
+        let m = format!("no {what} found in the skeleton of '{who}'");
+        invalid(cx, fields.0, who, m).with_hint(format!(
+            "Say which joints they are: \"{}\":{{\"left_foot\":\"..\",\"right_foot\":\"..\",\"left_hand\":\"..\",\"right_hand\":\"..\"}}. Each needs two joints above it: hip > knee > foot. A mesh needs a skeleton first: joint nodes and skin.create.",
+            fields.1
+        ))
     };
     let [Some(l), Some(r)] = feet else {
         return Err(lost("two feet"));
@@ -292,7 +306,7 @@ fn skeleton(cx: &Ctx, o: &p::CharacterMove, rig: &Rig) -> Result<Skeleton, Error
 }
 
 /// Rotations down the tree: those of a matrix, where nothing is sheared.
-fn turn_of(m: &DMat4) -> DQuat {
+pub(super) fn turn_of(m: &DMat4) -> DQuat {
     let (_, q, _) = m.to_scale_rotation_translation();
     if q.is_finite() {
         q.normalize()
@@ -575,25 +589,8 @@ fn plan(
     Ok(out)
 }
 
-pub fn character_move(
-    scene: &mut Scene,
-    cx: &Ctx,
-    o: &p::CharacterMove,
-    ch: &mut Changes,
-) -> Result<(), ErrorInfo> {
-    let id = &o.character;
-    require(scene, cx, "character", id, Kind::Node)?;
-    if o.steps.is_empty() || o.steps.len() > MAX_STEPS {
-        let m = format!("needs 1 to {MAX_STEPS} steps, got {}", o.steps.len());
-        return Err(invalid(cx, "steps", id, m));
-    }
-    let from = o.from.unwrap_or(0);
-    if from.unsigned_abs() > 1_000_000 {
-        return Err(invalid(cx, "from", id, "must be within a million frames"));
-    }
-
-    // The joints of the skins there are, else all nodes.
-    let below = subtree(scene, id);
+/// The joints of the skins there are, else all nodes.
+pub(super) fn joints_of(scene: &Scene, below: Vec<String>) -> BTreeSet<String> {
     let skins = below.iter().filter_map(|n| scene.nodes[n].skin.as_ref());
     let mut joints: BTreeSet<String> = skins
         .filter_map(|s| scene.skins.get(s))
@@ -615,15 +612,36 @@ pub fn character_move(
             way.push(q);
         }
     }
+    joints
+}
+
+/// A character ready to be moved.
+pub(super) struct Found {
+    pub(super) joints: BTreeSet<String>,
+    pub(super) rest: Pose,
+    pub(super) sk: Skeleton,
+    pub(super) body: Body,
+    /// Where it looks as built.
+    pub(super) ahead: DVec3,
+    pub(super) built: f64,
+}
+
+pub(super) fn find(
+    scene: &Scene,
+    cx: &Ctx,
+    id: &String,
+    given: Option<&p::CharacterJoints>,
+) -> Result<Found, ErrorInfo> {
+    let joints = joints_of(scene, subtree(scene, id));
     let all = scene.nodes_in_order();
     let rest = Pose::evaluate_unconstrained(scene, None, &all);
     let rig = Rig {
         scene,
-        name: &o.character,
+        name: id,
         joints,
         rest: &rest,
     };
-    let sk = skeleton(cx, o, &rig)?;
+    let sk = skeleton(cx, id, ("character", "joints"), given, &rig)?;
 
     let w = rest.world[&sk.hips];
     let sizes = [w.x_axis, w.y_axis, w.z_axis].map(|c| c.truncate().length());
@@ -688,15 +706,59 @@ pub fn character_move(
         ball: toe.map_or(0.13 * leg, |t| t.z.clamp(0.05 * leg, 0.35 * leg)),
         head: sk.neck.last().map(|h| own(rig.at(h))),
     };
+    let joints = rig.joints;
+    Ok(Found {
+        joints,
+        rest,
+        sk,
+        body,
+        ahead,
+        built,
+    })
+}
 
-    // Every joint that turns, and the one that travels.
-    let mut driven: Vec<&String> = vec![&sk.hips];
-    driven.extend(sk.spine.iter().chain(&sk.neck));
-    driven.extend(sk.legs.iter().flatten().chain(sk.toes.iter().flatten()));
-    let upper = sk.arms.iter().zip(&body.arms);
-    for (names, _) in upper.filter(|(_, a)| a.is_some()) {
-        driven.extend(names.iter().flat_map(|n| &n[..2]));
+impl Found {
+    /// Every joint that turns, first the one that travels.
+    fn driven(&self) -> Vec<&String> {
+        let (sk, body) = (&self.sk, &self.body);
+        let mut driven: Vec<&String> = vec![&sk.hips];
+        driven.extend(sk.spine.iter().chain(&sk.neck));
+        driven.extend(sk.legs.iter().flatten().chain(sk.toes.iter().flatten()));
+        let upper = sk.arms.iter().zip(&body.arms);
+        for (names, _) in upper.filter(|(_, a)| a.is_some()) {
+            driven.extend(names.iter().flat_map(|n| &n[..2]));
+        }
+        driven
     }
+}
+
+/// Where a character is at a frame.
+pub(super) struct Now {
+    /// On the ground, between the feet.
+    pub(super) at: DVec3,
+    pub(super) facing: f64,
+    ankles: [DVec3; 2],
+    /// It has been moving before.
+    goes_on: bool,
+    pose: Pose,
+}
+
+pub(super) fn now(
+    scene: &Scene,
+    cx: &Ctx,
+    id: &str,
+    found: &Found,
+    from: i64,
+) -> Result<Now, ErrorInfo> {
+    let Found {
+        rest,
+        sk,
+        body,
+        ahead,
+        built,
+        ..
+    } = found;
+    let driven = found.driven();
     let placed = scene.constraints.iter().find_map(|(c, k)| {
         let k = k.on_node().then(|| k.followers())?;
         let j = k.iter().find(|f| {
@@ -727,11 +789,11 @@ pub fn character_move(
     let spot = |j: &str| now.world[j].w_axis.truncate();
     let facing = {
         let q = turn_of(&now.world[&sk.hips]) * turn_of(&rest.world[&sk.hips]).inverse();
-        let d = q * ahead;
+        let d = q * *ahead;
         if DVec2::new(d.x, d.z).length() > 0.1 {
             d.x.atan2(d.z)
         } else {
-            built
+            *built
         }
     };
     let ankles = [spot(&sk.legs[0][2]), spot(&sk.legs[1][2])];
@@ -747,40 +809,35 @@ pub fn character_move(
     let level = ankles[0].y.min(ankles[1].y) - high;
     let mid = (ankles[0] + ankles[1]) / 2.0;
     let at = DVec3::new(mid.x, level, mid.z);
-    let fps = frames_per_second(scene);
-    let steps = plan(cx, o, &body, (at, facing), fps, ch)?;
+    let pose = now.clone();
+    Ok(Now {
+        at,
+        facing,
+        ankles,
+        goes_on,
+        pose,
+    })
+}
 
-    let tree = floor(scene, cx, o, &rig.joints)?;
-    let below = |q: DVec2, near: f64| -> Option<f64> {
-        let top = near + 0.9 * leg;
-        let hit = tree.as_ref()?.trace(
-            Vec3::new(q.x as f32, top as f32, q.y as f32),
-            Vec3::NEG_Y,
-            (leg * 6.0) as f32,
-            false,
-            |_| true,
-        )?;
-        Some(top - f64::from(hit.t))
-    };
-    let start = Start {
-        at: DVec2::new(at.x, at.z),
-        yaw: facing,
-        level,
-        feet: goes_on.then_some(ankles),
-        frames_per_second: fps,
-        clock: from as f64 / fps,
-    };
-    let floor: Option<&Ground> = if tree.is_some() { Some(&below) } else { None };
-    let Some((moved, missed)) = stride::perform(&body, &steps, &start, floor, MAX_FRAMES) else {
-        return Err(too_long(cx, id));
-    };
-    if missed {
-        ch.warnings.push(format!(
-            "character.move '{id}': there is nothing of `on` under some of the steps; the feet keep their height there"
-        ));
-    }
-
-    let to = from + moved.frames.len() as i64 - 1;
+/// Writes the movement as keys from a frame on. `shift` is taken off the way it goes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn go(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    found: &Found,
+    begin: &Now,
+    from: i64,
+    frames: &[Posture],
+    shift: Option<&[DVec2]>,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let Found { rest, sk, .. } = found;
+    let (now, goes_on) = (&begin.pose, begin.goes_on);
+    let back = stride::turned(-found.built);
+    let leg = found.body.leg();
+    let driven = found.driven();
+    let to = from + frames.len() as i64 - 1;
     let parent = scene.nodes[&sk.hips].parent.clone();
     let carriers = match &parent {
         Some(q) => Some(poses(scene, cx, Some((from, to)), &[q])?),
@@ -796,14 +853,14 @@ pub fn character_move(
             ))
         })
         .collect();
-    let ease = (0.3 * fps).round().max(1.0);
+    let ease = (0.3 * frames_per_second(scene)).round().max(1.0);
     let mut turns: Vec<Vec<Vec<f64>>> = vec![Vec::new(); driven.len()];
-    let mut path = Vec::with_capacity(moved.frames.len());
+    let mut path = Vec::with_capacity(frames.len());
     let mut before: Vec<Option<DQuat>> = vec![None; driven.len()];
-    for (f, posture) in moved.frames.iter().enumerate() {
+    for (f, posture) in frames.iter().enumerate() {
         let mut world = std::collections::BTreeMap::new();
         for j in &driven {
-            let q = wanted(&sk, j, posture) * back;
+            let q = wanted(sk, j, posture) * back;
             world.insert(j.as_str(), q);
         }
         let carrier = match (&carriers, &parent) {
@@ -838,9 +895,8 @@ pub fn character_move(
             turns[k].push(local.to_array().to_vec());
         }
         let mut at = posture.hips_at;
-        if o.in_place == Some(true) {
-            let n = moved.ways[f];
-            at -= DVec3::new(n.x - start.at.x, 0.0, n.y - start.at.y);
+        if let Some(way) = shift {
+            at -= DVec3::new(way[f].x, 0.0, way[f].y);
         }
         let mut at = carrier.inverse().transform_point3(at);
         if let Some((_, was)) = old[0] {
@@ -859,6 +915,78 @@ pub fn character_move(
         ch.update(j);
     }
     write_track(scene, &names[0], TrackPath::Translation, from, &path, near);
+    Ok(())
+}
+
+pub fn character_move(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::CharacterMove,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let id = &o.character;
+    require(scene, cx, "character", id, Kind::Node)?;
+    if o.steps.is_empty() || o.steps.len() > MAX_STEPS {
+        let m = format!("needs 1 to {MAX_STEPS} steps, got {}", o.steps.len());
+        return Err(invalid(cx, "steps", id, m));
+    }
+    let from = o.from.unwrap_or(0);
+    if from.unsigned_abs() > 1_000_000 {
+        return Err(invalid(cx, "from", id, "must be within a million frames"));
+    }
+
+    let found = find(scene, cx, id, o.joints.as_ref())?;
+    let begin = now(scene, cx, id, &found, from)?;
+    let body = &found.body;
+    let (at, facing, leg) = (begin.at, begin.facing, body.leg());
+    let fps = frames_per_second(scene);
+    let steps = plan(cx, o, body, (at, facing), fps, ch)?;
+
+    let tree = floor(scene, cx, o, &found.joints)?;
+    let below = |q: DVec2, near: f64| -> Option<f64> {
+        let top = near + 0.9 * leg;
+        let hit = tree.as_ref()?.trace(
+            Vec3::new(q.x as f32, top as f32, q.y as f32),
+            Vec3::NEG_Y,
+            (leg * 6.0) as f32,
+            false,
+            |_| true,
+        )?;
+        Some(top - f64::from(hit.t))
+    };
+    let start = Start {
+        at: DVec2::new(at.x, at.z),
+        yaw: facing,
+        level: at.y,
+        feet: begin.goes_on.then_some(begin.ankles),
+        frames_per_second: fps,
+        clock: from as f64 / fps,
+    };
+    let floor: Option<&Ground> = if tree.is_some() { Some(&below) } else { None };
+    let Some((moved, missed)) = stride::perform(body, &steps, &start, floor, MAX_FRAMES) else {
+        return Err(too_long(cx, id));
+    };
+    if missed {
+        ch.warnings.push(format!(
+            "character.move '{id}': there is nothing of `on` under some of the steps; the feet keep their height there"
+        ));
+    }
+
+    let shift = (o.in_place == Some(true)).then(|| {
+        let way = moved.ways.iter().map(|n| *n - start.at);
+        way.collect::<Vec<_>>()
+    });
+    go(
+        scene,
+        cx,
+        id,
+        &found,
+        &begin,
+        from,
+        &moved.frames,
+        shift.as_deref(),
+        ch,
+    )?;
 
     let list: Vec<String> = o
         .steps

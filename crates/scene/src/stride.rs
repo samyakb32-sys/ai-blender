@@ -762,7 +762,17 @@ fn hinge(bone: DVec3, toward: DVec3) -> DVec3 {
 }
 
 /// Bends a leg so that it ends at a point; knees towards `ahead`.
-fn bend(limb: &Limb, top: DVec3, end: DVec3, ahead: DVec3) -> [DQuat; 2] {
+pub fn bend(limb: &Limb, top: DVec3, end: DVec3, ahead: DVec3) -> [DQuat; 2] {
+    // The knee was built to bend its shin back.
+    bent(limb, top, end, ahead, DVec3::Z)
+}
+
+/// The same for an arm, whose elbow points back.
+pub fn bend_arm(limb: &Limb, top: DVec3, end: DVec3, elbow: DVec3) -> [DQuat; 2] {
+    bent(limb, top, end, elbow, DVec3::NEG_Z)
+}
+
+fn bent(limb: &Limb, top: DVec3, end: DVec3, ahead: DVec3, built: DVec3) -> [DQuat; 2] {
     let (a, b) = limb.lengths();
     let to = end - top;
     let far = to
@@ -776,9 +786,8 @@ fn bend(limb: &Limb, top: DVec3, end: DVec3, ahead: DVec3) -> [DQuat; 2] {
     let lower = (to * far - upper * a).normalize_or(to);
     let (u, l) = (limb.middle - limb.top, limb.end - limb.middle);
     [
-        carried((u, hinge(u, DVec3::Z)), (upper, axis)),
-        // The knee was built to bend its shin back.
-        carried((l, hinge(l, DVec3::Z)), (lower, axis)),
+        carried((u, hinge(u, built)), (upper, axis)),
+        carried((l, hinge(l, built)), (lower, axis)),
     ]
 }
 
