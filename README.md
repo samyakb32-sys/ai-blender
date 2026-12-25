@@ -683,11 +683,11 @@ keyframes:
 - `face` sets face shapes, `shape.set` on the person's ID changes or keys them for skin, brows and
   teeth at once: `blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`, `smile`,
   `frown`, `open`, `oo`, `press`, `sneer`.
-- The result is ordinary scene content under the group `id`: 52 joints and a few more for hair (`mia_hips`, `mia_hand_l`,
+- The result is ordinary scene content under the group `id`: 52 joints and a few more for hair and skirts (`mia_hips`, `mia_hand_l`,
   fingers), and nodes `mia_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`,
   `_shoes`, each with its own material `mia_top_mat` and so on. Change them like any other.
 - They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
-- Not covered: likeness to a certain person, clothes that swing (a cape can: see cloth), glasses
+- Not covered: likeness to a certain person, sleeves and jackets that swing (skirts do), glasses
   and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
 
 ### Ready-made animals
@@ -770,10 +770,10 @@ keyframes:
   over the arms. A second hold can take over from the first, also in another character's hand.
 - Not covered: things that bend, and arms that avoid tables and the body on their way.
 
-### Hair, tails and chains that swing
+### Hair, skirts, tails and chains that swing
 
-![Two women run past a lantern on a chain; their hair flies and settles](docs/images/swing.gif)
-*`examples/swing.jsonl`: the hair needs no operation of its own; the lantern has one.*
+![Two women in a dress and a long skirt run past a lantern on a chain; hair and cloth fly and settle](docs/images/swing.gif)
+*`examples/swing.jsonl`: hair and skirts need no operation of their own; the lantern has one.*
 
 ```json
 {"op":"joints.swing","nodes":["tail_1"],"to":200}
@@ -783,8 +783,12 @@ keyframes:
 
 - `nodes` names the first of each chain; everything below it lags behind, swings on and comes to rest.
   They can be joints of a skeleton (tail, ears) or plain nodes (links, a lamp, an earring).
-- People with hair `long`, `bob` or `ponytail` have joints for it, and it goes along by itself after
-  `character.move`, `.play` and `.hold`. With `character` you add wind or change how it swings.
+- People with hair `long`, `bob` or `ponytail` have joints for it, and those with a skirt or dress for
+  that (12 chains, `mia_skirt_1_1` ...). They go along by themselves after `character.move`, `.play`
+  and `.hold`. With `character` you add wind or change how they swing.
+- A skirt hangs over the legs: they push it out of the way, and on a chair it lies on the lap. If
+  you turn the legs yourself with `track.set`, call `joints.swing` with `character` afterwards. It
+  does not meet the chair, the arms or other people.
 - `stiffness` and `damping` say how. The shape a chain has is how it hangs; `gravity: 1` lets one fall
   that was built sticking out. A 1 m pendulum takes 2.0 s, as it should.
 - Hair slides over head, neck, chest and arms of its own skeleton. It is an approximation: a strand

@@ -6423,10 +6423,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a\ntail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after\neverything that moves what carries them; it writes their rotations. The hair of people does\nthis by itself after `character.move`, `.play` and `.hold`; call this for wind, for another\nstiffness, or after moving the joints yourself.",
+          "description": "Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a\ntail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after\neverything that moves what carries them; it writes their rotations. The hair and\nskirts of people do this by themselves after `character.move`, `.play` and `.hold`; call this\nfor wind, for another stiffness, or after moving the joints yourself.",
           "properties": {
             "character": {
-              "description": "A character: its hair, tail and ears, found by the names of the joints. Or give `nodes`.",
+              "description": "A character: its hair, skirt, tail and ears, found by the names of the joints. Or give `nodes`.",
               "type": [
                 "string",
                 "null"

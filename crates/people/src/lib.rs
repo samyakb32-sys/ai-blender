@@ -323,8 +323,14 @@ pub fn person(look: &Look) -> Person {
     head::parts(&body, look, &mut parts);
     let over = matches!(look.hair, HairStyle::Bob | HairStyle::Long);
     let solid = near::Near::new(&body, &clothes, over);
-    let loose = hair::parts(&body, look, &solid, &mut parts);
+    let mut loose = hair::parts(&body, look, &solid, &mut parts);
     parts.extend(clothes);
+    if wear::skirted(look) {
+        if let Some(p) = parts.iter_mut().find(|p| p.name == "bottom") {
+            let first = data.bones.len() + loose.len();
+            loose.extend(wear::hang(p, &body, first));
+        }
+    }
     // What is missing from one would pull a point back to where the walk began.
     for w in parts.iter_mut().flat_map(|p| &mut p.weights) {
         let sum: f64 = w.iter().map(|w| w.1).sum();

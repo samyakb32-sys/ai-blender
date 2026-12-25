@@ -45,6 +45,11 @@ struct Bone {
     near: Vec<f64>,
     /// The same bone of the chains on either side, which it keeps together with.
     beside: Vec<usize>,
+    /// Cloth over legs: its shape is already how it hangs in each pose. Which way is out, in its
+    /// own coordinates.
+    laid: Option<DVec3>,
+    /// Where a chain of cloth begins within what is above, at each frame.
+    moves: Vec<Vec<f64>>,
 }
 
 /// A part of the body: all within a distance of a line in a joint's coordinates.
@@ -72,6 +77,25 @@ fn nearest([a, b]: [DVec3; 2], q: DVec3) -> DVec3 {
         0.0
     };
     a + d * t
+}
+
+/// How far to go from `q` along `way` to leave everything behind that lies on this line within
+/// `r` of a leg.
+fn beyond(leg: [DVec3; 2], r: f64, q: DVec3, way: DVec3) -> f64 {
+    let far = |s: f64| (q + way * s).distance(nearest(leg, q + way * s)) - r;
+    // Coming from outside.
+    let mut s = (leg[0] - q).dot(way).max((leg[1] - q).dot(way)) + r;
+    for _ in 0..24 {
+        if s <= 0.0 {
+            return 0.0;
+        }
+        let d = far(s);
+        if d < 5e-4 {
+            return s;
+        }
+        s -= d;
+    }
+    s.max(0.0)
 }
 
 /// The body around the skeleton that carries the chains, from the meshes bound to it.
@@ -161,14 +185,21 @@ fn bones(scene: &Scene, roots: &[String], rest: &Pose, up: DQuat) -> Vec<Bone> {
             turns: Vec::new(),
             near: Vec::new(),
             beside: Vec::new(),
+            laid: None,
+            moves: Vec::new(),
         });
     }
     let spot = |b: &Bone| rest.world[&b.id].w_axis.truncate();
     let reach = |b: &Bone| spot(b).distance(rest.world[&b.id].transform_point3(b.tip));
     let mut start: Vec<usize> = (0..out.len()).filter(|k| out[*k].up.is_err()).collect();
     start.push(out.len());
-    for w in start.windows(3) {
-        let (a, b) = (w[0]..w[1], w[1]..w[2]);
+    let mut pairs: Vec<_> = start.windows(3).map(|w| (w[0]..w[1], w[1]..w[2])).collect();
+    if start.len() > 6 {
+        // All around, as a skirt.
+        let last = start.len() - 1;
+        pairs.push((start[last - 1]..start[last], start[0]..start[1]));
+    }
+    for (a, b) in pairs {
         let long: f64 = out[a.clone()].iter().map(reach).sum();
         let near = spot(&out[a.start]).distance(spot(&out[b.start])) < 0.7 * long;
         if a.len() == b.len() && out[a.start].up == out[b.start].up && near {
@@ -196,6 +227,8 @@ struct Sway<'a> {
     stiff: Vec<DMat4>,
     /// Turned away from the shape by this much, in the world.
     turned: Vec<DQuat>,
+    /// The same, as neighbours keep together in it: of cloth, away from how it hangs calmly.
+    aside: Vec<DQuat>,
 }
 
 impl Sway<'_> {
@@ -219,6 +252,9 @@ impl Sway<'_> {
             .collect();
         let air = self.air;
         let w = TAU * air.spring;
+        // Cloth is one piece.
+        let sheet = self.bones.iter().any(|b| b.laid.is_some());
+        let together = if sheet { 4.0 * TOGETHER } else { TOGETHER };
         for (i, b) in self.bones.iter().enumerate() {
             let (above, calm) = match &b.up {
                 Ok(u) => (self.world[*u], self.stiff[*u]),
@@ -249,16 +285,19 @@ impl Sway<'_> {
             let calm = self.stiff[i].transform_vector3(b.tip).normalize_or(way);
             let shape = match air.gravity {
                 Some(_) => way,
+                None if b.laid.is_some() => calm,
                 None => way.lerp(calm, 0.75).normalize_or(way),
             };
             let mut pull = (at + shape * long - end) * w * w;
             pull += match air.gravity {
                 Some(g) => DVec3::NEG_Y * G * g,
+                None if b.laid.is_some() => DVec3::ZERO,
                 None => (DVec3::NEG_Y - lean * own * b.down) * G,
             };
+            let base = if b.laid.is_some() { calm } else { way };
             for n in &b.beside {
                 pull +=
-                    (at + self.turned[*n] * way * long - end) * TOGETHER / b.beside.len() as f64;
+                    (at + self.aside[*n] * base * long - end) * together / b.beside.len() as f64;
             }
             // Gusts pass over neighbours at almost the same time.
             let gust = noise(DVec3::new(clock * 1.7, 0.0, 0.0) - end * 0.8, 77, None);
@@ -267,10 +306,28 @@ impl Sway<'_> {
             let outer = 0.6 + 2.0 * air.damping;
             let v = (v + (pull + go * inner + wind * outer) * h) / (1.0 + (inner + outer) * h);
             let mut dir = (end + v * h - at).normalize_or(way);
+            // Cloth goes further than it would by itself where a leg pushes it.
+            let within = |dir: DVec3| {
+                let angle = base.angle_between(dir);
+                let lean = DQuat::from_rotation_arc(base, dir);
+                if angle > air.limit {
+                    DQuat::IDENTITY.slerp(lean, air.limit / angle)
+                } else {
+                    lean
+                }
+            };
+            if b.laid.is_some() {
+                dir = within(dir) * base;
+            }
             let free = at + dir * long;
+            let out = b.laid.map(|o| turn_of(&self.stiff[i]) * o);
             for _ in 0..2 {
                 for (s, r) in body.iter().zip(&b.near) {
                     let q = at + dir * long;
+                    if let Some(o) = out {
+                        dir = (q + o * beyond(*s, *r, q, o) - at).normalize_or(dir);
+                        continue;
+                    }
                     let from = q - nearest(*s, q);
                     let d = from.length();
                     if d < *r && d > 1e-9 {
@@ -279,12 +336,14 @@ impl Sway<'_> {
                 }
             }
             let pushed = (at + dir * long - free).normalize_or_zero();
-            let mut lean = DQuat::from_rotation_arc(way, dir);
-            let angle = way.angle_between(dir);
-            if angle > air.limit {
-                lean = DQuat::IDENTITY.slerp(lean, air.limit / angle);
-                dir = lean * way;
-            }
+            let lean = if b.laid.is_some() {
+                self.aside[i] = DQuat::from_rotation_arc(base, dir);
+                DQuat::from_rotation_arc(way, dir)
+            } else {
+                self.aside[i] = within(dir);
+                self.aside[i]
+            };
+            dir = lean * way;
             let next = at + dir * long;
             // What was in the way takes speed but gives none.
             let v = (free - end) / h;
@@ -325,8 +384,141 @@ struct Wanted<'a> {
     frame: Option<&'a str>,
     /// Start from the pose at rest, whatever turns the chains had before.
     fresh: bool,
+    /// Lies over the legs.
+    skirt: bool,
     from: i64,
     to: i64,
+}
+
+/// The legs of the body that a skirt hangs from: hips, then thigh, shin and foot of each.
+struct Legs {
+    hips: String,
+    sides: [[String; 3]; 2],
+}
+
+fn legs(scene: &Scene, id: &str) -> Option<Legs> {
+    let of = |n: &str| Some(format!("{id}_{n}")).filter(|j| scene.nodes.contains_key(j));
+    let side = |s: &str| {
+        Some([
+            of(&format!("hip_{s}"))?,
+            of(&format!("knee_{s}"))?,
+            of(&format!("foot_{s}"))?,
+        ])
+    };
+    Some(Legs {
+        hips: of("hips")?,
+        sides: [side("l")?, side("r")?],
+    })
+}
+
+fn step_up(from: f64, to: f64, x: f64) -> f64 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lays the bones of a skirt over the legs, frame by frame: how it would hang without swinging.
+fn lay(bones: &mut [Bone], legs: &Legs, rest: &Pose, film: &[Pose]) {
+    let back = |j: &String| rest.world[j].inverse();
+    let hips = back(&legs.hips);
+    let at = |j: &String| hips.transform_point3(rest.world[j].w_axis.truncate());
+    let [l, r] = &legs.sides;
+    let (left, right) = (at(&l[0]), at(&r[0]));
+    let (mid, half) = ((left + right) / 2.0, (left - right) / 2.0);
+    let wide = half.length().max(1e-6);
+    let (knee, foot) = (at(&l[1]), at(&l[2]));
+    let thigh = left.distance(knee);
+    // How a point goes with the legs: where it is within each joint at rest, and its share.
+    let held = |end: DVec3| {
+        let q = hips.transform_point3(end);
+        let side = step_up(-0.7, 0.7, (q - mid).dot(half) / (wide * wide));
+        let down = step_up(left.y + 0.05 * thigh, left.y - 0.3 * thigh, q.y);
+        let shin = 0.8 * step_up(knee.y + 0.15 * thigh, knee.y - 0.15 * thigh, q.y);
+        let shin = if q.y > foot.y - thigh { shin } else { 0.0 };
+        let mut parts = Vec::new();
+        for (s, share) in [(l, side), (r, 1.0 - side)] {
+            for (j, share) in [(&s[0], share * (1.0 - shin)), (&s[1], share * shin)] {
+                parts.push((j, &s[0], share * down, back(j).transform_point3(end)));
+            }
+        }
+        (q, parts)
+    };
+    type Held<'a> = (DVec3, Vec<(&'a String, &'a String, f64, DVec3)>);
+    // For each bone: its end, and the start of what hangs from the hips itself.
+    let plan: Vec<(Held, Option<Held>)> = bones
+        .iter()
+        .map(|b| {
+            let m = rest.world[&b.id];
+            let start = b.up.is_err().then(|| held(m.w_axis.truncate()));
+            (held(m.transform_point3(b.tip)), start)
+        })
+        .collect();
+    for (b, ((q, _), _)) in bones.iter_mut().zip(&plan) {
+        let out = DVec3::new(q.x - mid.x, 0.0, q.z - mid.z).normalize_or(DVec3::Z);
+        let out = rest.world[&legs.hips].transform_vector3(out);
+        b.laid = Some(turn_of(&rest.world[&b.id]).inverse() * out.normalize_or(DVec3::Z));
+    }
+    for pose in film {
+        let hips = pose.world[&legs.hips];
+        let upright = turn_of(&hips);
+        // A leg that is lifted far, as on a chair, takes the cloth along with it.
+        let much = |j: &String| {
+            let was = turn_of(&rest.world[&legs.hips]).inverse() * turn_of(&rest.world[j]);
+            let is = upright.inverse() * turn_of(&pose.world[j]);
+            let lifted = (is * was.inverse() * DVec3::NEG_Y).angle_between(DVec3::NEG_Y);
+            0.75 + 0.25 * step_up(0.6, 1.2, lifted)
+        };
+        let much: Vec<(&String, f64)> = [&l[0], &r[0]].map(|j| (j, much(j))).into();
+        let mut world: Vec<DMat4> = Vec::with_capacity(bones.len());
+        let place = |(q, parts): &Held| {
+            let mut goal = DVec3::ZERO;
+            let mut all = 0.0;
+            for (j, thigh, share, p) in parts {
+                let k = much.iter().find(|m| m.0 == *thigh).map_or(1.0, |m| m.1);
+                goal += pose.world[*j].transform_point3(*p) * share * k;
+                all += share * k;
+            }
+            goal + hips.transform_point3(*q) * (1.0 - all)
+        };
+        for (b, (end, start)) in bones.iter_mut().zip(&plan) {
+            let goal = place(end);
+            let above = match &b.up {
+                Ok(u) => world[*u],
+                Err(id) => pose.world[id],
+            };
+            let (scale, turn, mut at) = rest.local[&b.id].matrix().to_scale_rotation_translation();
+            if let Some(start) = start {
+                at = above.inverse().transform_point3(place(start));
+                b.moves.push(at.to_array().to_vec());
+            }
+            let to = above.inverse().transform_point3(goal) - at;
+            let way = turn * (b.tip * scale);
+            let q = DQuat::from_rotation_arc(way.normalize_or(DVec3::NEG_Y), to.normalize_or(way));
+            let turn = if q.is_finite() { q * turn } else { turn };
+            let local = DMat4::from_scale_rotation_translation(scale, turn, at);
+            world.push(above * local);
+            b.local.push(local);
+            b.turns.push(turn);
+        }
+    }
+}
+
+/// The legs as far as the skirt is concerned, where they are not to be seen below it.
+fn leg_solids(legs: &Legs, rest: &Pose) -> Vec<Solid> {
+    let at = |j: &String| rest.world[j].w_axis.truncate();
+    let [l, r] = &legs.sides;
+    let wide = at(&l[0]).distance(at(&r[0]));
+    let mut out = Vec::new();
+    for s in [l, r] {
+        for (k, radius) in [(0, 0.62), (1, 0.44)] {
+            let end = rest.world[&s[k]].inverse().transform_point3(at(&s[k + 1]));
+            out.push(Solid {
+                joint: s[k].clone(),
+                ends: [DVec3::ZERO, end],
+                radius: radius * wide,
+            });
+        }
+    }
+    out
 }
 
 fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, ErrorInfo> {
@@ -343,7 +535,10 @@ fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, Er
             above.insert(a);
         }
     }
-    let solids = if air.collide {
+    let legs = w.frame.filter(|_| w.skirt).and_then(|f| legs(scene, f));
+    let solids = if let Some(legs) = legs.as_ref().filter(|_| air.collide) {
+        leg_solids(legs, rest)
+    } else if air.collide {
         solids(scene, &chain, &above)
     } else {
         Vec::new()
@@ -353,6 +548,8 @@ fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, Er
         let near = |s: &Solid| {
             let m = rest.world[&s.joint];
             let far = end.distance(nearest(s.ends.map(|e| m.transform_point3(e)), end));
+            // Cloth between two chains runs straight: a little more room.
+            let far = if legs.is_some() { far * 1.2 } else { far };
             far.min(s.radius * m.x_axis.truncate().length())
         };
         b.near = solids.iter().map(near).collect();
@@ -363,10 +560,16 @@ fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, Er
     if !w.fresh {
         ids.extend(chain.iter().map(String::as_str));
     }
+    if let Some(l) = &legs {
+        ids.extend(l.sides.iter().flatten().map(String::as_str));
+    }
     ids.sort_unstable();
     ids.dedup();
     let film = poses(scene, cx, Some((w.from, w.to)), &ids)?.0;
-    for b in &mut list {
+    if let Some(legs) = &legs {
+        lay(&mut list, legs, rest, &film);
+    }
+    for b in list.iter_mut().filter(|_| legs.is_none()) {
         let of = |pose: &Pose| {
             let l = &pose.local[&b.id];
             (l.matrix(), DQuat::from_array(l.rotation))
@@ -390,6 +593,7 @@ fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, Er
         world: vec![DMat4::IDENTITY; n],
         stiff: vec![DMat4::IDENTITY; n],
         turned: vec![DQuat::IDENTITY; n],
+        aside: vec![DQuat::IDENTITY; n],
     };
     let h = 1.0 / (frames_per_second(scene) * STEPS as f64);
     // It has hung there for a while before the first frame.
@@ -418,19 +622,22 @@ fn swing(scene: &mut Scene, cx: &Ctx, w: &Wanted, air: &Air) -> Result<usize, Er
     }
     for (b, t) in list.iter().zip(&turns) {
         write_track(scene, &b.id, TrackPath::Rotation, w.from, t, 2e-4);
+        if !b.moves.is_empty() {
+            write_track(scene, &b.id, TrackPath::Translation, w.from, &b.moves, 1e-4);
+        }
     }
     Ok(n)
 }
 
-/// Topmost joints below a node that are hair by their names.
-fn loose(scene: &Scene, id: &str, more: &[&str]) -> Vec<String> {
+const HAIR: [&str; 4] = ["hair", "ponytail", "pigtail", "braid"];
+const SKIRT: [&str; 1] = ["skirt"];
+
+/// Topmost joints below a node that have one of these words in their names.
+fn loose(scene: &Scene, id: &str, called: &[&str]) -> Vec<String> {
     let joints: BTreeSet<&String> = scene.skins.values().flat_map(|s| &s.joints).collect();
     let hair = |n: &String| {
         let own = n.strip_prefix(id).filter(|o| !o.is_empty()).unwrap_or(n);
-        words(own).iter().any(|w| {
-            ["hair", "ponytail", "pigtail", "braid"].contains(&w.as_str())
-                || more.contains(&w.as_str())
-        })
+        words(own).iter().any(|w| called.contains(&w.as_str()))
     };
     let all: Vec<String> = subtree(scene, id)
         .into_iter()
@@ -473,27 +680,30 @@ fn tied(scene: &Scene, roots: &[String]) -> Option<(String, String)> {
     })
 }
 
-/// The hair of a character goes along with a movement it was just given.
+/// The hair and the skirt of a character go along with a movement it was just given.
 pub fn hair_follows(scene: &mut Scene, cx: &Ctx, id: &str) -> Result<(), ErrorInfo> {
-    let roots = loose(scene, id, &[]);
-    if roots.is_empty() || tied(scene, &roots).is_some() {
-        return Ok(());
+    for (called, skirt) in [(&HAIR[..], false), (&SKIRT[..], true)] {
+        let roots = loose(scene, id, called);
+        if roots.is_empty() || tied(scene, &roots).is_some() {
+            continue;
+        }
+        let Some((from, to)) = moving(scene, &roots) else {
+            continue;
+        };
+        let wanted = Wanted {
+            roots: &roots,
+            frame: Some(id),
+            fresh: true,
+            skirt,
+            from: from.min(0).max(to - MAX_FRAMES as i64),
+            to,
+        };
+        swing(scene, cx, &wanted, &air(cx, id, None, skirt)?)?;
     }
-    let Some((from, to)) = moving(scene, &roots) else {
-        return Ok(());
-    };
-    let wanted = Wanted {
-        roots: &roots,
-        frame: Some(id),
-        fresh: true,
-        from: from.min(0).max(to - MAX_FRAMES as i64),
-        to,
-    };
-    swing(scene, cx, &wanted, &air(cx, id, None)?)?;
     Ok(())
 }
 
-fn air(cx: &Ctx, id: &str, o: Option<&p::JointsSwing>) -> Result<Air, ErrorInfo> {
+fn air(cx: &Ctx, id: &str, o: Option<&p::JointsSwing>, skirt: bool) -> Result<Air, ErrorInfo> {
     let get = |name: &str, v: Option<f64>, or: f64, lo: f64, hi: f64| {
         let v = finite(cx, name, v.unwrap_or(or))?;
         if (lo..=hi).contains(&v) {
@@ -510,7 +720,11 @@ fn air(cx: &Ctx, id: &str, o: Option<&p::JointsSwing>) -> Result<Air, ErrorInfo>
     let stiff = get(
         "stiffness",
         o.and_then(|o| o.stiffness),
-        if hair { 0.35 } else { 0.25 },
+        match (hair, skirt) {
+            (_, true) => 0.5,
+            (true, _) => 0.35,
+            _ => 0.25,
+        },
         0.0,
         1.0,
     )?;
@@ -535,7 +749,11 @@ fn air(cx: &Ctx, id: &str, o: Option<&p::JointsSwing>) -> Result<Air, ErrorInfo>
         limit: get(
             "limit_deg",
             o.and_then(|o| o.limit_deg),
-            if hair { 35.0 } else { 80.0 },
+            match (hair, skirt) {
+                (_, true) => 28.0,
+                (true, _) => 35.0,
+                _ => 80.0,
+            },
             0.0,
             180.0,
         )?
@@ -550,14 +768,15 @@ pub fn joints_swing(
     o: &p::JointsSwing,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    let (roots, frame, name) = match (&o.character, &o.nodes) {
+    let (mut roots, frame, name) = match (&o.character, &o.nodes) {
         (Some(id), None) => {
             require(scene, cx, "character", id, Kind::Node)?;
-            let roots = loose(scene, id, &["tail", "ear", "strap", "ribbon", "antenna"]);
-            if roots.is_empty() {
-                let m = format!("'{id}' has no joints for hair, a tail or ears");
+            let more = ["tail", "ear", "strap", "ribbon", "antenna"];
+            let roots = loose(scene, id, &[&HAIR[..], &more[..]].concat());
+            if roots.is_empty() && loose(scene, id, &SKIRT).is_empty() {
+                let m = format!("'{id}' has no joints for hair, a skirt, a tail or ears");
                 return Err(invalid(cx, "character", id, m).with_hint(
-                    "People have them with hair `long`, `bob` or `ponytail`. Else name the joints or nodes that swing: \"nodes\":[\"tail_1\"]; all below them swing too.",
+                    "People have them with hair `long`, `bob` or `ponytail`, and with a skirt or dress. Else name the joints or nodes that swing: \"nodes\":[\"tail_1\"]; all below them swing too.",
                 ));
             }
             (roots, Some(id.as_str()), id.clone())
@@ -589,6 +808,9 @@ pub fn joints_swing(
     } else {
         "nodes"
     };
+    let loose_parts = roots.len();
+    let skirt = frame.map(|id| loose(scene, id, &SKIRT));
+    roots.extend(skirt.into_iter().flatten());
     if let Some((c, j)) = tied(scene, &roots) {
         let m = format!("'{j}' is already placed by the constraint '{c}'");
         let hint = format!("Delete it first: {{\"op\":\"constraint.delete\",\"id\":\"{c}\"}}.");
@@ -599,7 +821,9 @@ pub fn joints_swing(
         let m = format!("{count} nodes swing here; at most 2000");
         return Err(invalid(cx, field, &name, m));
     }
-    let air = air(cx, &name, Some(o))?;
+    let of = |skirt| air(cx, &name, Some(o), skirt);
+
+    let (air, wide) = (of(false)?, of(true)?);
     let span = moving(scene, &roots);
     let from = o.from.unwrap_or(span.map_or(0, |s| s.0.min(0)));
     let to =
@@ -620,14 +844,22 @@ pub fn joints_swing(
         );
         return Err(invalid(cx, "to", &name, m));
     }
-    let wanted = Wanted {
-        roots: &roots,
-        frame,
-        fresh: frame.is_some(),
-        from,
-        to,
-    };
-    let n = swing(scene, cx, &wanted, &air)?;
+    let mut n = 0;
+    let (hair, hem) = roots.split_at(loose_parts);
+    for (roots, skirt, air) in [(hair, false, &air), (hem, true, &wide)] {
+        if roots.is_empty() {
+            continue;
+        }
+        let wanted = Wanted {
+            roots,
+            frame,
+            fresh: frame.is_some(),
+            skirt,
+            from,
+            to,
+        };
+        n += swing(scene, cx, &wanted, air)?;
+    }
     for id in roots.iter().flat_map(|r| subtree(scene, r)) {
         ch.update(&id);
     }

@@ -169,6 +169,85 @@ fn hair_goes_along_by_itself() {
 }
 
 #[test]
+fn skirts_go_along_and_keep_the_legs_in() {
+    let rt = Runtime::new(Config::default());
+    good(
+        &rt,
+        json!([
+            {"op":"character.create","id":"mia","sex":"female","hair":"buzz","seed":3,"top":"dress"},
+            {"op":"character.create","id":"ann","sex":"female","hair":"buzz","seed":4,"at":[3,0,0],"bottom":"long_skirt"},
+        ]),
+    );
+    for (who, long) in [("mia", 2), ("ann", 4)] {
+        let x = if who == "mia" { 0.0 } else { 3.0 };
+        let mut ids: Vec<String> = [
+            "hips", "hip_l", "knee_l", "foot_l", "hip_r", "knee_r", "foot_r",
+        ]
+        .iter()
+        .map(|n| format!("{who}_{n}"))
+        .collect();
+        let chain = |c: usize, j: usize| format!("{who}_skirt_{c}_{j}");
+        for c in 1..=12 {
+            ids.extend((1..=long).map(|j| chain(c, j)));
+        }
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let before = film(&rt, &ids, 0..=0).remove(0);
+        good(
+            &rt,
+            json!([{"op":"character.move","character":who,"steps":[
+                {"kind":"run","to":[x,0,3]},{"kind":"walk","to":[x + 1.0,0,2]},{"kind":"stand","seconds":3},
+                {"kind":"sit","seat":[x + 1.0,0.45,1.6],"seconds":3}]}]),
+        );
+        let f = film(&rt, &ids, 0..=330);
+        let last = 7 + long - 1;
+        let own = |f: &[Spot], k: usize| f[0].1.inverse() * (f[k].0 - f[0].0);
+        let away = |f: &[Spot]| own(f, last).distance(own(&before, last));
+        let most = f.iter().map(|f| away(f)).fold(0.0, f64::max);
+        assert!(most > 0.1, "{who} {most}");
+        // Never within a leg, below where the chains begin.
+        let within = |f: &[Spot]| {
+            let mut near = f64::MAX;
+            for (a, b) in [(1, 2), (2, 3), (4, 5), (5, 6)] {
+                let (a, d) = (f[a].0, f[b].0 - f[a].0);
+                for (_, q) in f[7..].iter().enumerate().filter(|q| q.0 % long > 0) {
+                    let q = q.0;
+                    let t = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
+                    near = near.min(q.distance(a + d * t));
+                }
+            }
+            near
+        };
+        let least = f.iter().map(|f| within(f)).fold(f64::MAX, f64::min);
+        assert!(least > 0.045, "{who} {least} {}", within(&before));
+        // Upright and long at rest it hangs as made; on a chair the front lies on the lap.
+        let (k, calm) = (150..260)
+            .map(|k| (k, away(&f[k])))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!(calm < 0.03, "{who} {k} {calm}");
+        let lap = f[320][last].0.y - f[320][0].0.y;
+        assert!(lap > own(&before, last).y + 0.1, "{who} {lap}");
+    }
+    // Again, and with wind.
+    let ids = ["ann_skirt_4_4", "ann_hips"];
+    let calm = film(&rt, &ids, 200..=200).remove(0);
+    good(&rt, json!([{"op":"joints.swing","character":"ann"}]));
+    let again = film(&rt, &ids, 200..=200).remove(0);
+    assert!(again[0].0.distance(calm[0].0) < 1e-3);
+    good(
+        &rt,
+        json!([{"op":"joints.swing","character":"ann","wind":[8,0,0]}]),
+    );
+    let wind = film(&rt, &ids, 200..=200).remove(0);
+    assert!(
+        wind[0].0.x > calm[0].0.x + 0.05,
+        "{} {}",
+        wind[0].0,
+        calm[0].0
+    );
+}
+
+#[test]
 fn mistakes_are_named() {
     let rt = Runtime::new(Config::default());
     good(

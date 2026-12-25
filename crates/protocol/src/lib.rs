@@ -3168,13 +3168,13 @@ pub struct CharacterPlay {
 
 /// Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a
 /// tail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after
-/// everything that moves what carries them; it writes their rotations. The hair of people does
-/// this by itself after `character.move`, `.play` and `.hold`; call this for wind, for another
-/// stiffness, or after moving the joints yourself.
+/// everything that moves what carries them; it writes their rotations. The hair and
+/// skirts of people do this by themselves after `character.move`, `.play` and `.hold`; call this
+/// for wind, for another stiffness, or after moving the joints yourself.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JointsSwing {
-    /// A character: its hair, tail and ears, found by the names of the joints. Or give `nodes`.
+    /// A character: its hair, skirt, tail and ears, found by the names of the joints. Or give `nodes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
     /// The first of each chain; all below it swing too. What they are attached to must be their

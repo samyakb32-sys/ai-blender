@@ -1,6 +1,6 @@
 //! Clothes and shoes, cut from a suit and a skirt that fit every body.
 
-use crate::hair::lock;
+use crate::hair::{lock, Loose};
 use crate::sheet::{mix, Sheet, Weights};
 use crate::{paint, step, Body, Color, Look, Part};
 use engine3d_geometry::bvh::{Bvh, Tri};
@@ -313,7 +313,9 @@ impl Tailor<'_> {
                         None,
                     ))
             .sin();
-            let by = 1.0 + (0.012 + 0.10 * t) / 1.0 + 0.05 * t * wave;
+            // Close to the body under the hem of the top.
+            let under = 0.035 * step(hip - 0.07 * size, hip + 0.02 * size, p.y);
+            let by = 1.012 + 0.10 * t + 0.05 * t * wave - under;
             p.x = c.x + d.x * by;
             p.z = c.z + d.y * by;
         }
@@ -434,6 +436,75 @@ fn from_neck(s: &Sheet, body: &Body) -> impl Fn(DVec3) -> f64 {
     }
 }
 
+pub(crate) fn skirted(look: &Look) -> bool {
+    matches!(look.bottom, Bottom::Skirt | Bottom::LongSkirt) || look.top == Top::Dress
+}
+
+/// Chains of joints around a skirt.
+const HANGS: usize = 12;
+
+/// Joints that let a skirt swing, numbered from `first`: chains side by side from the hips down
+/// to the hem. The skirt goes with them instead of the legs.
+pub(crate) fn hang(part: &mut Part, body: &Body, first: usize) -> Vec<Loose> {
+    let points: Vec<DVec3> = part.mesh.positions.iter().map(|p| (*p).into()).collect();
+    let size = body.size;
+    let bone = |n: &str| body.data.bones.iter().position(|b| b == n).unwrap_or(0);
+    let hips = bone("hips");
+    let top = body.at("hip_l").y - 0.045 * size;
+    let low = points.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+    let long = ((top - low) / (0.12 * size)).round().clamp(2.0, 6.0);
+    let part_of = (top - low) / long;
+    let long = long as usize;
+    let mid = points.iter().sum::<DVec3>() / points.len().max(1) as f64;
+    // Which chain, going round, and which joint of it, going down.
+    let spot = |p: &DVec3| {
+        let round = (p.x - mid.x).atan2(p.z - mid.z) / std::f64::consts::TAU;
+        let x = round.rem_euclid(1.0) * HANGS as f64;
+        (x.min(HANGS as f64 - 1e-9), (top - p.y) / part_of)
+    };
+    let mut out: Vec<Loose> = Vec::new();
+    for c in 0..HANGS {
+        for j in 0..long {
+            let (mut sum, mut all) = (DVec3::ZERO, 0.0);
+            for p in &points {
+                let (x, y) = spot(p);
+                let aside = (x - c as f64).abs();
+                let aside = aside.min(HANGS as f64 - aside);
+                let w = (1.0 - aside).max(0.0) * (1.0 - (y - j as f64).abs() * 2.0).max(0.0);
+                sum += *p * w;
+                all += w;
+            }
+            let around = c as f64 / HANGS as f64 * std::f64::consts::TAU;
+            let bare = mid + DVec3::new(around.sin(), 0.0, around.cos()) * 0.17 * size;
+            let mut at = if all > 1e-6 { sum / all } else { bare };
+            at.y = top - part_of * j as f64;
+            out.push(Loose {
+                name: format!("skirt_{}_{}", c + 1, j + 1),
+                parent: if j == 0 { hips } else { first + out.len() - 1 },
+                at,
+            });
+        }
+    }
+    let ids = |c: usize, j: usize| (first + (c % HANGS) * long + j) as u8;
+    for (p, w) in points.iter().zip(&mut part.weights) {
+        let (x, y) = spot(p);
+        let (c, u) = (x.floor() as usize, x.fract());
+        // Halfway between two joints it goes with the upper one alone.
+        let y = (y - 0.5).clamp(-1.0, long as f64 - 1.0);
+        let (j, v) = (y.floor(), step(0.0, 1.0, y - y.floor()));
+        let of = |j: f64| -> Weights {
+            if j < 0.0 {
+                w.clone()
+            } else {
+                vec![(ids(c, j as usize), 1.0 - u), (ids(c + 1, j as usize), u)]
+            }
+        };
+        let (upper, lower) = (of(j), of((j + 1.0).min(long as f64 - 1.0)));
+        *w = mix(&[(&upper, 1.0 - v), (&lower, v)]);
+    }
+    out
+}
+
 pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
     let t = Tailor {
         body,
@@ -520,8 +591,7 @@ pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
     let rough = if look.top == Top::Jacket { 0.6 } else { 0.85 };
     out.push(part("top", &top, look.top_color, rough));
 
-    let skirt = matches!(look.bottom, Bottom::Skirt | Bottom::LongSkirt) || look.top == Top::Dress;
-    let mut low = if skirt {
+    let mut low = if skirted(look) {
         t.skirt(look)
     } else {
         t.trousers(look)
