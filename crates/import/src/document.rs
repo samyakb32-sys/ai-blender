@@ -450,6 +450,33 @@ impl Document {
                 weights.for_each(|w| w.retain(|w| w.1.is_finite()));
             }
         }
+        for w in self.nodes.iter_mut().filter_map(|n| n.weights.as_mut()) {
+            for w in w.iter_mut().filter(|w| !w.is_finite()) {
+                *w = 0.0;
+                bad += 1;
+            }
+        }
+        // A key that is no number is no key.
+        let mut lost = 0;
+        for a in &mut self.animations {
+            for c in &mut a.channels {
+                let good = |(t, v): (&f64, &Vec<f64>)| {
+                    t.is_finite() && v.iter().all(|v| v.is_finite() && v.abs() < 1e30)
+                };
+                let fine: Vec<bool> = c.times.iter().zip(&c.values).map(good).collect();
+                let n = c.times.len();
+                let mut k = fine.iter();
+                c.times.retain(|_| *k.next().unwrap_or(&false));
+                let mut k = fine.iter();
+                c.values.retain(|_| *k.next().unwrap_or(&false));
+                lost += n - c.times.len();
+            }
+            a.channels.retain(|c| !c.times.is_empty());
+        }
+        if lost > 0 {
+            let s = format!("{lost} animation keys that are not numbers were left out");
+            self.warnings.push(s);
+        }
         if bad > 0 {
             let s = format!("{bad} values that are not numbers were read as 0");
             self.warnings.push(s);

@@ -11,7 +11,7 @@ pub struct Region {
 }
 
 /// Longest outline without holes kept as one face; others are cut into triangles.
-const MAX_CAP: usize = 64;
+pub(crate) const MAX_CAP: usize = 64;
 
 /// Twice the signed area.
 pub fn area2(line: &[DVec2]) -> f64 {
@@ -116,7 +116,7 @@ pub fn contains(line: &[DVec2], p: DVec2) -> bool {
 
 /// Triangles over a counter-clockwise outline with clockwise holes, as indices into all
 /// points in order. Uses every point, so the result joins on to walls without gaps.
-fn fill(outer: &[DVec2], holes: &[Vec<DVec2>]) -> Vec<[u32; 3]> {
+pub(crate) fn fill(outer: &[DVec2], holes: &[Vec<DVec2>]) -> Vec<[u32; 3]> {
     let mut pts = outer.to_vec();
     let mut ring: Vec<u32> = (0..outer.len() as u32).collect();
     let mut rings: Vec<Vec<u32>> = Vec::new();

@@ -374,6 +374,58 @@
         }
       ]
     },
+    "CutAt": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "Metres along the way the plane looks, or a point it goes through."
+    },
+    "CutBoth": {
+      "enum": [
+        "both"
+      ],
+      "type": "string"
+    },
+    "CutKeep": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CutBoth"
+        },
+        {
+          "$ref": "#/$defs/CutWay"
+        }
+      ],
+      "description": "The side that stays: `\"+x\"`, a direction `[x, y, z]`, or `\"both\"`."
+    },
+    "CutWay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Side"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "A side such as `\"+x\"`, or any direction `[x, y, z]`."
+    },
     "DisplaceAlong": {
       "description": "Which way `mesh.displace` moves points.",
       "oneOf": [
@@ -997,6 +1049,68 @@
         }
       ]
     },
+    "JointMotor": {
+      "additionalProperties": false,
+      "description": "What drives a hinge or a slide.",
+      "properties": {
+        "force": {
+          "description": "It pushes no harder than this: newton metres for a hinge, newtons for a slide. Default:\nas hard as it takes.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "First frame it runs. Default: from the start.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "speed": {
+          "description": "Degrees a second about the axis of a hinge, metres a second along that of a slide.\nBelow 0 goes the other way.",
+          "format": "double",
+          "type": "number"
+        },
+        "to": {
+          "description": "Frame at which it stops and lets go. Default: never. For a stop that holds, give the\njoint limits.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "speed"
+      ],
+      "type": "object"
+    },
+    "JointSpring": {
+      "additionalProperties": false,
+      "description": "How a joint swings back.",
+      "properties": {
+        "damping": {
+          "description": "0 swings on and on, 1 comes back without swinging. Default 0.3.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hertz": {
+          "description": "Swings per second that `a` would make if `b` stood still; more is stiffer. Default 2.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "JointType": {
       "oneOf": [
         {
@@ -1013,6 +1127,21 @@
         {
           "const": "hinge",
           "description": "Turns about an axis only: doors, wheels, pendulums.",
+          "type": "string"
+        },
+        {
+          "const": "slide",
+          "description": "Goes along an axis without turning: drawers, lifts, pistons, the hub of a sprung wheel.",
+          "type": "string"
+        },
+        {
+          "const": "rope",
+          "description": "Keeps two points no farther apart than `length`: ropes, strings, leashes.",
+          "type": "string"
+        },
+        {
+          "const": "spring",
+          "description": "Pulls and pushes two points until they are `length` apart: bungee cords, springs.",
           "type": "string"
         }
       ]
@@ -1464,6 +1593,162 @@
           "required": [
             "kind",
             "faces"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is\nclosed by a lid tagged `cut`. `keep: \"both\"` only adds edges there, to pull or bend at.",
+          "properties": {
+            "across": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CutWay"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The way the plane looks, for `keep: \"both\"`. Default `\"+y\"`: level."
+            },
+            "at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CutAt"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where along that axis (default 0), or a point the plane goes through."
+            },
+            "keep": {
+              "$ref": "#/$defs/CutKeep"
+            },
+            "kind": {
+              "const": "cut",
+              "type": "string"
+            },
+            "open": {
+              "description": "Leaves the cut open. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "keep"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Closes every opening with a lid tagged `fill`: scans, cups that are to be solid.",
+          "properties": {
+            "kind": {
+              "const": "fill",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pulls at a place as at clay: what lies round `at` moves by `by` (or grows by `scale`),\nless and less out to `reach`. The mesh needs points there.",
+          "properties": {
+            "at": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "by": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "pull",
+              "type": "string"
+            },
+            "reach": {
+              "format": "double",
+              "type": "number"
+            },
+            "scale": {
+              "description": "1.5: half as large again; below 1 pinches. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "at",
+            "reach"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lays what runs along `axis` along a path, from its lower end on: signs on a hill, text\nround a badge, tails, arches. What was up (+Y, or +Z with axis y) stays up, unless the\npath climbs steeply.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "kind": {
+              "const": "follow",
+              "type": "string"
+            },
+            "path": {
+              "description": "In the mesh's own coordinates; closed if it ends where it begins.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "smooth": {
+              "description": "A curve through the points (default), or straight pieces.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "stretch": {
+              "description": "Stretched from end to end (default), or as long as it was.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "path"
           ],
           "type": "object"
         },
@@ -3107,7 +3392,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, shell, wire, extrude, delete, repeat, move, smooth, decimate,\nremesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, repeat,\nmove, smooth, decimate, remesh, weld, wrap.",
           "properties": {
             "id": {
               "type": "string"
@@ -5594,6 +5879,152 @@
             "op",
             "id",
             "sources"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A rope, cable, leash, chain or coil spring from `a` to `b`. It hangs by its weight, swings when\nits ends move, blows in the wind and lies on the floor; it does not meet other things. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform. It\nholds nothing: a joint of `physics.simulate` does, and this one, made after it, shows it.",
+          "properties": {
+            "a": {
+              "$ref": "#/$defs/RopeEnd"
+            },
+            "b": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RopeEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Without it the rope hangs free from `a`."
+            },
+            "coil_radius": {
+              "description": "Half as wide as a spring is. Default 6 times `radius`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "coils": {
+              "description": "Turns of a spring, 1 to 300.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhysicsFloor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a long one lies on. Default: at y = 0, or at its lowest end if that is lower."
+            },
+            "from": {
+              "description": "First frame of the motion, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "gravity": {
+              "description": "Metres per second squared, default `[0, -9.81, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "gusts": {
+              "description": "How unsteady the wind is, 0 to 1. Default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "length": {
+              "description": "Metres. Default: as far as the ends are apart at first, so it is taut. A tenth more hangs\na fifth of that way deep.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "look": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RopeLook"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default rope."
+            },
+            "op": {
+              "const": "mesh.rope",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Half the thickness of the rope or wire. Default 0.01, chains and springs 0.004.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame of the motion. Without `from` and `to` it hangs still.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "weight": {
+              "description": "Kilograms per metre: a light one swings more in the wind. Default: hemp, or steel.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "wind": {
+              "description": "Metres per second, in the world.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "a"
           ],
           "type": "object"
         },
@@ -9793,7 +10224,7 @@
           "type": "string"
         },
         "at": {
-          "description": "World position at the start.",
+          "description": "World position at the start. Of a rope or spring: its end on `a`.",
           "items": {
             "format": "double",
             "type": "number"
@@ -9803,7 +10234,7 @@
           "type": "array"
         },
         "axis": {
-          "description": "World direction a hinge turns about. Default `[0, 0, 1]`.",
+          "description": "World direction a hinge turns about, default `[0, 0, 1]`, or `a` slides along, default\n`[0, 1, 0]`.",
           "items": {
             "format": "double",
             "type": "number"
@@ -9822,8 +10253,37 @@
             "null"
           ]
         },
+        "breaks": {
+          "description": "Newtons of pull at which it comes apart. Something of 1 kg hangs with 9.8.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/JointType"
+        },
+        "length": {
+          "description": "Metres of a rope or of a spring at rest. Default: from `at` to `to`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "limits": {
+          "description": "How far a slide goes, from where it starts: least and most metres.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "limits_deg": {
           "description": "How far a hinge turns, from where it starts: least and most degrees.",
@@ -9833,6 +10293,49 @@
           },
           "maxItems": 2,
           "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "motor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JointMotor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Drives a hinge or slide: wheels, fans, lifts."
+        },
+        "spring": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JointSpring"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Brings a hinge or slide back to where it started: doors that close, the suspension of a\nwheel. Of the kind `spring`: how it swings."
+        },
+        "swing_deg": {
+          "description": "How far a ball joint bends every way, in degrees, 1 to 170: necks, elbows, stiff chains.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The other end of a rope or spring, on `b` or in the world.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
           "type": [
             "array",
             "null"
@@ -10064,6 +10567,70 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "RopeEnd": {
+      "anyOf": [
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/RopeTie"
+        }
+      ],
+      "description": "A world position that stays, or `{\"node\":\"lamp\",\"at\":[0,2,0]}`."
+    },
+    "RopeLook": {
+      "description": "How a `mesh.rope` looks.",
+      "oneOf": [
+        {
+          "const": "rope",
+          "description": "Ropes, cables, strings, leashes, hoses.",
+          "type": "string"
+        },
+        {
+          "const": "chain",
+          "description": "Links of wire, every other one turned.",
+          "type": "string"
+        },
+        {
+          "const": "spring",
+          "description": "A coil that is always straight between its ends and as long as they are apart.",
+          "type": "string"
+        }
+      ]
+    },
+    "RopeTie": {
+      "additionalProperties": false,
+      "description": "What an end of a rope is tied to.",
+      "properties": {
+        "at": {
+          "description": "World position at frame `from`. Default: where the node itself is, its own zero.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "It goes where this node goes: a lamp, a hand (`mia_hand_r`), a collar.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
       "type": "object"
     },
     "SculptPart": {

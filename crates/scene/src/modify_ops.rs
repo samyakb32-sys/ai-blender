@@ -3,8 +3,10 @@
 use super::super::{finite, finite3, new_id, require, suggest, Changes, Ctx};
 use super::{in_range, insert_along, OUT_OF_RANGE};
 use crate::model::{Kind, Scene};
+use engine3d_geometry::cut;
 use engine3d_geometry::expr::{compile, Fault, Program, Setting, Var, BATCH};
 use engine3d_geometry::modify::{self, Deform};
+use engine3d_geometry::path::Course;
 use engine3d_geometry::Mesh;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::{DQuat, DVec3};
@@ -289,6 +291,105 @@ impl Stack<'_> {
                             .with_hint("It must be under half the width of what is drawn in.")
                     },
                 )?
+            }
+            S::Cut {
+                keep,
+                at,
+                across,
+                open,
+            } => {
+                let (way, name) = match (keep, across) {
+                    (p::CutKeep::One(_), Some(_)) => {
+                        let text = "is for keep \"both\"; else `keep` tells the way";
+                        return Err(self.bad(&field("across"), text));
+                    }
+                    (p::CutKeep::One(w), None) => (*w, "keep"),
+                    (_, w) => (w.unwrap_or(p::CutWay::Side(p::Side::PlusY)), "across"),
+                };
+                let normal = match way {
+                    p::CutWay::Side(s) => {
+                        let (axis, positive) = side(s);
+                        unit(axis) * if positive { 1.0 } else { -1.0 }
+                    }
+                    p::CutWay::Way(w) => {
+                        let w = DVec3::from_array(finite3(self.cx, &field(name), w)?);
+                        w.try_normalize()
+                            .ok_or_else(|| self.bad(&field(name), "a direction cannot be zero"))?
+                    }
+                };
+                let on = match (at, way) {
+                    (Some(p::CutAt::Point(at)), _) => {
+                        DVec3::from_array(finite3(self.cx, &field("at"), *at)?)
+                    }
+                    // A place on the axis, whichever side of it stays.
+                    (Some(p::CutAt::Along(at)), p::CutWay::Side(_)) => {
+                        normal.abs() * finite(self.cx, &field("at"), *at)?
+                    }
+                    (Some(p::CutAt::Along(at)), _) => normal * finite(self.cx, &field("at"), *at)?,
+                    (None, _) => DVec3::ZERO,
+                };
+                if matches!(keep, p::CutKeep::Both(_)) {
+                    if open.is_some() {
+                        let text = "nothing is opened with keep \"both\"";
+                        return Err(self.bad(&field("open"), text));
+                    }
+                    cut::split(m, on, normal)
+                } else {
+                    let out = cut::keep(m, on, normal, !open.unwrap_or(false));
+                    out.ok_or_else(|| {
+                        let b = m.local_bounds();
+                        let text = format!(
+                            "nothing lies on that side of the cut: the mesh runs from {} to {}",
+                            b.min, b.max
+                        );
+                        self.bad(&field("keep"), text)
+                    })?
+                }
+            }
+            S::Fill => cut::fill_openings(m),
+            S::Pull {
+                at,
+                by,
+                scale,
+                reach,
+            } => {
+                let at = DVec3::from_array(finite3(self.cx, &field("at"), *at)?);
+                if by.is_none() && scale.is_none() {
+                    return Err(self.bad(place, "give `by`, `scale` or both"));
+                }
+                let by = finite3(self.cx, &field("by"), by.unwrap_or_default())?;
+                let scale = finite(self.cx, &field("scale"), scale.unwrap_or(1.0))?;
+                if !(0.0..=100.0).contains(&scale) {
+                    let text = format!("must be 0 to 100, got {scale}");
+                    return Err(self.bad(&field("scale"), text));
+                }
+                let reach = self.positive(&field("reach"), *reach)?;
+                let out = cut::pull(m, at, DVec3::from_array(by), scale, reach);
+                out.ok_or_else(|| {
+                    let text = format!("no point of the mesh is within {reach} m of {at}");
+                    self.bad(&field("reach"), text).with_hint(
+                        "Reach farther, or give the mesh more points there: \
+                         {\"kind\":\"cut\",\"keep\":\"both\",..} or mesh.subdivide first.",
+                    )
+                })?
+            }
+            S::Follow {
+                axis,
+                path,
+                smooth,
+                stretch,
+            } => {
+                let field = field("path");
+                if path.len() > 1000 {
+                    return Err(self.bad(&field, "must have at most 1000 points"));
+                }
+                for (i, p) in path.iter().enumerate() {
+                    finite3(self.cx, &format!("{field}/{i}"), *p)?;
+                }
+                let way = Course::new(path, smooth.unwrap_or(true), 16);
+                let way = way.filter(|w| w.length() > 1e-9);
+                let way = way.ok_or_else(|| self.bad(&field, "needs two different points"))?;
+                cut::follow(m, axis.index(), &way, stretch.unwrap_or(true))
             }
             S::Delete { faces } => modify::without(m, &self.faces(m, faces, &field("faces"))?),
             S::Repeat {

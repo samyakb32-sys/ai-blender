@@ -145,7 +145,9 @@ fn a_pendulum_keeps_its_length_and_its_time() {
         a: 0,
         b: None,
         at: DVec3::new(0.0, 2.0, 0.0),
-        kind: JointKind::Ball,
+        kind: JointKind::Ball { swing: None },
+        drive: None,
+        breaks: None,
     }];
     let o = run(&w);
     let xs: Vec<f64> = o.bodies[0].iter().map(|p| p.at.x).collect();
@@ -172,6 +174,8 @@ fn hinges_stop_at_their_limits() {
             axis: DVec3::Y,
             limits: Some([0.0, 1.5]),
         },
+        drive: None,
+        breaks: None,
     }];
     let o = run(&w);
     let angles: Vec<f64> = o.bodies[0]
@@ -624,5 +628,280 @@ fn breaking_gives_no_energy() {
         };
         let list: Vec<i64> = (0..12).map(|f| energy(f) as i64).collect();
         assert!((1..12).all(|f| energy(f) <= energy(0) * 1.001), "{list:?}");
+    }
+}
+
+fn joint(kind: JointKind, at: DVec3) -> Joint {
+    Joint {
+        a: 0,
+        b: None,
+        at,
+        kind,
+        drive: None,
+        breaks: None,
+    }
+}
+
+/// How far the first body turned about Y since the start.
+fn yaw(o: &Outcome) -> Vec<f64> {
+    let turned = |p: &Place| {
+        let x = p.turn * DVec3::X;
+        (-x.z).atan2(x.x)
+    };
+    o.bodies[0].iter().map(turned).collect()
+}
+
+#[test]
+fn a_motor_turns_a_hinge_at_its_speed_while_it_runs() {
+    let wheel = free(cuboid(DVec3::new(1.0, 0.1, 1.0)), at(0.0, 1.0, 0.0));
+    let mut w = world(vec![wheel], 60);
+    let hinge = JointKind::Hinge {
+        axis: DVec3::Y,
+        limits: None,
+    };
+    let run_with = |w: &mut World, force| {
+        let mut j = joint(hinge, DVec3::Y);
+        j.drive = Some(Drive::Motor {
+            speed: 2.0,
+            force,
+            from: 15,
+            until: 45,
+        });
+        w.joints = vec![j];
+        yaw(&run(w))
+    };
+    let a = run_with(&mut w, None);
+    assert!(a[15].abs() < 1e-3, "{}", a[15]);
+    let speed = (a[40] - a[20]) * 30.0 / 20.0;
+    assert!((speed - 2.0).abs() < 0.02, "{speed}");
+    // 50 kg, 8.3 kg m2: 5 N m reach 0.6 rad/s in a second.
+    let b = run_with(&mut w, Some(5.0));
+    let inertia = 50.0 * 2.0 / 12.0;
+    let want = 0.5 * 5.0 / inertia;
+    assert!((b[45] - want).abs() < 0.02, "{} {want}", b[45]);
+}
+
+#[test]
+fn a_slide_goes_along_its_axis_and_stops_at_the_end() {
+    let block = free(cuboid(DVec3::splat(0.4)), at(0.0, 2.0, 0.0));
+    let mut w = world(vec![block], 60);
+    let axis = DVec3::new(1.0, -1.0, 0.0);
+    w.joints = vec![joint(
+        JointKind::Slide {
+            axis,
+            limits: Some([0.0, 1.2]),
+        },
+        DVec3::Y * 2.0,
+    )];
+    let o = run(&w);
+    for p in &o.bodies[0] {
+        let d = p.at - DVec3::Y * 2.0;
+        assert!((d - axis.normalize() * d.dot(axis.normalize())).length() < 5e-3);
+        assert!(p.turn.dot(DQuat::IDENTITY).abs() > 0.9999);
+    }
+    let far = (o.bodies[0][60].at - DVec3::Y * 2.0).length();
+    assert!((far - 1.2).abs() < 0.01, "{far}");
+}
+
+#[test]
+fn a_ball_joint_bends_only_so_far() {
+    // A rod held at its left end falls until it hangs, or as far as it may.
+    let rod = free(cuboid(DVec3::new(1.0, 0.05, 0.05)), at(0.5, 3.0, 0.0));
+    let mut w = world(vec![rod], 90);
+    for (swing, most) in [(None, 1.4), (Some(0.5), 0.5)] {
+        w.joints = vec![joint(JointKind::Ball { swing }, DVec3::Y * 3.0)];
+        let o = run(&w);
+        let low = o.bodies[0].iter().map(|p| (p.turn * DVec3::X).y);
+        let low = low.fold(0.0f64, f64::min);
+        let bent = (-low).clamp(0.0, 1.0).asin();
+        match swing {
+            None => assert!(bent > most, "{bent}"),
+            Some(s) => assert!((bent - s).abs() < 0.06, "{bent}"),
+        }
+    }
+}
+
+#[test]
+fn ropes_hold_springs_swing_and_both_break() {
+    let ball = |y: f64| {
+        let mut b = free(ball_part(0.1), at(0.0, y, 0.0));
+        b.mass = Some(10.0);
+        b
+    };
+    let to = DVec3::Y * 5.0;
+    let rope = JointKind::Rope { to, length: 1.0 };
+    // Slack at first: it falls, then hangs.
+    let mut w = world(vec![ball(4.5)], 120);
+    w.joints = vec![joint(rope, DVec3::Y * 4.5)];
+    let o = run(&w);
+    let ys: Vec<f64> = o.bodies[0].iter().map(|p| p.at.y).collect();
+    let fallen = 0.5 * 9.81 * 0.04;
+    assert!((4.5 - ys[6] - fallen).abs() < 0.03, "{}", ys[6]);
+    assert!(ys.iter().all(|y| *y > 3.97));
+    assert!((ys[120] - 4.0).abs() < 0.01, "{}", ys[120]);
+
+    // A spring of 1 Hz gives g / (2 pi)^2 = 0.2485 m, and swings once a second.
+    let give = Give {
+        hertz: 1.0,
+        damping: 0.05,
+    };
+    let spring = JointKind::Spring {
+        to,
+        length: 1.0,
+        give,
+    };
+    let mut w = world(vec![ball(4.0)], 300);
+    w.joints = vec![joint(spring, DVec3::Y * 4.0)];
+    let o = run(&w);
+    let ys: Vec<f64> = o.bodies[0].iter().map(|p| p.at.y).collect();
+    let low = (0..30).min_by(|a, b| ys[*a].total_cmp(&ys[*b])).unwrap();
+    assert!((14..=16).contains(&low), "{low}");
+    let last = ys[270..].iter().sum::<f64>() / 31.0;
+    assert!((4.0 - last - 0.2485).abs() < 0.02, "{last}");
+
+    // It weighs 98 N.
+    for kind in [
+        JointKind::Fixed,
+        JointKind::Ball { swing: None },
+        rope,
+        JointKind::Slide {
+            axis: DVec3::X,
+            limits: None,
+        },
+    ] {
+        for (most, holds) in [(110.0, true), (88.0, false)] {
+            let mut w = world(vec![ball(4.0)], 30);
+            let mut j = joint(kind, DVec3::Y * 4.0);
+            j.breaks = Some(most);
+            w.joints = vec![j];
+            let o = run(&w);
+            assert_eq!(o.parted[0].is_none(), holds, "{kind:?} {most}");
+            let fell = 4.0 - o.bodies[0][30].at.y;
+            assert!(
+                if holds { fell < 0.02 } else { fell > 2.0 },
+                "{kind:?} {fell}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_springy_hinge_comes_back() {
+    let door = free(cuboid(DVec3::new(1.0, 2.0, 0.05)), at(0.5, 1.5, 0.0));
+    let mut w = world(vec![door], 150);
+    if let Motion::Free { spin, .. } = &mut w.bodies[0].motion {
+        *spin = DVec3::Y * 3.0;
+    }
+    let mut j = joint(
+        JointKind::Hinge {
+            axis: DVec3::Y,
+            limits: None,
+        },
+        DVec3::Y * 1.5,
+    );
+    j.drive = Some(Drive::Back(Give {
+        hertz: 0.5,
+        damping: 0.6,
+    }));
+    w.joints = vec![j];
+    let a = yaw(&run(&w));
+    let most = a.iter().fold(0.0f64, |m, x| m.max(*x));
+    // Held at its edge it keeps a quarter of its spin; from there it is a damped swing.
+    let top = (0..60).max_by(|x, y| a[*x].total_cmp(&a[*y])).unwrap();
+    assert!((8..=11).contains(&top), "{top}");
+    assert!(
+        (most - 0.119).abs() < 0.005 && a[150].abs() < 1e-3,
+        "{most} {}",
+        a[150]
+    );
+}
+
+#[test]
+fn a_slow_lift_does_not_fall_asleep() {
+    let lift = free(cuboid(DVec3::new(1.0, 0.1, 1.0)), at(0.0, 1.0, 0.0));
+    let mut w = world(vec![lift], 240);
+    let mut j = joint(
+        JointKind::Slide {
+            axis: DVec3::Y,
+            limits: None,
+        },
+        DVec3::Y,
+    );
+    j.drive = Some(Drive::Motor {
+        speed: 0.05,
+        force: None,
+        from: 0,
+        until: usize::MAX,
+    });
+    w.joints = vec![j];
+    let up = run(&w).bodies[0][240].at.y - 1.0;
+    assert!((up - 0.4).abs() < 0.005, "{up}");
+}
+
+/// A wheel turned on a lathe, on its side: rings of points at these radii and heights, and a
+/// point in the middle of each end.
+fn wheel(rings: &[(f64, f64)], n: u32, middles: bool) -> Part {
+    let mut points = Vec::new();
+    let mut triangles = Vec::new();
+    for (r, z) in rings {
+        for i in 0..n {
+            let a = i as f64 / n as f64 * std::f64::consts::TAU;
+            points.push(DVec3::new(r * a.cos(), *z, -r * a.sin()));
+        }
+    }
+    let m = rings.len() as u32;
+    for k in 0..m - 1 {
+        for i in 0..n {
+            let (a, b) = (k * n + i, k * n + (i + 1) % n);
+            triangles.push([a, b, b + n]);
+            triangles.push([a, b + n, a + n]);
+        }
+    }
+    let last = (m - 1) * n;
+    if middles {
+        let c = points.len() as u32;
+        points.push(DVec3::Y * rings[0].1);
+        points.push(DVec3::Y * rings[rings.len() - 1].1);
+        for i in 0..n {
+            triangles.push([c, (i + 1) % n, i]);
+            triangles.push([c + 1, last + i, last + (i + 1) % n]);
+        }
+    } else {
+        for i in 1..n - 1 {
+            triangles.push([0, i + 1, i]);
+            triangles.push([last, last + i, last + i + 1]);
+        }
+    }
+    Part {
+        points: Arc::new(points),
+        triangles: Arc::new(triangles),
+        form: Form::Auto,
+    }
+}
+
+#[test]
+fn a_turned_wheel_just_above_a_wide_floor_does_not_touch_it() {
+    let plain = vec![(0.24, -0.085), (0.24, 0.085)];
+    let round = vec![(0.19, -0.085), (0.24, -0.05), (0.24, 0.05), (0.19, 0.085)];
+    for rings in [plain, round] {
+        for middles in [false, true] {
+            for (wide, deep) in [(5.0, 0.001), (20.0, 0.02), (80.0, 0.002), (200.0, 1.0)] {
+                let floor = Body {
+                    motion: Motion::Still(at(0.0, -deep / 2.0, 0.0)),
+                    ..free(cuboid(DVec3::new(wide, deep, wide)), at(0.0, 0.0, 0.0))
+                };
+                let up = Place {
+                    turn: DQuat::from_rotation_x(90f64.to_radians()),
+                    ..at(0.0, 0.242, 0.0)
+                };
+                let one = free(wheel(&rings, 48, middles), up);
+                let mut w = world(vec![one, floor], 5);
+                w.floor = None;
+                let o = run(&w);
+                assert_eq!(o.overlaps, [], "{wide} {deep}");
+                let y = o.bodies[0][5].at.y;
+                assert!((y - 0.24).abs() < 1e-3, "{wide} {deep} {y}");
+            }
+        }
     }
 }

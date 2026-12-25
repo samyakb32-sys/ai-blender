@@ -6,6 +6,7 @@ mod hull;
 pub mod liquid;
 mod pressure;
 mod raft;
+pub mod rope;
 mod shape;
 pub mod smoke;
 mod soft;
@@ -59,12 +60,55 @@ pub struct Body {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JointKind {
     Fixed,
-    /// Turns every way about a point.
-    Ball,
+    /// Turns every way about a point, but bends no farther than this angle if given (radians).
+    Ball {
+        swing: Option<f64>,
+    },
     /// Turns about an axis, between these angles in radians if given.
     Hinge {
         axis: DVec3,
         limits: Option<[f64; 2]>,
+    },
+    /// Slides along an axis without turning, between these distances if given.
+    Slide {
+        axis: DVec3,
+        limits: Option<[f64; 2]>,
+    },
+    /// Keeps the points no farther apart than this. The other end is at `to`.
+    Rope {
+        to: DVec3,
+        length: f64,
+    },
+    /// Pulls and pushes until the points are this far apart. The other end is at `to`.
+    Spring {
+        to: DVec3,
+        length: f64,
+        give: Give,
+    },
+}
+
+/// How something springy moves: as the first body would if the other one stood still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Give {
+    /// Swings per second.
+    pub hertz: f64,
+    /// 0 swings on and on, 1 comes to rest without swinging.
+    pub damping: f64,
+}
+
+/// What makes a hinge turn or a slide move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drive {
+    /// Back to where it was at the start.
+    Back(Give),
+    Motor {
+        /// Radians or metres per second.
+        speed: f64,
+        /// Newtons, or newton metres, at most.
+        force: Option<f64>,
+        /// First frame it runs, and the one at which it stops.
+        from: usize,
+        until: usize,
     },
 }
 
@@ -76,6 +120,10 @@ pub struct Joint {
     pub b: Option<usize>,
     pub at: DVec3,
     pub kind: JointKind,
+    /// Of a hinge or slide.
+    pub drive: Option<Drive>,
+    /// Newtons at which it comes apart.
+    pub breaks: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +187,8 @@ pub struct Outcome {
     pub overlaps: Vec<(usize, Option<usize>, f64)>,
     /// What each glue came to.
     pub glued: Vec<Held>,
+    /// The first frame at which each joint was apart.
+    pub parted: Vec<Option<usize>>,
     /// Whether everything had come to rest by the last frame.
     pub at_rest: bool,
 }
@@ -195,6 +245,7 @@ struct Stage {
     colliders: Vec<Vec<r::ColliderHandle>>,
     of: HashMap<r::ColliderHandle, usize>,
     sleeps: bool,
+    joints: Vec<Option<r::ImpulseJointHandle>>,
 }
 
 impl Stage {
@@ -273,6 +324,9 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
         )
         .1
     });
+    // What lies on something soft must feel it move, and a slow motor or spring still pulls.
+    let pulled = |j: &Joint| j.drive.is_some() || matches!(j.kind, JointKind::Spring { .. });
+    let sleeps = world.softs.is_empty() && !world.joints.iter().any(pulled);
     let mut colliders = Vec::with_capacity(world.bodies.len());
     let handles: Vec<r::RigidBodyHandle> = world
         .bodies
@@ -301,8 +355,7 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
                 builder
                     .pose(pose(start))
                     .ccd_enabled(free)
-                    // What lies on something soft must feel it move.
-                    .can_sleep(world.softs.is_empty())
+                    .can_sleep(sleeps)
                     .angular_damping(world.turn_drag)
                     .user_data(i as u128),
             );
@@ -333,57 +386,19 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
         .iter()
         .any(|j| j.b.is_none())
         .then(|| sim.insert_body(r::RigidBodyBuilder::fixed()));
-    for j in &world.joints {
-        let (Some(b), a) = (j.b.map(|b| handles[b]).or(anchor), handles[j.a]) else {
-            continue;
-        };
-        let local = |h: r::RigidBodyHandle| *sim.bodies[h].position();
-        let (pa, pb) = (local(a), local(b));
-        let (la, lb) = (
-            pa.inverse_transform_point(v(j.at)),
-            pb.inverse_transform_point(v(j.at)),
-        );
-        let made: r::GenericJoint = match j.kind {
-            JointKind::Ball => r::SphericalJointBuilder::new()
-                .local_anchor1(la)
-                .local_anchor2(lb)
-                .build()
-                .into(),
-            JointKind::Fixed | JointKind::Hinge { .. } => {
-                // Both sides agree on a frame turned so that X runs along the axis.
-                let axis = match j.kind {
-                    JointKind::Hinge { axis, .. } => axis.normalize_or(DVec3::X),
-                    _ => DVec3::X,
-                };
-                let frame = pose(Place {
-                    at: j.at,
-                    turn: DQuat::from_rotation_arc(DVec3::X, axis),
-                });
-                let locked = match j.kind {
-                    JointKind::Fixed => r::JointAxesMask::LOCKED_FIXED_AXES,
-                    _ => r::JointAxesMask::LOCKED_REVOLUTE_AXES,
-                };
-                let mut g = r::GenericJointBuilder::new(locked)
-                    .local_frame1(pb.inverse() * frame)
-                    .local_frame2(pa.inverse() * frame);
-                if let JointKind::Hinge {
-                    limits: Some(l), ..
-                } = j.kind
-                {
-                    g = g.limits(r::JointAxis::AngX, l);
-                }
-                g.build()
-            }
-        };
-        let mut made = made;
-        made.set_contacts_enabled(false);
-        if j.kind == JointKind::Ball {
-            sim.insert_impulse_joint(a, b, made);
-        } else {
-            // First the side that stays, so that positive angles turn `a` about the axis.
-            sim.insert_impulse_joint(b, a, made);
-        }
-    }
+    let joints = world.joints.iter().map(|j| {
+        let (b, a) = (j.b.map(|b| handles[b]).or(anchor)?, handles[j.a]);
+        let (pa, pb) = (*sim.bodies[a].position(), *sim.bodies[b].position());
+        let hangs = inertia(&mut sim, a, j);
+        let mut made = joint(j, pa, pb, hangs);
+        // First the side that stays, so that positive angles turn `a` about the axis.
+        made.set_contacts_enabled(matches!(
+            j.kind,
+            JointKind::Rope { .. } | JointKind::Spring { .. }
+        ));
+        Some(sim.insert_impulse_joint(b, a, made))
+    });
+    let joints = joints.collect();
 
     let of = colliders.iter().enumerate();
     let of = of
@@ -398,10 +413,161 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
         handles,
         colliders,
         of,
-        sleeps: world.softs.is_empty(),
+        sleeps,
+        joints,
     };
     let glued = glue::Glued::new(world, &mut stage);
     (stage, glued)
+}
+
+/// A joint between `b`, the side that stays, and `a`, from where they are.
+fn joint(j: &Joint, a: r::Pose, b: r::Pose, hangs: f64) -> r::GenericJoint {
+    use r::{JointAxesMask as Mask, JointAxis as Axis};
+    // Both sides agree on a frame turned so that X runs along the axis.
+    let frame = |axis: DVec3| {
+        pose(Place {
+            at: j.at,
+            turn: DQuat::from_rotation_arc(DVec3::X, axis.normalize_or(DVec3::X)),
+        })
+    };
+    let made = |locked: Mask, frame: r::Pose| {
+        r::GenericJointBuilder::new(locked)
+            .local_frame1(b.inverse() * frame)
+            .local_frame2(a.inverse() * frame)
+    };
+    let ends = |to: DVec3| {
+        r::GenericJointBuilder::new(Mask::empty())
+            .coupled_axes(Mask::LIN_AXES)
+            .local_anchor1(b.inverse_transform_point(v(to)))
+            .local_anchor2(a.inverse_transform_point(v(j.at)))
+    };
+    let (mut g, along) = match j.kind {
+        JointKind::Fixed => (made(Mask::LOCKED_FIXED_AXES, frame(DVec3::X)), Axis::AngX),
+        JointKind::Ball { swing } => {
+            let mut g = made(Mask::LOCKED_SPHERICAL_AXES, frame(DVec3::X));
+            for axis in [Axis::AngX, Axis::AngY, Axis::AngZ] {
+                if let Some(most) = swing {
+                    g = g.limits(axis, [-most, most]);
+                }
+            }
+            (g, Axis::AngX)
+        }
+        JointKind::Hinge { axis, limits } => {
+            let g = made(Mask::LOCKED_REVOLUTE_AXES, frame(axis));
+            let g = limits.iter().fold(g, |g, l| g.limits(Axis::AngX, *l));
+            (g, Axis::AngX)
+        }
+        JointKind::Slide { axis, limits } => {
+            let g = made(Mask::LOCKED_PRISMATIC_AXES, frame(axis));
+            let g = limits.iter().fold(g, |g, l| g.limits(Axis::LinX, *l));
+            (g, Axis::LinX)
+        }
+        JointKind::Rope { to, length } => {
+            let g = ends(to).limits(Axis::LinX, [0.0, length]);
+            (g, Axis::LinX)
+        }
+        JointKind::Spring { to, length, give } => {
+            let (stiff, slow) = give.terms(hangs);
+            let g = ends(to).motor_position(Axis::LinX, length, stiff, slow);
+            (g, Axis::LinX)
+        }
+    };
+    if let Some(Drive::Back(give)) = j.drive {
+        let (stiff, slow) = give.terms(hangs);
+        g = g.motor_position(along, 0.0, stiff, slow);
+    }
+    // Real newtons: the other way counts only how hard a body is to turn about its own middle.
+    g.motor_model(along, r::MotorModel::ForceBased).build()
+}
+
+/// What a joint's spring has to move: the mass of a body, or its inertia about a hinge.
+fn inertia(sim: &mut PhysicsWorld, h: r::RigidBodyHandle, j: &Joint) -> f64 {
+    let Some(body) = sim.bodies.get_mut(h) else {
+        return 1.0;
+    };
+    body.recompute_mass_properties_from_colliders(&sim.colliders);
+    let own = body.mass_properties().clone();
+    let mass = own.local_mprops.mass();
+    let JointKind::Hinge { axis, .. } = j.kind else {
+        return mass.max(1e-9);
+    };
+    let axis = axis.normalize_or(DVec3::X);
+    let pose = *body.position();
+    let off = (w(pose * own.local_mprops.local_com) - j.at).cross(axis);
+    // The axis as the body's own main directions see it.
+    let main = (pose.rotation * own.local_mprops.principal_inertia_local_frame).inverse();
+    let seen = w(main * v(axis));
+    let about = w(own.local_mprops.principal_inertia());
+    ((seen * seen).dot(about) + mass * off.length_squared()).max(1e-12)
+}
+
+impl Give {
+    /// Pull per metre and per metre a second, for this mass; or by angle, for this inertia.
+    fn terms(self, mass: f64) -> (f64, f64) {
+        let turn = self.hertz * std::f64::consts::TAU;
+        (turn * turn * mass, 2.0 * self.damping * turn * mass)
+    }
+}
+
+impl Stage {
+    /// Turn motors on and off.
+    fn drive(&mut self, world: &World, frame: usize) {
+        for (j, h) in world.joints.iter().zip(self.joints.clone()) {
+            let Some(Drive::Motor {
+                speed,
+                force,
+                from,
+                until,
+            }) = j.drive
+            else {
+                continue;
+            };
+            let on = frame == from;
+            if !on && frame != until {
+                continue;
+            }
+            let axis = match j.kind {
+                JointKind::Slide { .. } => r::JointAxis::LinX,
+                _ => r::JointAxis::AngX,
+            };
+            let turns = inertia(&mut self.sim, self.handles[j.a], j);
+            if let Some(made) = h.and_then(|h| self.sim.impulse_joints.get_mut(h, true)) {
+                // Up to speed at once, unless the force is too small.
+                let (speed, firm) = if on { (speed, 1e6 * turns) } else { (0.0, 0.0) };
+                made.data.set_motor_velocity(axis, speed, firm);
+                made.data
+                    .set_motor_max_force(axis, force.unwrap_or(f64::MAX));
+            }
+        }
+    }
+
+    /// Take joints apart that are pulled too hard.
+    fn part(&mut self, world: &World, long: f64, frame: usize, out: &mut Outcome) {
+        for (i, j) in world.joints.iter().enumerate() {
+            let (Some(most), Some(h)) = (j.breaks, self.joints[i]) else {
+                continue;
+            };
+            let Some(made) = self.sim.impulse_joints.get(h) else {
+                continue;
+            };
+            // What holds the points together, along the three axes of the joint.
+            let pull = |k: usize| match j.kind {
+                JointKind::Rope { .. } if k == 0 => made.data.limits[0].impulse,
+                JointKind::Spring { .. } if k == 0 => made.data.motors[0].impulse,
+                JointKind::Rope { .. } | JointKind::Spring { .. } => 0.0,
+                JointKind::Slide { .. } if k == 0 => {
+                    made.data.limits[0].impulse + made.data.motors[0].impulse
+                }
+                _ => made.impulses[k],
+            };
+            let pull = DVec3::new(pull(0), pull(1), pull(2)).length();
+            if pull * self.sim.integration_parameters.num_solver_iterations as f64 > most * long {
+                self.sim.impulse_joints.remove(h, true);
+                self.joints[i] = None;
+                out.parted[i] = Some(frame + 1);
+            }
+        }
+    }
 }
 
 /// Pairs that start inside each other. Looked for in a world of its own: the search uses up
@@ -460,6 +626,7 @@ pub fn run(world: &World) -> Outcome {
         softs: vec![Vec::new(); world.softs.len()],
         overlaps,
         glued: Vec::new(),
+        parted: vec![None; world.joints.len()],
         at_rest: false,
     };
     let record = |stage: &Stage, softs: &soft::Softs, out: &mut Outcome| {
@@ -517,6 +684,7 @@ pub fn run(world: &World) -> Outcome {
             }
         }
         glued.burst(world, &mut stage, frame);
+        stage.drive(world, frame);
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
             let time = (frame as f64 + t) / world.frames_per_second;
@@ -546,6 +714,7 @@ pub fn run(world: &World) -> Outcome {
             softs.advance(&mut stage.sim, &world.softs, long, now);
             let before = (!world.glued.is_empty()).then(|| glue::speeds(&stage.sim));
             stage.sim.step();
+            stage.part(world, long, frame, &mut out);
             if let Some(before) = before {
                 glued.after(world, &mut stage, &before, frame);
             }
@@ -557,13 +726,19 @@ pub fn run(world: &World) -> Outcome {
         } else {
             0
         };
-        out.at_rest = calm as f64 >= world.frames_per_second / 3.0;
+        out.at_rest = calm as f64 >= world.frames_per_second / 3.0
+            && !world.joints.iter().any(|j| waits(j, frame));
         if world.until_rest && out.at_rest {
             break;
         }
     }
     out.glued = glued.held();
     out
+}
+
+/// Whether a joint's motor will still start.
+fn waits(j: &Joint, frame: usize) -> bool {
+    matches!(j.drive, Some(Drive::Motor { from, .. }) if from > frame)
 }
 
 /// Whether nothing moved more than `near` in the last frame, and no cloth or soft body more than its own.

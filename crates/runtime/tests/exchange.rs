@@ -602,3 +602,22 @@ fn what_cannot_be_is_refused() {
     );
     assert!(v["error"]["message"].to_string().contains("usdz"), "{v}");
 }
+
+#[test]
+fn keys_that_are_not_numbers_are_left_out() {
+    let rt = Runtime::new(Config::default());
+    good(&rt, "s", stage(), json!([]));
+    let (files, _) = export(&rt, "s", "usda");
+    let text = String::from_utf8(base64(&files[0]["data_base64"])).unwrap();
+    let from = text.find("blendShapeWeights.timeSamples").unwrap();
+    let list = from + text[from..].find("[").unwrap() + 1;
+    let end = list + text[list..].find([',', ']']).unwrap();
+    let bad = format!("{}nan{}", &text[..list], &text[end..]);
+    let data = base64::engine::general_purpose::STANDARD.encode(bad);
+    let op = json!({"op":"scene.import","format":"usda","data_base64":data});
+    let v = good(&rt, "t", json!([op]), json!([]));
+    assert!(v["warnings"].to_string().contains("left out"), "{v}");
+    for v in looks(&rt, "t", &[0, 5, 10]) {
+        assert!(!v.to_string().contains("null"), "{v}");
+    }
+}

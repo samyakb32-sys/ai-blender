@@ -14,6 +14,7 @@ pub mod bevel;
 mod bevel_solid;
 pub mod bvh;
 pub mod csg;
+pub mod cut;
 pub mod decal;
 pub mod expr;
 pub mod extrude;

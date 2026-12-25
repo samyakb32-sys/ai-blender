@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 /// Most slices a bend or twist cuts a mesh into.
 const MAX_SLICES: usize = 240;
 /// Turn between two slices, in degrees.
-const SLICE_DEG: f64 = 6.0;
+pub(crate) const SLICE_DEG: f64 = 6.0;
 /// Pieces a twist cuts wide sides into.
 const TWIST_CUTS: usize = 6;
 /// Longest shift of a point against the wall thickness, at sharp corners.
@@ -55,7 +55,7 @@ fn mix_uv(a: [f32; 2], b: [f32; 2], t: f64) -> [f32; 2] {
 }
 
 /// Drops points no face uses.
-fn compact(m: &mut Mesh) {
+pub(crate) fn compact(m: &mut Mesh) {
     let mut to = vec![u32::MAX; m.positions.len()];
     let mut kept = Vec::new();
     for i in m.faces.iter_mut().flat_map(|f| &mut f.indices) {
@@ -108,7 +108,7 @@ pub fn triangulated(m: &Mesh) -> Mesh {
 }
 
 /// Cuts every face that crosses the plane where coordinate `axis` is `d`; all pieces stay.
-fn slice(m: &mut Mesh, axis: usize, d: f64, near: f64) {
+pub(crate) fn slice(m: &mut Mesh, axis: usize, d: f64, near: f64) {
     let side: Vec<i8> = m
         .positions
         .iter()
@@ -353,7 +353,7 @@ pub fn normals(m: &Mesh) -> Vec<DVec3> {
 }
 
 /// Open borders, as the face at each runs along it.
-fn borders(m: &Mesh, faces: &BTreeSet<usize>) -> Vec<(u32, u32, usize)> {
+pub(crate) fn borders(m: &Mesh, faces: &BTreeSet<usize>) -> Vec<(u32, u32, usize)> {
     let mut seen: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut all = Vec::new();
     for &fi in faces {

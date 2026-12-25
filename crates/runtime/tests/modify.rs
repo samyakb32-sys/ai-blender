@@ -109,6 +109,45 @@ fn blender_names_work_and_moving_meshes_keep_moving() {
 }
 
 #[test]
+fn cuts_pulls_and_ways() {
+    // The same plane told in three ways.
+    for step in [
+        json!({"kind":"cut","keep":"-x","at":0.2}),
+        json!({"kind":"cut","keep":[-1,0,0],"at":[0.2,7,7]}),
+        json!({"kind":"bisect","keep":[-2,0,0],"at":-0.2}),
+    ] {
+        let v = closed(&made(cube(), json!([step])));
+        assert!((v - 0.7).abs() < 1e-9, "{v}");
+    }
+    let v = made(cube(), json!([{"kind":"cut","keep":"+y","open":true}]));
+    assert_eq!(v["topology"]["boundary_edges"], 4, "{v}");
+    let v = made(
+        cube(),
+        json!([{"kind":"cut","keep":"+y","open":true},{"kind":"fill"}]),
+    );
+    assert!((closed(&v) - 0.5).abs() < 1e-9);
+    // A new ring of points, pulled out all round.
+    let v = made(
+        cube(),
+        json!([{"kind":"cut","keep":"both"},{"kind":"pull","at":[0,0,0],"scale":2,"reach":0.8}]),
+    );
+    let part = 1.0 + (1.0f64 - 0.5 / 0.64).powi(2);
+    let across = |k: f64| k * k;
+    let want = (across(part) + across(1.0) + part) / 3.0;
+    assert!((closed(&v) - want).abs() < 1e-6, "{want} {v}");
+    let v = made(
+        json!({"op":"mesh.box","size":[0.1,1,0.1]}),
+        json!([{"kind":"follow","axis":"y","path":[[0,0,0],[0,3,0]]}]),
+    );
+    assert!((closed(&v) - 0.03).abs() < 1e-9, "{v}");
+    let v = made(
+        json!({"op":"mesh.box","size":[0.1,1,0.1]}),
+        json!([{"kind":"curve","axis":"y","path":[[0,0,0],[0,3,0]],"stretch":false}]),
+    );
+    assert!((closed(&v) - 0.01).abs() < 1e-9, "{v}");
+}
+
+#[test]
 fn steps_that_cannot_be_say_why() {
     let sheet = json!({"op":"mesh.plane"});
     let cases = [
@@ -118,6 +157,34 @@ fn steps_that_cannot_be_say_why() {
             "INVALID_VALUE",
             "/ops/1/steps",
             "1 to 64",
+        ),
+        (
+            cube(),
+            json!([{"kind":"cut","keep":"+x","at":2}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/keep",
+            "runs from",
+        ),
+        (
+            cube(),
+            json!([{"kind":"cut","keep":[0,0,0]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/keep",
+            "zero",
+        ),
+        (
+            cube(),
+            json!([{"kind":"pull","at":[0,0,0],"by":[1,0,0],"reach":0.1}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/reach",
+            "no point",
+        ),
+        (
+            cube(),
+            json!([{"kind":"follow","axis":"x","path":[[1,1,1],[1,1,1]]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/path",
+            "two different",
         ),
         (
             sheet,

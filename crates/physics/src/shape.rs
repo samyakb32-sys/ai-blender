@@ -90,9 +90,11 @@ impl Cache {
 }
 
 fn block(lo: DVec3, hi: DVec3) -> r::SharedShape {
-    // Sheets get a little body.
+    // Sheets get a little body, never more than a millimetre: what stands on a wide one would be
+    // inside it.
     let half = (hi - lo) / 2.0;
-    let half = half.max(DVec3::splat((half.max_element() * 2e-3).max(1e-9)));
+    let least = (half.max_element() * 2e-3).clamp(1e-9, 5e-4);
+    let half = half.max(DVec3::splat(least));
     let shape = r::SharedShape::cuboid(half.x, half.y, half.z);
     let mid = (lo + hi) / 2.0;
     if mid.length() <= half.max_element() * 1e-9 {

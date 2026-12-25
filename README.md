@@ -1052,11 +1052,63 @@ and the fruit fell into the bowl by itself.*
   undone like any animation. What rests costs no keys. Keys from `from` on are replaced.
 - `"result":"settle"` stores only where things come to rest: heaps, scattered toys, fruit in a
   bowl, for a still picture.
-- `joints` hold a falling node to another or to the world: `fixed`, `ball` (chains, a wrecking
-  ball) or `hinge` (doors, wheels), with `limits_deg`.
+- `joints` hold a falling node to another or to the world: see below.
 - Hollow and bent meshes collide as they are: obstacles by their triangles, falling ones as up
   to 32 convex pieces.
 - Things that start inside each other are reported, because they fly apart.
+
+#### Joints: springs, motors and things that come apart
+
+![A red buggy on springs drives over three logs, through swing doors that close behind it, and under a gate that lifts](docs/images/joints.gif)
+*`examples/joints.jsonl`: four sprung hubs, four driven wheels, two doors and a gate in one
+`physics.simulate`. Nothing here is animated by hand.*
+
+```json
+"joints":[
+  {"kind":"slide","a":"buggy","b":"hub_fl","at":[0.48,0.24,-0.2],"limits":[-0.09,0.07],"spring":{"hertz":1.3,"damping":0.25}},
+  {"kind":"hinge","a":"wheel_fl","b":"hub_fl","at":[0.48,0.24,-0.36],"motor":{"speed":-600,"force":45}},
+  {"kind":"hinge","a":"door","b":"post","at":[5.6,0.75,0.91],"axis":[0,1,0],"limits_deg":[-115,115],"spring":{"hertz":0.7}}]
+```
+
+| `kind` | What it lets `a` do | Its fields |
+|---|---|---|
+| `fixed` | nothing | |
+| `ball` | turn every way: chains, a wrecking ball | `swing_deg`: how far it bends |
+| `hinge` | turn about `axis`: doors, wheels | `limits_deg`, `spring`, `motor` |
+| `slide` | go along `axis`: drawers, lifts, suspension | `limits` in metres, `spring`, `motor` |
+| `rope` | go no farther than `length` from `to` | `to`, `length` |
+| `spring` | swing about `length` from `to`: bungee cords | `to`, `length`, `spring` |
+
+- Leave out `b` to hold `a` to the world. `at` and `to` are world positions at the start.
+- `spring` brings a hinge or slide back to where it started. `hertz` is how often `a` would swing
+  in a second if `b` stood still, so make the heavier one `a`. Under a load of `a` alone it gives
+  by 0.25 m at 1 Hz, 0.06 m at 2 Hz.
+- `motor` has a `speed` (degrees or metres a second), a `force` it cannot exceed, and frames
+  `from` and `to`. After that it runs free; a stop that holds needs limits.
+- `breaks` is the pull in newtons at which any joint comes apart; 1 kg hangs with 9.8. The frame
+  is told in the warnings.
+- What a joint holds does not collide with each other, ropes and springs apart. Joints are not
+  drawn: `mesh.rope` shows a rope, chain or coil.
+
+#### Ropes, chains and coil springs
+
+![A woman walks a dog on a red leash past a tyre that swings on a rope, a sign on two chains and a weight that bounces on a coil spring](docs/images/ropes.gif)
+*`examples/ropes.jsonl`: joints hold the three things, five `mesh.rope` show what they hang on*
+
+```json
+{"op":"mesh.rope","id":"leash_m","a":{"node":"mia_hand_r"},"b":{"node":"rex_neck_2"},"length":1.65,"radius":0.008,"to":150}
+{"op":"node.create","id":"leash","mesh":"leash_m","material":"red"}
+```
+
+- An end is a world position that stays, or a `node` it goes with; `at` says where on it, as a
+  world position at the first frame. Without `b` the rope hangs free.
+- It hangs by its weight at its exact `length`, swings when its ends move, blows in the `wind`,
+  bends no tighter than a rope can and lies on the floor. It does not meet other things.
+- `look` is `rope` (cables, strings, hoses), `chain` or `spring`, a coil of `coils` turns that is
+  always straight between its ends.
+- With `to` it moves, without it hangs still: washing lines, power lines, bunting.
+- It holds nothing by itself. If its ends get farther apart than its length, it stretches and a
+  warning tells by how much.
 
 `mesh.drape` lets a sheet fall as cloth over what is under it and stores the shape it comes to
 rest in: tablecloths, blankets, curtains (`"pin_side":"+y"`), flags (`"pin_side":"-x"` with
@@ -1225,6 +1277,10 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 | Step | Does |
 |---|---|
 | `mirror` | Keeps the part on one side of a plane and adds its mirror image, joined |
+| `cut` | Cuts with a plane and closes the cut; `keep` is `"+x"`, any direction, or `"both"` for new edges only |
+| `fill` | Closes every opening |
+| `pull` | Pulls at a place as at clay, less and less out to `reach` |
+| `follow` | Lays a mesh along a path, stretched to it or as long as it was |
 | `bend`, `twist`, `taper` | Between `from` and `to`, or all of it. A plain box is cut finely enough by itself |
 | `shell` | Gives a surface a thickness; makes a closed mesh hollow |
 | `wire` | Only bars along the edges, as one closed solid |
@@ -1242,6 +1298,19 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 source moves (cloth, water), the result moves too as long as it keeps its number of points.
 `remesh` needs a closed mesh and loses tags and textures. `extrude`, `shell` and `bend` do not
 check whether the result runs into itself.
+
+![A bowl cut from a ball, letters round an arch, a bird pulled out of a ball and a coil that was a straight bar](docs/images/cuts.jpg)
+*`examples/cuts.jsonl`: `cut`, `follow`, `pull` and `follow` again*
+
+```json
+{"op":"mesh.modify","id":"bird_m","source":"ball","steps":[
+ {"kind":"pull","at":[-0.25,0,0],"by":[-0.34,0.2,0],"reach":0.34}]}
+{"op":"mesh.modify","id":"arch_m","source":"word","steps":[
+ {"kind":"follow","axis":"x","path":[[-0.6,0,0],[0,0.6,0],[0.6,0,0]]}]}
+```
+
+A lid is tagged `cut` or `fill`: `{"kind":"delete","faces":"cut"}` in one copy and the rest in
+another give the inside a material of its own. `pull` needs points where it pulls: use a fine ball.
 
 ### Things that float
 
@@ -1847,7 +1916,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

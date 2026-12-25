@@ -26,6 +26,7 @@
 //! Everything is deterministic: the same scene gives the same image.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use engine3d_geometry::DrawMesh;
@@ -315,18 +316,33 @@ pub struct Around {
     cells: HashMap<([i32; 3], u8), Vec<Spot>>,
     size: f32,
     mean: [f32; 4],
+    /// Number of the coarse cell of each side of a patch, or [`NOWHERE`].
+    rooms: Vec<AtomicU32>,
+    /// A point of each coarse cell.
+    heads: Vec<Head>,
+    /// Whether there is no wall between two cells, for some already asked about: both numbers
+    /// and the answer in one, at a place that follows from them.
+    open: Vec<AtomicU64>,
 }
 
+/// Pairs of cells remembered: a power of two.
+const OPEN: usize = 1 << 18;
+/// No coarse cell.
+const NOWHERE: u32 = u32::MAX;
+
 /// Light at a coarse cell, and a point of it.
+#[derive(Clone)]
 struct Spot {
     head: Head,
     light: [f32; 4],
+    cell: u32,
 }
 
 impl Around {
     /// Bounced radiance and the share of the environment's light arriving at a surface. With a
-    /// `scene`, only what is on this side of its walls counts.
-    pub fn at(&self, scene: Option<&Scene>, pos: Vec3, n: Vec3) -> (Vec3, f32) {
+    /// scene and the side of a patch ([`Scene::patch_side`]) the place is on, only what is on
+    /// this side of its walls counts.
+    pub fn at(&self, scene: Option<(&Scene, u32)>, pos: Vec3, n: Vec3) -> (Vec3, f32) {
         if self.cells.is_empty() {
             return (Vec3::ZERO, 1.0);
         }
@@ -335,6 +351,7 @@ impl Around {
         let mut acc = [0.0f32; 4];
         let mut sum = 0.0;
         let mut own = None;
+        let room = scene.map_or(NOWHERE, |(scene, side)| self.room(scene, side));
         for axis in 0..3 {
             let side = n[axis] * n[axis];
             if side < 0.02 {
@@ -357,7 +374,10 @@ impl Around {
                     continue;
                 }
                 let mut seen = |s: &&Spot| {
-                    scene.is_none_or(|scene| {
+                    scene.is_none_or(|(scene, _)| {
+                        if room != NOWHERE {
+                            return self.open(scene, s, room);
+                        }
                         let own = own.get_or_insert_with(|| scene.head(pos, n, self.size));
                         scene.together(s.head, *own)
                     })
@@ -375,6 +395,52 @@ impl Around {
             self.mean
         };
         (Vec3::from_slice(&c), c[3])
+    }
+
+    /// The coarse cell of a side of a patch. Patches no ray hit find theirs when first asked for.
+    fn room(&self, scene: &Scene, side: u32) -> u32 {
+        let Some(place) = self.rooms.get(side as usize) else {
+            return NOWHERE;
+        };
+        let known = place.load(Ordering::Relaxed);
+        if known != NOWHERE {
+            return known;
+        }
+        let (tri, u, v) = scene.patch_center(side / 2);
+        let t = &scene.tris[tri as usize];
+        let pos = t.v0 + t.e1 * u + t.e2 * v;
+        let n = scene.geometric(tri) * if side.is_multiple_of(2) { 1.0 } else { -1.0 };
+        let room = match self.cells.get(&cell_of(pos, n, self.size)).map(|s| &s[..]) {
+            None | Some([]) => return NOWHERE,
+            Some([one]) => one.cell,
+            Some(spots) => {
+                let own = scene.head(pos, n, self.size);
+                let far = |s: &&Spot| s.head.0.distance_squared(pos);
+                let near = || spots.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+                let found = spots.iter().find(|s| scene.together(s.head, own));
+                found.or_else(near).map_or(NOWHERE, |s| s.cell)
+            }
+        };
+        place.store(room, Ordering::Relaxed);
+        room
+    }
+
+    /// Whether no wall stands between a spot and the cell `room`. Asked again and again of the
+    /// same few.
+    fn open(&self, scene: &Scene, s: &Spot, room: u32) -> bool {
+        if s.cell == room {
+            return true;
+        }
+        let key = u64::from(s.cell) << 33 | u64::from(room) << 1;
+        let at = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        let place = &self.open[at as usize % self.open.len()];
+        let known = place.load(Ordering::Relaxed);
+        if known & !1 == key {
+            return known & 1 == 1;
+        }
+        let open = scene.together(s.head, self.heads[room as usize]);
+        place.store(key | u64::from(open), Ordering::Relaxed);
+        open
     }
 }
 
@@ -754,6 +820,11 @@ impl Scene {
         let j = (b as u32).min(n - 1 - i);
         let upper = (a - i as f32) + (b - j as f32) > 1.0 && i + j + 1 < n;
         first + i * (2 * n - i) + 2 * j + upper as u32
+    }
+
+    /// Number of the side of a patch that a ray hits, coming from outside or not.
+    pub fn patch_side(&self, h: &crate::bvh::Hit, front: bool) -> u32 {
+        self.patch(h.tri, h.u, h.v) * 2 + !front as u32
     }
 
     /// Barycentric centre of a patch.
@@ -1369,36 +1440,44 @@ impl Scene {
                 }
             }
             around.size = size;
+            let mut rooms = vec![NOWHERE; out.len()];
+            for p in &lit {
+                rooms[p.id as usize] = p.cell;
+            }
+            around.rooms = rooms.into_iter().map(AtomicU32::new).collect();
             let usual = luminance(Vec3::from_slice(&around.mean));
-            around.cells = index
-                .into_iter()
-                .map(|(k, own)| {
-                    let own = own.iter().map(|&i| i as usize);
-                    let spot = |i: usize| {
-                        let (p, n) = cells[i].points[0];
-                        Spot {
-                            head: self.head(p, n, size),
-                            light: light[i],
-                        }
-                    };
-                    let mut spots: Vec<Spot> = own.map(spot).collect();
-                    // No need to look for walls where it makes no difference.
-                    let level = |s: &Spot| luminance(Vec3::from_slice(&s.light));
-                    let (lo, hi) = spots.iter().fold((f32::MAX, 0.0f32), |(lo, hi), s| {
-                        (lo.min(level(s)), hi.max(level(s)))
-                    });
-                    if spots.len() > 1 && hi - lo < (0.2 * hi).max(0.05 * usual) {
-                        let n = spots.len() as f32;
-                        let mut mean = [0.0; 4];
-                        for s in &spots {
-                            mean.iter_mut().zip(s.light).for_each(|(m, v)| *m += v / n);
-                        }
-                        spots.truncate(1);
-                        spots[0].light = mean;
+            let heads = par::map(cells.len(), |i| {
+                let (p, n) = cells[i].points[0];
+                self.head(p, n, size)
+            });
+            let places: Vec<_> = index.iter().collect();
+            let made = par::map(places.len(), |i| {
+                let (k, own) = places[i];
+                let spot = |&i: &u32| Spot {
+                    head: heads[i as usize],
+                    light: light[i as usize],
+                    cell: i,
+                };
+                let mut spots: Vec<Spot> = own.iter().map(spot).collect();
+                // No need to look for walls where it makes no difference.
+                let level = |s: &Spot| luminance(Vec3::from_slice(&s.light));
+                let (lo, hi) = spots.iter().fold((f32::MAX, 0.0f32), |(lo, hi), s| {
+                    (lo.min(level(s)), hi.max(level(s)))
+                });
+                if spots.len() > 1 && hi - lo < (0.2 * hi).max(0.05 * usual) {
+                    let n = spots.len() as f32;
+                    let mut mean = [0.0; 4];
+                    for s in &spots {
+                        mean.iter_mut().zip(s.light).for_each(|(m, v)| *m += v / n);
                     }
-                    (k, spots)
-                })
-                .collect();
+                    spots.truncate(1);
+                    spots[0].light = mean;
+                }
+                (*k, spots)
+            });
+            around.cells = made.into_iter().collect();
+            around.heads = heads;
+            around.open = (0..OPEN).map(|_| AtomicU64::new(u64::MAX)).collect();
         }
         // With all light in place, more may be bright: a lantern glows inside.
         let mut all: Vec<Vec3> = lit.iter().map(|p| out[p.id as usize]).collect();

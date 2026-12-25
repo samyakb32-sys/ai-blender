@@ -303,6 +303,8 @@ impl Path {
 #[derive(Clone)]
 struct Surface {
     object: u32,
+    /// See [`Scene::patch_side`].
+    patch: u32,
     pos: Vec3,
     /// Both on the side the ray came from.
     n: Vec3,
@@ -971,7 +973,7 @@ impl<'a> Tracer<'a> {
 
     /// Light from about direction `d` at a surface, without following a ray.
     fn about(&self, s: &Surface, d: Vec3, rough: f32) -> Vec3 {
-        let (bounced, sky) = self.around.at(Some(self.scene), s.pos, s.n);
+        let (bounced, sky) = self.around.at(Some((self.scene, s.patch)), s.pos, s.n);
         self.light.around.light(d, rough) * (self.light.env * sky) + bounced
     }
 
@@ -1021,6 +1023,7 @@ impl<'a> Tracer<'a> {
         let mr = read(&maps.metallic_roughness, false);
         Surface {
             object: self.scene.index(h.tri),
+            patch: self.scene.patch_side(h, front),
             pos: org + dir * h.t,
             n,
             geo,

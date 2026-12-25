@@ -239,6 +239,7 @@ pub fn apply_op_with(
         Op::MeshTree(o) => geo::tree_ops::tree(scene, &cx, o, ch)?,
         Op::MeshLiquid(o) => geo::liquid_ops::liquid(scene, &cx, o, ch)?,
         Op::VolumeSmoke(o) => geo::volume_ops::smoke(scene, &cx, o, ch)?,
+        Op::MeshRope(o) => geo::rope_ops::mesh_rope(scene, &cx, o, ch)?,
         Op::MeshParticles(o) => geo::particle_ops::particles(scene, &cx, o, ch)?,
         Op::VolumeCreate(o) => geo::volume_ops::create(scene, &cx, o, ch)?,
         Op::VolumeDelete(o) => geo::volume_ops::delete(scene, &cx, o, ch)?,

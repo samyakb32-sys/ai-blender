@@ -6,7 +6,7 @@ use crate::eval::Pose;
 use crate::model::{Kind, MeshAsset, Moves, Node, Scene, Track, TICKS_PER_FRAME};
 use engine3d_geometry::{triangulate_polygon, Mesh};
 use engine3d_physics::{
-    run, Body, Cloth, Form, Joint, JointKind, Motion, Outcome, Part, Place, World,
+    run, Body, Cloth, Drive, Form, Give, Joint, JointKind, Motion, Outcome, Part, Place, World,
 };
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -951,33 +951,7 @@ pub fn simulate(
                 Some(k)
             }
         };
-        let kind = match j.kind {
-            p::JointType::Fixed => JointKind::Fixed,
-            p::JointType::Ball => JointKind::Ball,
-            p::JointType::Hinge => {
-                let axis = vector(cx, &at("axis"), j.axis.unwrap_or([0.0, 0.0, 1.0]), 1e9)?;
-                if axis.length() < 1e-9 {
-                    return Err(invalid(cx, &at("axis"), &j.a, "has no direction"));
-                }
-                let limits = match j.limits_deg {
-                    Some([lo, hi]) => {
-                        if !(-180.0..=0.0).contains(&lo) || !(0.0..=180.0).contains(&hi) {
-                            let m = "limits_deg must be [-180..0, 0..180]: it starts at 0";
-                            return Err(invalid(cx, &at("limits_deg"), &j.a, m));
-                        }
-                        Some([lo.to_radians(), hi.to_radians()])
-                    }
-                    None => None,
-                };
-                JointKind::Hinge { axis, limits }
-            }
-        };
-        joints.push(Joint {
-            a,
-            b,
-            at: vector(cx, &at("at"), j.at, 1e6)?,
-            kind,
-        });
+        joints.push(joint(cx, &at, j, (a, b), from)?);
     }
 
     let floor = floor(cx, o.floor, lowest)?;
@@ -997,6 +971,19 @@ pub fn simulate(
         until_rest: settle,
     };
     let done = run(&world);
+    for (i, (j, parted)) in o.joints.iter().flatten().zip(&done.parted).enumerate() {
+        let (a, b) = (&j.a, j.b.as_deref().unwrap_or("the world"));
+        match (j.breaks, parted) {
+            (Some(_), Some(k)) => ch.warnings.push(format!(
+                "physics.simulate: joints/{i} between '{a}' and '{b}' came apart at frame {}",
+                from + *k as i64
+            )),
+            (Some(n), None) => ch.warnings.push(format!(
+                "physics.simulate: joints/{i} between '{a}' and '{b}' held; less than {n} N in breaks or a harder pull would part it"
+            )),
+            _ => {}
+        }
+    }
     let name = |i: usize| -> String {
         if i < first_block {
             return format!("'{}'", bodies[i].0);
@@ -1031,6 +1018,186 @@ pub fn simulate(
         soft_ops::store(scene, cx, m, shapes, (from, settle), ch)?;
     }
     Ok(())
+}
+
+/// One joint, with what its kind takes and nothing else.
+fn joint(
+    cx: &Ctx,
+    at: &dyn Fn(&str) -> String,
+    j: &p::PhysicsJoint,
+    (a, b): (usize, Option<usize>),
+    from: i64,
+) -> Result<Joint, ErrorInfo> {
+    use p::JointType as T;
+    let bad = |f: &str, m: String| Err(invalid(cx, &at(f), &j.a, m));
+    let (name, moves, line) = match j.kind {
+        T::Fixed => ("fixed", false, false),
+        T::Ball => ("ball", false, false),
+        T::Hinge => ("hinge", true, false),
+        T::Slide => ("slide", true, false),
+        T::Rope => ("rope", false, true),
+        T::Spring => ("spring", false, true),
+    };
+    let fits = [
+        ("to", j.to.is_some(), line, "a rope or spring"),
+        ("length", j.length.is_some(), line, "a rope or spring"),
+        ("axis", j.axis.is_some(), moves, "a hinge or slide"),
+        (
+            "limits_deg",
+            j.limits_deg.is_some(),
+            j.kind == T::Hinge,
+            "a hinge; a ball takes swing_deg and a slide limits",
+        ),
+        (
+            "limits",
+            j.limits.is_some(),
+            j.kind == T::Slide,
+            "a slide; a hinge takes limits_deg",
+        ),
+        (
+            "swing_deg",
+            j.swing_deg.is_some(),
+            j.kind == T::Ball,
+            "a ball; a hinge takes limits_deg",
+        ),
+        (
+            "spring",
+            j.spring.is_some(),
+            moves || j.kind == T::Spring,
+            "a hinge, slide or spring",
+        ),
+        ("motor", j.motor.is_some(), moves, "a hinge or slide"),
+    ];
+    for (f, given, fit, whose) in fits {
+        if given && !fit {
+            return bad(
+                f,
+                format!("a joint of kind {name} has no {f}: it is for {whose}"),
+            );
+        }
+    }
+    let number = |f: &str, v: f64, (lo, hi): (f64, f64)| {
+        if v >= lo && v <= hi {
+            Ok(v)
+        } else {
+            Err(invalid(
+                cx,
+                &at(f),
+                &j.a,
+                format!("must be from {lo} to {hi}"),
+            ))
+        }
+    };
+    let here = vector(cx, &at("at"), j.at, 1e6)?;
+    let axis = |usual: [f64; 3]| {
+        let axis = vector(cx, &at("axis"), j.axis.unwrap_or(usual), 1e9)?;
+        if axis.length() < 1e-9 {
+            return Err(invalid(cx, &at("axis"), &j.a, "has no direction"));
+        }
+        Ok(axis)
+    };
+    let given = j.spring.unwrap_or_default();
+    let give = Give {
+        hertz: number("spring/hertz", given.hertz.unwrap_or(2.0), (0.01, 30.0))?,
+        damping: number("spring/damping", given.damping.unwrap_or(0.3), (0.0, 10.0))?,
+    };
+    let line = || {
+        let Some(to) = j.to else {
+            let m = format!("a {name} needs its other end");
+            return Err(invalid(cx, &at("to"), &j.a, m)
+                .with_hint("A world position, on b or where it hangs from."));
+        };
+        let to = vector(cx, &at("to"), to, 1e6)?;
+        let far = (to - here).length();
+        let length = number("length", j.length.unwrap_or(far), (1e-3, 1e6))?;
+        if j.kind == T::Rope && far > length * 1.001 {
+            let m = format!("at and to are {far:.3} m apart at the start: the rope is too short");
+            return Err(invalid(cx, &at("length"), &j.a, m));
+        }
+        Ok((to, length))
+    };
+    let kind = match j.kind {
+        T::Fixed => JointKind::Fixed,
+        T::Ball => {
+            let swing = j.swing_deg.map(|s| number("swing_deg", s, (1.0, 170.0)));
+            JointKind::Ball {
+                swing: swing.transpose()?.map(f64::to_radians),
+            }
+        }
+        T::Hinge => {
+            let limits = match j.limits_deg {
+                Some([lo, hi]) => {
+                    if !(-180.0..=0.0).contains(&lo) || !(0.0..=180.0).contains(&hi) {
+                        let m = "limits_deg must be [-180..0, 0..180]: it starts at 0";
+                        return bad("limits_deg", m.into());
+                    }
+                    Some([lo.to_radians(), hi.to_radians()])
+                }
+                None => None,
+            };
+            JointKind::Hinge {
+                axis: axis([0.0, 0.0, 1.0])?,
+                limits,
+            }
+        }
+        T::Slide => {
+            if let Some([lo, hi]) = j.limits {
+                if !(-1e6..=0.0).contains(&lo) || !(0.0..=1e6).contains(&hi) {
+                    let m = "limits must be [0 or less, 0 or more]: it starts at 0";
+                    return bad("limits", m.into());
+                }
+            }
+            JointKind::Slide {
+                axis: axis([0.0, 1.0, 0.0])?,
+                limits: j.limits,
+            }
+        }
+        T::Rope => {
+            let (to, length) = line()?;
+            JointKind::Rope { to, length }
+        }
+        T::Spring => {
+            let (to, length) = line()?;
+            JointKind::Spring { to, length, give }
+        }
+    };
+    let drive = match (j.motor, j.spring) {
+        (Some(_), Some(_)) => {
+            let m = "a joint has a motor or a spring, not both";
+            return bad("motor", m.into());
+        }
+        (Some(m), None) => {
+            let speed = number("motor/speed", m.speed, (-1e5, 1e5))?;
+            let force = m.force.map(|f| number("motor/force", f, (0.0, 1e12)));
+            let on = m.from.unwrap_or(from).max(from);
+            if m.to.is_some_and(|to| to <= on) {
+                return bad(
+                    "motor/to",
+                    format!("must be after frame {on}, where it starts"),
+                );
+            }
+            Some(Drive::Motor {
+                speed: match j.kind {
+                    T::Hinge => speed.to_radians(),
+                    _ => speed,
+                },
+                force: force.transpose()?,
+                from: (on - from) as usize,
+                until: m.to.map_or(usize::MAX, |to| (to - from) as usize),
+            })
+        }
+        (None, Some(_)) if j.kind != T::Spring => Some(Drive::Back(give)),
+        _ => None,
+    };
+    let breaks = j.breaks.map(|n| number("breaks", n, (1e-6, 1e12)));
+    Ok(Joint {
+        a,
+        b,
+        at: here,
+        kind,
+        drive,
+        breaks: breaks.transpose()?,
+    })
 }
 
 fn blocks_name(of: &HashMap<String, usize>, k: usize) -> &str {

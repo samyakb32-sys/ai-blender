@@ -24,6 +24,7 @@ is printed per request.
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; one rejected request |
+| `cuts.jsonl` | `mesh.modify` with a plane, a hand and a path: a ball cut open, letters round an arch, a bird pulled out of a ball, a bar along a coil; a cut that leaves nothing is rejected |
 | `wave.jsonl` | A wave breaks on rocks with spray and foam (`mesh.liquid` with `foam`), as a GIF; rain that splashes on a table (`splash`); foam without motion is rejected |
 | `water.jsonl` | Water poured into a glass (`mesh.liquid`), as a GIF |
 | `floating.jsonl` | Ice cubes in a glass of tea, toys that float in a tank and a stone that sinks (`mesh.liquid` with `floats`); one rejected request |
@@ -64,6 +65,8 @@ is printed per request.
 | `printing.jsonl` | A waving person as files for 3D printers and plain shapes: STL as one closed body 120 mm high, 3MF with colours, OBJ and PLY; a size of 0 is rejected |
 | `cutout.jsonl` | A sitting dog and a glass bowl as PNGs with alpha: once with its shadow on nothing, once as a cartoon sticker; a galloping dog as a see-through animated PNG and GIF; a see-through video is rejected |
 | `lantern.jsonl` | A tin lantern with stars cut out by an SVG throws them on the wall and floor at night; an animated PNG and a GIF in one output are rejected |
+| `joints.jsonl` | A buggy with sprung hubs and driven wheels crosses logs, pushes through swing doors that close again and passes a gate that a motor lifts; a motor on a rope is rejected. GIF |
+| `ropes.jsonl` | A woman walks a dog on a leash past a tyre swing on a rope, a sign on chains and a weight on a coil spring; a spring with a length of its own is rejected. GIF |
 | `exchange.jsonl` | A waving toy robot (skins, shape keys, glass, a baked texture) written as GLB, FBX, USDZ and USDA, then read back from three of them side by side; a sidecar for FBX is rejected |
 | `reading_corner.py` | A finished room from one Python script and one request: armchair, bookcase, lamp, rug, window, plant and a sleeping cat, made of primitives, round bevels, booleans, generated OBJ cloth and leaves, and numpy textures. Shelved books are placed by `line` and `align`, table items by `rest`. Night lighting (`preset: none`, 4 lights), four views and a GLB; fails if `check` warns about anything but joints that overlap on purpose. Needs the Python wheel, numpy, pillow and a GPU or lavapipe; `--draft` renders small and fast |
 | `../docs/design/turntable.json` | The design's target request: material, floor, sun, camera, full-turn rotation track, inspect + export (add a `render` output to see it) |

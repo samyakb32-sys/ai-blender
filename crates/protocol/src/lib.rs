@@ -138,6 +138,8 @@ pub enum Op {
     MeshLiquid(MeshLiquid),
     #[serde(rename = "volume.smoke")]
     VolumeSmoke(VolumeSmoke),
+    #[serde(rename = "mesh.rope")]
+    MeshRope(MeshRope),
     #[serde(rename = "mesh.particles")]
     MeshParticles(MeshParticles),
     #[serde(rename = "volume.create")]
@@ -268,6 +270,7 @@ impl Op {
             Op::MeshTree(_) => "mesh.tree",
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::VolumeSmoke(_) => "volume.smoke",
+            Op::MeshRope(_) => "mesh.rope",
             Op::MeshParticles(_) => "mesh.particles",
             Op::VolumeCreate(_) => "volume.create",
             Op::VolumeDelete(_) => "volume.delete",
@@ -1084,6 +1087,36 @@ pub enum ShellPlace {
     Middle,
 }
 
+/// A side such as `"+x"`, or any direction `[x, y, z]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CutWay {
+    Side(Side),
+    Way(Vec3),
+}
+
+/// The side that stays: `"+x"`, a direction `[x, y, z]`, or `"both"`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CutKeep {
+    Both(CutBoth),
+    One(CutWay),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CutBoth {
+    Both,
+}
+
+/// Metres along the way the plane looks, or a point it goes through.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CutAt {
+    Along(f64),
+    Point(Vec3),
+}
+
 /// One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1150,6 +1183,51 @@ pub enum ModifyStep {
     },
     /// Leaves faces out.
     Delete { faces: FaceSelector },
+    /// Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is
+    /// closed by a lid tagged `cut`. `keep: "both"` only adds edges there, to pull or bend at.
+    #[serde(alias = "bisect", alias = "slice")]
+    Cut {
+        keep: CutKeep,
+        /// Where along that axis (default 0), or a point the plane goes through.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<CutAt>,
+        /// The way the plane looks, for `keep: "both"`. Default `"+y"`: level.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        across: Option<CutWay>,
+        /// Leaves the cut open. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<bool>,
+    },
+    /// Closes every opening with a lid tagged `fill`: scans, cups that are to be solid.
+    #[serde(alias = "close_holes")]
+    Fill,
+    /// Pulls at a place as at clay: what lies round `at` moves by `by` (or grows by `scale`),
+    /// less and less out to `reach`. The mesh needs points there.
+    #[serde(alias = "grab")]
+    Pull {
+        at: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Vec3>,
+        /// 1.5: half as large again; below 1 pinches. Default 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        reach: f64,
+    },
+    /// Lays what runs along `axis` along a path, from its lower end on: signs on a hill, text
+    /// round a badge, tails, arches. What was up (+Y, or +Z with axis y) stays up, unless the
+    /// path climbs steeply.
+    #[serde(alias = "curve")]
+    Follow {
+        axis: Axis,
+        /// In the mesh's own coordinates; closed if it ends where it begins.
+        path: Vec<Vec3>,
+        /// A curve through the points (default), or straight pieces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smooth: Option<bool>,
+        /// Stretched from end to end (default), or as long as it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stretch: Option<bool>,
+    },
     /// `count` copies in one mesh, each `step` further along, or evenly about `axis` through
     /// `center` (default origin) over `total_deg` (default 360).
     #[serde(alias = "array")]
@@ -1205,8 +1283,8 @@ pub enum ModifyStep {
 }
 
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
-/// mirror, bend, twist, taper, shell, wire, extrude, delete, repeat, move, smooth, decimate,
-/// remesh, weld, wrap.
+/// mirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, repeat,
+/// move, smooth, decimate, remesh, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshModify {
@@ -1349,6 +1427,44 @@ pub enum JointType {
     Ball,
     /// Turns about an axis only: doors, wheels, pendulums.
     Hinge,
+    /// Goes along an axis without turning: drawers, lifts, pistons, the hub of a sprung wheel.
+    Slide,
+    /// Keeps two points no farther apart than `length`: ropes, strings, leashes.
+    Rope,
+    /// Pulls and pushes two points until they are `length` apart: bungee cords, springs.
+    Spring,
+}
+
+/// How a joint swings back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JointSpring {
+    /// Swings per second that `a` would make if `b` stood still; more is stiffer. Default 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hertz: Option<f64>,
+    /// 0 swings on and on, 1 comes back without swinging. Default 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f64>,
+}
+
+/// What drives a hinge or a slide.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JointMotor {
+    /// Degrees a second about the axis of a hinge, metres a second along that of a slide.
+    /// Below 0 goes the other way.
+    pub speed: f64,
+    /// It pushes no harder than this: newton metres for a hinge, newtons for a slide. Default:
+    /// as hard as it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<f64>,
+    /// First frame it runs. Default: from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame at which it stops and lets go. Default: never. For a stop that holds, give the
+    /// joint limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
 }
 
 /// Holds a falling node to another node, or to the world, at a point.
@@ -1361,14 +1477,37 @@ pub struct PhysicsJoint {
     /// Another falling node or an obstacle. Default: the world itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b: Option<String>,
-    /// World position at the start.
+    /// World position at the start. Of a rope or spring: its end on `a`.
     pub at: Vec3,
-    /// World direction a hinge turns about. Default `[0, 0, 1]`.
+    /// The other end of a rope or spring, on `b` or in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec3>,
+    /// Metres of a rope or of a spring at rest. Default: from `at` to `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// World direction a hinge turns about, default `[0, 0, 1]`, or `a` slides along, default
+    /// `[0, 1, 0]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<Vec3>,
     /// How far a hinge turns, from where it starts: least and most degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_deg: Option<[f64; 2]>,
+    /// How far a ball joint bends every way, in degrees, 1 to 170: necks, elbows, stiff chains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing_deg: Option<f64>,
+    /// How far a slide goes, from where it starts: least and most metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[f64; 2]>,
+    /// Brings a hinge or slide back to where it started: doors that close, the suspension of a
+    /// wheel. Of the kind `spring`: how it swings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<JointSpring>,
+    /// Drives a hinge or slide: wheels, fans, lifts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motor: Option<JointMotor>,
+    /// Newtons of pull at which it comes apart. Something of 1 kg hangs with 9.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<f64>,
 }
 
 /// `false` for none, `true` for one at y = 0, or its height.
@@ -2237,6 +2376,89 @@ pub struct ParticleSource {
     /// The surface of this node's mesh, wherever it is at the time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+}
+
+/// How a `mesh.rope` looks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RopeLook {
+    /// Ropes, cables, strings, leashes, hoses.
+    #[default]
+    Rope,
+    /// Links of wire, every other one turned.
+    Chain,
+    /// A coil that is always straight between its ends and as long as they are apart.
+    Spring,
+}
+
+/// What an end of a rope is tied to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RopeTie {
+    /// It goes where this node goes: a lamp, a hand (`mia_hand_r`), a collar.
+    pub node: String,
+    /// World position at frame `from`. Default: where the node itself is, its own zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+}
+
+/// A world position that stays, or `{"node":"lamp","at":[0,2,0]}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RopeEnd {
+    At(Vec3),
+    On(RopeTie),
+}
+
+/// A rope, cable, leash, chain or coil spring from `a` to `b`. It hangs by its weight, swings when
+/// its ends move, blows in the wind and lies on the floor; it does not meet other things. The
+/// result is a mesh in world coordinates: show it with a `node.create` without a transform. It
+/// holds nothing: a joint of `physics.simulate` does, and this one, made after it, shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshRope {
+    pub id: String,
+    /// Default rope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<RopeLook>,
+    pub a: RopeEnd,
+    /// Without it the rope hangs free from `a`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<RopeEnd>,
+    /// Metres. Default: as far as the ends are apart at first, so it is taut. A tenth more hangs
+    /// a fifth of that way deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// Half the thickness of the rope or wire. Default 0.01, chains and springs 0.004.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Turns of a spring, 1 to 300.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coils: Option<u32>,
+    /// Half as wide as a spring is. Default 6 times `radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coil_radius: Option<f64>,
+    /// First frame of the motion, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame of the motion. Without `from` and `to` it hangs still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Metres per second, in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<Vec3>,
+    /// How unsteady the wind is, 0 to 1. Default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gusts: Option<f64>,
+    /// Kilograms per metre: a light one swings more in the wind. Default: hemp, or steel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// Metres per second squared, default `[0, -9.81, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<Vec3>,
+    /// What a long one lies on. Default: at y = 0, or at its lowest end if that is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<PhysicsFloor>,
 }
 
 /// Sparks, embers, rain, snow, dust, confetti, or copies of a mesh (leaves, coins): many small
@@ -5746,6 +5968,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "volume.smoke" => {
             r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
         }
+        "mesh.rope" => {
+            r#"{"op":"mesh.rope","id":"cable","a":[-2,3,0],"b":{"node":"lamp"},"length":4.5,"radius":0.01,"to":90}"#
+        }
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
@@ -5835,6 +6060,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "vehicle.move" | "car.move" | "track.path" => "node.move",
         "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
         | "fade.in" | "fade.out" => "node.fade",
+        "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"
+        | "mesh.wire" | "rope.create" => "mesh.rope",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",

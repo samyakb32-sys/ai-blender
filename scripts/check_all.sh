@@ -29,6 +29,8 @@ run build_release cargo build --release -p engine3d-cli
 run tests cargo test --workspace
 # Random and damaged input against the debug build (overflow checks on).
 run fuzz bash -c "cargo build -q -p engine3d-cli && $PY scripts/fuzz.py --seconds 20"
+# And many more edits with the fast one.
+run fuzz_fast $PY scripts/fuzz.py --seconds 20 --seed 7 --exe target/release/engine3d
 run schemas_current bash -c "./target/release/engine3d schema --write '$D/out/schemas' && diff -r '$D/out/schemas' schemas"
 
 # Stage examples. Some contain one deliberately rejected request, so the CLI exits 1;
@@ -100,6 +102,9 @@ run example_particles example examples/particles.jsonl INVALID_VALUE
 run example_camera example examples/camera.jsonl UNKNOWN_NODE
 run example_photo example examples/photo.jsonl IO examples
 run example_physics example examples/physics.jsonl UNKNOWN_NODE
+run example_joints example examples/joints.jsonl INVALID_VALUE
+run example_ropes example examples/ropes.jsonl INVALID_VALUE
+run example_cuts example examples/cuts.jsonl INVALID_VALUE
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""
 run example_constraints example examples/constraints_dining.jsonl IN_USE
