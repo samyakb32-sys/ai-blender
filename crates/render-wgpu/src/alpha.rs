@@ -16,6 +16,7 @@ fn lighter(scene: &Scene, job: &RenderJob) -> f32 {
     let room = job.focus.is_some()
         || job.motion_blur > 0.0
         || !scene.volumes.is_empty()
+        || !scene.values.is_empty()
         || scene.materials.values().any(|m| {
             m.transmission > 0.0
                 || m.alpha_blend

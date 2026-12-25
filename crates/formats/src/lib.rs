@@ -11,6 +11,7 @@ use glam::DMat4;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+mod change;
 pub mod fbx;
 mod gather;
 pub mod glb;
@@ -225,6 +226,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         && (moving
             || !travelling.is_empty()
             || !scene.tracks.is_empty()
+            || !scene.values.is_empty()
             || !scene.shape_tracks.is_empty());
     let baked = match (&solved, animated) {
         (Some(_), true) => Some(bake(scene, &driven, &turned, &aimed, &mut warnings)?),
@@ -273,7 +275,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 "roughnessFactor": m.roughness,
             },
         });
-        let max_e = m.emissive.iter().copied().fold(0.0, f64::max);
+        // What a changing one has at other times needs its place in the file as well.
+        let wide = change::widest(scene, id).filter(|_| animated);
+        let wide = wide.as_ref().unwrap_or(m);
+        let max_e = wide.emissive.iter().copied().fold(0.0, f64::max);
         if max_e > 0.0 {
             if max_e > 1.0 {
                 mat["emissiveFactor"] = json!(m.emissive.map(|e| e / max_e));
@@ -283,7 +288,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 mat["emissiveFactor"] = json!(m.emissive);
             }
         }
-        if m.transmission > 0.0 {
+        if wide.transmission > 0.0 {
             mat["extensions"]["KHR_materials_transmission"] =
                 json!({"transmissionFactor": m.transmission});
             if m.ior != 1.5 {
@@ -321,7 +326,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         if let Some(c) = m.alpha_cutoff {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(c);
-        } else if m.blends() {
+        } else if wide.blends() {
             mat["alphaMode"] = json!("BLEND");
         }
         if m.double_sided {
@@ -760,6 +765,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
 
     // Animation.
     let mut animations: Vec<Value> = Vec::new();
+    let mut points = false;
     if animated {
         let mut samplers = Vec::new();
         let mut channels = Vec::new();
@@ -813,6 +819,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                     .expect("baked channels name exported nodes, cameras or lights");
                 channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": target, "path": path}}));
             }
+        }
+        let light_index = viewed.lights.keys().enumerate();
+        let light_index = light_index.map(|(i, id)| (id.as_str(), i)).collect();
+        let changing = change::channels(
+            scene,
+            &aimed,
+            &light_index,
+            &view_index,
+            &material_index,
+            &mut warnings,
+        );
+        for c in changing {
+            points |= c.target["path"] == "pointer";
+            let input = b.floats(&c.times, "SCALAR", 1, None, true);
+            let output = b.floats(&c.values, c.kind, c.width, None, false);
+            let how = if c.step { "STEP" } else { "LINEAR" };
+            samplers.push(json!({"input": input, "output": output, "interpolation": how}));
+            channels.push(json!({"sampler": samplers.len() - 1, "target": c.target}));
         }
         let mut weights: BTreeMap<&str, usize> = BTreeMap::new();
         for id in &order {
@@ -896,7 +920,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             samplers.push(json!({"input": input, "output": output, "interpolation": how}));
             channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[id], "path": "weights"}}));
         }
-        animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
+        if !channels.is_empty() {
+            animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
+        }
     }
 
     let frame_range = animated.then(|| {
@@ -979,6 +1005,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             a.extend(material_extensions.into_iter().map(Value::from));
         }
     }
+    if points {
+        let used = root.entry("extensionsUsed").or_insert_with(|| json!([]));
+        if let Value::Array(a) = used {
+            a.push(json!("KHR_animation_pointer"));
+        }
+    }
     if !animations.is_empty() {
         root.insert("animations".into(), Value::Array(animations));
     }
@@ -1031,6 +1063,11 @@ fn gltf_keys(
     (out, (!notes.is_empty()).then(|| notes.join("; ")))
 }
 
+/// Whether an aimed camera or light changes its place as well.
+fn goes(scene: &Scene, id: &str) -> bool {
+    scene.cameras.contains_key(id) || scene.changing(id).any(|(n, _)| n == "position")
+}
+
 /// Times at which moving meshes have a shape, and shapes of nodes a key.
 fn move_ticks(scene: &Scene) -> impl Iterator<Item = i64> + '_ {
     let moves = scene.meshes.values().filter_map(|m| m.moves.as_ref());
@@ -1039,7 +1076,9 @@ fn move_ticks(scene: &Scene) -> impl Iterator<Item = i64> + '_ {
     let shapes = shapes.flat_map(|t| t.keys.iter().map(|k| k.0));
     let cameras = scene.cameras.values();
     let cameras = cameras.flat_map(|c| c.moves.iter().map(|k| k.ticks));
-    let shapes = shapes.chain(cameras);
+    let values = scene.values.values();
+    let values = values.flat_map(|t| t.keys.iter().map(|k| k.0));
+    let shapes = shapes.chain(cameras).chain(values);
     moves.flat_map(|m| m.keys.iter().map(|k| k.0)).chain(shapes)
 }
 
@@ -1086,7 +1125,7 @@ fn bake(
         + turned.len()
         + aimed
             .iter()
-            .map(|n| if scene.cameras.contains_key(*n) { 2 } else { 1 })
+            .map(|n| if goes(scene, n) { 2 } else { 1 })
             .sum::<usize>();
     let samples = (channels as u128) * (count as u128);
     if samples > MAX_BAKE_SAMPLES as u128 {
@@ -1119,8 +1158,7 @@ fn bake(
             )
         }))
         .chain(aimed.iter().flat_map(|n| {
-            let cam = scene.cameras.contains_key(*n);
-            let t = cam.then(|| ((*n).to_owned(), "translation", Vec::new()));
+            let t = goes(scene, n).then(|| ((*n).to_owned(), "translation", Vec::new()));
             t.into_iter()
                 .chain(std::iter::once(((*n).to_owned(), "rotation", Vec::new())))
         }))

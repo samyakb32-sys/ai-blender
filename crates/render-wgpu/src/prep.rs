@@ -421,6 +421,7 @@ impl RenderLight {
 const BULB_RADIUS: f64 = 0.03;
 
 /// What surrounds the scene, as far as its lights go.
+#[derive(Clone)]
 pub enum Surround {
     /// Brings the sun of a clear day along if the scene has none.
     Sky,
@@ -543,8 +544,15 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                 }
             }
         })
-        .filter(|l| l.intensity > 0.0)
         .collect();
+    // One that has gone out is still the light of the scene, and its sun still that of the sky.
+    let changes = !scene.values.is_empty();
+    let out = all.iter().any(|l| l.intensity <= 0.0);
+    let dark = changes && out;
+    all.retain(|l| {
+        let below = matches!(surround, Surround::Sky) && l.sun_dir().is_some_and(|d| d.y >= 0.0);
+        l.intensity > 0.0 || (changes || below) && l.sun_dir().is_some()
+    });
     if let Surround::Photo(sun) = &surround {
         all.extend(*sun);
     }
@@ -573,7 +581,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
         ));
         all.truncate(MAX_LIGHTS);
     }
-    if all.is_empty() && !matches!(surround, Surround::Photo(_)) {
+    if all.is_empty() && !dark && !matches!(surround, Surround::Photo(_)) {
         all.push(RenderLight {
             kind: LightKind::Directional(DVec3::new(0.45, -0.8, -0.4).normalize()),
             color: [1.0, 0.98, 0.95],
@@ -681,6 +689,12 @@ pub fn auto_ev100(lights: &[RenderLight], sky: Option<f64>) -> f64 {
     // L = E / pi, exposure = 1 / (1.2 * 2^EV)  =>  2^EV = E / (1.2 * pi * AUTO_WHITE)
     let ev = (key / (1.2 * std::f64::consts::PI * AUTO_WHITE)).log2();
     (ev * 1000.0).round() / 1000.0
+}
+
+/// The one that the sky belongs to.
+pub fn strongest_sun(lights: &[RenderLight]) -> Option<&RenderLight> {
+    let suns = lights.iter().filter(|l| l.sun_dir().is_some());
+    suns.max_by(|a, b| a.intensity.total_cmp(&b.intensity))
 }
 
 pub fn exposure(ev100: f64) -> f64 {

@@ -105,6 +105,7 @@ run example_physics example examples/physics.jsonl UNKNOWN_NODE
 run example_joints example examples/joints.jsonl INVALID_VALUE
 run example_ropes example examples/ropes.jsonl INVALID_VALUE
 run example_cuts example examples/cuts.jsonl INVALID_VALUE
+run example_animate example examples/animate.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

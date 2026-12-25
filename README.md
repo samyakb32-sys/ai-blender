@@ -680,8 +680,8 @@ Animation is evaluated at an absolute frame without changing the authoring scene
 integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 
 - `track.set`: keys for one node's `translation`, `scale`, `rotation` (XYZW),
-  `rotation_euler_deg` or `rotation_axis_angle_deg`, with `step`, `linear` or `slerp`
-  interpolation. Rotations take the shortest path, except that Euler and same-axis
+  `rotation_euler_deg` or `rotation_axis_angle_deg`, straight from key to key or
+  [eased](#lights-colours-and-easing). Rotations take the shortest path, except that Euler and same-axis
   axis-angle keys are split into spans of at most 90 degrees. So
   `[[0,[0,1,0,0]],[120,[0,1,0,720]]]` spins twice. `track.delete` removes a track.
 - Rigid rigs are plain parent-child nodes: animate the parent and the children follow.
@@ -704,6 +704,39 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
 - GLB export writes `JOINTS_0`/`WEIGHTS_0`, `skins` and animations. `scene.import` reads them
   back: one scene skin per skinned primitive. Cubic-spline keys are read as linear, with a
   warning.
+
+### Lights, colours and easing
+
+![Evening falls on a house: its windows light up, then the lamp at the door](docs/images/evening.gif)
+![Four balls go to and fro in candlelight: evenly, smoothly, like a spring, bouncing](docs/images/easing.gif)
+*`examples/animate.jsonl`: one key pair turns day into night; the same two keys with four easings*
+
+```json
+{"op":"value.animate","id":"sun","keys":{"elevation_deg":[[0,172],[90,193]]}}
+{"op":"value.animate","id":"window_glass","keys":{"emissive":[[34,0],[40,[3.2,1.7,0.5]]]},"interpolation":"ease_in"}
+{"op":"value.animate","id":"candle_light","flicker":{"to":90,"amount":0.45}}
+{"op":"track.set","node":"ball","path":"translation","interpolation":"bounce","keys":[[6,[-3,0,0]],[42,[3,0,0]]]}
+```
+
+- `value.animate` changes a light or material over time. Lights: `lumens` (`lux` of a sun), `color`,
+  `position`, `direction`, `range`, `radius`, `angle_deg`, `blend`, `size`, `roll_deg`. Materials:
+  `base_color`, `opacity`, `metallic`, `roughness`, `emissive`, `transmission`, `ior`, `coat`,
+  `coat_roughness`, `sheen`, `sheen_roughness`.
+- A sun also has `elevation_deg` and `azimuth_deg`: strength, colour and sky follow. Up to 90 it
+  rises, past 90 it goes down on the other side, 180 is sunset and 196 night. There are no moon and
+  no stars.
+- `flicker` lets a light or the glow of a material waver. The same `seed` gives a flame and its
+  light the same rhythm.
+- `interpolation` (or `ease`), here and in `track.set`, `shape.set` and `node.fade`: `linear`, `step`,
+  `smooth` (one flowing curve through all keys, never past them), `ease_in`, `ease_out`,
+  `ease_in_out`, `bounce`, `elastic`, `overshoot`. `repeat` plays the keys several times.
+- Exposure is set once for the whole clip, so a lamp that goes on is seen to go on. Only a sinking
+  sun lets it follow in part, as eyes do. `exposure_ev100` fixes it.
+- `inspect` with a `frame` lists the numbers of that frame under `values`.
+- Files: brightness, colour and place of lights and `base_color`, `emissive`, `metallic`, `roughness`,
+  `opacity` and `transmission` of materials are in GLB (`KHR_animation_pointer`), USD and FBX, and come
+  back from our GLB. Blender 4.0 shows only the moving lights and, from FBX, the colours in its solid
+  view. Eased motion is in every format, as short straight pieces.
 
 ### Characters: hands and feet that reach (IK), faces (shape keys)
 
@@ -1847,8 +1880,7 @@ and the MCP preview.
   instances, boxes, balls, cylinders, cones and capsules. Any unit and up axis is turned into
   metres and Y up. Parts are read from under the asset root only.
 - `lights_and_cameras: true` brings the file's cameras and lights along; otherwise a warning counts them,
-  since a prop should not change how a scene is lit. Moving cameras keep their way; a light
-  stays where it is when the animation starts.
+  since a prop should not change how a scene is lit. Moving cameras and lights keep their way.
 - Moving cloth: moving points in USD, one shape key for each kept shape in FBX and GLB. Moving
   liquids: only USD can hold them; on import they come as their first shape.
   Something as heavy as a whole coat of fur moving in every frame is refused with a hint; `"animation": false` writes it still.
@@ -1946,7 +1978,7 @@ adds one armature node, `<skin>_rig`.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
-  `track.delete`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
+  `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
   [`schemas/request.v1.json`](schemas/request.v1.json); a test fails if it drifts from

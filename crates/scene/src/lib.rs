@@ -16,6 +16,8 @@ pub mod model;
 pub mod ops;
 pub mod sky;
 pub mod stride;
+mod values;
+pub use values::Field;
 
 pub use check::check;
 pub use eval::{inspect, sample, Pose};

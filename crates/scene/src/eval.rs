@@ -378,7 +378,19 @@ pub fn inspect(
                 .then(|| pose.local[id].rotation.map(clean)),
         });
     }
+    let mut values: BTreeMap<String, BTreeMap<String, Vec<f64>>> = BTreeMap::new();
+    let ticks = req
+        .frame
+        .map(|f| f as f64 * crate::model::TICKS_PER_FRAME as f64);
+    if let Some(ticks) = ticks.filter(|_| req.nodes.is_none()) {
+        for ((id, name), track) in &scene.values {
+            let now = sample(track, ticks).into_iter().map(clean).collect();
+            let own = values.entry(id.clone()).or_default();
+            own.insert(name.clone(), now);
+        }
+    }
     Ok(p::InspectReport {
+        values,
         revision,
         scene_hash: hash.to_owned(),
         frame: req.frame,

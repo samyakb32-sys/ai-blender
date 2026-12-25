@@ -270,8 +270,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
     }
     if !channels.is_empty() {
         doc.animations.push(GAnimation {
-            name: None,
             channels,
+            ..GAnimation::default()
         });
     }
     if lies(&doc, &times) {

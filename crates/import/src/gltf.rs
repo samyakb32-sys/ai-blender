@@ -417,23 +417,29 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         let samplers = arr(an, "samplers");
         let mut out = GAnimation {
             name: an["name"].as_str().map(str::to_owned),
-            channels: Vec::new(),
+            ..GAnimation::default()
         };
         for ch in arr(an, "channels") {
+            let changed = pointed(&ch["target"]).filter(|(on, _)| match on {
+                GTarget::Light(i) => *i < lights.len(),
+                GTarget::Material(i) => *i < materials.len(),
+            });
             let path = match ch["target"]["path"].as_str() {
                 Some("translation") => GPath::Translation,
                 Some("rotation") => GPath::Rotation,
                 Some("scale") => GPath::Scale,
                 Some("weights") => GPath::Weights,
+                Some("pointer") if changed.is_some() => GPath::Translation,
                 _ => {
                     other_channels += 1;
                     continue;
                 }
             };
-            let Some(node) = ch["target"]["node"].as_u64().map(|v| v as usize) else {
+            let node = ch["target"]["node"].as_u64().map(|v| v as usize);
+            let Some(node) = node.or(changed.map(|_| 0)) else {
                 continue;
             };
-            if node >= nodes.len() {
+            if node >= nodes.len() && changed.is_none() {
                 return Err(format!("animation {ai} targets a missing node"));
             }
             let smp = ch["sampler"]
@@ -454,6 +460,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                     as usize,
             )?;
             let want = match path {
+                _ if changed.is_some_and(|(_, what)| what == "base_color") => 4,
+                _ if changed.is_some_and(|(_, what)| !matches!(what, "color" | "emissive")) => 1,
                 GPath::Rotation => 4,
                 GPath::Weights => {
                     let mesh = nodes[node].mesh.and_then(|m| meshes.get(m));
@@ -476,20 +484,44 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                 return Err(format!("animation {ai}: key times must increase"));
             }
             cubic += (per_key == 3) as usize;
-            let values = (0..times.len())
+            let mut values: Vec<Vec<f64>> = (0..times.len())
                 .map(|k| {
                     // Cubic spline keys are (in-tangent, value, out-tangent).
                     let o = (k * per_key + per_key / 2) * want;
                     vals[o..o + want].to_vec()
                 })
                 .collect();
-            out.channels.push(GChannel {
+            if let Some((on, what)) = changed {
+                // Into the units of the document.
+                let by = match (on, what) {
+                    (GTarget::Light(i), "brightness")
+                        if !matches!(lights[i].kind, GLightKind::Directional { .. }) =>
+                    {
+                        4.0 * std::f64::consts::PI
+                    }
+                    (GTarget::Material(i), "emissive") => arr(&doc, "materials")[i]["extensions"]
+                        ["KHR_materials_emissive_strength"]["emissiveStrength"]
+                        .as_f64()
+                        .unwrap_or(1.0),
+                    _ => 1.0,
+                };
+                values.iter_mut().flatten().for_each(|v| *v *= by);
+            }
+            let channel = GChannel {
                 node,
                 path,
                 step: interp == "STEP",
                 times,
                 values,
-            });
+            };
+            match changed {
+                Some((on, what)) => out.changes.push(GChange {
+                    on,
+                    what,
+                    by: channel,
+                }),
+                None => out.channels.push(channel),
+            }
         }
         animations.push(out);
     }
@@ -585,6 +617,34 @@ fn read_cameras(doc: &Value, warnings: &mut Vec<String>) -> (Vec<GCamera>, Vec<O
         });
     }
     (out, index)
+}
+
+/// What a channel of `KHR_animation_pointer` changes, if it is anything a document has.
+fn pointed(target: &Value) -> Option<(GTarget, &'static str)> {
+    let p = target["extensions"]["KHR_animation_pointer"]["pointer"].as_str()?;
+    let (light, rest) = match p.strip_prefix("/extensions/KHR_lights_punctual/lights/") {
+        Some(rest) => (true, rest),
+        None => (false, p.strip_prefix("/materials/")?),
+    };
+    let (i, field) = rest.split_once('/')?;
+    let i = i.parse().ok()?;
+    if light {
+        let what = match field {
+            "intensity" => "brightness",
+            "color" => "color",
+            _ => return None,
+        };
+        return Some((GTarget::Light(i), what));
+    }
+    let what = match field {
+        "pbrMetallicRoughness/baseColorFactor" => "base_color",
+        "pbrMetallicRoughness/metallicFactor" => "metallic",
+        "pbrMetallicRoughness/roughnessFactor" => "roughness",
+        "emissiveFactor" => "emissive",
+        "extensions/KHR_materials_transmission/transmissionFactor" => "transmission",
+        _ => return None,
+    };
+    Some((GTarget::Material(i), what))
 }
 
 /// The lights of `KHR_lights_punctual`: lux, and candela, which are lumens / 4 pi.

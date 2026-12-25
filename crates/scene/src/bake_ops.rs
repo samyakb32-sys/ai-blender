@@ -825,6 +825,7 @@ fn drop_parts(scene: &mut Scene, ch: &mut Changes, from: &[String], root: &str) 
             Kind::Skin => drop(scene.skins.remove(id)),
             _ => {
                 let gone = scene.materials.remove(id);
+                scene.values.retain(|k, _| k.0 != *id);
                 for t in gone.iter().flat_map(|m| m.textures.values()) {
                     let mut others = scene.materials.values();
                     if !others.any(|m| m.textures.values().any(|u| u == t))

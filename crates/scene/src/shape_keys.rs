@@ -1,9 +1,10 @@
 //! `mesh.shapes` and `shape.set`: named shapes of a mesh, and how much each is on.
 
+use super::ease;
 use super::{finite3, new_id, require, suggest, Changes, Ctx};
 use crate::model::{Kind, MeshAsset, Node, Scene, Shapes, Track, TICKS_PER_FRAME};
 use engine3d_geometry::Mesh;
-use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, PartRadius, ShapeDef};
+use engine3d_protocol::{self as p, Ease, ErrorCode, ErrorInfo, PartRadius, ShapeDef};
 use glam::{DQuat, DVec3};
 use std::sync::Arc;
 
@@ -184,28 +185,30 @@ pub(super) fn shape_set(
                 k.map(|(n, k)| (n.clone(), k.clone())).collect()
             }),
             interpolation: o.interpolation,
+            repeat: o.repeat,
         };
         each.push(part(id));
     }
     each.iter().try_for_each(|o| set_on(scene, cx, o, ch))
 }
 
-fn between(cx: &Ctx, asked: Option<Interpolation>) -> Result<Interpolation, ErrorInfo> {
+fn between(cx: &Ctx, asked: Option<Ease>) -> Result<Ease, ErrorInfo> {
     match asked {
-        Some(Interpolation::Slerp) => {
+        Some(Ease::Slerp) => {
             let m = "slerp applies to rotation tracks only";
             Err(cx.err(ErrorCode::InvalidValue, "interpolation", m))
         }
-        way => Ok(way.unwrap_or(Interpolation::Linear)),
+        way => Ok(way.unwrap_or(Ease::Linear)),
     }
 }
 
-/// A track of single numbers, each checked by `value`.
+/// A track of single numbers, each checked by `value` and held within `range`.
 fn track(
     cx: &Ctx,
     field: &str,
     list: &[(i64, f64)],
-    interpolation: Interpolation,
+    (way, repeat): (Ease, Option<u32>),
+    range: [f64; 2],
     value: impl Fn(&str, f64) -> Result<f64, ErrorInfo>,
 ) -> Result<Track, ErrorInfo> {
     if list.len() > super::MAX_TRACK_KEYS {
@@ -222,6 +225,12 @@ fn track(
         };
         keys.push((tick, vec![v]));
     }
+    let mut keys = ease::eased(cx, field, keys, way, |_| 1)?;
+    for v in keys.iter_mut().flat_map(|k| &mut k.1) {
+        *v = v.clamp(range[0], range[1]);
+    }
+    let interpolation = ease::stored(way, false);
+    let keys = ease::repeated(cx, keys, repeat, interpolation)?;
     Ok(Track {
         interpolation,
         keys,
@@ -243,7 +252,7 @@ pub(super) fn node_fade(
             super::Kind::Node,
         ));
     }
-    let interpolation = between(cx, o.interpolation)?;
+    let way = (between(cx, o.interpolation)?, o.repeat);
     let (field, keys) = match (o.opacity, &o.keys) {
         (Some(v), None) => ("opacity", vec![(0, v)]),
         (None, Some(k)) => ("keys", k.clone()),
@@ -252,7 +261,7 @@ pub(super) fn node_fade(
             return Err(cx.err(ErrorCode::InvalidValue, "keys", m));
         }
     };
-    let track = track(cx, field, &keys, interpolation, |at, v| {
+    let track = track(cx, field, &keys, way, [0.0, 1.0], |at, v| {
         if (0.0..=1.0).contains(&v) {
             return Ok(v + 0.0);
         }
@@ -309,7 +318,7 @@ fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Res
             w => node.shapes.insert(name.clone(), w),
         };
     }
-    let interpolation = between(cx, o.interpolation)?;
+    let way = (between(cx, o.interpolation)?, o.repeat);
     for (name, list) in o.keys.iter().flatten() {
         let field = format!("keys/{name}");
         known(&field, name)?;
@@ -318,7 +327,7 @@ fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Res
             scene.shape_tracks.remove(&slot);
             continue;
         }
-        let track = track(cx, &field, list, interpolation, weight)?;
+        let track = track(cx, &field, list, way, [-2.0, 2.0], weight)?;
         scene.shape_tracks.insert(slot, Arc::new(track));
     }
     scene.nodes.insert(o.node.clone(), Arc::new(node));

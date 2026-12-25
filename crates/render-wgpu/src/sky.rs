@@ -177,18 +177,29 @@ fn blur(data: &mut [[f32; 4]], sharp: [usize; 2]) {
     }
 }
 
+/// How much brighter the sky is than on a clear day, for a sun that is.
+fn scale(sun: &RenderLight, to_sun: DVec3, sky: &Sky) -> f64 {
+    if to_sun.y > 0.0 {
+        (sun.intensity / sky.sunlight.max_element().max(1.0)).min(10.0)
+    } else {
+        1.0
+    }
+}
+
+/// The light to expose for, and the lux of the sky on level ground.
+fn key(sun: &RenderLight, to_sun: DVec3, skylight: DVec3) -> (f64, f64) {
+    let lux = skylight.dot(DVec3::new(0.2126, 0.7152, 0.0722));
+    let level = lux + sun.intensity * to_sun.y.max(0.0);
+    ((level * sun.intensity.max(level)).sqrt(), lux)
+}
+
 impl SkyMap {
     /// The sky around `sun`, made brighter or darker as that light is. The ground below is
     /// `ground` (its colour), lit by both.
     pub fn new(sun: &RenderLight, ground: Vec3) -> SkyMap {
         let to_sun = -sun.sun_dir().unwrap_or(DVec3::NEG_Y);
         let sky = Sky::new(to_sun);
-        let clear = sky.sunlight.max_element();
-        let scale = if to_sun.y > 0.0 {
-            (sun.intensity / clear.max(1.0)).min(10.0)
-        } else {
-            1.0
-        };
+        let scale = scale(sun, to_sun, &sky);
         let direct = DVec3::from_array(sun.color) * (sun.intensity * to_sun.y.max(0.0));
         let below = ground * ((direct + sky.skylight * scale) / std::f64::consts::PI).as_vec3();
         let mut data = vec![[0.0; 4]; SHARP[0] * (SHARP[1] + BLURRED[1])];
@@ -210,16 +221,24 @@ impl SkyMap {
             }
         }
         blur(&mut data, SHARP);
-        let lux = (sky.skylight * scale).dot(DVec3::new(0.2126, 0.7152, 0.0722));
-        let level = lux + sun.intensity * to_sun.y.max(0.0);
+        let (key, _lux) = key(sun, to_sun, sky.skylight * scale);
         SkyMap {
             data,
             sharp: SHARP,
             #[cfg(test)]
-            lux,
-            key: (level * sun.intensity.max(level)).sqrt(),
+            lux: _lux,
+            key,
             photo: None,
         }
+    }
+
+    /// Lux on level ground under such a sun: unlike the [`key`](Self::key) it never rises
+    /// while the sun sinks.
+    pub fn level_under(sun: &RenderLight) -> f64 {
+        let to_sun = -sun.sun_dir().unwrap_or(DVec3::NEG_Y);
+        let sky = Sky::new(to_sun);
+        let lux = key(sun, to_sun, sky.skylight * scale(sun, to_sun, &sky)).1;
+        lux + sun.intensity * to_sun.y.max(0.0)
     }
 
     /// A photo all around, as `h` places it, and the sun that was taken out of it.

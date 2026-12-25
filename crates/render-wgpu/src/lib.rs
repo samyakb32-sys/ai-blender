@@ -60,6 +60,9 @@ use prep::{FrameDraw, ViewSetup};
 /// Default number of views in flight.
 pub const DEFAULT_SLOTS: usize = 2;
 /// Linear background colour unless the request names one.
+/// How much darker a picture gets as the sun goes down, in stops: at first this share of what
+/// is lost, and never more than this many.
+const DIMS: (f64, f64) = (0.55, 3.6);
 const BACKGROUND: [f64; 3] = [0.045, 0.05, 0.06];
 
 /// Which adapter the renderer ended up on.
@@ -318,7 +321,7 @@ fn render(
         (_, "sky") => prep::Surround::Sky,
         _ => prep::Surround::Other,
     };
-    let (mut lights, mut warnings) = prep::lights(scene, &extent, surround);
+    let (mut lights, mut warnings) = prep::lights(scene, &extent, surround.clone());
     // Fires are lamps that are set at every frame.
     let mut fires: Vec<(usize, &engine3d_scene::model::Volume)> = Vec::new();
     for v in scene.volumes.values().filter(|v| v.light && v.burns()) {
@@ -358,10 +361,7 @@ fn render(
     let kept = match photo {
         Some(kept) => Some(kept),
         None => {
-            let sun = lights
-                .iter()
-                .filter(|l| job.preset == "sky" && l.sun_dir().is_some())
-                .max_by(|a, b| a.intensity.total_cmp(&b.intensity));
+            let sun = prep::strongest_sun(&lights).filter(|_| job.preset == "sky");
             match sun {
                 Some(sun) => {
                     let of = (sun.sun_dir(), sun.color, sun.intensity);
@@ -375,9 +375,26 @@ fn render(
     };
     let sky = kept.as_ref().map(|k| &k.map);
     let sky_view = kept.as_ref().map(|k| k.view.clone());
-    let ev100 = job
-        .exposure_ev100
-        .unwrap_or_else(|| prep::auto_ev100(&lights, sky.map(|s| s.key)));
+    let ev100 = job.exposure_ev100.unwrap_or_else(|| {
+        let Some([all, now]) = &job.brightest else {
+            return prep::auto_ev100(&lights, sky.map(|s| s.key));
+        };
+        // Lamps go on and off without the picture making up for it. A sun that sinks is made
+        // up for in part, and lamps are seen by it at night, as eyes do.
+        let level = |s: &Scene| {
+            let lights = prep::lights(s, &extent, surround.clone()).0;
+            let sky = match (photo_sun, prep::strongest_sun(&lights)) {
+                (Some(_), _) => sky.map(|s| s.key),
+                (_, Some(sun)) if job.preset == "sky" => Some(sky::SkyMap::level_under(sun)),
+                _ => None,
+            };
+            prep::auto_ev100(&lights, sky)
+        };
+        let (most, now) = (level(all), level(now));
+        let lost = (most - now).max(0.0);
+        let dimmer = DIMS.1 * (1.0 - (-lost * DIMS.0 / DIMS.1).exp());
+        ((now + dimmer) * 1000.0).round() / 1000.0
+    });
     let exposure = prep::exposure(ev100);
     let around = match (sky, job.preset.as_str()) {
         (Some(sky), _) => sky::Around::Sky(sky),

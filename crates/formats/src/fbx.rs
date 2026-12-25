@@ -9,7 +9,9 @@
 
 use crate::gather::{bound, gather, parts_of, Gathered, Part};
 use engine3d_geometry::Mesh;
-use engine3d_import::document::{Finish, GChannel, GLightKind, GMaterial, GPath, GEOMETRY};
+use engine3d_import::document::{
+    Finish, GChannel, GLightKind, GMaterial, GPath, GTarget, GEOMETRY,
+};
 use engine3d_import::image;
 use engine3d_import::{FINISH, GLASS, IOR, MOST_CLEAR, TWO_SIDED};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
@@ -375,6 +377,9 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
         .iter()
         .map(|m| w.material(m, &mut pictures))
         .collect::<Result<_, _>>()?;
+    for (i, id) in materials.iter().enumerate() {
+        w.turns(i, *id);
+    }
 
     // Nodes, each under its parent.
     let joints = g.joints();
@@ -430,6 +435,9 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
         if let Some(kids) = attribute {
             let a = w.add("NodeAttribute", name, "NodeAttribute", sub, kids);
             w.link(a, model);
+            if let Some(l) = n.light.filter(|_| sub == "Light") {
+                w.shines(l, a);
+            }
         }
         if let Some(m) = n.mesh {
             let on = if mesh_below {
@@ -873,6 +881,66 @@ impl Writer<'_> {
         let sized = g.doc.nodes[node].light.is_some();
         if let Some(c) = g.channel(node, GPath::Scale).filter(|_| !sized) {
             self.curves(model, "Lcl Scaling", "S", &xyz, &plain(c, 1.0), c.step);
+        }
+    }
+
+    fn plain(&self, c: &GChannel, how: impl Fn(&[f64]) -> Vec<f64>) -> Keys {
+        c.times
+            .iter()
+            .zip(&c.values)
+            .map(|(t, v)| (*t, how(v)))
+            .collect()
+    }
+
+    /// Brightness and colour of a light over time.
+    fn shines(&mut self, light: usize, id: i64) {
+        let (g, on) = (self.g, GTarget::Light(light));
+        if let Some(c) = g.change(on, "brightness") {
+            let keys = self.plain(c, |v| vec![v[0] / LUMENS_PER_WATT * 100.0]);
+            self.curves(id, "Intensity", "Intensity", &["Intensity"], &keys, c.step);
+        }
+        if let Some(c) = g.change(on, "color") {
+            let keys = self.plain(c, <[f64]>::to_vec);
+            self.curves(id, "Color", "Color", &["X", "Y", "Z"], &keys, c.step);
+        }
+    }
+
+    /// What a material changes over time.
+    fn turns(&mut self, material: usize, id: i64) {
+        let (g, on) = (self.g, GTarget::Material(material));
+        let xyz = ["X", "Y", "Z"];
+        if let Some(c) = g.change(on, "base_color") {
+            let keys = self.plain(c, |v| v[..3].to_vec());
+            self.curves(id, "DiffuseColor", "DiffuseColor", &xyz, &keys, c.step);
+        }
+        if let Some(c) = g.change(on, "emissive") {
+            let most = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+            let keys = self.plain(c, |v| {
+                let by = if most(v) > 0.0 { most(v) } else { 1.0 };
+                v.iter().map(|v| v / by).collect()
+            });
+            self.curves(id, "EmissiveColor", "EmissiveColor", &xyz, &keys, c.step);
+            let keys = self.plain(c, |v| vec![most(v)]);
+            let name = "EmissiveFactor";
+            self.curves(id, name, name, &[name], &keys, c.step);
+        }
+        if let Some(c) = g.change(on, "roughness") {
+            let keys = self.plain(c, |v| vec![((1.0 - v[0]) * 10.0).powi(2)]);
+            for name in ["Shininess", "ShininessExponent"] {
+                self.curves(id, name, name, &[name], &keys, c.step);
+            }
+        }
+        if let Some(c) = g.change(on, "metallic") {
+            let keys = self.plain(c, <[f64]>::to_vec);
+            let name = "ReflectionFactor";
+            self.curves(id, name, name, &[name], &keys, c.step);
+        }
+        if let Some(c) = g.solid(material, MOST_CLEAR) {
+            let keys = self.plain(&c, |v| vec![1.0 - v[0]]);
+            let name = "TransparencyFactor";
+            self.curves(id, name, name, &[name], &keys, c.step);
+            let keys = self.plain(&c, <[f64]>::to_vec);
+            self.curves(id, "Opacity", "Opacity", &["Opacity"], &keys, c.step);
         }
     }
 

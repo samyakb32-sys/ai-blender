@@ -1121,6 +1121,12 @@ pub struct Scene {
     /// How solid nodes and all below them are over time; left out when empty, as above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fades: BTreeMap<String, Arc<Track>>,
+    /// Lights and materials over time, keyed by `(id, field)`; left out when empty, as above.
+    #[serde(
+        serialize_with = "ser_shape_tracks",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub values: BTreeMap<(String, String), Arc<Track>>,
     /// Left out of the canonical form when empty, so scenes without constraints hash as before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraints: BTreeMap<String, Arc<Constraint>>,
@@ -1166,6 +1172,7 @@ impl Default for Scene {
             tracks: BTreeMap::new(),
             shape_tracks: BTreeMap::new(),
             fades: BTreeMap::new(),
+            values: BTreeMap::new(),
             constraints: BTreeMap::new(),
             volumes: BTreeMap::new(),
             render: None,
@@ -1386,8 +1393,8 @@ impl Scene {
         Cow::Owned(scene)
     }
 
-    /// The scene with every moving mesh, and every node with shapes on, as at `frame`. Such
-    /// a node gets a mesh (and skin) of its own.
+    /// The scene with every moving mesh, every changing material, and every node with shapes
+    /// on, as at `frame`. Such a node gets a mesh (and skin) of its own.
     pub fn posed(&self, frame: Option<f64>) -> std::borrow::Cow<'_, Scene> {
         use std::borrow::Cow;
         let ticks = frame.map(Self::frame_to_ticks);
@@ -1400,10 +1407,19 @@ impl Scene {
             .filter(|(_, w)| !w.is_empty())
             .collect();
         let frame = frame.filter(|_| self.meshes.values().any(|m| m.moves.is_some()));
-        if frame.is_none() && shaped.is_empty() {
+        let changing = match ticks {
+            Some(_) if !self.values.is_empty() => self.changers(Kind::Material),
+            _ => Vec::new(),
+        };
+        if frame.is_none() && shaped.is_empty() && changing.is_empty() {
             return Cow::Borrowed(self);
         }
         let mut scene = self.clone();
+        for id in changing {
+            if let Some(now) = self.material_at(id, ticks.unwrap_or(0.0)) {
+                scene.materials.insert(id.to_owned(), Arc::new(now));
+            }
+        }
         for (id, weights) in shaped {
             let mut node = Node::clone(&self.nodes[id]);
             let asset = &self.meshes[node.mesh.as_ref().expect("shaped nodes have a mesh")];

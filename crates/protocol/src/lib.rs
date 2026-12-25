@@ -76,6 +76,8 @@ pub enum Op {
     NodeMove(NodeMove),
     #[serde(rename = "node.fade")]
     NodeFade(NodeFade),
+    #[serde(rename = "value.animate")]
+    ValueAnimate(ValueAnimate),
     #[serde(rename = "mesh.subdivide")]
     MeshSubdivide(MeshSubdivide),
     #[serde(rename = "mesh.sculpt")]
@@ -247,6 +249,7 @@ impl Op {
             Op::MeshSweep(_) => "mesh.sweep",
             Op::NodeMove(_) => "node.move",
             Op::NodeFade(_) => "node.fade",
+            Op::ValueAnimate(_) => "value.animate",
             Op::MeshSubdivide(_) => "mesh.subdivide",
             Op::MeshSculpt(_) => "mesh.sculpt",
             Op::MeshExtrude(_) => "mesh.extrude",
@@ -2888,8 +2891,8 @@ pub struct LightDirectional {
 #[serde(deny_unknown_fields)]
 pub struct LightSun {
     pub id: String,
-    /// Height above the horizon in degrees, 0 to 90, default 40. Sunset is about 3, golden
-    /// hour 6 to 12.
+    /// Height above the horizon in degrees, up to 90, default 40. Sunset is about 3, golden
+    /// hour 6 to 12, dusk -4; -18 is night.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elevation_deg: Option<f64>,
     /// Where it stands: 0 is +Z (behind a camera that looks along -Z), 90 is +X, 180 is -Z.
@@ -4167,6 +4170,38 @@ pub enum Interpolation {
     Slerp,
 }
 
+/// How something gets from key to key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    /// Jumps at each key.
+    #[serde(alias = "constant", alias = "hold")]
+    Step,
+    /// Straight and even.
+    Linear,
+    /// Rotation only: the shortest way round.
+    Slerp,
+    /// One flowing curve through all the keys: starts and ends gently, does not stop at the keys
+    /// between and never swings beyond them. The usual choice for things that move.
+    #[serde(alias = "bezier", alias = "cubic", alias = "spline")]
+    Smooth,
+    /// From each key slowly, then faster and faster: something that falls.
+    EaseIn,
+    /// Fast, then slowing down into each key: something that rolls to a stop.
+    EaseOut,
+    /// Slow at both ends: stops at every key.
+    #[serde(alias = "ease")]
+    EaseInOut,
+    /// Drops onto the next key and bounces there, lower each time.
+    Bounce,
+    /// Shoots past the next key and springs back and forth about it.
+    #[serde(alias = "spring")]
+    Elastic,
+    /// Goes a tenth too far, then back.
+    #[serde(alias = "back")]
+    Overshoot,
+}
+
 /// Copy a mesh and give the copy named shapes it can take (Blender's shape keys, glTF's
 /// morph targets): a smile, a blink, a flexed muscle. `shape.set` turns them on by a
 /// weight, alone or together, per node and over time. Make shapes last, after subdividing
@@ -4223,9 +4258,17 @@ pub struct NodeFade {
     /// `[frame, opacity]`, rising. They replace earlier keys; an empty list takes them away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<(i64, f64)>>,
-    /// Between the keys: `linear` (default) or `step`.
+    /// Between the keys: `linear` (default), `step`, `smooth`, `ease_in`, `bounce` ....
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ease",
+        alias = "easing"
+    )]
+    pub interpolation: Option<Ease>,
+    /// How many times the keys are played, one round after the other. Default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interpolation: Option<Interpolation>,
+    pub repeat: Option<u32>,
 }
 
 /// Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.
@@ -4241,9 +4284,17 @@ pub struct ShapeSet {
     /// from the weight. An empty list deletes the keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<std::collections::BTreeMap<String, Vec<(i64, f64)>>>,
-    /// Between these keys: `linear` (default) or `step`.
+    /// Between these keys: `linear` (default), `step`, `smooth`, `ease_in`, `bounce` ....
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ease",
+        alias = "easing"
+    )]
+    pub interpolation: Option<Ease>,
+    /// How many times the keys are played, one round after the other. Default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interpolation: Option<Interpolation>,
+    pub repeat: Option<u32>,
 }
 
 /// Bind a node's mesh to a skeleton. The joints are existing nodes; their current rest pose
@@ -4293,13 +4344,86 @@ pub enum SkinWeights {
 pub struct TrackSet {
     pub node: String,
     pub path: TrackPath,
-    /// Default `linear` (translation/scale) or `slerp` (rotation).
+    /// Default `linear` (translation/scale) or `slerp` (rotation). `smooth` for a natural move;
+    /// `ease_in`, `ease_out`, `ease_in_out`, `bounce`, `elastic`, `overshoot`, `step`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ease",
+        alias = "easing"
+    )]
+    pub interpolation: Option<Ease>,
+    /// How many times the keys are played, one round after the other. Default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interpolation: Option<Interpolation>,
+    pub repeat: Option<u32>,
     /// `[[frame, [value...]], ...]`; `{"frame": f, "value": [...]}` objects are accepted too.
     #[serde(deserialize_with = "lenient::keys")]
     #[schemars(with = "Vec<lenient::KeyArg>")]
     pub keys: Vec<(i64, Vec<f64>)>,
+}
+
+/// A number, or a list of them for a colour, a place or a direction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Level {
+    One(f64),
+    Some(Vec<f64>),
+}
+
+/// An unsteady flame or a bad tube: the brightness wavers about what it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Flicker {
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    pub to: i64,
+    /// How far it strays, 0 to 1 of the brightness. Default 0.3, a candle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+    /// Changes per second, default 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Another number, another flicker. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+/// Change a light or a material over time: lamps that light up, a sun that sets, colours that
+/// turn, things that begin to glow. Nodes move with `track.set`, cameras with `camera.move`.
+///
+/// Lights: `lumens` (sun and other directional ones: `lux`), `color`, `position`, `direction`,
+/// `range`, `radius`, `angle_deg`, `blend`, `size`, `roll_deg`; a sun also `elevation_deg` (-18
+/// to 198: past 90 it goes down on the other side) and `azimuth_deg`, with the light and colour it
+/// has there. Materials: `base_color`, `opacity`, `metallic`, `roughness`, `emissive`,
+/// `transmission`, `ior`, `coat`, `coat_roughness`, `sheen`, `sheen_roughness`.
+///
+/// The exposure stays the same meanwhile, so that lamps are seen to go on and off; it follows
+/// the height of the sun in part, as an eye does. `exposure_ev100` sets it. A light made anew
+/// under the same ID stands still again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValueAnimate {
+    /// A light or a material.
+    pub id: String,
+    /// What changes, to `[frame, value]` keys, rising. They replace its earlier keys; an empty
+    /// list deletes them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, Vec<(i64, Level)>>,
+    /// Between these keys: `linear` (default), `smooth`, `step`, `ease_in`, `bounce` ...
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ease",
+        alias = "easing"
+    )]
+    pub interpolation: Option<Ease>,
+    /// How many times the keys are played, one round after the other. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<u32>,
+    /// Wavering brightness of a light, or of the glow of a material, in place of keys for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flicker: Option<Flicker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -5683,6 +5807,10 @@ pub struct InspectReport {
     /// What `render.settings` set, when no `nodes` filter was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderSettings>,
+    /// What `value.animate` changes, by light or material and field, as it is at `frame`;
+    /// left out at rest and with a `nodes` filter.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<f64>>>,
 }
 
 /// One constraint and how well the reported pose meets it.
@@ -5976,6 +6104,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"node.move","id":"car","path":[[0,0,0],[20,0,5],[40,0,0]],"speed":10,"wheels":["wheel_fl","wheel_fr"]}"#
         }
         "node.fade" => r#"{"op":"node.fade","node":"ghost","keys":[[0,0],[30,0.6]]}"#,
+        "value.animate" => {
+            r#"{"op":"value.animate","id":"lamp","keys":{"lumens":[[0,0],[30,800]],"color":[[0,[1,0.5,0.2]],[30,[1,1,1]]]},"interpolation":"smooth"}"#
+        }
         "mesh.tree" => {
             r#"{"op":"mesh.tree","id":"oak","kind":"oak","height":8,"seed":3,"wind":[5,0,0],"to":120}"#
         }
@@ -6075,6 +6206,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "node.distribute" | "node.spread" | "scatter" => "node.scatter",
         "node.path" | "node.follow_path" | "node.drive" | "node.travel" | "node.fly"
         | "vehicle.move" | "car.move" | "track.path" => "node.move",
+        "light.animate" | "light.keys" | "light.set" | "light.update" | "light.flicker"
+        | "sun.animate" | "sun.move" | "material.animate" | "material.keys" | "color.animate"
+        | "emissive.animate" | "property.animate" | "value.set" | "value.keys" | "animate" => {
+            "value.animate"
+        }
         "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
         | "fade.in" | "fade.out" => "node.fade",
         "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"

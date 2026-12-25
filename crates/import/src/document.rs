@@ -78,6 +78,25 @@ pub struct GChannel {
 pub struct GAnimation {
     pub name: Option<String>,
     pub channels: Vec<GChannel>,
+    pub changes: Vec<GChange>,
+}
+
+/// A light or a material by its place in the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GTarget {
+    Light(usize),
+    Material(usize),
+}
+
+/// How a number or colour of a light or material changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GChange {
+    pub on: GTarget,
+    /// `brightness` (lumens or lux) or `color` of a light; `base_color`, `metallic`,
+    /// `roughness`, `emissive` or `transmission` of a material.
+    pub what: &'static str,
+    /// Its keys; the node and path in it mean nothing.
+    pub by: GChannel,
 }
 
 /// What a surface has besides colour and gloss.

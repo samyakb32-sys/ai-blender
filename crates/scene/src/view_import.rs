@@ -1,8 +1,9 @@
 //! Cameras and lights out of an imported file.
 
-use crate::model::{Camera, CameraKey, Light, Scene, TICKS_PER_FRAME};
-use crate::ops::MAX_VALUE;
-use engine3d_import::document::{Document, GLightKind};
+use crate::model::{Camera, CameraKey, Light, Scene, Track, TICKS_PER_FRAME};
+use crate::ops::{MAX_TRACK_KEYS, MAX_VALUE};
+use engine3d_import::document::{Document, GLightKind, GTarget};
+use engine3d_protocol::Interpolation;
 use glam::{DMat4, DVec3};
 
 /// Most frames of a camera's way that are read.
@@ -31,6 +32,129 @@ fn aim(m: &DMat4) -> Option<(DVec3, DVec3, DVec3)> {
     let fine = eye.is_finite() && eye.abs().max_element() <= MAX_VALUE;
     let ahead = ahead.try_normalize()?;
     fine.then(|| (eye, ahead, up.normalize_or(DVec3::Y)))
+}
+
+/// First and last frame of a file's animation, and frames per second.
+fn span(scene: &Scene, doc: &Document) -> Option<(i64, i64, f64)> {
+    let times = doc.animations.first()?.channels.iter();
+    let times = times.flat_map(|c| [c.times.first(), c.times.last()]);
+    let (mut a, mut b) = (f64::MAX, f64::MIN);
+    for t in times.flatten().filter(|t| t.is_finite()) {
+        (a, b) = (a.min(*t), b.max(*t));
+    }
+    let rate = f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1));
+    let first = (a * rate).round().clamp(-1e12, 1e12) as i64;
+    let last = (b * rate).round().clamp(-1e12, 1e12) as i64;
+    Some((first, last.min(first.saturating_add(MOST_FRAMES)), rate))
+}
+
+/// The way of a light through the file's animation: tracks of its place and direction.
+pub fn light_way(
+    scene: &Scene,
+    doc: &Document,
+    node: usize,
+    under: &DMat4,
+    light: &Light,
+) -> Vec<(&'static str, Track)> {
+    let Some((first, last, rate)) = span(scene, doc).filter(|_| doc.moving().contains(&node))
+    else {
+        return Vec::new();
+    };
+    let (mut place, mut way) = (Vec::new(), Vec::new());
+    for f in first..=last {
+        let worlds = doc.worlds(&doc.places(Some(f as f64 / rate)));
+        if let Some((eye, ahead, _)) = aim(&(*under * worlds[node])) {
+            place.push((f * TICKS_PER_FRAME, eye.to_array().to_vec()));
+            way.push((f * TICKS_PER_FRAME, ahead.to_array().to_vec()));
+        }
+    }
+    let has = |name: &str| light.fields().iter().any(|f| f.name == name);
+    [("position", place), ("direction", way)]
+        .into_iter()
+        .filter(|(name, keys)| {
+            let first = keys.first().map(|k| k.1.clone()).unwrap_or_default();
+            let off = |v: &[f64]| v.iter().zip(&first).any(|(a, b)| (a - b).abs() > 1e-6);
+            has(name) && keys.iter().any(|k| off(&k.1))
+        })
+        .map(|(name, keys)| {
+            let interpolation = Interpolation::Linear;
+            let keys = thinned(keys);
+            (
+                name,
+                Track {
+                    interpolation,
+                    keys,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Without the keys that lie on the straight line between their neighbours.
+fn thinned(keys: Vec<(i64, Vec<f64>)>) -> Vec<(i64, Vec<f64>)> {
+    let mut kept: Vec<(i64, Vec<f64>)> = Vec::new();
+    for (i, (t, v)) in keys.iter().enumerate() {
+        let next = keys.get(i + 1);
+        let along = kept.last().zip(next).is_some_and(|(a, b)| {
+            let u = (t - a.0) as f64 / (b.0 - a.0) as f64;
+            let ends = a.1.iter().zip(&b.1);
+            ends.zip(v)
+                .all(|((a, b), v)| (a + (b - a) * u - v).abs() <= 1e-7 * (1.0 + v.abs()))
+        });
+        if !along {
+            kept.push((*t, v.clone()));
+        }
+    }
+    kept
+}
+
+/// Tracks of what a file changes about one light or material over time.
+pub fn changes(scene: &Scene, doc: &Document, on: GTarget) -> Vec<(&'static str, Track)> {
+    let rate = f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1));
+    let all = doc.animations.first().map_or(&[][..], |a| &a.changes);
+    let mut out = Vec::new();
+    for c in all.iter().filter(|c| c.on == on) {
+        let sun = matches!(on, GTarget::Light(i)
+            if matches!(doc.lights[i].kind, GLightKind::Directional { .. }));
+        let name = match c.what {
+            "brightness" if sun => "lux",
+            "brightness" => "lumens",
+            name => name,
+        };
+        let most = match name {
+            "lux" | "lumens" | "color" | "emissive" => MAX_VALUE,
+            _ => 1.0,
+        };
+        let fine = |t: &f64| t.is_finite() && t.abs() <= 1e9;
+        if c.by.times.len() > MAX_TRACK_KEYS
+            || !c.by.times.iter().all(fine)
+            || !c.by.values.iter().flatten().all(|v| v.is_finite())
+        {
+            continue;
+        }
+        let mut keys: Vec<(i64, Vec<f64>)> = Vec::with_capacity(c.by.times.len());
+        for (t, v) in c.by.times.iter().zip(&c.by.values) {
+            let tick = (t * rate * TICKS_PER_FRAME as f64).round() as i64;
+            let v = v.iter().map(|v| v.clamp(0.0, most)).collect();
+            match keys.last_mut() {
+                Some(last) if last.0 == tick => last.1 = v,
+                _ => keys.push((tick, v)),
+            }
+        }
+        let interpolation = if c.by.step {
+            Interpolation::Step
+        } else {
+            Interpolation::Linear
+        };
+        out.push((
+            name,
+            Track {
+                interpolation,
+                keys,
+            },
+        ));
+    }
+    out
 }
 
 /// The camera of a node, with its way through the file's animation. `under` is the world
@@ -67,16 +191,7 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
     if !doc.moving().contains(&node) {
         return Some(cam);
     }
-    let times = doc.animations.first()?.channels.iter();
-    let times = times.flat_map(|c| [c.times.first(), c.times.last()]);
-    let (mut a, mut b) = (f64::MAX, f64::MIN);
-    for t in times.flatten().filter(|t| t.is_finite()) {
-        (a, b) = (a.min(*t), b.max(*t));
-    }
-    let rate = f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1));
-    let first = (a * rate).round().clamp(-1e12, 1e12) as i64;
-    let last = (b * rate).round().clamp(-1e12, 1e12) as i64;
-    let last = last.min(first.saturating_add(MOST_FRAMES));
+    let (first, last, rate) = span(scene, doc)?;
     for f in first..=last {
         let Some((eye, ahead, _)) = world(Some(f as f64 / rate)) else {
             continue;

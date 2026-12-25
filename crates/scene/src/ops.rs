@@ -8,7 +8,9 @@ use crate::model::{
 };
 use base64::Engine as _;
 use engine3d_geometry::Mesh;
-use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, Nullable, Op, TrackPath};
+use engine3d_protocol::{
+    self as p, Ease, ErrorCode, ErrorInfo, Interpolation, Nullable, Op, TrackPath,
+};
 use glam::{DQuat, DVec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,10 +20,14 @@ mod geo;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
 #[path = "constraint_ops.rs"]
 mod constraint_ops;
+#[path = "ease.rs"]
+mod ease;
 #[path = "shape_keys.rs"]
 mod shape_keys;
 #[path = "skin_ops.rs"]
 mod skin_ops;
+#[path = "value_ops.rs"]
+mod value_ops;
 pub use constraint_ops::finish_batch;
 
 /// Maximum caller ID length.
@@ -250,6 +256,7 @@ pub fn apply_op_with(
         Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::MeshShapes(o) => shape_keys::mesh_shapes(scene, &cx, o, ch)?,
+        Op::ValueAnimate(o) => value_ops::value_animate(scene, &cx, o, ch)?,
         Op::NodeFade(o) => shape_keys::node_fade(scene, &cx, o, ch)?,
         Op::ShapeSet(o) => shape_keys::shape_set(scene, &cx, o, ch)?,
         Op::SkinCreate(o) => skin_ops::skin_create(scene, &cx, o, ch)?,
@@ -656,6 +663,7 @@ pub fn apply_op_with(
         }
         Op::LightDirectional(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
             let dir = finite3(&cx, "direction", o.direction.unwrap_or([-1.0, -2.0, -1.0]))?;
             let dir = DVec3::from_array(dir);
             if dir.length() < 1e-12 {
@@ -689,19 +697,18 @@ pub fn apply_op_with(
         }
         Op::LightSun(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
             let up = finite(&cx, "elevation_deg", o.elevation_deg.unwrap_or(40.0))?;
-            if !(0.0..=90.0).contains(&up) {
-                let m = "elevation_deg must be between 0 and 90";
+            if !(-18.0..=90.0).contains(&up) {
+                let m = "elevation_deg must be between -18 (night) and 90";
                 return Err(cx
                     .err(ErrorCode::InvalidValue, "elevation_deg", m)
                     .with_id(&o.id));
             }
             let around = finite(&cx, "azimuth_deg", o.azimuth_deg.unwrap_or(45.0))?;
-            let (y, flat) = up.to_radians().sin_cos();
-            let (x, z) = around.to_radians().sin_cos();
             let (lux, color) = crate::sky::sun(up);
             let light = Light::Directional {
-                direction: [-x * flat, -y, -z * flat],
+                direction: crate::values::from_sky(up, around),
                 lux,
                 color,
                 shadows: o.shadows.unwrap_or(true),
@@ -715,6 +722,7 @@ pub fn apply_op_with(
         }
         Op::LightPoint(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
             let position = finite3(&cx, "position", o.position)?;
             let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
             if lumens < 0.0 {
@@ -753,6 +761,7 @@ pub fn apply_op_with(
         }
         Op::LightSpot(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
             let position = finite3(&cx, "position", o.position)?;
             let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
             if lumens < 0.0 {
@@ -811,6 +820,7 @@ pub fn apply_op_with(
         }
         Op::LightArea(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
             let position = finite3(&cx, "position", o.position)?;
             let bad = |field: &str, message: &str| {
                 cx.err(ErrorCode::InvalidValue, field, message)
@@ -1828,29 +1838,24 @@ fn build_track(
         o.path,
         TrackPath::Rotation | TrackPath::RotationEulerDeg | TrackPath::RotationAxisAngleDeg
     );
-    let interpolation = o.interpolation.unwrap_or(if is_rot {
-        Interpolation::Slerp
-    } else {
-        Interpolation::Linear
-    });
-    if interpolation == Interpolation::Slerp && !is_rot {
+    let way = o
+        .interpolation
+        .unwrap_or(if is_rot { Ease::Slerp } else { Ease::Linear });
+    if way == Ease::Slerp && !is_rot {
         return Err(cx.err(
             ErrorCode::InvalidValue,
             "interpolation",
             "slerp applies to rotation tracks only",
         ));
     }
-    if interpolation == Interpolation::Linear && is_rot {
+    if way == Ease::Linear && is_rot {
         warnings.push(format!(
             "track {}/{:?}: linear rotation treated as slerp",
             o.node, o.path
         ));
     }
-    let interpolation = if is_rot && interpolation == Interpolation::Linear {
-        Interpolation::Slerp
-    } else {
-        interpolation
-    };
+    let interpolation = ease::stored(way, is_rot);
+    let curved = ease::curved(way);
 
     let mut prev_frame = i64::MIN;
     for (k, (frame, value)) in o.keys.iter().enumerate() {
@@ -1896,13 +1901,42 @@ fn build_track(
     let path = match o.path {
         TrackPath::Translation | TrackPath::Scale => {
             keys.extend(o.keys.iter().map(|(f, v)| (f * TICKS_PER_FRAME, v.clone())));
+            keys = ease::eased(cx, "keys", keys, way, |_| 1)?;
+            if curved && o.path == TrackPath::Scale {
+                // Going too far must not turn anything inside out.
+                for c in 0..3 {
+                    let least = o.keys.iter().map(|k| k.1[c]).fold(f64::INFINITY, f64::min);
+                    if least > 0.0 {
+                        keys.iter_mut()
+                            .for_each(|k| k.1[c] = k.1[c].max(least.min(1e-3)));
+                    }
+                }
+            }
             o.path
         }
         TrackPath::Rotation => {
             for (k, (f, v)) in o.keys.iter().enumerate() {
                 let q = quat_from_input(cx, &format!("keys/{k}/1"), [v[0], v[1], v[2], v[3]])?;
-                keys.push((f * TICKS_PER_FRAME, q.to_array().to_vec()));
+                let t1 = f * TICKS_PER_FRAME;
+                if let Some((t0, was)) = keys.last().filter(|_| curved).cloned() {
+                    let was = DQuat::from_slice(&was);
+                    keys.extend(eased_turn(was, q, t0, t1, way));
+                }
+                keys.push((t1, q.to_array().to_vec()));
             }
+            TrackPath::Rotation
+        }
+        TrackPath::RotationEulerDeg if curved => {
+            let angles = o.keys.iter();
+            let angles = angles.map(|(f, v)| (f * TICKS_PER_FRAME, v.clone()));
+            let least = curve_pieces(cx, o, way, |a, b| {
+                (0..3).map(|c| (b[c] - a[c]).abs()).fold(0.0, f64::max)
+            })?;
+            let angles = ease::eased(cx, "keys", angles.collect(), way, |k| least[k])?;
+            keys.extend(angles.iter().map(|(t, v)| {
+                let q = quat_from_euler_deg([v[0], v[1], v[2]]);
+                (*t, q.to_array().to_vec())
+            }));
             TrackPath::Rotation
         }
         TrackPath::RotationEulerDeg => {
@@ -1925,6 +1959,42 @@ fn build_track(
                     t1,
                     quat_from_euler_deg([v[0], v[1], v[2]]).to_array().to_vec(),
                 ));
+            }
+            TrackPath::Rotation
+        }
+        TrackPath::RotationAxisAngleDeg if curved => {
+            let mut axes = Vec::with_capacity(o.keys.len());
+            for (k, (_, v)) in o.keys.iter().enumerate() {
+                let field = format!("keys/{k}/1");
+                quat_from_axis_angle_input(cx, &field, [v[0], v[1], v[2], v[3]])?;
+                axes.push(DVec3::new(v[0], v[1], v[2]).normalize());
+            }
+            let turned = |axis: DVec3, deg: f64| {
+                let q = DQuat::from_axis_angle(axis, deg.to_radians());
+                q.to_array().to_vec()
+            };
+            let least = curve_pieces(cx, o, way, |a, b| (b[3] - a[3]).abs())?;
+            let deg = |k: usize| (o.keys[k].0 * TICKS_PER_FRAME, vec![o.keys[k].1[3]]);
+            let same = |k: usize| axes[k].dot(axes[k - 1]) > 1.0 - 1e-12;
+            if (1..axes.len()).all(same) {
+                let angles = (0..axes.len()).map(deg).collect();
+                let angles = ease::eased(cx, "keys", angles, way, |k| least[k])?;
+                keys.extend(angles.iter().map(|(t, v)| (*t, turned(axes[0], v[0]))));
+            } else {
+                // Each stretch by itself: about its axis, or the short way to the next one.
+                for k in 0..axes.len() {
+                    let (t1, v) = deg(k);
+                    if k > 0 && same(k) {
+                        let pair = vec![deg(k - 1), deg(k)];
+                        let mid = ease::eased(cx, "keys", pair, way, |_| least[k - 1])?;
+                        let mid = &mid[1..mid.len() - 1];
+                        keys.extend(mid.iter().map(|(t, v)| (*t, turned(axes[k], v[0]))));
+                    } else if let Some((t0, was)) = keys.last().cloned() {
+                        let (a, b) = (DQuat::from_slice(&was), turned(axes[k], v[0]));
+                        keys.extend(eased_turn(a, DQuat::from_slice(&b), t0, t1, way));
+                    }
+                    keys.push((t1, turned(axes[k], v[0])));
+                }
             }
             TrackPath::Rotation
         }
@@ -1962,6 +2032,10 @@ fn build_track(
         }
     };
 
+    if keys.len() > MAX_TRACK_KEYS {
+        let m = format!("curves are stored with a key per frame: more than {MAX_TRACK_KEYS}");
+        return Err(cx.err(ErrorCode::InvalidValue, "keys", m));
+    }
     if path == TrackPath::Rotation {
         // Make signs continuous so every interpolator (ours, glTF viewers) takes the same path.
         for i in 1..keys.len() {
@@ -1979,6 +2053,14 @@ fn build_track(
             }
         }
     }
+    let mut keys = ease::repeated(cx, keys, o.repeat, interpolation)?;
+    if path == TrackPath::Rotation && o.repeat.is_some() {
+        for i in 1..keys.len() {
+            if DQuat::from_slice(&keys[i - 1].1).dot(DQuat::from_slice(&keys[i].1)) < 0.0 {
+                keys[i].1.iter_mut().for_each(|v| *v = -*v);
+            }
+        }
+    }
     Ok((
         path,
         Track {
@@ -1986,4 +2068,40 @@ fn build_track(
             keys,
         },
     ))
+}
+
+/// What lies between two turns on the short way from one to the other.
+fn eased_turn(
+    a: DQuat,
+    b: DQuat,
+    from: i64,
+    to: i64,
+    way: Ease,
+) -> impl Iterator<Item = (i64, Vec<f64>)> {
+    let b = if a.dot(b) < 0.0 { -b } else { b };
+    let still = a.dot(b) > 1.0 - 1e-15;
+    ease::between(from, to, 24)
+        .filter(move |_| !still)
+        .map(move |(t, u)| {
+            let q = a.slerp(b, ease::share(way, u)).normalize();
+            (t, q.to_array().to_vec())
+        })
+}
+
+/// Pieces for each stretch of an eased turn, so that none of them turns by much more than 90
+/// degrees where it goes fastest.
+fn curve_pieces(
+    cx: &Ctx,
+    o: &p::TrackSet,
+    way: Ease,
+    turn: impl Fn(&[f64], &[f64]) -> f64,
+) -> Result<Vec<i64>, ErrorInfo> {
+    let fastest = if way == Ease::Elastic { 20.0 } else { 6.0 };
+    let pairs = o.keys.windows(2).enumerate();
+    pairs
+        .map(|(k, w)| {
+            let deg = turn(&w[0].1, &w[1].1) * fastest;
+            turn_pieces(cx, k + 1, deg, (w[1].0 - w[0].0) * TICKS_PER_FRAME, 0)
+        })
+        .collect()
 }

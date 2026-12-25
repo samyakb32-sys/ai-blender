@@ -4,7 +4,7 @@
 
 use crate::{export_glb, GlbOptions};
 use engine3d_geometry::Mesh;
-use engine3d_import::document::{Document, GChannel, GLightKind, GPath};
+use engine3d_import::document::{Document, GChannel, GLightKind, GPath, GTarget};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::model::{MeshAsset, Moves, Shapes, Skin};
 use engine3d_scene::{Light, Scene};
@@ -128,6 +128,17 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
         | Light::Area { shadows, .. }) = own.as_ref();
         l.shadows = *shadows;
     }
+    // What an area light was written as shines four times as far round.
+    let areas: Vec<bool> = doc
+        .lights
+        .iter()
+        .map(|l| matches!(l.kind, GLightKind::Area { .. }))
+        .collect();
+    for c in doc.animations.iter_mut().flat_map(|a| &mut a.changes) {
+        if matches!(c.on, GTarget::Light(i) if areas[i]) && c.what == "brightness" {
+            c.by.values.iter_mut().flatten().for_each(|v| *v /= 4.0);
+        }
+    }
 
     let rate = f64::from(scene.fps.0) / f64::from(scene.fps.1.max(1));
     let mut span: Option<(f64, f64)> = None;
@@ -135,7 +146,9 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
         let (a, b) = span.unwrap_or((t, t));
         span = Some((a.min(t), b.max(t)));
     };
-    for c in doc.animations.iter().flat_map(|a| &a.channels) {
+    let changes = doc.animations.iter().flat_map(|a| &a.changes);
+    let channels = doc.animations.iter().flat_map(|a| &a.channels);
+    for c in channels.chain(changes.map(|c| &c.by)) {
         [c.times.first(), c.times.last()]
             .into_iter()
             .flatten()
@@ -156,6 +169,37 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
 }
 
 impl Gathered<'_> {
+    /// How something of a light or material changes, if it does.
+    pub fn change(&self, on: GTarget, what: &str) -> Option<&GChannel> {
+        let all = &self.doc.animations.first()?.changes;
+        all.iter()
+            .find(|c| c.on == on && c.what == what)
+            .map(|c| &c.by)
+    }
+
+    /// How see-through a material is over time, if that changes: its alpha, less by what it
+    /// transmits, of which at most `most` counts.
+    pub fn solid(&self, m: usize, most: f64) -> Option<GChannel> {
+        let on = GTarget::Material(m);
+        let (color, clear) = (
+            self.change(on, "base_color"),
+            self.change(on, "transmission"),
+        );
+        let own = &self.doc.materials[m];
+        let mut out = color.or(clear)?.clone();
+        out.values = (out.times.iter())
+            .map(|t| {
+                let alpha = color.map_or(own.base_color[3], |c| c.at(*t)[3]);
+                let clear = clear.map_or(own.transmission, |c| c.at(*t)[0]);
+                vec![alpha.clamp(0.0, 1.0) * (1.0 - clear.min(most))]
+            })
+            .collect();
+        out.values
+            .iter()
+            .any(|v| *v != out.values[0])
+            .then_some(out)
+    }
+
     pub fn channel(&self, node: usize, path: GPath) -> Option<&GChannel> {
         let all = &self.doc.animations.first()?.channels;
         all.iter()

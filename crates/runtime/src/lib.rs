@@ -78,6 +78,9 @@ pub struct RenderJob {
     pub passes: Vec<String>,
     /// Fixed exposure; `None` lets the renderer choose and report it.
     pub exposure_ev100: Option<f64>,
+    /// Where lights change over time: the scene with all of them at their brightest, and the
+    /// same with a sun that goes up or down as it is now. The exposure is chosen by these.
+    pub brightest: Option<[Arc<Scene>; 2]>,
     /// 2x2 supersampling and soft shadows (`quality: "high"`).
     pub high_quality: bool,
     /// Khronos PBR Neutral instead of ACES.
@@ -1077,6 +1080,7 @@ impl Runtime {
             hdri,
             passes,
             exposure_ev100: req.exposure_ev100,
+            brightest: None,
             high_quality,
             tonemap,
             background: req.background,
@@ -1108,6 +1112,8 @@ impl Runtime {
             renderer.render(scene, &RenderJob { moved, ..job })?
         } else {
             // One render per frame, each with its frame's cameras and lights.
+            let changes = !scene.changers(engine3d_scene::Kind::Light).is_empty();
+            let brightest = changes.then(|| Arc::new(scene.brightest(None)));
             let mut all: Option<RenderOutput> = None;
             // Each image's place in the frame list, so a repeated frame keeps its slot.
             let mut slot: Vec<usize> = Vec::new();
@@ -1115,6 +1121,10 @@ impl Runtime {
                 let one = RenderJob {
                     frames: vec![f],
                     times: vec![job.time(j)],
+                    brightest: brightest.clone().map(|b| {
+                        let ticks = Scene::frame_to_ticks(job.time(j));
+                        [b, Arc::new(scene.brightest(Some(ticks)))]
+                    }),
                     ..job.clone()
                 };
                 let out = renderer.render(&v.apply(scene), &one)?;
@@ -1310,6 +1320,13 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
     for key in a.shape_tracks.keys().chain(b.shape_tracks.keys()) {
         let same = a.shape_tracks.get(key) == b.shape_tracks.get(key);
         if !same && b.nodes.contains_key(&key.0) && a.nodes.contains_key(&key.0) {
+            ch.updated.insert(key.0.clone());
+        }
+    }
+    for key in a.values.keys().chain(b.values.keys()) {
+        let same = a.values.get(key) == b.values.get(key);
+        let has = |s: &Scene| s.lights.contains_key(&key.0) || s.materials.contains_key(&key.0);
+        if !same && has(a) && has(b) {
             ch.updated.insert(key.0.clone());
         }
     }

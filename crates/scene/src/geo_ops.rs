@@ -1161,6 +1161,11 @@ pub(super) fn scene_import(
             }
         }
         scene.materials.insert(id.clone(), Arc::new(m));
+        let on = import::document::GTarget::Material(i);
+        for (name, track) in view_import::changes(scene, &doc, on) {
+            let slot = (id.clone(), name.to_owned());
+            scene.values.insert(slot, Arc::new(track));
+        }
         ch.create(&id);
         mat_ids.push(id);
     }
@@ -1372,11 +1377,17 @@ pub(super) fn scene_import(
             }
             if let Some(light) = view_import::light(&doc, i, &(under * worlds[i])) {
                 let id = fresh(scene, base())?;
+                let mut tracks = Vec::new();
                 if moving.contains(&i) {
-                    warnings.push(format!(
-                        "light '{id}' moves in the file; here it stays where it is at the \
-                         start"
-                    ));
+                    tracks = view_import::light_way(scene, &doc, i, &under, &light);
+                }
+                if let Some(l) = g.light {
+                    let on = import::document::GTarget::Light(l);
+                    tracks.extend(view_import::changes(scene, &doc, on));
+                }
+                for (name, track) in tracks {
+                    let slot = (id.clone(), name.to_owned());
+                    scene.values.insert(slot, Arc::new(track));
                 }
                 scene.lights.insert(id.clone(), Arc::new(light));
                 ch.create(&id);

@@ -598,6 +598,7 @@ fn animation(doc: &mut Document, scene: &ufbx::Scene) -> Result<(), String> {
             doc.animations.push(GAnimation {
                 name: name(&stack.element),
                 channels,
+                ..GAnimation::default()
             });
         }
     }

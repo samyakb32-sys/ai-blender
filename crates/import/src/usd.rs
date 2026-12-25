@@ -446,8 +446,8 @@ impl<'a> Reader<'a> {
         }
         if !self.channels.is_empty() {
             self.doc.animations.push(GAnimation {
-                name: None,
                 channels: std::mem::take(&mut self.channels),
+                ..GAnimation::default()
             });
         }
         if self.smooth > 0 {

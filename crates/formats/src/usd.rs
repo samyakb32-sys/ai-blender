@@ -4,7 +4,7 @@
 
 use crate::gather::{bound, gather, normals, parts_of, Gathered, Part};
 use engine3d_geometry::Mesh;
-use engine3d_import::document::{GChannel, GLightKind, GMaterial, GPath, GEOMETRY};
+use engine3d_import::document::{GChannel, GLightKind, GMaterial, GPath, GTarget, GEOMETRY};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::Scene;
 use glam::{DMat4, DQuat};
@@ -275,11 +275,11 @@ pub fn export(
 
     if !doc.materials.is_empty() {
         w.o.def("Scope", "Looks", &[]);
-        for (i, m) in doc.materials.iter().enumerate() {
+        for i in 0..doc.materials.len() {
             let name = w.materials[i].clone();
-            w.material(m, &name, &format!("/World/Looks/{name}"), &images, false);
+            w.material(i, &name, &format!("/World/Looks/{name}"), &images, false);
             if let Some(name) = w.painted.get(&i).cloned() {
-                w.material(m, &name, &format!("/World/Looks/{name}"), &images, true);
+                w.material(i, &name, &format!("/World/Looks/{name}"), &images, true);
             }
         }
         w.o.end();
@@ -633,8 +633,26 @@ impl Writer<'_> {
         o.line("token projection = \"perspective\"");
     }
 
+    /// The same over time, if it changes.
+    fn change(&mut self, attribute: &str, on: GTarget, what: &str, how: impl Fn(&[f64]) -> String) {
+        if let Some(c) = self.g.change(on, what) {
+            let keys = self.keys(c, how);
+            self.o.timed(attribute, &keys);
+        }
+    }
+
     fn light(&mut self, l: usize) {
+        let on = GTarget::Light(l);
         let l = &self.g.doc.lights[l];
+        let sun = matches!(l.kind, GLightKind::Directional { .. });
+        self.change("color3f inputs:color", on, "color", tuple);
+        self.change("float inputs:intensity", on, "brightness", |v| {
+            num(if sun {
+                v[0]
+            } else {
+                v[0] / std::f64::consts::PI
+            })
+        });
         let o = &mut self.o;
         let pi = std::f64::consts::PI;
         let mut set = |name: &str, v: String| o.line(format_args!("{name} = {v}"));
@@ -1113,14 +1131,8 @@ impl Writer<'_> {
 
     // Materials.
 
-    fn material(
-        &mut self,
-        m: &GMaterial,
-        name: &str,
-        path: &str,
-        images: &[String],
-        painted: bool,
-    ) {
+    fn material(&mut self, index: usize, name: &str, path: &str, images: &[String], painted: bool) {
+        let m: &GMaterial = &self.g.doc.materials[index];
         let own = m.name.as_deref().unwrap_or(name);
         let meta = if own == name {
             Vec::new()
@@ -1131,6 +1143,45 @@ impl Writer<'_> {
         let base = picture("base_color").filter(|_| !painted);
         let c = &m.base_color;
         let through = c[3].clamp(0.0, 1.0) * (1.0 - m.transmission);
+        // Over time: numbers and colours, or what a picture is multiplied by.
+        let on = GTarget::Material(index);
+        let mut plain: Vec<(&str, Vec<(f64, String)>)> = Vec::new();
+        let mut tint: Vec<(&str, Vec<(f64, String)>)> = Vec::new();
+        for (field, slot, attribute) in [
+            ("base_color", "base_color", "color3f inputs:diffuseColor"),
+            ("emissive", "emissive", "color3f inputs:emissiveColor"),
+            ("roughness", "metallic_roughness", "float inputs:roughness"),
+            ("metallic", "metallic_roughness", "float inputs:metallic"),
+        ] {
+            let Some(c) = self.g.change(on, field) else {
+                continue;
+            };
+            let first = |v: &[f64]| tuple(&v[..3]);
+            match (picture(slot), field) {
+                (Some(_), "base_color") if painted => {}
+                (None, "base_color") if painted => {}
+                (Some(_), "base_color") => {
+                    tint.push((
+                        "base",
+                        self.keys(c, |v| tuple(&[v[0], v[1], v[2], through])),
+                    ));
+                }
+                (Some(_), "emissive") => {
+                    tint.push((
+                        "glow",
+                        self.keys(c, |v| tuple(&[v[0], v[1], v[2], through])),
+                    ));
+                }
+                (Some(_), _) => {}
+                (None, "base_color" | "emissive") => plain.push((attribute, self.keys(c, first))),
+                (None, _) => plain.push((attribute, self.keys(c, |v| num(v[0])))),
+            }
+        }
+        if base.is_none() {
+            if let Some(c) = self.g.solid(index, 1.0) {
+                plain.push(("float inputs:opacity", self.keys(&c, |v| num(v[0]))));
+            }
+        }
         let o = &mut self.o;
         o.def("Material", name, &meta);
         o.line(format_args!(
@@ -1138,6 +1189,9 @@ impl Writer<'_> {
         ));
         o.def("Shader", "surface", &[]);
         o.line("uniform token info:id = \"UsdPreviewSurface\"");
+        for (attribute, keys) in &plain {
+            o.timed(attribute, keys);
+        }
         let mut slots: Vec<(&str, usize, String, String, &str)> = Vec::new();
         let wire = |o: &mut Out, input: &str, node: &str, output: &str| {
             o.line(format_args!(
@@ -1233,6 +1287,9 @@ impl Writer<'_> {
             o.line(format_args!("asset inputs:file = @./{}@", images[i]));
             o.line(format_args!("token inputs:sourceColorSpace = \"{space}\""));
             o.line(format_args!("float4 inputs:scale = {scale}"));
+            if let Some((_, keys)) = tint.iter().find(|t| t.0 == name) {
+                o.timed("float4 inputs:scale", keys);
+            }
             o.line(format_args!("float4 inputs:bias = {bias}"));
             o.line(format_args!(
                 "float2 inputs:st.connect = <{path}/uv.outputs:result>"

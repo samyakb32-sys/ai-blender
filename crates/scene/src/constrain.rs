@@ -6,7 +6,7 @@
 //! The authored (base) transform is never changed: the solve produces a [`Pose`] only.
 
 use crate::eval::{local_at, Pose};
-use crate::model::{axes_str, Camera, Constraint, Follower, Light, Rule, Scene};
+use crate::model::{axes_str, Camera, Constraint, Follower, Kind, Light, Rule, Scene};
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{Axis, BoundsMode, ErrorCode, ErrorInfo, Face};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -1078,6 +1078,7 @@ fn view_slots(c: &Constraint) -> &'static [&'static str] {
 /// Whether cameras or lights depend on the time or on nodes.
 pub fn has_views(scene: &Scene) -> bool {
     scene.constraints.values().any(|c| !c.on_node())
+        || scene.values.keys().any(|k| scene.lights.contains_key(&k.0))
         || scene.cameras.values().any(|c| !c.moves.is_empty())
 }
 
@@ -1089,6 +1090,10 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
         views.cameras = moving
             .map(|(id, c)| (id.clone(), c.at(pose.ticks)))
             .collect();
+        for id in scene.changers(Kind::Light) {
+            let now = scene.light_at(id, pose.ticks.unwrap_or(0.0));
+            views.lights.extend(now.map(|l| (id.to_owned(), l)));
+        }
     }
     let mut writer: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     for (cid, c) in scene.constraints.iter().filter(|(_, c)| !c.on_node()) {
@@ -1190,7 +1195,8 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
                 views.cameras.insert(c.node.clone(), cam);
             }
             Follower::Light => {
-                let mut light = scene.lights[c.node.as_str()].as_ref().clone();
+                let now = views.lights.get(c.node.as_str());
+                let mut light = now.unwrap_or(&scene.lights[c.node.as_str()]).clone();
                 let (Light::Spot {
                     position,
                     direction,
