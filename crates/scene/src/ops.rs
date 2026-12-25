@@ -12,7 +12,7 @@ use engine3d_protocol::{
     self as p, Ease, ErrorCode, ErrorInfo, Interpolation, Nullable, Op, TrackPath,
 };
 use glam::{DQuat, DVec3};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[path = "geo_ops.rs"]
@@ -374,16 +374,21 @@ pub fn apply_op_with(
                 o.rotation_axis_angle_deg,
                 o.scale,
             )?;
+            let (material, materials) = if o.material.is_none() && o.materials.is_empty() {
+                own_look(scene, o.mesh.as_deref())
+            } else {
+                (o.material.clone(), o.materials.clone())
+            };
             let node = Node {
                 parent: o.parent.clone(),
                 children: Vec::new(),
                 mesh: o.mesh.clone(),
-                material: o.material.clone(),
+                material,
                 local,
                 visible: o.visible.unwrap_or(true),
                 skin: o.skin.clone(),
                 shapes: Default::default(),
-                materials: o.materials.clone(),
+                materials,
                 whole: None,
                 one: false,
             };
@@ -2363,4 +2368,19 @@ fn curve_pieces(
             turn_pieces(cx, k + 1, deg, (w[1].0 - w[0].0) * TICKS_PER_FRAME, 0)
         })
         .collect()
+}
+
+/// The materials that carry a mesh's name: `MESH_mat`, and `MESH_TAG_mat` for faces with a tag.
+/// Lands and seas are made with them.
+fn own_look(scene: &Scene, mesh: Option<&str>) -> (Option<String>, BTreeMap<String, String>) {
+    let Some((id, asset)) = mesh.and_then(|m| Some((m, scene.meshes.get(m)?))) else {
+        return Default::default();
+    };
+    let there = |m: &String| scene.materials.contains_key(m);
+    let main = Some(format!("{id}_mat")).filter(there);
+    let tagged = asset
+        .tags
+        .iter()
+        .map(|t| (t.clone(), format!("{id}_{t}_mat")));
+    (main, tagged.filter(|t| there(&t.1)).collect())
 }

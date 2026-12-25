@@ -483,19 +483,46 @@ impl Land {
         let [nx, nz] = f.n;
         let places: Vec<DVec2> = (0..f.h.len()).map(|i| f.place(i)).collect();
         let on = |(p, h): (&DVec2, &f64)| [p.x, *h, p.y];
-        let uv = |i: u32| {
-            let p = places[i as usize] / 10.0;
-            [p.x as f32, p.y as f32]
+        // From above, but on walls from their side, so that no picture is stretched much.
+        let uvs = |corners: &[u32], wall: bool, [x, z]: [usize; 2]| -> Vec<[f32; 2]> {
+            let at = |i: u32| DVec3::from_array(on((&places[i as usize], &f.h[i as usize])));
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| at(corners[k]));
+            // The way a wide piece looks decides between sides, so that they change seldom.
+            let h = |x: usize, z: usize| at((z.min(nz - 1) * nx + x.min(nx - 1)) as u32);
+            let long = h(x + 5, z) - h(x.saturating_sub(4), z);
+            let deep = h(x, z + 5) - h(x, z.saturating_sub(4));
+            let wide = deep.cross(long).abs();
+            let own = (c - a).cross(d - b).normalize_or_zero().abs();
+            let clear = own.x.max(own.z) > 1.7 * own.x.min(own.z);
+            let side = if clear { own } else { wide };
+            let from = |p: DVec3| match () {
+                () if !wall || own.y > 0.68 => [p.x, p.z],
+                () if side.x > side.z => [p.z, -p.y],
+                () => [p.x, -p.y],
+            };
+            [a, b, c, d]
+                .map(|p| from(p / 10.0).map(|v| v as f32))
+                .to_vec()
+        };
+        let lies = self.lies(shaped);
+        // The kind that most of a face is; where two meet the line is ragged.
+        let tag = |corners: &[u32], x: usize, z: usize| {
+            let share = |k: usize| corners.iter().map(|i| lies[*i as usize].1[k]).sum::<f64>();
+            let most = (0..LIES.len()).max_by(|a, b| share(*a).total_cmp(&share(*b)))?;
+            let toss = random([x as i64, 0, z as i64], self.seed + 5) - 0.5;
+            let enough = if most == 0 { 2.9 } else { 2.0 };
+            (share(most) > enough + 1.2 * toss).then(|| LIES[most].to_owned())
         };
         let mut faces = Vec::with_capacity((nx - 1) * (nz - 1));
         for z in 0..nz - 1 {
             for x in 0..nx - 1 {
                 let i = (z * nx + x) as u32;
                 let indices = vec![i, i + nx as u32, i + nx as u32 + 1, i + 1];
+                let tag = tag(&indices, x, z);
                 faces.push(Face {
-                    uvs: indices.iter().map(|i| uv(*i)).collect(),
+                    uvs: uvs(&indices, tag.as_deref() == Some("rock"), [x, z]),
+                    tag,
                     indices,
-                    tag: None,
                 });
             }
         }
@@ -503,7 +530,7 @@ impl Land {
             positions: places.iter().zip(&f.h).map(on).collect(),
             faces,
             colors: if colored {
-                self.colors(shaped)
+                lies.iter().map(|l| l.0).collect()
             } else {
                 Vec::new()
             },
@@ -511,8 +538,8 @@ impl Land {
         }
     }
 
-    /// What grows or lies on it, as light.
-    fn colors(&self, shaped: &Shaped) -> Vec<[f32; 3]> {
+    /// What grows or lies on it: its colour, and how much of it is each of `LIES`.
+    fn lies(&self, shaped: &Shaped) -> Vec<([f32; 3], [f64; 4])> {
         const PEBBLES: DVec3 = DVec3::new(0.2, 0.18, 0.145);
         let f = &shaped.field;
         const SAND: DVec3 = DVec3::new(0.56, 0.42, 0.25);
@@ -533,6 +560,14 @@ impl Land {
                 let patch = layers(p / long * 9.0, self.seed + 80, 5);
                 let fine = layers(p / long * 60.0, self.seed + 81, 3);
                 let rock = ROCK.lerp(DARK, (0.5 + 0.8 * fine).clamp(0.0, 1.0));
+                // One thing over the others.
+                let mut share = [0.0; 4];
+                let over = |share: &mut [f64; 4], k: usize, part: f64| {
+                    share.iter_mut().for_each(|s| *s *= 1.0 - part);
+                    if let Some(s) = share.get_mut(k) {
+                        *s += part;
+                    }
+                };
                 let c = match self.kind {
                     Kind::Dunes => SAND.lerp(PALE, (0.4 + 0.5 * patch).clamp(0.0, 1.0)),
                     Kind::Canyon => {
@@ -543,6 +578,7 @@ impl Land {
                         let t = one + (next - one) * step(0.75, 1.0, bed.fract());
                         let wall = RED.lerp(PALE, t);
                         let flat = SAND.lerp(DRY, (0.45 + 0.6 * patch).clamp(0.0, 1.0));
+                        over(&mut share, 0, step(0.25, 0.6, steep));
                         flat.lerp(wall, step(0.25, 0.6, steep))
                     }
                     _ => {
@@ -560,6 +596,7 @@ impl Land {
                             Kind::Island => high * 0.3,
                             _ => high,
                         };
+                        over(&mut share, 0, bare.max(high * 0.8));
                         green.lerp(rock, bare.max(high * 0.8))
                     }
                 };
@@ -568,6 +605,7 @@ impl Land {
                         let beach = 0.045 * self.height * (1.0 + 0.6 * patch);
                         let wet = step(0.012 * self.height, -0.005 * self.height, h);
                         let sand = SAND.lerp(SAND * 0.45, wet);
+                        over(&mut share, 1, 1.0 - step(beach * 0.7, beach * 1.3, h));
                         sand.lerp(c, step(beach * 0.7, beach * 1.3, h))
                     }
                     _ => c,
@@ -578,6 +616,7 @@ impl Land {
                         // High up it lies on steeper ground too, but for walls.
                         let deep = step(0.0, 0.3, (h - from) / self.height);
                         let holds = 1.0 - step(0.75 + 0.75 * deep, 1.25 + deep, steep);
+                        over(&mut share, 2, lies * holds);
                         c.lerp(SNOW, lies * holds)
                     }
                     None => c,
@@ -594,14 +633,16 @@ impl Land {
                     (s.0.max(bare), s.1.max(step(0.03 * wide, -0.01 * wide, up)))
                 });
                 let c = c.lerp(PEBBLES * (1.0 - 0.6 * shore.1), shore.0);
-                (c * (1.0 + 0.25 * fine))
-                    .clamp(DVec3::ZERO, DVec3::ONE)
-                    .as_vec3()
-                    .to_array()
+                over(&mut share, 3, shore.0);
+                let c = (c * (1.0 + 0.25 * fine)).clamp(DVec3::ZERO, DVec3::ONE);
+                (c.as_vec3().to_array(), share)
             })
             .collect()
     }
 }
+
+/// Tags of faces of a land. The rest has none: grass, or sand on dunes and in canyons.
+pub const LIES: [&str; 4] = ["rock", "sand", "snow", "pebbles"];
 
 /// Dunes as a wind towards +X piles them up: slow up, steep down.
 fn dune(p: DVec2, seed: u64) -> f64 {

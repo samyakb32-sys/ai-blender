@@ -258,3 +258,59 @@ fn what_cannot_be_is_said() {
         assert_eq!(v["error"]["path"], format!("/ops/3/{at}"), "{v}");
     }
 }
+
+#[test]
+fn land_road_and_water_wear_their_own_materials() {
+    let rt = Runtime::new(Config::default());
+    let v = ask(
+        &rt,
+        json!([
+            {"op":"material.create","id":"land_snow_mat","base_color":[1,1,1,1]},
+            {"op":"material.create","id":"plain","base_color":[1,1,1,1]},
+            {"op":"mesh.terrain","id":"land","kind":"mountains","size":[300,300],"detail":96,"snow":50,
+             "lakes":[{"at":[0,0],"size":[60,50]}],"roads":[{"path":[[-140,120],[140,120]],"width":8}]},
+            {"op":"node.create","id":"ground","mesh":"land"},
+            {"op":"node.create","id":"water","mesh":"land_water"},
+            {"op":"node.create","id":"road","mesh":"land_road"},
+            {"op":"node.create","id":"other","mesh":"land","material":"plain"},
+            {"op":"node.create","id":"part","mesh":"land","materials":{"rock":"plain"}},
+            {"op":"mesh.terrain","id":"bare","kind":"dunes","detail":32,"colors":false},
+            {"op":"node.create","id":"bare_n","mesh":"bare"}
+        ]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let s = rt.session("s").lock().unwrap().snapshot();
+    let worn = |n: &str| {
+        let n = &s.nodes[n];
+        let tags: Vec<&str> = n.materials.keys().map(String::as_str).collect();
+        (n.material.as_deref(), tags.join(" "))
+    };
+    assert_eq!(
+        worn("ground"),
+        (Some("land_mat"), "pebbles rock snow".into())
+    );
+    assert_eq!(s.nodes["ground"].materials["rock"], "land_rock_mat");
+    assert_eq!(worn("water"), (Some("land_water_mat"), String::new()));
+    assert_eq!(worn("road"), (Some("land_road_mat"), String::new()));
+    assert_eq!(worn("other"), (Some("plain"), String::new()));
+    assert_eq!(worn("part"), (None, "rock".into()));
+    assert_eq!(worn("bare_n"), (None, String::new()));
+    // One that was there is left as it is.
+    assert!(s.materials["land_snow_mat"].textures.is_empty());
+    assert!(!s.materials["land_rock_mat"].textures.is_empty());
+
+    // A picture covers 10 m, on walls as well: nowhere is it stretched much.
+    let land = &s.meshes["land"].mesh;
+    let mut worst = 0.0f64;
+    for f in &land.faces {
+        if f.tag.as_deref() != Some("rock") {
+            continue;
+        }
+        let p = |k: usize| glam::DVec3::from_array(land.positions[f.indices[k] as usize]);
+        let t = |k: usize| glam::DVec2::from_array(f.uvs[k].map(f64::from)) * 10.0;
+        let real = (p(2) - p(0)).cross(p(3) - p(1)).length();
+        let flat = (t(2) - t(0)).perp_dot(t(3) - t(1)).abs();
+        worst = worst.max(real / flat.max(1e-9));
+    }
+    assert!((1.0..3.0).contains(&worst), "{worst}");
+}

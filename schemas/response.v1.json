@@ -4520,7 +4520,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope: show it with a white material of\nroughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, water with `lakes` and `rivers`, a road with `roads`.",
+          "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope and has materials of its own: name none in\n`node.create`. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, water with `lakes` and `rivers`, a road with `roads`.",
           "properties": {
             "closed": {
               "default": false,
@@ -5900,6 +5900,7 @@
               "type": "string"
             },
             "material": {
+              "description": "Without it and without `materials` a mesh wears the materials that carry its name, if there\nare such: `MESH_mat`, and `MESH_TAG_mat` on faces with a tag. Lands and seas have them.",
               "type": [
                 "string",
                 "null"
@@ -7562,7 +7563,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform and with\nthe material `ID_mat` that is made for it (ripples on dark blue-green). It has no bottom; rocks\nsimply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels\nand splashes.",
+          "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform and\nwithout a material: it wears `ID_mat`, made for it (ripples on dark blue-green). It has no bottom; rocks\nsimply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels\nand splashes.",
           "properties": {
             "at": {
               "description": "The level of the calm water, and the place where its net is finest: what the camera looks\nat. Default `[0, 0, 0]`.",
@@ -13202,7 +13203,7 @@
       "properties": {
         "lines": {
           "default": false,
-          "description": "White lines along both edges and dashes in the middle. The mesh of the roads then has its\nown colours: show it with a white material.",
+          "description": "White lines along both edges and dashes in the middle. The mesh of the roads then has its\nown colours, for its own material or a white one.",
           "type": "boolean"
         },
         "path": {

@@ -1487,7 +1487,8 @@ another give the inside a mesh of its own. `pull` needs points where it pulls: u
   calm water. Those that move on leave a wake, as high as their speed and weight make it (`wake` changes that).
   A boat without a deck shows water inside.
 - `foam` makes a second mesh, `ID_foam`: white caps, surf and the water that boats churn. `repeat` makes a clip without a jump.
-- Its materials are made too: `ID_mat` for the water, with ripples, and `ID_foam_mat`, a net of bubbles. `quality: "high"`
+- Its materials are made too: `ID_mat` for the water, with ripples, and `ID_foam_mat`, a net of bubbles. Nodes of the two
+  meshes wear them if they name no material. `quality: "high"`
   mirrors what stands on it.
 - In files it is heavy: with `detail` 64, `reach` 200 and without foam a GLB of six seconds has 9 MB instead of hundreds. Render with `"ground":false`.
 
@@ -1507,10 +1508,13 @@ crests do not curl over, spray does not fly and people do not splash in it; `mes
 ![An island with palms, a wood and a beach, and a sailing boat before it](docs/images/island.jpg)
 *`examples/landscape.jsonl`: two `mesh.terrain`, trees by `node.scatter`, the car by `node.move`, the sea by `mesh.ocean`*
 
+![Dunes with ripples in the sand, and the cracked walls of a canyon, seen from the ground](docs/images/ground.jpg)
+*Up close: a `mesh.terrain` of kind `dunes` and one of kind `canyon`, each shown by `{"op":"node.create","id":"ground","mesh":"land"}`*
+
 ```json
 {"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7,"lines":true}]},
-{"op":"node.create","id":"ground","mesh":"land","material":"white"},
-{"op":"node.create","id":"road","mesh":"land_road","material":"white"},
+{"op":"node.create","id":"ground","mesh":"land"},
+{"op":"node.create","id":"road","mesh":"land_road"},
 {"op":"model.create","id":"house","kind":"house","at":[-24,0,120],"on":"ground"},
 {"op":"camera.look_at","id":"cam","eye":[-4,1.7,196],"target":[-3,8,60],"on":"ground"},
 {"op":"node.scatter","id":"spruce","on":"ground","count":1500,"between_y":[3,80],"groves":90,"max_slope_deg":38,"avoid":["road","house"],"clear":3}
@@ -1519,8 +1523,11 @@ crests do not curl over, spray does not fly and people do not splash in it; `mes
 - `kind`: `mountains`, `hills`, `valley`, `island`, `dunes`, `canyon`. `size` in metres, `height` from the lowest ground
   to the highest, `seed` for another one, `detail` for cells along the longest side (256; 768 at most).
 - The ground rises while rivers cut into it, then rain and slides wear it: `wear` 0 is fresh and sharp, 1 as in nature, 3 old.
-- It has its own colours by height and slope: grass, woods, rock, sand, and snow from `snow` metres up. Show it with
-  a white material of roughness 0.95; `"colors":false` leaves them out.
+- It has its own colours by height and slope: grass, woods, rock, sand, and snow from `snow` metres up, and materials with
+  fine detail for close views: tufts, wind ripples in sand, cracked rock, pebbles by the water. A node of it that names no
+  material wears them. `"colors":false` leaves both out. They cost about a second and some 3 MB of pictures each in files;
+  a material of your own (white, roughness 0.95, keeps the colours) goes on all of it, or by `materials` on faces tagged
+  `rock`, `sand`, `snow` and `pebbles`.
 - `level` makes places flat for a house, `roads` cuts and fills the ground along a path and makes its surface as a
   second mesh, `ID_road`. The response notes the heights. Cars drive on it with `node.move` and `"on":"road"`.
 - `lakes` and `rivers` sink into the ground, with shores of sand and pebbles, and share one mesh for their water, `ID_water`, dark
@@ -1535,8 +1542,7 @@ crests do not curl over, spray does not fly and people do not splash in it; `mes
 - `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
   roads and houses (`avoid`, `clear`). A camera in `avoid` keeps its view: nothing stands between it and what it looks at.
 - An `island` has its beach at y = 0, where `mesh.ocean` lies (name it in its `shore`), and the sea floor beyond.
-- `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
-  gets a white material too.
+- `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours, for a white material if not its own.
 
 It is one surface of heights: no caves and no overhangs, and right before the camera the cells show: give it more `detail`, or grass
 ([`grass.create`](#meadows)).
@@ -1548,14 +1554,14 @@ It is one surface of heights: no caves and no overhangs, and right before the ca
 
 ```json
 {"op":"mesh.terrain","id":"land","kind":"valley","closed":true,"size":[640,640],"lakes":[{"at":[-20,60],"size":[125,180]}],"rivers":[{"path":[[40,-215],[-14,-130],[16,-70],[-12,20]],"width":10}]},
-{"op":"material.nodes","id":"wet","base_color":[1,1,1],"roughness":0.05,"tile":10,"height":"0.004*noise(uv*vec3(9,14,1)) + 0.0015*noise(uv*vec3(26,34,1) + 3)"},
-{"op":"node.create","id":"water","mesh":"land_water","material":"wet"},
+{"op":"node.create","id":"water","mesh":"land_water"},
 {"op":"model.create","id":"boat","kind":"sailboat","at":[6,-0.15,84],"on":"water"}
 ```
 
-- `quality: "high"` mirrors mountains, trees and clouds; `standard` only the sky. Bumps as low as above make a calm lake;
-  five times as high, a breezy one that glitters. The water runs down the river 15 m in ten seconds with
-  `{"op":"value.animate","id":"wet","keys":{"texture_offset":[[0,[0,0]],[300,[0,1.5]]]}}`; ripples on the lake drift with it.
+- `quality: "high"` mirrors mountains, trees and clouds; `standard` only the sky. Its material `land_water_mat` is that of a calm lake.
+  For a breezy one that glitters: `{"op":"material.nodes","id":"windy","base_color":[1,1,1],"roughness":0.05,"tile":10,"height":"0.02*noise(uv*vec3(9,14,1)) + 0.008*noise(uv*vec3(26,34,1) + 3)"}`.
+  The water runs down the river 15 m in ten seconds with
+  `{"op":"value.animate","id":"land_water_mat","keys":{"texture_offset":[[0,[0,0]],[300,[0,1.5]]]}}`; ripples on the lake drift with it.
 - `level` of a lake sets its height, else it takes that of the low ground round it; the note says it. `on: "water"` puts boats
   on it, `avoid: ["water"]` keeps trees out.
 - Rivers are at least two cells wide (`detail` makes cells smaller). There are no waterfalls, no waves on the shore, and one

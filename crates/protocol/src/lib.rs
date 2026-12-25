@@ -1082,7 +1082,7 @@ pub struct TerrainRoad {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
     /// White lines along both edges and dashes in the middle. The mesh of the roads then has its
-    /// own colours: show it with a white material.
+    /// own colours, for its own material or a white one.
     #[serde(default)]
     pub lines: bool,
 }
@@ -1119,8 +1119,8 @@ pub struct TerrainRiver {
 }
 
 /// A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or
-/// the sea) at y = 0. It is coloured by height and slope: show it with a white material of
-/// roughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level
+/// the sea) at y = 0. It is coloured by height and slope and has materials of its own: name none in
+/// `node.create`. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level
 /// place for a house with `level`, water with `lakes` and `rivers`, a road with `roads`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2713,8 +2713,8 @@ pub struct MeshRope {
 }
 
 /// Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The
-/// result is a mesh in world coordinates: show it with a `node.create` without a transform and with
-/// the material `ID_mat` that is made for it (ripples on dark blue-green). It has no bottom; rocks
+/// result is a mesh in world coordinates: show it with a `node.create` without a transform and
+/// without a material: it wears `ID_mat`, made for it (ripples on dark blue-green). It has no bottom; rocks
 /// simply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels
 /// and splashes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -3051,6 +3051,8 @@ pub struct NodeCreate {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<String>,
+    /// Without it and without `materials` a mesh wears the materials that carry its name, if there
+    /// are such: `MESH_mat`, and `MESH_TAG_mat` on faces with a tag. Lands and seas have them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
     /// Other materials for some faces, by their tag: `{"inside": "gold", "lid": "wood"}`.

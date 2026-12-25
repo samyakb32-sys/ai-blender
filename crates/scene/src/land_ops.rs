@@ -1,13 +1,15 @@
 //! Landscapes.
 
 use super::super::{finite, new_id, Changes, Ctx};
+use super::node_ops::material_nodes;
 use super::physics_ops::{invalid, ranged};
 use super::positive;
 use crate::model::{MeshAsset, Scene};
-use engine3d_geometry::land::{surface, Kind, Lake, Land, Level, River, Road, Shaped, Water};
+use engine3d_geometry::land::{surface, Kind, Lake, Land, Level, River, Road, Shaped, Water, LIES};
 use engine3d_geometry::{Face, Mesh};
-use engine3d_protocol::{self as p, ErrorInfo, TerrainKind};
+use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, TerrainKind};
 use glam::{DVec2, DVec3};
+use serde_json::json;
 
 const MAX_PLACES: usize = 100;
 const MAX_POINTS: usize = 500;
@@ -242,8 +244,17 @@ pub fn mesh_terrain(
         };
     }
     ch.notes.push(note);
+    let there = LIES.map(|t| mesh.faces.iter().any(|f| f.tag.as_deref() == Some(t)));
     scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
     ch.create(&o.id);
+    let grass = !matches!(kind, Kind::Dunes | Kind::Canyon);
+    if o.colors != Some(false) {
+        let first = if grass { "grass" } else { "sand" };
+        ground_look(scene, cx, &format!("{}_mat", o.id), first, ch)?;
+        for (tag, _) in LIES.iter().zip(there).filter(|t| t.1) {
+            ground_look(scene, cx, &format!("{}_{tag}_mat", o.id), tag, ch)?;
+        }
+    }
     if !waters.is_empty() {
         let top = surface(&field, &waters);
         if top.faces.is_empty() {
@@ -252,9 +263,7 @@ pub fn mesh_terrain(
                 "none of the water lies above the ground".into(),
             ));
         }
-        ch.notes.push(format!(
-            "{water_id} is the water, coloured by depth: show it with a white material of roughness 0.05"
-        ));
+        ground_look(scene, cx, &format!("{water_id}_mat"), "water", ch)?;
         scene.meshes.insert(water_id.clone(), MeshAsset::new(top));
         ch.create(&water_id);
     }
@@ -263,17 +272,110 @@ pub fn mesh_terrain(
         for ((r, way), asked) in land.roads.iter().zip(&ways).zip(&o.roads) {
             pave(&mut strip, way, r.width, field.cell, asked.lines);
         }
-        if o.roads.iter().any(|r| r.lines) {
-            ch.notes.push(format!(
-                "{road_id} has its own colours: show it with a white material"
-            ));
-        } else {
+        // Without lines it has no colours, for a material that brings them.
+        let lines = o.roads.iter().any(|r| r.lines);
+        if !lines {
             strip.colors.clear();
+        }
+        if o.colors != Some(false) {
+            let kind = if lines { "lined road" } else { "road" };
+            ground_look(scene, cx, &format!("{road_id}_mat"), kind, ch)?;
         }
         scene.meshes.insert(road_id.clone(), MeshAsset::new(strip));
         ch.create(&road_id);
     }
     Ok(())
+}
+
+/// Fine detail of a kind of ground over 10 m; the mesh brings the colour.
+fn ground_look(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    kind: &str,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    // One that is there already is what is wanted.
+    if new_id(scene, cx, id).is_err() {
+        return Ok(());
+    }
+    let mut m = match kind {
+        // A light breeze on it.
+        "water" => json!({
+            "base_color": "1",
+            "roughness": "0.05",
+            "height": "0.004*noise(uv*vec3(9,14,1)) + 0.0015*noise(uv*vec3(26,34,1) + 3)",
+        }),
+        "road" | "lined road" => json!({
+            "base_color": format!(
+                "{}*(1 + 0.7*(noise(uv*vec3(90,90,1), 3) - 0.5))",
+                if kind == "road" { 0.05 } else { 0.9 }
+            ),
+            "roughness": "0.9",
+            "height": "0.004*noise(uv*vec3(110,110,1), 2)",
+        }),
+        // Tufts and blades, with earth between them.
+        "grass" => json!({
+            "let": {
+                "tufts": "noise(uv*vec3(60,60,1), 3)",
+                "blades": "noise(uv*vec3(230,190,1) + 5, 3)",
+            },
+            "base_color": "vec3(0.83, 0.83, 0.77)*(1 + 0.9*(tufts - 0.5) + 1.4*(blades - 0.5))",
+            "roughness": "0.95",
+            "height": "0.035*tufts + 0.03*blades",
+        }),
+        // Ripples of the wind, here and there blown away.
+        "sand" => json!({
+            "let": {
+                "bend": "noise(uv*vec3(5,5,1), 3)",
+                "waves": "0.5 + 0.5*sin(6.2832*(70*uv.x + 1.6*bend + 0.35*noise(uv*vec3(17,17,1) + 2)))",
+                "there": "smoothstep(0.35, 0.6, noise(uv*vec3(3,3,1) + 9, 3))",
+                "grains": "noise(uv*vec3(250,250,1) + 4, 2)",
+            },
+            "base_color": "0.8*(1 + 0.08*(waves - 0.5)*there + 0.4*(grains - 0.5))",
+            "roughness": "0.95",
+            "height": "0.012*pow(waves, 1.4)*there + 0.006*grains + 0.02*bend",
+        }),
+        // Blocks with cracks between them, worn and pitted.
+        "rock" => json!({
+            "let": {
+                "w": "uv*vec3(1,1,1) + 0.02*noise(uv*vec3(8,8,1), 3)",
+                "big": "smoothstep(0, 0.12, cells(w*vec3(7,5,1)).y)",
+                "small": "smoothstep(0, 0.16, cells(w*vec3(24,17,1) + 3).y)",
+                "worn": "ridged(uv*vec3(12,12,1), 5)",
+                "pits": "noise(uv*vec3(120,120,1), 3)",
+            },
+            "base_color": "0.89*(0.45 + 0.3*big + 0.15*small + 0.25*worn + 0.9*(pits - 0.5))",
+            "roughness": "0.88",
+            "height": "0.16*big + 0.05*small + 0.12*worn + 0.02*pits",
+        }),
+        "snow" => json!({
+            "let": {
+                "drift": "noise(uv*vec3(4,7,1), 4)",
+                "crust": "noise(uv*vec3(160,160,1), 3)",
+            },
+            "base_color": "0.9*(1 + 0.12*(crust - 0.5))",
+            "roughness": "0.6 + 0.3*crust",
+            "height": "0.12*drift + 0.006*crust",
+        }),
+        _ => json!({
+            "let": {
+                "w": "uv + 0.004*noise(uv*vec3(60,60,1))",
+                "big": "cells(w*vec3(75,75,1))",
+                "small": "cells(w*vec3(170,170,1) + 3)",
+                "stone": "smoothstep(0, 0.35, big.y)",
+                "grit": "smoothstep(0, 0.4, small.y)",
+            },
+            "base_color": "1.22*(0.45 + 0.5*stone + 0.25*grit + 0.7*(big.z - 0.5)*stone)",
+            "roughness": "0.75",
+            "height": "0.05*stone + 0.015*grit",
+        }),
+    };
+    m["id"] = json!(id);
+    m["tile"] = json!(10);
+    let m: p::MaterialNodes = serde_json::from_value(m)
+        .map_err(|e| ErrorInfo::new(ErrorCode::Internal, e.to_string()))?;
+    material_nodes(scene, cx, &m, ch)
 }
 
 const ASPHALT: [f32; 3] = [0.05, 0.05, 0.054];
