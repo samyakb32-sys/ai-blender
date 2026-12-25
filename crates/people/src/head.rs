@@ -2,6 +2,7 @@
 
 use crate::hair::{hairline, lock};
 use crate::sheet::Sheet;
+use crate::teeth;
 use crate::{blend, paint, step, Beard, Body, Color, HairStyle, Look, Part};
 use engine3d_geometry::bvh::{Bvh, Tri};
 use engine3d_geometry::noise::noise;
@@ -272,7 +273,6 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
     let mut shapes = body.shapes(&[]);
     for row in ["upper_teeth", "lower_teeth", "tongue"] {
         let (mut s, from) = body.sheet(row, |_| true);
-        s.paint.fill([0.62, 0.56, 0.46]);
         let own = body.shapes(&from);
         if row == "tongue" {
             s.paint.fill([0.36, 0.09, 0.085]);
@@ -289,6 +289,22 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             } else {
                 all.extend(own);
             }
+        }
+        if row != "tongue" {
+            // The teeth go with the part of the jaw they stand in.
+            let (teeth, holds) = teeth::row(body, &mut s, row == "upper_teeth");
+            for (_, all) in &mut shapes {
+                let start = all.len() - s.points.len();
+                let of = |hold: &teeth::Hold| {
+                    let each = hold
+                        .iter()
+                        .map(|(i, w)| (all[start + *i as usize], *w as f32));
+                    each.fold([0.0; 3], |sum, (d, w)| [0, 1, 2].map(|k| sum[k] + d[k] * w))
+                };
+                let more: Vec<[f32; 3]> = holds.iter().map(of).collect();
+                all.extend(more);
+            }
+            s.join(teeth);
         }
         inner.join(s);
     }

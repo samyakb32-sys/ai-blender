@@ -164,6 +164,8 @@ pub enum Op {
     CharacterCreate(CharacterCreate),
     #[serde(rename = "character.move")]
     CharacterMove(CharacterMove),
+    #[serde(rename = "character.speak")]
+    CharacterSpeak(CharacterSpeak),
     #[serde(rename = "character.play")]
     CharacterPlay(CharacterPlay),
     #[serde(rename = "joints.swing")]
@@ -281,6 +283,7 @@ impl Op {
             Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
+            Op::CharacterSpeak(_) => "character.speak",
             Op::CharacterPlay(_) => "character.play",
             Op::JointsSwing(_) => "joints.swing",
             Op::CharacterHold(_) => "character.hold",
@@ -3466,6 +3469,41 @@ pub struct CharacterPlay {
     pub source_joints: Option<CharacterJoints>,
 }
 
+/// Have a character say something: its lips form the words, it blinks, raises its brows and nods.
+/// Give `text`, a recording (`path`), or both. From a recording alone the lips follow its sound,
+/// in any language; with the text as well they form each word where it is said. Works on people of
+/// `character.create`, on animals (their jaw moves), and on imported faces with shapes such as
+/// `jawOpen` or `viseme_aa`. What the face and head did before stays under it. Call it after
+/// `character.move`. The notes tell at which frame each word begins (for subtitles) and what to
+/// put into a film's `sound` to hear it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterSpeak {
+    pub character: String,
+    /// The words, in English or Hindi (Devanagari). Other languages: as they sound, in Latin
+    /// letters, or only the recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The recorded voice: a .wav, .mp3 or .ogg under the asset root, at most 2 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Frame it begins at, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// How long the text takes. Default an easy pace, about 2.5 words a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// How far the mouth goes: 1 (default) talks, 0.5 mumbles, 1.6 shouts; 0 to 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Only the lips move: no blinks, brows and nods. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<bool>,
+    /// Which nods and blinks. Default: from the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 /// Chains of joints or nodes that lag behind what carries them, swing on and come to rest: a
 /// tail, ears, an antenna, a chain, an earring, a lamp on its cable. Call it last, after
 /// everything that moves what carries them; it writes their rotations. The hair and
@@ -4723,7 +4761,7 @@ pub struct FilmTitle {
     pub fade: Option<f64>,
 }
 
-/// One sound of a film. What is heard: one of `make`, `tune` and `file`. When: `at`, `frame`,
+/// One sound of a film. What is heard: one of `make`, `tune`, `say` and `file`. When: `at`, `frame`,
 /// or `hits` (each time something lands); by default from the start.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -4745,6 +4783,14 @@ pub struct Sound {
     /// For a tune: beats a minute, default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bpm: Option<f64>,
+    /// Words said by a made voice, in time with `character.speak` of the same text. It sounds like
+    /// a machine from the 1980s: good for robots and to try things out; for people give a
+    /// recording as `file`. `seconds` sets its pace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub say: Option<String>,
+    /// For `say`: `man` (default), `woman`, `child`, `deep` or `robot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
     /// A sound file (.wav, .mp3 or .ogg) under the asset root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
@@ -5476,6 +5522,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "character.move" => {
             r#"{"op":"character.move","character":"body","steps":[{"kind":"walk","to":[0,0,3]},{"kind":"stand","seconds":2,"arms":"wave"}]}"#
         }
+        "character.speak" => {
+            r#"{"op":"character.speak","character":"mia","text":"Hello there! How are you?","from":15}"#
+        }
         "character.play" => {
             r#"{"op":"character.play","character":"mia","path":"dance.bvh","times":2}"#
         }
@@ -5583,6 +5632,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "character.grab" | "character.grip" | "character.pick_up" | "character.pickup"
         | "character.carry" | "character.take" | "character.give" | "character.attach"
         | "character.reach" | "hand.grip" | "hand.hold" | "node.hold" => "character.hold",
+        "character.talk" | "character.say" | "character.lipsync" | "character.lip_sync"
+        | "character.speech" | "character.voice" | "speech.create" | "speak" | "say" | "talk"
+        | "animal.speak" | "animal.talk" | "face.speak" | "lipsync" => "character.speak",
         "motion.play" | "motion.import" | "motion.retarget" | "animation.play"
         | "animation.retarget" | "animation.import" | "character.motion" | "character.mocap"
         | "character.dance" | "character.retarget" | "mocap.import" | "bvh.import"

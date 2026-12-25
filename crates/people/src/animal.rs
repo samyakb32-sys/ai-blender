@@ -4,6 +4,7 @@
 //! Built standing, looking along +Z with their left at +X; the ground is y = 0.
 
 use crate::hair::lock;
+use crate::muzzle::{Lips, Sides};
 use crate::sheet::Sheet;
 use crate::{blend, paint, step, Color, Joint, Part, Weights};
 use engine3d_geometry::noise::random;
@@ -783,12 +784,31 @@ pub fn animal(look: &Look) -> Animal {
     face(&mut m, &b, look, &from, head);
 
     let made = sculpt(&m.clay, paint(color), DETAIL, u64::MAX);
-    let mesh = made.map_or_else(|_| empty(), |s| s.mesh);
-    let weights: Vec<Weights> = mesh
+    let mut mesh = made.map_or_else(|_| empty(), |s| s.mesh);
+    let mut weights: Vec<Weights> = mesh
         .positions
         .iter()
         .map(|p| m.weights(DVec3::from_array(*p)))
         .collect();
+    // The mouth, cut open.
+    let smile = lips(&m, &b, look, &from);
+    let seen = |p: DVec3| [(p - brain).dot(ahead), (p - brain).dot(crown)];
+    let lips = Lips {
+        origin: brain,
+        ahead,
+        up: crown,
+        line: smile[1..].iter().rev().map(|(p, _)| seen(*p)).collect(),
+        hinge: -0.1 * s,
+        wide: m0,
+        head: head as u8,
+        jaw: jaw as u8,
+    };
+    let mut inner = Sheet::default();
+    if !mesh.faces.is_empty() {
+        let sides = lips.cut(&mut mesh, &mut weights);
+        inner = lips.inside(&sides, |p| field(&m.clay, p));
+        mouth(&mut m, &b, &lips, &smile, &sides);
+    }
     let mut coat = Coat {
         m: &m,
         b: &b,
@@ -825,6 +845,18 @@ pub fn animal(look: &Look) -> Animal {
             double_sided: true,
         });
     }
+    if !inner.faces.is_empty() {
+        let (mesh, weights) = inner.mesh("mouth");
+        parts.push(Part {
+            name: "mouth",
+            mesh,
+            weights,
+            shapes: Vec::new(),
+            color: [1.0; 3],
+            roughness: 0.4,
+            double_sided: true,
+        });
+    }
     parts.push(eyes.part("eyes", 0.06));
     parts.push(std::mem::take(&mut m.hard).part("horn", 0.35));
 
@@ -846,7 +878,123 @@ pub fn animal(look: &Look) -> Animal {
 
 type From<'a> = &'a dyn Fn(f64, f64, f64) -> DVec3;
 
-/// Nose, mouth and horns.
+/// The line of the mouth on the left, down from the nose and back; how thick it is drawn.
+fn lips(m: &Model, b: &Build, look: &Look, from: From) -> Vec<(DVec3, f64)> {
+    let (s, m1) = (b.skull, b.muzzle_r[1]);
+    let ahead = (from(1.0, 0.0, 0.0) - from(0.0, 0.0, 0.0)).normalize();
+    let up = (from(0.0, 1.0, 0.0) - from(0.0, 0.0, 0.0)).normalize();
+    let low = if b.hoof { -0.55 } else { -0.35 };
+    let reach = if look.kind == Kind::Cat { 0.3 } else { 0.62 };
+    let n = 12;
+    let one = |i: usize| {
+        let t = i as f64 / n as f64;
+        let c = from(
+            b.muzzle - m1 - t * (b.muzzle * reach - m1 * 0.5),
+            -0.30 * s,
+            0.0,
+        );
+        let turn = (t * 3.0).min(1.0) * 1.35;
+        let way = ahead * turn.cos() + DVec3::X * turn.sin();
+        let curl = 0.25 * step(0.6, 1.0, t) + if t == 0.0 { 0.25 } else { 0.0 };
+        let at = m.surface(c, way + up * (low + curl));
+        let at = at + m.out(at).0 * 0.0016;
+        (at, 0.0032 * (1.0 - 0.7 * step(0.6, 1.0, t)))
+    };
+    (0..=n).map(one).collect()
+}
+
+/// Lips, tongue and teeth.
+fn mouth(m: &mut Model, b: &Build, lips: &Lips, line: &[(DVec3, f64)], sides: &Sides) {
+    let dark: Color = [0.012, 0.008, 0.008];
+    let (head, jaw) = (usize::from(lips.head), usize::from(lips.jaw));
+    let (corner, front) = (lips.corner(), sides.front());
+    let long = front - corner;
+    for x in [1.0, -1.0] {
+        let line = line.iter().map(|(p, r)| (p.with_x(p.x * x), *r));
+        let line: Vec<_> = line.collect();
+        m.hard.horn(&line, |_| dark, head);
+        let first = m.hard.points.len();
+        m.hard.horn(&line[1..], |_| dark, jaw);
+        for i in first..m.hard.points.len() {
+            let [a, ..] = lips.local(m.hard.points[i]);
+            m.hard.weights[i] = lips.hold(a, 0.0);
+        }
+    }
+    // The tongue, on the floor.
+    let first = m.hard.points.len();
+    let turn = DQuat::from_mat3(&glam::DMat3::from_cols(DVec3::NEG_X, lips.up, lips.ahead));
+    let rings = (0..=10).map(|i| {
+        let t = f64::from(i) / 10.0;
+        let a = corner - 0.1 * long + (0.97 * long) * t;
+        let half = sides.half(a.max(corner + 1e-4));
+        let round = (1.0 - ((t - 0.55) / 0.46).max(0.0).powi(3)).max(0.0).sqrt();
+        let size = [half * 0.56 * round, half * 0.15 * round];
+        let at = lips.at(a, lips.high(a) - half * 0.24, 0.0);
+        let c = blend([0.20, 0.05, 0.05], [0.52, 0.19, 0.18], step(0.0, 0.6, t));
+        (at, size, turn, c)
+    });
+    m.hard.rings(&rings.collect::<Vec<_>>(), jaw);
+    for i in first..m.hard.points.len() {
+        let [a, ..] = lips.local(m.hard.points[i]);
+        m.hard.weights[i] = lips.hold(a, lips.wide);
+    }
+    // Teeth: how far back from the front, how far out, how long and how thick, of which jaw.
+    let m1 = b.muzzle_r[1];
+    let mut teeth: Vec<[f64; 5]> = Vec::new();
+    if b.hoof {
+        for jaw in [1.0, -1.0] {
+            for k in 0..4 {
+                let k = f64::from(k);
+                teeth.push([0.05 + 0.012 * k * k, 0.12 + 0.24 * k, 0.24, 0.13, jaw]);
+            }
+            for k in 0..5 {
+                teeth.push([0.42 + 0.09 * f64::from(k), 0.72, 0.13, 0.15, jaw]);
+            }
+        }
+    } else {
+        teeth.push([0.15, 0.76, 0.52, 0.12, 1.0]);
+        teeth.push([0.09, 0.72, 0.44, 0.11, -1.0]);
+        for jaw in [1.0, -1.0] {
+            for k in 0..3 {
+                let k = f64::from(k);
+                teeth.push([0.035 + 0.01 * k * k, 0.14 + 0.24 * k, 0.17, 0.065, jaw]);
+            }
+            for k in 0..5 {
+                let k = f64::from(k);
+                teeth.push([0.27 + 0.095 * k, 0.80, 0.2 + 0.03 * k, 0.10, jaw]);
+            }
+        }
+    }
+    let ivory = |t: f64| blend([0.62, 0.52, 0.36], [0.78, 0.73, 0.62], t);
+    for [back, out, tall, thick, way] in teeth {
+        let a = front - back * long;
+        for x in [1.0, -1.0] {
+            let half = sides.half(a);
+            let root = lips.at(a, lips.high(a) + way * 0.06 * m1, x * half * out);
+            // Shorter where it would come through the skin of the other lip.
+            let tip = |k: usize| {
+                let tall = tall * (1.0 - 0.1 * k as f64);
+                let down = lips.up * way * (tall + 0.06) + lips.ahead * 0.12 * tall;
+                root - down * m1
+            };
+            let inside = |p: &DVec3| field(&m.clay, *p) < -(0.05 + 0.3 * thick) * m1;
+            let end = (0..8).map(tip).find(inside).unwrap_or_else(|| tip(8));
+            let blunt = if b.hoof { 0.75 } else { 0.0 };
+            let line = (0..=4).map(|i| {
+                let t = f64::from(i) / 4.0;
+                let r = thick * m1 * (1.0 - (1.0 - blunt) * t.powf(1.4)).max(0.12);
+                (root.lerp(end, t), r)
+            });
+            let first = m.hard.points.len();
+            m.hard.horn(&line.collect::<Vec<_>>(), ivory, head);
+            if way < 0.0 {
+                m.hard.weights[first..].fill(lips.hold(a, 0.0));
+            }
+        }
+    }
+}
+
+/// Nose and horns.
 fn face(m: &mut Model, b: &Build, look: &Look, from: From, head: usize) {
     let s = b.skull;
     let m1 = b.muzzle_r[1];
@@ -876,29 +1024,6 @@ fn face(m: &mut Model, b: &Build, look: &Look, from: From, head: usize) {
             let half = DVec3::new(0.09, 0.08, 0.08) * m1;
             m.hard.ball(c, half, flat, head, |_| [0.001; 3]);
         }
-    }
-    // The line of the mouth, down from the nose and back on both sides.
-    let low = if b.hoof { -0.55 } else { -0.35 };
-    let reach = if look.kind == Kind::Cat { 0.3 } else { 0.62 };
-    for x in [1.0, -1.0] {
-        let n = 12;
-        let mut line = Vec::new();
-        for i in 0..=n {
-            let t = i as f64 / n as f64;
-            let c = from(
-                b.muzzle - m1 - t * (b.muzzle * reach - m1 * 0.5),
-                -0.30 * s,
-                0.0,
-            );
-            let turn = (t * 3.0).min(1.0) * 1.35;
-            let way = ahead * turn.cos() + DVec3::X * x * turn.sin();
-            let curl = 0.25 * step(0.6, 1.0, t) + if t == 0.0 { 0.25 } else { 0.0 };
-            let at = m.surface(c, way + up * (low + curl));
-            let at = at + m.out(at).0 * 0.0016;
-            let thin = 0.0032 * (1.0 - 0.7 * step(0.6, 1.0, t));
-            line.push((at, thin));
-        }
-        m.hard.horn(&line, |_| dark, head);
     }
     if !look.horns {
         return;

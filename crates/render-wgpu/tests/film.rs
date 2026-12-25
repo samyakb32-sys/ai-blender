@@ -323,3 +323,20 @@ fn mistakes_are_named_before_anything_is_rendered() {
     );
     assert!(r.ok && r.warnings.len() == 2, "{:?}", r.warnings);
 }
+
+#[test]
+fn words_are_heard_when_they_are_said() {
+    let Some(rt) = stage() else { return };
+    let say = |sound: Value| {
+        let shots = json!([{"camera":"near","from":40,"to":99}]);
+        film(&rt, json!({"wav":true,"shots":shots,"sound":sound}))
+    };
+    let r = say(json!([{"say":"Good morning!","voice":"child","at":0.5}]));
+    assert!(r.ok, "{r:?}");
+    let wav = bytes(&rt, &r, "audio/wav");
+    assert!(loud(&wav, 0.0, 0.45).0 < 0.01, "before it speaks");
+    assert!(loud(&wav, 0.6, 1.2).0 > 0.05, "nothing is said");
+    let r = say(json!([{"say":"Hi","voice":"parrot"}]));
+    let e = r.error.expect("no such voice");
+    assert!(e.path.unwrap().ends_with("/voice"), "{}", e.message);
+}

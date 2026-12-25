@@ -4,7 +4,7 @@ use crate::titles::{stored, Title};
 use crate::{moving, video, RootLoader, Runtime};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
 use engine3d_scene::{constrain, ops::suggest, AssetLoader, Kind, Pose, Scene};
-use engine3d_sound::{encode, file, level_db, made, mix, samples, tune, Stereo, RATE};
+use engine3d_sound::{encode, file, level_db, made, mix, samples, speech, tune, Stereo, RATE};
 use glam::DVec3;
 use std::collections::BTreeMap;
 
@@ -542,7 +542,9 @@ impl Runtime {
         seed: u64,
         files: &mut BTreeMap<&'a str, Stereo>,
     ) -> Result<Stereo, ErrorInfo> {
-        let most = s.seconds.map_or(room, |x| samples(x).min(room));
+        // Words last that long and then die away.
+        let more = if s.say.is_some() { 0.2 } else { 0.0 };
+        let most = s.seconds.map_or(room, |x| samples(x + more).min(room));
         let pitch = s.pitch.unwrap_or(1.0);
         // So much has to be made for it to last after its pitch is changed.
         let need = (most as f64 * pitch).ceil() as usize;
@@ -558,6 +560,15 @@ impl Runtime {
             let n = if s.again { need } else { need.min(long) };
             let how = s.instrument.as_deref().unwrap_or("piano");
             tune::play(&t, how, bpm, n, s.again, seed)
+        } else if let Some(text) = &s.say {
+            let words = speech::read(text);
+            let name = s.voice.as_deref().unwrap_or("man");
+            let voice = speech::Voice::named(name).unwrap_or(speech::Voice {
+                pitch: 115.0,
+                size: 1.0,
+            });
+            let one = speech::speak(&words, &words.paced(s.seconds), voice, name == "robot");
+            [one.clone(), one]
         } else {
             let name = s.file.as_deref().unwrap_or_default();
             if !files.contains_key(name) {
@@ -608,9 +619,14 @@ struct Carry {
 
 /// Check what can be checked before anything is made.
 fn check_sound(scene: &Scene, s: &p::Sound, cuts: &[Cut]) -> Result<(), ErrorInfo> {
-    let given = [s.make.is_some(), s.tune.is_some(), s.file.is_some()];
+    let given = [
+        s.make.is_some(),
+        s.tune.is_some(),
+        s.say.is_some(),
+        s.file.is_some(),
+    ];
     if given.iter().filter(|g| **g).count() != 1 {
-        let m = "a sound is one of make, tune and file";
+        let m = "a sound is one of make, tune, say and file";
         return Err(bad("", m).with_hint(
             "e.g. {\"make\":\"wind\"}, {\"tune\":\"C4 E4 G4:2\"} or {\"file\":\"voice.mp3\"}.",
         ));
@@ -653,6 +669,26 @@ fn check_sound(scene: &Scene, s: &p::Sound, cuts: &[Cut]) -> Result<(), ErrorInf
             "/instrument"
         };
         return Err(bad(field, "belongs to a tune"));
+    }
+    if let Some(text) = &s.say {
+        let words = speech::read(text);
+        if words.is_empty() {
+            let m = "none of the words can be read";
+            return Err(bad("/say", m).with_hint("Latin letters and Devanagari are read."));
+        }
+        let long = s.seconds.unwrap_or_else(|| words.seconds());
+        if !(0.1..=speech::LONGEST).contains(&long) {
+            let m = format!("takes {long:.0} s; must be 0.1 to {}", speech::LONGEST);
+            return Err(bad("/say", m));
+        }
+        if s.again {
+            return Err(bad("/loop", "only a tune or a file is looped"));
+        }
+    } else if s.voice.is_some() {
+        return Err(bad("/voice", "belongs to `say`"));
+    }
+    if let Some(v) = &s.voice {
+        known("voice", v, speech::VOICES)?;
     }
     if let Some(i) = &s.instrument {
         known("instrument", i, tune::INSTRUMENTS)?;

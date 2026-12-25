@@ -109,6 +109,8 @@ START = [
     {"op": "model.create", "id": "home", "kind": "house", "at": [30, 0, 0], "floors": 2, "lit": True},
     {"op": "node.move", "id": "taxi", "path": [[15, 0, 0], [15, 0, 9]], "to": 9, "wheels": ["taxi_wheel_*"], "steers": ["taxi_wheel_f*"]},
     {"op": "character.move", "character": "rex", "steps": [{"kind": "trot", "to": [[12, 0, 1], [13, 0, 1]]}, {"kind": "jump", "to": [13, 0, 2]}, {"kind": "lie", "seconds": 0.5}, {"kind": "gallop", "seconds": 0.5}]},
+    {"op": "character.speak", "character": "eve", "text": "Hello there, 42 birds! क्या हाल है?", "from": 3, "seconds": 2, "strength": 0.8, "still": False, "seed": 3},
+    {"op": "character.speak", "character": "rex", "text": "Woof, Dr. Smith.", "from": 1},
     {"op": "character.play", "character": "eve", "source": "w_hips", "from": 2, "clip": [0, 1], "speed": 1.5, "times": 2},
     {"op": "mesh.plane", "id": "cape_s", "size": [0.5, 0.5], "divisions": 6},
     {"op": "node.create", "id": "cape", "mesh": "cape_s", "parent": "eve_upper_chest", "translation": [0, -0.2, -0.3], "rotation_euler_deg": [90, 0, 0]},

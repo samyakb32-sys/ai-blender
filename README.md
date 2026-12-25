@@ -874,6 +874,35 @@ keyframes:
 - Not covered: fingers and wrists, hands that must touch something (their place follows from the
   length of the arms), and ground that is not level. Look at the licence of recordings you use.
 
+### Characters that talk
+
+![A woman and a dog talk, their lips and jaws moving with the words](docs/images/speak.gif)
+*`examples/speak.jsonl`: three `character.speak` operations and the film's own voices (a GIF is
+silent; the film is not).*
+
+```json
+{"op":"character.speak","character":"mia","text":"Hello Rex! Did you eat my sandwich?","from":12}
+{"op":"character.speak","character":"rex","path":"rex.wav","text":"It was the cat."}
+{"kind":"film","shots":[{"camera":"c","from":0,"to":120}],"sound":[
+  {"say":"Hello Rex! Did you eat my sandwich?","voice":"woman","frame":12,"node":"mia"},
+  {"file":"rex.wav","frame":104,"node":"rex"}]}
+```
+
+- Lips close on m, b and p, round on oo and w, and open as far as each vowel needs. The head nods on
+  stressed words, brows go up in questions, and the eyes blink. `still: true` moves the mouth only.
+- `text` is read by rules of English and Hindi, in Latin letters or Devanagari, numbers included.
+  Rare names may come out wrong: write them as they sound. Other languages are read letter by letter.
+- `path` is a recording (WAV, MP3 or Ogg). The lips then follow what is heard, in any language; with
+  its `text` as well they are more exact.
+- The answer's notes give the frame each word begins at, for gestures and cuts, and the line that
+  makes it heard in a film.
+- `say` in a film's `sound` speaks with a made voice: `man`, `woman`, `child`, `deep`, `robot`. It
+  sounds like a talking machine of the 1980s; for a real voice bring a recording.
+- Works on people of `character.create`, animals of `animal.create` (they open their jaws), and any
+  face with shapes named `open`, `oo`, `press`, `smile`, or as ARKit, Oculus or VRM name them.
+- It writes ordinary keys, so it is in GLB, FBX and USD too. Call it after `character.move`, which
+  sets the head anew.
+
 ## Physics
 
 ![A wrecking ball goes through a brick wall](docs/images/wall.gif)

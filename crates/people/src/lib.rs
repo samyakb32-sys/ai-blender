@@ -5,8 +5,10 @@ pub mod animal;
 mod data;
 mod hair;
 mod head;
+mod muzzle;
 mod near;
 mod sheet;
+mod teeth;
 mod wear;
 
 pub use hair::HairStyle;

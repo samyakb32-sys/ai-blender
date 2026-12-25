@@ -7674,6 +7674,78 @@
         },
         {
           "additionalProperties": false,
+          "description": "Have a character say something: its lips form the words, it blinks, raises its brows and nods.\nGive `text`, a recording (`path`), or both. From a recording alone the lips follow its sound,\nin any language; with the text as well they form each word where it is said. Works on people of\n`character.create`, on animals (their jaw moves), and on imported faces with shapes such as\n`jawOpen` or `viseme_aa`. What the face and head did before stays under it. Call it after\n`character.move`. The notes tell at which frame each word begins (for subtitles) and what to\nput into a film's `sound` to hear it.",
+          "properties": {
+            "character": {
+              "type": "string"
+            },
+            "from": {
+              "description": "Frame it begins at, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "character.speak",
+              "type": "string"
+            },
+            "path": {
+              "description": "The recorded voice: a .wav, .mp3 or .ogg under the asset root, at most 2 minutes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seconds": {
+              "description": "How long the text takes. Default an easy pace, about 2.5 words a second.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Which nods and blinks. Default: from the words.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "still": {
+              "description": "Only the lips move: no blinks, brows and nods. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "strength": {
+              "description": "How far the mouth goes: 1 (default) talks, 0.5 mumbles, 1.6 shouts; 0 to 2.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The words, in English or Hindi (Devanagari). Other languages: as they sound, in Latin\nletters, or only the recording.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "character"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Put a recorded movement (motion capture) on a character of any size: from a BVH file, or a\nGLB, FBX or USD file with a moving skeleton, or from another skeleton in the scene. Both\nskeletons are found by themselves, whatever their joints are called and however they were\nbuilt. It begins where the character is at `from`, looking the way it looks there; steps are\nas long as its legs make them, and feet do not slide. Give one of `path`, `data_base64` or\n`source`. The response `notes` tell the frames.",
           "properties": {
             "character": {

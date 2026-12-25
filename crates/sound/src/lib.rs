@@ -8,6 +8,8 @@ pub mod encode;
 pub mod file;
 pub mod made;
 pub mod mix;
+pub mod speech;
+mod spell;
 pub mod tune;
 
 /// Samples a second, everywhere.

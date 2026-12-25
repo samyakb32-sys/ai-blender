@@ -603,6 +603,7 @@ dependencies = [
  "engine3d-people",
  "engine3d-physics",
  "engine3d-protocol",
+ "engine3d-sound",
  "engine3d-things",
  "glam 0.30.10",
  "serde",
