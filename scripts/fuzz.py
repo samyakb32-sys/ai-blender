@@ -96,6 +96,8 @@ START = [
     *({"op": "node.create", "id": f"w_{j}_{s}", "parent": p + e, "translation": t} for s, x in (("l", 0.1), ("r", -0.1)) for j, p, e, t in (("hip", "w_hips", "", [x, 0, 0]), ("knee", "w_hip_", s, [0, -0.45, 0]), ("foot", "w_knee_", s, [0, -0.45, 0]))),
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
+    {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
+    {"op": "character.move", "character": "rex", "steps": [{"kind": "trot", "to": [[12, 0, 1], [13, 0, 1]]}, {"kind": "jump", "to": [13, 0, 2]}, {"kind": "lie", "seconds": 0.5}, {"kind": "gallop", "seconds": 0.5}]},
     {"op": "character.play", "character": "eve", "source": "w_hips", "from": 2, "clip": [0, 1], "speed": 1.5, "times": 2},
     {"op": "mesh.plane", "id": "cape_s", "size": [0.5, 0.5], "divisions": 6},
     {"op": "node.create", "id": "cape", "mesh": "cape_s", "parent": "eve_upper_chest", "translation": [0, -0.2, -0.3], "rotation_euler_deg": [90, 0, 0]},

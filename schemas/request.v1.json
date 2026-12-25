@@ -1,5 +1,16 @@
 {
   "$defs": {
+    "AnimalKind": {
+      "enum": [
+        "dog",
+        "cat",
+        "fox",
+        "horse",
+        "cow",
+        "deer"
+      ],
+      "type": "string"
+    },
     "Axis": {
       "description": "Coordinate axis.",
       "enum": [
@@ -1461,12 +1472,6 @@
     "MoveKind": {
       "oneOf": [
         {
-          "enum": [
-            "run"
-          ],
-          "type": "string"
-        },
-        {
           "const": "stand",
           "description": "For `seconds` (default 1), breathing.",
           "type": "string"
@@ -1477,13 +1482,28 @@
           "type": "string"
         },
         {
+          "const": "trot",
+          "description": "Animals only: between walking and running.",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "description": "An animal gallops, once it is quick enough.",
+          "type": "string"
+        },
+        {
           "const": "jump",
           "description": "To a point, or on the spot, `height` high.",
           "type": "string"
         },
         {
           "const": "sit",
-          "description": "On a `seat` for `seconds` (default 2), and up again for the next step.",
+          "description": "On a `seat` for `seconds` (default 2), and up again for the next step. A dog, cat or fox\nsits on the ground.",
+          "type": "string"
+        },
+        {
+          "const": "lie",
+          "description": "Animals only: on the ground for `seconds` (default 2).",
           "type": "string"
         }
       ]
@@ -1561,7 +1581,7 @@
           ]
         },
         "speed": {
-          "description": "Metres per second. Default for a grown-up: 1.35 walking, 3.5 running; less for small ones.",
+          "description": "Metres per second. Default for a grown-up: 1.35 walking, 3.5 running; less for small ones.\nA horse of 1.6 m: 1.6 walking, 3.9 trotting, 7.1 galloping; a dog of 0.56 m: 0.9, 2.3, 4.2.",
           "format": "double",
           "type": [
             "number",
@@ -5524,6 +5544,149 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A four-legged animal, ready to move: `character.move` makes it walk, trot, gallop, jump, sit\nand lie with the gaits of its kind. Makes a group `id`, a skeleton (`{id}_hips`, `{id}_chest`,\n`{id}_head`, `{id}_jaw`, `{id}_tail_1` ...) and skinned meshes `{id}_body` and `{id}_eyes`.",
+          "properties": {
+            "at": {
+              "description": "Where it stands, default the origin.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Linear colour of the coat.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "eye_color": {
+              "description": "Linear colour of the iris.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fur": {
+              "description": "Length of the fur: 1 (default) as usual for its kind, 0 none (a much lighter mesh).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres at the shoulder. Default as usual for its kind: dog 0.56, cat 0.26, fox 0.38,\nhorse 1.6, cow 1.4, deer 1.05.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "horns": {
+              "description": "Whether a cow has horns and a deer antlers. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/AnimalKind"
+            },
+            "mane_color": {
+              "description": "Linear colour of a horse's mane and tail.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "animal.create",
+              "type": "string"
+            },
+            "patches": {
+              "description": "How much of it has patches of the second colour, 0 to 1. Default 0.55 for a cow, else 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "second_color": {
+              "description": "Linear colour of belly, throat and paws, and of patches.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Where the patches are. Default: from the id.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "weight": {
+              "description": "-1 (thin) to 1 (heavy).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "kind"
           ],
           "type": "object"
         },

@@ -1,4 +1,4 @@
-//! `character.create`: a clothed person with a skeleton, skins, materials and face shapes.
+//! `character.create` and `animal.create`: a clothed person or an animal with a skeleton, skins, materials and face shapes.
 
 use super::super::{attach, new_id_at, Changes, Ctx};
 use crate::model::{Material, MeshAsset, Node, Scene, Skin, Trs};
@@ -44,12 +44,17 @@ fn color(cx: &Ctx, name: &str, v: Option<[f64; 3]>) -> Result<Option<[f64; 3]>, 
     }
 }
 
+/// One's own if none is given: from the name.
+fn seed(given: Option<u64>, id: &str) -> u64 {
+    given.unwrap_or_else(|| {
+        let hash = blake3::hash(id.as_bytes());
+        u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()) >> 16
+    })
+}
+
 /// What was asked for, the rest made up from the seed.
 fn look(cx: &Ctx, o: &p::CharacterCreate) -> Result<people::Look, ErrorInfo> {
-    let seed = o.seed.unwrap_or_else(|| {
-        let hash = blake3::hash(o.id.as_bytes());
-        u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()) >> 16
-    });
+    let seed = seed(o.seed, &o.id);
     let r = |n: i64| random([n, 77, 3], seed);
     let pick = |n: i64, of: &[[f64; 3]]| of[((r(n) * of.len() as f64) as usize).min(of.len() - 1)];
     let sex = match o.sex {
@@ -253,8 +258,45 @@ pub(in crate::ops) fn character_create(
         }
     }
     let who = people::person(&look);
-    let named = |s: &str| format!("{}_{s}", o.id);
-    new_id_at(scene, cx, "id", &o.id)?;
+    let (height, joints) = (who.height, who.joints.len());
+    let made = Made {
+        joints: who.joints,
+        parts: who.parts,
+        lift: who.lift,
+        as_made: o.arms_out == Some(true),
+    };
+    place(scene, cx, &o.id, (at, turn), made, &face, ch)?;
+    ch.notes.push(format!(
+        "{0}: {1:.2} m tall, {2} joints `{0}_hips`, `{0}_head`, `{0}_hand_l` ... Each part `x` has a mesh `x_mesh` and a material `x_mat`.",
+        o.id,
+        height,
+        joints
+    ));
+    Ok(())
+}
+
+/// Joints and skins as they come out of `engine3d_people`.
+struct Made {
+    joints: Vec<people::Joint>,
+    parts: Vec<people::Part>,
+    /// How much higher the first joint is when standing at ease.
+    lift: f64,
+    /// Stays in the pose the skin was made in.
+    as_made: bool,
+}
+
+/// Adds a group with a skeleton and skinned meshes to the scene. `face`: weights of shapes.
+fn place(
+    scene: &mut Scene,
+    cx: &Ctx,
+    base: &str,
+    (at, turn): ([f64; 3], f64),
+    who: Made,
+    face: &std::collections::BTreeMap<String, f64>,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let named = |s: &str| format!("{}_{s}", base);
+    new_id_at(scene, cx, "id", base)?;
     for j in &who.joints {
         new_id_at(scene, cx, "id", &named(&j.name))?;
     }
@@ -284,12 +326,12 @@ pub(in crate::ops) fn character_create(
         rotation: DQuat::from_rotation_y(turn.to_radians()).to_array(),
         ..Trs::default()
     };
-    add(scene, &o.id, plain(None, root));
-    ch.create(&o.id);
+    add(scene, base, plain(None, root));
+    ch.create(base);
     for j in &who.joints {
         let up = j.parent.map(|k| &who.joints[k]);
         let from = up.map_or(DVec3::ZERO, |u| u.at);
-        let made = o.arms_out == Some(true);
+        let made = who.as_made;
         let ease = if made { DQuat::IDENTITY } else { j.ease };
         let lift = if made || up.is_some() { 0.0 } else { who.lift };
         let local = Trs {
@@ -297,7 +339,7 @@ pub(in crate::ops) fn character_create(
             rotation: ease.to_array(),
             ..Trs::default()
         };
-        let parent = up.map_or_else(|| o.id.clone(), |u| named(&u.name));
+        let parent = up.map_or_else(|| base.to_owned(), |u| named(&u.name));
         let id = named(&j.name);
         add(scene, &id, plain(Some(parent), local));
         ch.create_quietly(&id);
@@ -349,7 +391,7 @@ pub(in crate::ops) fn character_create(
         scene.meshes.insert(mesh.clone(), asset);
         scene.materials.insert(mat.clone(), Arc::new(material));
         scene.skins.insert(bind.clone(), Arc::new(skin));
-        let mut node = plain(Some(o.id.clone()), Trs::default());
+        let mut node = plain(Some(base.to_owned()), Trs::default());
         (node.mesh, node.material, node.skin) =
             (Some(mesh.clone()), Some(mat.clone()), Some(bind.clone()));
         if shapes {
@@ -365,11 +407,51 @@ pub(in crate::ops) fn character_create(
             ch.create_quietly(id);
         }
     }
+    Ok(())
+}
+
+pub(in crate::ops) fn animal_create(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::AnimalCreate,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    use people::animal::{animal, Kind, Look};
+    let at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
+    let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
+    let look = Look {
+        kind: match o.kind {
+            p::AnimalKind::Dog => Kind::Dog,
+            p::AnimalKind::Cat => Kind::Cat,
+            p::AnimalKind::Fox => Kind::Fox,
+            p::AnimalKind::Horse => Kind::Horse,
+            p::AnimalKind::Cow => Kind::Cow,
+            p::AnimalKind::Deer => Kind::Deer,
+        },
+        height: within(cx, "height", o.height, 0.02, 20.0)?,
+        weight: within(cx, "weight", o.weight, -1.0, 1.0)?.unwrap_or(0.0),
+        color: color(cx, "color", o.color)?,
+        second: color(cx, "second_color", o.second_color)?,
+        patches: within(cx, "patches", o.patches, 0.0, 1.0)?,
+        eyes: color(cx, "eye_color", o.eye_color)?,
+        mane: color(cx, "mane_color", o.mane_color)?,
+        fur: within(cx, "fur", o.fur, 0.0, 3.0)?.unwrap_or(1.0),
+        horns: o.horns.unwrap_or(true),
+        seed: seed(o.seed, &o.id),
+    };
+    let made = animal(&look);
+    let (height, joints) = (made.height, made.joints.len());
+    let made = Made {
+        joints: made.joints,
+        parts: made.parts,
+        lift: 0.0,
+        as_made: true,
+    };
+    let none = std::collections::BTreeMap::new();
+    place(scene, cx, &o.id, (at, turn), made, &none, ch)?;
     ch.notes.push(format!(
-        "{0}: {1:.2} m tall, {2} joints `{0}_hips`, `{0}_head`, `{0}_hand_l` ... Each part `x` has a mesh `x_mesh` and a material `x_mat`.",
-        o.id,
-        who.height,
-        who.joints.len()
+        "{0}: {height:.2} m at the shoulder, {joints} joints `{0}_hips`, `{0}_chest`, `{0}_head`, `{0}_tail_1` ... The skin `{0}_body` has the material `{0}_body_mat`.",
+        o.id
     ));
     Ok(())
 }

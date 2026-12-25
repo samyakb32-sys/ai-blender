@@ -148,6 +148,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "animal.create")]
+    AnimalCreate(AnimalCreate),
     #[serde(rename = "character.create")]
     CharacterCreate(CharacterCreate),
     #[serde(rename = "character.move")]
@@ -261,6 +263,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
             Op::CharacterPlay(_) => "character.play",
@@ -2844,6 +2847,64 @@ pub struct CameraMove {
     pub linear: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimalKind {
+    Dog,
+    Cat,
+    Fox,
+    Horse,
+    Cow,
+    Deer,
+}
+
+/// A four-legged animal, ready to move: `character.move` makes it walk, trot, gallop, jump, sit
+/// and lie with the gaits of its kind. Makes a group `id`, a skeleton (`{id}_hips`, `{id}_chest`,
+/// `{id}_head`, `{id}_jaw`, `{id}_tail_1` ...) and skinned meshes `{id}_body` and `{id}_eyes`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnimalCreate {
+    pub id: String,
+    pub kind: AnimalKind,
+    /// Where it stands, default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// Metres at the shoulder. Default as usual for its kind: dog 0.56, cat 0.26, fox 0.38,
+    /// horse 1.6, cow 1.4, deer 1.05.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// -1 (thin) to 1 (heavy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// Linear colour of the coat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Linear colour of belly, throat and paws, and of patches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_color: Option<[f64; 3]>,
+    /// How much of it has patches of the second colour, 0 to 1. Default 0.55 for a cow, else 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<f64>,
+    /// Linear colour of the iris.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_color: Option<[f64; 3]>,
+    /// Linear colour of a horse's mane and tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mane_color: Option<[f64; 3]>,
+    /// Length of the fur: 1 (default) as usual for its kind, 0 none (a much lighter mesh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fur: Option<f64>,
+    /// Whether a cow has horns and a deer antlers. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horns: Option<bool>,
+    /// Where the patches are. Default: from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 /// A person, dressed and ready to move: `character.move` walks them, `shape.set` moves the face.
 /// Everything but `id` may be left out and then differs from person to person. Makes a group
 /// `id`, a skeleton of 52 joints (`{id}_hips`, `{id}_head`, `{id}_hand_l` ...) and skinned meshes
@@ -3191,11 +3252,18 @@ pub enum MoveKind {
     Stand,
     /// To a point or through several, or straight ahead for `seconds`.
     Walk,
+    /// Animals only: between walking and running.
+    Trot,
+    /// An animal gallops, once it is quick enough.
+    #[serde(alias = "gallop")]
     Run,
     /// To a point, or on the spot, `height` high.
     Jump,
-    /// On a `seat` for `seconds` (default 2), and up again for the next step.
+    /// On a `seat` for `seconds` (default 2), and up again for the next step. A dog, cat or fox
+    /// sits on the ground.
     Sit,
+    /// Animals only: on the ground for `seconds` (default 2).
+    Lie,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3230,6 +3298,7 @@ pub struct MoveStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
     /// Metres per second. Default for a grown-up: 1.35 walking, 3.5 running; less for small ones.
+    /// A horse of 1.6 m: 1.6 walking, 3.9 trotting, 7.1 galloping; a dog of 0.56 m: 0.9, 2.3, 4.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
     /// Of a jump, in metres. Default a third of the leg, more for a long one.
@@ -4775,6 +4844,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "animal.create" => r#"{"op":"animal.create","id":"rex","kind":"dog","at":[1,0,0]}"#,
         "character.create" => {
             r#"{"op":"character.create","id":"mia","sex":"female","age":30,"hair":"bob","top":"sweater","bottom":"trousers","face":{"smile":0.5}}"#
         }
@@ -4861,6 +4931,12 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "character" | "human.create" | "person.create" | "mesh.human" | "mesh.person"
         | "mesh.character" | "character.add" | "human" | "person" | "avatar.create"
         | "character.human" | "mesh.humanoid" => "character.create",
+        "animal" | "animal.add" | "animal.make" | "character.animal" | "mesh.animal"
+        | "animal.dog" | "animal.cat" | "animal.fox" | "animal.horse" | "animal.cow"
+        | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "creature.create"
+        | "quadruped.create" => "animal.create",
+        "animal.move" | "animal.walk" | "animal.trot" | "animal.run" | "animal.gallop"
+        | "animal.jump" | "animal.sit" | "animal.lie" | "animal.animate" => "character.move",
         "character.walk" | "character.run" | "character.jump" | "character.sit"
         | "character.animate" | "motion.walk" | "motion.create" | "animation.walk"
         | "node.walk" | "skin.animate" | "walk" | "run" => "character.move",

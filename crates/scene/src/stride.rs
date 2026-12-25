@@ -598,7 +598,7 @@ impl Plan<'_> {
 }
 
 /// A smooth way through points, and at which index of it each of them is.
-fn curve(points: &[DVec3], leg: f64) -> (Vec<DVec3>, Vec<f64>) {
+pub(crate) fn curve(points: &[DVec3], leg: f64) -> (Vec<DVec3>, Vec<f64>) {
     let flat = |a: DVec3, b: DVec3| DVec2::new(a.x - b.x, a.z - b.z).length();
     let n = points.len();
     let mut out = vec![points[0]];

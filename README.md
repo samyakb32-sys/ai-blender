@@ -617,6 +617,31 @@ keyframes:
 - Not covered: likeness to a certain person, clothes that swing (a cape can: see cloth), glasses
   and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
 
+### Ready-made animals
+
+![A horse, a dog and a fox gallop past a cow, a deer and a cat](docs/images/animals.gif)
+*`examples/animals.jsonl`: one `animal.create` and one `character.move` for each*
+
+```json
+{"op":"animal.create","id":"rex","kind":"dog"},
+{"op":"character.move","character":"rex","steps":[
+  {"kind":"run","to":[[0,0,3],[3,0,5]]},{"kind":"walk","to":[5,0,3]},{"kind":"sit","seconds":3}]}
+```
+
+- `kind`: `dog`, `cat`, `fox`, `horse`, `cow`, `deer`. Optional: `at`, `facing_deg`, `height` (metres
+  at the shoulder), `weight` -1 to 1, `color`, `second_color` (belly, throat, paws, patches), `patches`
+  0 to 1, `eye_color`, `mane_color`, `fur` (1 as usual, 0 none), `horns`, `seed`.
+- `character.move` gives them the gaits of their kind: `walk` with four beats, `trot` with diagonal
+  pairs, `run` (or `gallop`) with a bending back and moments in the air. A horse goes 1.6, 3.9 and
+  7.1 m/s, a dog 0.9, 2.3 and 4.2 unless `speed` is given. They `jump` over things and onto them,
+  `stand`, `lie`, and dogs, cats and foxes `sit`. Feet that stand do not slide, `on` makes them go up
+  hills, and a later `character.move` goes on from where the last one ended.
+- Under the group `id` are 32 joints (`rex_hips`, `rex_chest`, `rex_head`, `rex_jaw`, `rex_ear_l`,
+  `rex_tail_1` to `_5`, legs) and nodes `rex_body`, `_fur`, `_eyes`, `_horn`, each with a material.
+  A collar or a saddle: give it a joint as parent.
+- Not covered: likeness to a breed, face shapes, `character.play` and `character.hold`, and gaits for
+  four-legged characters from elsewhere. An animal with fur is 4 to 16 MB in a GLB, without under 4.
+
 ### Characters that move by themselves
 
 ![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)

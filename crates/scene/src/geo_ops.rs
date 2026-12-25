@@ -19,6 +19,8 @@ use glam::{DMat4, DQuat, DVec3};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "beast_ops.rs"]
+mod beast_ops;
 #[path = "break_ops.rs"]
 pub(super) mod break_ops;
 #[path = "follow_ops.rs"]

@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 pub(super) const MAX_FRAMES: usize = 6000;
 const MAX_STEPS: usize = 200;
-const MAX_POINTS: usize = 500;
+pub(super) const MAX_POINTS: usize = 500;
 
 /// The joints that do the moving.
 #[derive(Debug, Default)]
@@ -338,7 +338,7 @@ fn sole(scene: &Scene, rig: &Rig, low: f64, leg: f64) -> f64 {
 }
 
 /// What it walks on, as triangles.
-fn floor(
+pub(super) fn floor(
     scene: &Scene,
     cx: &Ctx,
     o: &p::CharacterMove,
@@ -391,7 +391,7 @@ fn floor(
     Ok(Some(Bvh::new(&tris)))
 }
 
-fn too_long(cx: &Ctx, id: &str) -> ErrorInfo {
+pub(super) fn too_long(cx: &Ctx, id: &str) -> ErrorInfo {
     let m = format!("these steps take more than {MAX_FRAMES} frames");
     invalid(cx, "steps", id, m)
         .with_hint("Do them in parts, each `from` where the last ended, or go faster or less far.")
@@ -457,6 +457,12 @@ fn plan(
             }
         };
         let act = match s.kind {
+            MoveKind::Trot | MoveKind::Lie => {
+                let m = format!("only animals {kind}");
+                return Err(invalid(cx, &field("kind"), id, m).with_hint(
+                    "People stand, walk, run, jump and sit. An animal: animal.create.",
+                ));
+            }
             MoveKind::Stand => Act::Stand {
                 seconds: seconds(1.0)?,
             },
@@ -633,6 +639,12 @@ pub(super) fn find(
     given: Option<&p::CharacterJoints>,
 ) -> Result<Found, ErrorInfo> {
     let joints = joints_of(scene, subtree(scene, id));
+    if super::beast_ops::is_one(scene, id) {
+        let m = format!("'{id}' is an animal, not a person");
+        return Err(invalid(cx, "character", id, m).with_hint(
+            "Animals move with character.move: walk, trot, run, jump, sit, lie, stand.",
+        ));
+    }
     let all = scene.nodes_in_order();
     let rest = Pose::evaluate_unconstrained(scene, None, &all);
     let rig = Rig {
@@ -832,13 +844,51 @@ pub(super) fn go(
     shift: Option<&[DVec2]>,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    let Found { rest, sk, .. } = found;
-    let (now, goes_on) = (&begin.pose, begin.goes_on);
-    let back = stride::turned(-found.built);
-    let leg = found.body.leg();
-    let driven = found.driven();
-    let to = from + frames.len() as i64 - 1;
-    let parent = scene.nodes[&sk.hips].parent.clone();
+    let sk = &found.sk;
+    let moves = Moves {
+        rest: &found.rest,
+        built: found.built,
+        leg: found.body.leg(),
+        driven: found.driven().into_iter().cloned().collect(),
+        before: begin.goes_on.then_some(&begin.pose),
+        count: frames.len(),
+        turn: &|j, f| wanted(sk, j, &frames[f]),
+        place: &|f| frames[f].hips_at,
+        shift,
+    };
+    record(scene, cx, id, &moves, from, ch)
+}
+
+/// What a skeleton does, whatever kind of being it is.
+pub(super) struct Moves<'a> {
+    pub(super) rest: &'a Pose,
+    /// The direction it looks along as built, about Y.
+    pub(super) built: f64,
+    pub(super) leg: f64,
+    /// Every joint that turns, parents before children, first the one that travels.
+    pub(super) driven: Vec<String>,
+    /// How it was, if it goes on from there.
+    pub(super) before: Option<&'a Pose>,
+    pub(super) count: usize,
+    /// The turn of a joint at a frame, from the pose it was built in looking along +Z.
+    pub(super) turn: &'a dyn Fn(&String, usize) -> DQuat,
+    pub(super) place: &'a dyn Fn(usize) -> DVec3,
+    /// Taken off the way it goes.
+    pub(super) shift: Option<&'a [DVec2]>,
+}
+
+pub(super) fn record(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    moves: &Moves,
+    from: i64,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let (rest, driven) = (moves.rest, &moves.driven);
+    let back = stride::turned(-moves.built);
+    let to = from + moves.count as i64 - 1;
+    let parent = scene.nodes[&driven[0]].parent.clone();
     let carriers = match &parent {
         Some(q) => Some(poses(scene, cx, Some((from, to)), &[q])?),
         None => None,
@@ -846,7 +896,7 @@ pub(super) fn go(
     let old: Vec<Option<(DQuat, DVec3)>> = driven
         .iter()
         .map(|j| {
-            let l = now.local.get(*j).filter(|_| goes_on)?;
+            let l = moves.before?.local.get(j)?;
             Some((
                 DQuat::from_array(l.rotation),
                 DVec3::from_array(l.translation),
@@ -855,12 +905,12 @@ pub(super) fn go(
         .collect();
     let ease = (0.3 * frames_per_second(scene)).round().max(1.0);
     let mut turns: Vec<Vec<Vec<f64>>> = vec![Vec::new(); driven.len()];
-    let mut path = Vec::with_capacity(frames.len());
+    let mut path = Vec::with_capacity(moves.count);
     let mut before: Vec<Option<DQuat>> = vec![None; driven.len()];
-    for (f, posture) in frames.iter().enumerate() {
+    for f in 0..moves.count {
         let mut world = std::collections::BTreeMap::new();
-        for j in &driven {
-            let q = wanted(sk, j, posture) * back;
+        for j in driven {
+            let q = (moves.turn)(j, f) * back;
             world.insert(j.as_str(), q);
         }
         let carrier = match (&carriers, &parent) {
@@ -871,8 +921,8 @@ pub(super) fn go(
         let share = share * share * (3.0 - 2.0 * share);
         for (k, j) in driven.iter().enumerate() {
             // What lies between it and the next that turns goes along as it was built.
-            let mut up = scene.nodes[*j].parent.as_deref();
-            let q = world[j.as_str()] * turn_of(&rest.world[*j]);
+            let mut up = scene.nodes[j].parent.as_deref();
+            let q = world[j.as_str()] * turn_of(&rest.world[j]);
             let mut local = if k == 0 {
                 turn_of(&carrier).inverse() * q
             } else {
@@ -880,7 +930,7 @@ pub(super) fn go(
                     up = scene.nodes[u].parent.as_deref();
                 }
                 let moved = up.map_or(back, |u| world[u]);
-                let direct = scene.nodes[*j].parent.as_deref();
+                let direct = scene.nodes[j].parent.as_deref();
                 let held = direct.map_or(DQuat::IDENTITY, |u| turn_of(&rest.world[u]));
                 (moved * held).inverse() * q
             }
@@ -894,8 +944,8 @@ pub(super) fn go(
             before[k] = Some(local);
             turns[k].push(local.to_array().to_vec());
         }
-        let mut at = posture.hips_at;
-        if let Some(way) = shift {
+        let mut at = (moves.place)(f);
+        if let Some(way) = moves.shift {
             at -= DVec3::new(way[f].x, 0.0, way[f].y);
         }
         let mut at = carrier.inverse().transform_point3(at);
@@ -908,13 +958,12 @@ pub(super) fn go(
         }
         path.push(at.to_array().to_vec());
     }
-    let names: Vec<String> = driven.iter().map(|j| (*j).clone()).collect();
-    let near = (leg * 1e-5).clamp(1e-9, 1e-4);
-    for (j, t) in names.iter().zip(&turns) {
+    let near = (moves.leg * 1e-5).clamp(1e-9, 1e-4);
+    for (j, t) in driven.iter().zip(&turns) {
         write_track(scene, j, TrackPath::Rotation, from, t, 1e-5);
         ch.update(j);
     }
-    write_track(scene, &names[0], TrackPath::Translation, from, &path, near);
+    write_track(scene, &driven[0], TrackPath::Translation, from, &path, near);
     Ok(())
 }
 
@@ -935,6 +984,9 @@ pub fn character_move(
         return Err(invalid(cx, "from", id, "must be within a million frames"));
     }
 
+    if super::beast_ops::is_one(scene, id) {
+        return super::beast_ops::animal_move(scene, cx, o, from, ch);
+    }
     let found = find(scene, cx, id, o.joints.as_ref())?;
     let begin = now(scene, cx, id, &found, from)?;
     let body = &found.body;

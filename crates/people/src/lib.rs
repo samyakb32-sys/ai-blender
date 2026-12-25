@@ -1,6 +1,7 @@
 //! Clothed people from a few numbers: sex, age, build, features, hair and clothes in,
 //! skinned meshes with a skeleton and face shapes out. Metres, Y up, facing +Z, feet at 0.
 
+pub mod animal;
 mod data;
 mod hair;
 mod head;

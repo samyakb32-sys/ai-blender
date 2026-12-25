@@ -56,7 +56,8 @@ impl Part {
 }
 
 impl Form {
-    fn distance(&self, p: DVec3) -> f64 {
+    /// How far a point is from the surface, less than 0 inside.
+    pub fn distance(&self, p: DVec3) -> f64 {
         match *self {
             Form::Ellipsoid(c, r, q) => {
                 let p = q.conjugate() * (p - c);
@@ -166,7 +167,8 @@ fn soft_min(a: f64, b: f64, k: f64) -> f64 {
     a.min(b) - h * h * k * 0.25
 }
 
-fn field(parts: &[Part], p: DVec3) -> f64 {
+/// How far a point is from the surface of all parts together, less than 0 inside.
+pub fn field(parts: &[Part], p: DVec3) -> f64 {
     let mut d = f64::INFINITY;
     let mut i = 0;
     while let Some(part) = parts.get(i) {

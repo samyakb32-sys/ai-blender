@@ -11,6 +11,7 @@ pub mod check;
 pub mod constrain;
 pub mod eval;
 pub mod framing;
+pub mod gait;
 pub mod model;
 pub mod ops;
 pub mod sky;
