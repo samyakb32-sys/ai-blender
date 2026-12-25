@@ -143,6 +143,37 @@ impl Of<'_> {
     }
 }
 
+/// One part for each material of a node.
+fn by_material(free: &Scene, id: &str, part: Part) -> Vec<Part> {
+    let node = &free.nodes[id];
+    let mut kinds: BTreeMap<Option<&String>, Vec<engine3d_geometry::Face>> = BTreeMap::new();
+    if node.materials.is_empty() {
+        return vec![part];
+    }
+    for f in &part.mesh.faces {
+        let named = f.tag.as_ref().and_then(|t| node.materials.get(t));
+        kinds
+            .entry(named.or(node.material.as_ref()))
+            .or_default()
+            .push(f.clone());
+    }
+    let one = |(material, faces): (Option<&String>, _)| {
+        let material = material.and_then(|m| free.materials.get(m));
+        Part {
+            id: part.id.clone(),
+            mesh: Mesh {
+                positions: part.mesh.positions.clone(),
+                faces,
+                colors: part.mesh.colors.clone(),
+            },
+            material: material.map(|m| Material::clone(m)).unwrap_or_default(),
+            joints: part.joints.clone(),
+            shapes: part.shapes.clone(),
+        }
+    };
+    kinds.into_iter().map(one).collect()
+}
+
 /// A place on a part: three of its points and the share of each.
 type Spot = ([usize; 3], [f64; 3]);
 
@@ -379,7 +410,9 @@ pub(in crate::ops) fn node_bake(
     let used: BTreeSet<&str> = skins
         .flat_map(|s| s.joints.iter().map(|j| j.as_str()))
         .collect();
-    let mut parts: Vec<Part> = from.iter().map(|id| of.part(&free, id, &used)).collect();
+    let mut parts: Vec<Part> = (from.iter())
+        .flat_map(|id| by_material(&free, id, of.part(&free, id, &used)))
+        .collect();
     parts.retain(|p| !p.mesh.faces.is_empty());
     if parts.is_empty() {
         let m = format!("'{}' has no surface at this frame", o.node);
@@ -693,6 +726,7 @@ pub(in crate::ops) fn node_bake(
         visible: true,
         skin: has_skin.then(|| own("skin")),
         shapes: weights,
+        materials: Default::default(),
         whole: None,
         one: false,
     };
@@ -767,6 +801,8 @@ fn drop_parts(scene: &mut Scene, ch: &mut Changes, from: &[String], root: &str) 
             (Kind::Skin, n.skin.take()),
         ];
         n.shapes.clear();
+        let named = std::mem::take(&mut n.materials).into_values();
+        unused.extend(named.map(|m| (Kind::Material, m)));
         unused.extend(gone.into_iter().filter_map(|(k, id)| Some((k, id?))));
         ch.update(id);
     }
@@ -779,7 +815,7 @@ fn drop_parts(scene: &mut Scene, ch: &mut Changes, from: &[String], root: &str) 
                 n.mesh.as_ref() == Some(id) || n.whole.as_ref().is_some_and(|w| w.mesh == *id)
             }
             Kind::Skin => n.skin.as_ref() == Some(id),
-            _ => n.material.as_ref() == Some(id),
+            _ => n.material.as_ref() == Some(id) || n.materials.values().any(|m| m == id),
         };
         if scene.nodes.values().any(by) {
             continue;

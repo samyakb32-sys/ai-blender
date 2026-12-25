@@ -61,6 +61,39 @@ fn count(doc: &roxmltree::Document) -> usize {
     of(doc.root_element(), &ids, &mut HashMap::new(), 0)
 }
 
+/// Whether a path has a number of ten places or more before the point, as no drawing has.
+/// Numbers may follow each other without a space: `5-1e39-7`.
+fn endless(d: &str) -> bool {
+    let (mut places, mut behind, mut rest) = (0, false, d.as_bytes());
+    while let [c, more @ ..] = rest {
+        rest = more;
+        match c {
+            b'0' if places == 0 => {}
+            b'0'..=b'9' if !behind => places += 1,
+            b'0'..=b'9' => {}
+            b'.' => (places, behind) = (if behind { 0 } else { places }, true),
+            b'e' | b'E' => {
+                let up = rest.strip_prefix(b"+").unwrap_or(rest);
+                let digits = up.iter().take_while(|c| c.is_ascii_digit());
+                let power = digits.fold(0u32, |n, c| {
+                    n.saturating_mul(10).saturating_add(u32::from(c - b'0'))
+                });
+                if power.saturating_add(places) >= 10 {
+                    return true;
+                }
+                rest = rest.strip_prefix(b"-").unwrap_or(up);
+                rest = &rest[rest.iter().take_while(|c| c.is_ascii_digit()).count()..];
+                (places, behind) = (0, false);
+            }
+            _ => (places, behind) = (0, false),
+        }
+        if places >= 10 {
+            return true;
+        }
+    }
+    false
+}
+
 /// The drawing with everything worked out, and whether it wants pictures from elsewhere.
 fn open(bytes: &[u8]) -> Result<(usvg::Tree, bool), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not a text file".to_owned())?;
@@ -72,6 +105,11 @@ fn open(bytes: &[u8]) -> Result<(usvg::Tree, bool), String> {
     let doc = roxmltree::Document::parse_with_options(text, xml).map_err(|e| e.to_string())?;
     if count(&doc) > MAX_AREAS * 25 {
         return Err("too many shapes for a solid".to_owned());
+    }
+    // The library would cut an arc across such a distance into millions of pieces.
+    let mut paths = doc.descendants().filter_map(|n| n.attribute("d"));
+    if paths.any(endless) {
+        return Err("a path that goes on without end".to_owned());
     }
     let options = usvg::Options {
         max_depth: 128,
@@ -414,6 +452,27 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">{inner}</svg>"##
         );
         parse(s.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn numbers_without_end_are_found() {
+        for d in [
+            "M5 5L1e39 50",
+            "M5 5-1e39-7",
+            "M1.5.5E+20 1",
+            "M12345678901 2",
+            "M1 2L10000e6 3",
+        ] {
+            assert!(endless(d), "{d}");
+        }
+        for d in [
+            "M5 5L50 7A9 9 0 1120 40Z",
+            "M0.12345678901234 1e-39-7",
+            "M1e4 000000000001",
+            "M.00000000001.5",
+        ] {
+            assert!(!endless(d), "{d}");
+        }
     }
 
     #[test]

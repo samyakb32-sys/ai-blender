@@ -1310,7 +1310,34 @@ check whether the result runs into itself.
 ```
 
 A lid is tagged `cut` or `fill`: `{"kind":"delete","faces":"cut"}` in one copy and the rest in
-another give the inside a material of its own. `pull` needs points where it pulls: use a fine ball.
+another give the inside a mesh of its own. `pull` needs points where it pulls: use a fine ball.
+
+### Several materials on one object
+
+![A clay bowl with gold inside, a bottle with label and cap, a beach ball, letters with red sides and a pencil](docs/images/faces.jpg)
+*`examples/faces.jsonl`: every thing here is one node with one mesh*
+
+```json
+{"op":"node.create","id":"bowl","mesh":"bowl_m","material":"clay",
+ "materials":{"inside":"gold","cut":"cream"}}
+{"op":"mesh.modify","id":"beach_m","source":"ball","steps":[
+ {"kind":"tag","faces":{"where":"sin(atan2(p.z, p.x) * 3)"},"name":"slice"}]}
+{"op":"node.create","id":"beach","mesh":"beach_m","material":"white","materials":{"slice":"red"}}
+```
+
+- `materials` gives faces with these tags another material; the rest keeps `material`. Boxes have
+  the tags `top`, `front`, .., letters `front`, `back`, `side` and `hole`, and `shell`, `cut` and
+  `extrude` name what they make. `inspect` lists the tags of a mesh.
+- A `tag` step in `mesh.modify` names any faces: by where they are, the way they face, or a list.
+  It takes whole faces, so for a straight edge across a smooth thing cut there first:
+  `{"kind":"cut","keep":"both","at":0.16}` only adds edges.
+- `node.update` with `{"materials":{"slice":"blue"}}` changes one of them, with `null` it takes one
+  away, or all of them. Tags that are not named keep theirs.
+- It stays one object for physics, breaking (the pieces keep their materials), baking, picking and
+  the object list of a picture, and there is no seam in the shading where two materials meet.
+- GLB has a primitive for each material and comes back as one node, FBX and OBJ have the material
+  of every face, USD a `GeomSubset` for each, 3MF and PLY the colours. A file from elsewhere with
+  several materials on a mesh is still read as several nodes.
 
 ### Things that float
 

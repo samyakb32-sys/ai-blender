@@ -1,6 +1,6 @@
 //! CPU-side preparation of one frame: what to draw, lights, exposure and shadow frustum.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bytemuck::Zeroable;
 use engine3d_geometry::Aabb;
@@ -14,9 +14,10 @@ pub const DEFAULT_LUX: f64 = 10_000.0;
 /// Auto exposure puts a white Lambert surface facing the key light at this level.
 const AUTO_WHITE: f64 = 0.9;
 
-/// Effectively visible nodes with a mesh, in scene order. Index + 1 is the object ID.
-pub fn drawable_nodes(scene: &Scene) -> Vec<String> {
-    scene
+/// Effectively visible nodes with a mesh, in scene order. Index + 1 is the object ID. The parts of nodes with several materials ([`Scene::parted`]) last,
+/// and for each the number of the node it is of.
+pub fn drawable_nodes(scene: &Scene) -> (Vec<String>, Vec<u32>) {
+    let mut out: Vec<String> = scene
         .nodes_in_order()
         .into_iter()
         .filter(|id| {
@@ -27,7 +28,19 @@ pub fn drawable_nodes(scene: &Scene) -> Vec<String> {
                 && scene.effectively_visible(id)
         })
         .map(str::to_owned)
-        .collect()
+        .collect();
+    out.sort_by_key(|id| id.contains('\n'));
+    let nodes: HashMap<&str, u32> = out.iter().map(String::as_str).zip(1..).collect();
+    let whole = |id: &String| nodes[id.split('\n').next().unwrap_or(id)];
+    let wholes = out.iter().map(whole).collect();
+    (out, wholes)
+}
+
+/// How many of these are parts of nodes.
+pub fn parts_among(draw_ids: &[String]) -> usize {
+    (draw_ids.iter().rev())
+        .take_while(|id| id.contains('\n'))
+        .count()
 }
 
 /// One instanced draw: `count` instances of one mesh with one texture set from `first`.

@@ -2136,6 +2136,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "Names faces, in place of the tag they had: for `materials` of a node, or later steps.",
+          "properties": {
+            "faces": {
+              "$ref": "#/$defs/FaceSelector"
+            },
+            "kind": {
+              "const": "tag",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "faces",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is\nclosed by a lid tagged `cut`. `keep: \"both\"` only adds edges there, to pull or bend at.",
           "properties": {
             "across": {
@@ -2734,6 +2756,13 @@
             "null"
           ]
         },
+        "materials": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Those of faces with these tags.",
+          "type": "object"
+        },
         "mesh": {
           "type": [
             "string",
@@ -2840,6 +2869,23 @@
       "anyOf": [
         {
           "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Value that may be explicitly cleared with JSON `null`."
+    },
+    "Nullable2": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "object"
         },
         {
           "type": "null"
@@ -4086,7 +4132,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, repeat,\nmove, smooth, decimate, remesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
           "properties": {
             "id": {
               "type": "string"
@@ -5154,6 +5200,13 @@
                 "null"
               ]
             },
+            "materials": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Other materials for some faces, by their tag: `{\"inside\": \"gold\", \"lid\": \"wood\"}`.\n`mesh.modify` with a `tag` step names any faces.",
+              "type": "object"
+            },
             "mesh": {
               "type": [
                 "string",
@@ -5271,6 +5324,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "materials": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Nullable2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Materials of faces with these tags; `null` takes one away, or all of them. Tags not\nnamed keep theirs."
             },
             "mesh": {
               "anyOf": [

@@ -352,6 +352,7 @@ pub fn inspect(
             children: node.children.clone(),
             mesh: node.mesh.clone(),
             material: node.material.clone(),
+            materials: node.materials.clone(),
             skin: node.skin.clone(),
             visible,
             shapes: scene

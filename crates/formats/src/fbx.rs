@@ -459,6 +459,9 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
             if let Some(c) = g.parts[m].material {
                 w.link(materials[c], on);
             }
+            for (c, _) in &g.parts[m].others {
+                w.link(materials[*c], on);
+            }
             let turned = g.channel(i, GPath::Weights).filter(|_| own);
             if let Some(c) = turned {
                 for (k, channel) in shape.channels.into_iter().enumerate() {
@@ -915,8 +918,19 @@ impl Writer<'_> {
             c.kids.push(one("ColorIndex", P::Ints(at.collect())));
             layers.push(c);
         }
-        let mut m = layer("LayerElementMaterial", 101, "", "AllSame", "IndexToDirect");
-        m.kids.push(one("Materials", P::Ints(vec![0])));
+        let several = !part.others.is_empty();
+        let by = if several { "ByPolygon" } else { "AllSame" };
+        let mut m = layer("LayerElementMaterial", 101, "", by, "IndexToDirect");
+        let mut which = vec![0; if several { mesh.faces.len() } else { 1 }];
+        for (k, (_, faces)) in part.others.iter().enumerate() {
+            faces.iter().for_each(|f| which[*f] = k as i32 + 1);
+        }
+        if several {
+            let drawn = |f: &(i32, &engine3d_geometry::Face)| f.1.indices.len() >= 3;
+            let all = which.into_iter().zip(&mesh.faces);
+            which = all.filter(drawn).map(|f| f.0).collect();
+        }
+        m.kids.push(one("Materials", P::Ints(which)));
         layers.push(m);
         let named = layers.iter().map(|l| {
             let kids = vec![text("Type", l.name), int("TypedIndex", 0)];

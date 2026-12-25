@@ -261,6 +261,7 @@ pub(in crate::ops) fn model_svg(
         visible: true,
         skin: None,
         shapes: Default::default(),
+        materials: Default::default(),
         whole: None,
         one: true,
     };

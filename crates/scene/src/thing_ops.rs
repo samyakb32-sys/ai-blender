@@ -179,6 +179,7 @@ pub(in crate::ops) fn model_create(
             visible: true,
             skin: None,
             shapes: Default::default(),
+            materials: Default::default(),
             whole: None,
             one: false,
         };

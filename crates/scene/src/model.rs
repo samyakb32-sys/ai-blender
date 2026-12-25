@@ -160,6 +160,27 @@ impl MeshAsset {
         }
     }
 
+    /// Only these faces, shaded as they are among all of them.
+    pub fn only(&self, faces: &[usize]) -> MeshAsset {
+        let mut mesh = Mesh::clone(&self.mesh);
+        let mut h = blake3::Hasher::new();
+        h.update(self.hash.as_bytes());
+        let mut kept = vec![false; mesh.faces.len()];
+        for i in faces {
+            h.update(&(*i as u64).to_le_bytes());
+            kept[*i] = true;
+        }
+        for f in mesh.faces.iter_mut().zip(kept).filter(|f| !f.1) {
+            let tag = f.0.tag.take().unwrap_or_default();
+            f.0.tag = Some(format!("{}{tag}", engine3d_geometry::APART));
+        }
+        MeshAsset {
+            mesh: Arc::new(mesh),
+            hash: h.finalize().to_hex()[..32].to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// The mesh as it is at a time; None if it is always the same.
     pub fn at(&self, ticks: f64) -> Option<MeshAsset> {
         let moves = self.moves.as_ref()?;
@@ -413,6 +434,10 @@ pub struct Node {
     pub children: Vec<String>,
     pub mesh: Option<String>,
     pub material: Option<String>,
+    /// Those of faces with these tags, in place of `material`. Left out of the canonical form
+    /// when empty, so scenes without them hash as before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub materials: BTreeMap<String, String>,
     pub local: Trs,
     pub visible: bool,
     /// Skin deforming the mesh. Left out of the canonical form when unset, so scenes
@@ -1262,6 +1287,103 @@ impl Scene {
         let weights = self.shape_weights(node, ticks);
         let mesh = self.nodes.get(node)?.mesh.as_ref()?;
         (!weights.is_empty()).then(|| self.meshes[mesh].with_shapes(&weights))
+    }
+
+    /// The materials of a node and the faces each is on. The node's own comes first, if it is
+    /// on any. A liquid, whose faces come and go, has one.
+    pub fn material_parts(&self, node: &str) -> Vec<(Option<&str>, Vec<usize>)> {
+        let Some(n) = self.nodes.get(node) else {
+            return Vec::new();
+        };
+        let Some(asset) = n.mesh.as_ref().and_then(|m| self.meshes.get(m)) else {
+            return Vec::new();
+        };
+        let faces = &asset.mesh.faces;
+        let own = n.material.as_deref();
+        let of = |f: &engine3d_geometry::Face| {
+            let named = f.tag.as_ref().and_then(|t| n.materials.get(t));
+            named.map_or(own, |m| Some(m.as_str()))
+        };
+        if n.materials.is_empty() {
+            return vec![(own, (0..faces.len()).collect())];
+        }
+        if asset.moves.as_ref().is_some_and(|m| !m.skins.is_empty()) {
+            let liquid = n.materials.get("liquid").map(String::as_str);
+            return vec![(liquid.or(own), (0..faces.len()).collect())];
+        }
+        let mut out: Vec<(Option<&str>, Vec<usize>)> = vec![(own, Vec::new())];
+        for (i, f) in faces.iter().enumerate() {
+            let m = of(f);
+            match out.iter_mut().find(|p| p.0 == m) {
+                Some(p) => p.1.push(i),
+                None => out.push((m, vec![i])),
+            }
+        }
+        if out.len() > 1 && out[0].1.is_empty() {
+            out.remove(0);
+        }
+        out
+    }
+
+    /// The scene with one node for each material: the others of a node hang below it, under
+    /// names no scene has: its own, a line break and a number.
+    pub fn parted(&self) -> std::borrow::Cow<'_, Scene> {
+        use std::borrow::Cow;
+        if self.nodes.values().all(|n| n.materials.is_empty()) {
+            return Cow::Borrowed(self);
+        }
+        let mut scene = self.clone();
+        for (id, was) in self.nodes.iter().filter(|n| !n.1.materials.is_empty()) {
+            let parts = self.material_parts(id);
+            let mut node = Node::clone(was);
+            node.materials.clear();
+            if let [(m, _)] = parts.as_slice() {
+                node.material = m.map(str::to_owned);
+            }
+            if parts.len() < 2 {
+                scene.nodes.insert(id.clone(), Arc::new(node));
+                continue;
+            }
+            let asset = &self.meshes[node.mesh.as_ref().expect("a node with faces has a mesh")];
+            let skin = node.skin.as_ref().and_then(|s| self.skins.get(s));
+            let skin = skin.filter(|s| s.mesh_hash == asset.hash);
+            for (k, (material, faces)) in parts.iter().enumerate() {
+                let own = format!("{id}\n{k}");
+                let part = asset.only(faces);
+                let mut one = Node {
+                    parent: Some(id.clone()),
+                    children: Vec::new(),
+                    local: Trs::default(),
+                    visible: true,
+                    whole: None,
+                    ..node.clone()
+                };
+                if let Some(skin) = skin {
+                    let mut skin = Skin::clone(skin);
+                    skin.mesh_hash.clone_from(&part.hash);
+                    scene.skins.insert(own.clone(), Arc::new(skin));
+                    one.skin = Some(own.clone());
+                }
+                scene.meshes.insert(own.clone(), part);
+                one.mesh = Some(own.clone());
+                one.material = material.map(str::to_owned);
+                if k == 0 {
+                    node.mesh = one.mesh;
+                    node.material = one.material;
+                    node.skin = one.skin;
+                    continue;
+                }
+                let turns: Vec<_> = (self.shape_tracks.iter())
+                    .filter(|((n, _), _)| n == id)
+                    .map(|((_, shape), t)| ((own.clone(), shape.clone()), t.clone()))
+                    .collect();
+                scene.shape_tracks.extend(turns);
+                node.children.push(own.clone());
+                scene.nodes.insert(own, Arc::new(one));
+            }
+            scene.nodes.insert(id.clone(), Arc::new(node));
+        }
+        Cow::Owned(scene)
     }
 
     /// The scene with every moving mesh, and every node with shapes on, as at `frame`. Such

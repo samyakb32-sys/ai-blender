@@ -621,15 +621,15 @@ impl Mesh {
             }
         }
         let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
-        let cloth = |f: usize| {
-            matches!(
-                self.faces[f].tag.as_deref(),
-                Some("cloth" | "liquid" | "hair" | "bark")
-            )
+        let tag = |f: usize| {
+            let t = self.faces[f].tag.as_deref()?;
+            Some(t.strip_prefix(APART).unwrap_or(t))
         };
+        let cloth = |f: usize| matches!(tag(f), Some("cloth" | "liquid" | "hair" | "bark"));
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
-            if f.indices.len() < 3 {
+            let apart = f.tag.as_ref().is_some_and(|t| t.starts_with(APART));
+            if f.indices.len() < 3 || apart {
                 continue;
             }
             let nf = normals[fi];
@@ -645,7 +645,7 @@ impl Mesh {
                 for (gi, wn) in &around[f.indices[k] as usize] {
                     let gi = *gi as usize;
                     if gi == fi || normals[gi].dot(nf) >= cos_limit || (cloth(gi) && cloth(fi)) {
-                        if self.faces[gi].tag.as_deref() == Some("bevel") {
+                        if tag(gi) == Some("bevel") {
                             bevels += *wn;
                         } else {
                             n += *wn;
@@ -677,6 +677,10 @@ impl Mesh {
         out
     }
 }
+
+/// Begins the tag of faces that are not drawn with a mesh but shade what is beside them: they
+/// belong to the same surface and are drawn with another material. No tag of a scene has it.
+pub const APART: char = '\n';
 
 /// Indexed triangle mesh for drawing and export (f32, one vertex per face corner).
 #[derive(Debug, Clone, Default, PartialEq)]

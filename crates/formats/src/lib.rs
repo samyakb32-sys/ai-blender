@@ -355,6 +355,12 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     let mut mesh_attrs: BTreeMap<&str, (usize, usize, usize, usize, Option<usize>)> =
         BTreeMap::new();
     let mut mesh_tags: BTreeMap<&str, Value> = BTreeMap::new();
+    // Triangles of meshes that somewhere have several materials: corners and faces.
+    let mut mesh_triangles: BTreeMap<&str, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
+    let several: std::collections::BTreeSet<&str> = (scene.nodes.values())
+        .filter(|n| !n.materials.is_empty())
+        .filter_map(|n| n.mesh.as_deref())
+        .collect();
     let mut draw_maps: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     // Moving meshes: one morph target per key, full on at its time, so blending the two
     // around a time is the straight line between them.
@@ -429,13 +435,21 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         if let Some(tags) = face_tag_runs(&asset.mesh, &d.triangle_face) {
             mesh_tags.insert(id, tags);
         }
+        if several.contains(id.as_str()) {
+            mesh_triangles.insert(id, (d.indices, d.triangle_face));
+        }
     }
 
     // glTF meshes: one per (mesh, material, skin) actually used. A skin adds
     // JOINTS_0/WEIGHTS_0, expanded from mesh vertices to draw vertices.
     let mut gltf_meshes: Vec<Value> = Vec::new();
-    let mut gltf_mesh_index: BTreeMap<(String, Option<String>, Option<String>), usize> =
-        BTreeMap::new();
+    type Key<'a> = (
+        String,
+        Option<String>,
+        &'a BTreeMap<String, String>,
+        Option<String>,
+    );
+    let mut gltf_mesh_index: BTreeMap<Key, usize> = BTreeMap::new();
     let mut skin_index: BTreeMap<&str, usize> = BTreeMap::new();
     let mut nodes: Vec<Value> = Vec::new();
     let mut node_index: BTreeMap<&str, usize> = BTreeMap::new();
@@ -481,19 +495,28 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                         .get(s.as_str())
                         .is_some_and(|sk| sk.mesh_hash == scene.meshes[mesh_id.as_str()].hash)
                 });
-                let key = (mesh_id.clone(), node.material.clone(), skin.cloned());
+                let key = (
+                    mesh_id.clone(),
+                    node.material.clone(),
+                    &node.materials,
+                    skin.cloned(),
+                );
                 let next = gltf_meshes.len();
                 let idx = *gltf_mesh_index.entry(key).or_insert(next);
                 if idx == next {
                     let (p, nr, tc, ind, color) = mesh_attrs[mesh_id.as_str()];
-                    let mat = match &node.material {
-                        Some(m) => material_index[m.as_str()],
+                    let parts = scene.material_parts(id);
+                    let mut mat = |m: Option<&str>| {
+                        match m {
+                        Some(m) => material_index[m],
                         None => *default_material.get_or_insert_with(|| {
                             materials.push(json!({"name": "default", "pbrMetallicRoughness": {"baseColorFactor": [0.8,0.8,0.8,1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5}}));
                             materials.len() - 1
                         }),
+                    }
                     };
-                    let mut prim = json!({"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat});
+                    let first = parts.first().and_then(|p| p.0);
+                    let mut prim = json!({"attributes": {"POSITION": p, "NORMAL": nr, "TEXCOORD_0": tc}, "indices": ind, "material": mat(first)});
                     if let Some(c) = color {
                         prim["attributes"]["COLOR_0"] = json!(c);
                     }
@@ -533,6 +556,34 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                         made["extras"] = json!({ "targetNames": names });
                     }
                     made["primitives"] = json!([prim]);
+                    if parts.len() > 1 {
+                        // The same corners, and the triangles of each material.
+                        let mesh = &scene.meshes[mesh_id.as_str()].mesh;
+                        let (corners, faces) = &mesh_triangles[mesh_id.as_str()];
+                        let mut prims = Vec::with_capacity(parts.len());
+                        for (material, own) in &parts {
+                            let mut is_own = vec![false; mesh.faces.len()];
+                            own.iter().for_each(|i| is_own[*i] = true);
+                            let kept = |t: &(&[u32], &u32)| is_own[*t.1 as usize];
+                            let kept = corners.chunks_exact(3).zip(faces).filter(kept);
+                            let (c, f): (Vec<&[u32]>, Vec<u32>) = kept.unzip();
+                            let c = c.concat();
+                            if c.is_empty() {
+                                continue;
+                            }
+                            let bytes: Vec<u8> = c.iter().flat_map(|i| i.to_le_bytes()).collect();
+                            let v = b.push_view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
+                            let mut one = prim.clone();
+                            one["indices"] =
+                                json!(b.accessor(v, UNSIGNED_INT, c.len(), "SCALAR", None));
+                            one["material"] = json!(mat(*material));
+                            if let Some(tags) = face_tag_runs(mesh, &f) {
+                                one["extras"] = json!({ engine3d_import::gltf::TAGS_EXTRA: tags });
+                            }
+                            prims.push(one);
+                        }
+                        made["primitives"] = json!(prims);
+                    }
                     gltf_meshes.push(made);
                 }
                 n["mesh"] = json!(idx);

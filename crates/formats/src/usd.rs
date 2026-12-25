@@ -236,7 +236,8 @@ pub fn export(
     };
     // Colours painted on a mesh take the place of its material's colour.
     for p in &g.parts {
-        if let Some(m) = p.material.filter(|_| !p.mesh.colors.is_empty()) {
+        let all = p.material.into_iter().chain(p.others.iter().map(|o| o.0));
+        for m in all.filter(|_| !p.mesh.colors.is_empty()) {
             if !w.painted.contains_key(&m) {
                 let name = looks.take(&format!("{}_painted", w.materials[m]));
                 w.painted.insert(m, name);
@@ -771,7 +772,48 @@ impl Writer<'_> {
         if let Some((rig, node)) = rig {
             self.rigged(p, rig, node);
         }
+        if !p.others.is_empty() {
+            self.subsets(p);
+        }
         Ok(())
+    }
+
+    /// The faces of each material.
+    fn subsets(&mut self, p: &Part) {
+        self.o
+            .line("uniform token subsetFamily:materialBind:familyType = \"partition\"");
+        // Faces are counted as they are written.
+        let mut number = 0;
+        let number: Vec<Option<usize>> = (p.mesh.faces.iter())
+            .map(|f| {
+                (f.indices.len() >= 3).then(|| {
+                    number += 1;
+                    number - 1
+                })
+            })
+            .collect();
+        let mut rest = vec![true; number.len()];
+        for f in p.others.iter().flat_map(|o| &o.1) {
+            rest[*f] = false;
+        }
+        let rest = (0..rest.len()).filter(|i| rest[*i]).collect();
+        let first = p.material.map(|m| (m, rest));
+        for (k, (m, on)) in first.iter().chain(&p.others).enumerate() {
+            let apply = "prepend apiSchemas = [\"MaterialBindingAPI\"]".to_owned();
+            self.o.def("GeomSubset", &format!("part_{k}"), &[apply]);
+            self.o.line("uniform token elementType = \"face\"");
+            self.o.line("uniform token familyName = \"materialBind\"");
+            let on = listed(on.iter().filter_map(|i| number[*i]), |i| i.to_string());
+            self.o.line(format_args!("int[] indices = {on}"));
+            let name = if p.mesh.colors.is_empty() {
+                &self.materials[*m]
+            } else {
+                &self.painted[m]
+            };
+            self.o
+                .line(format_args!("rel material:binding = </World/Looks/{name}>"));
+            self.o.close("}");
+        }
     }
 
     fn varying(&mut self, name: &str, value: &str, how: &str, more: &str) {

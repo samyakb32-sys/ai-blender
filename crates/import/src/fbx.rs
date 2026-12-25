@@ -268,6 +268,7 @@ impl Meshes {
             out.primitives.push(GPrim {
                 mesh: made,
                 material,
+                by_tag: Vec::new(),
                 skin_weights: weights,
                 shapes: shapes.collect(),
                 moves: Vec::new(),

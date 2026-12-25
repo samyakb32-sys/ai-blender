@@ -566,6 +566,7 @@ impl<'a> Reader<'a> {
                     primitives: vec![GPrim {
                         mesh: made,
                         material,
+                        by_tag: Vec::new(),
                         skin_weights: None,
                         shapes: Vec::new(),
                         moves: Vec::new(),
@@ -1169,6 +1170,7 @@ impl<'a> Reader<'a> {
             out.primitives.push(GPrim {
                 mesh: made,
                 material: coat,
+                by_tag: Vec::new(),
                 skin_weights,
                 shapes: shapes
                     .iter()

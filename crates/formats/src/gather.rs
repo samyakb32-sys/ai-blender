@@ -18,6 +18,8 @@ pub struct Part<'a> {
     pub asset: &'a MeshAsset,
     pub mesh: Arc<Mesh>,
     pub material: Option<usize>,
+    /// Other materials, and the faces each is on.
+    pub others: Vec<(usize, Vec<usize>)>,
     /// One for each corner, face after face.
     pub normals: Vec<[f32; 3]>,
     pub skin: Option<&'a Skin>,
@@ -83,7 +85,18 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
         let id = m.name.clone().unwrap_or_default();
         let asset = scene.meshes.get(&id);
         let asset = asset.ok_or_else(|| broken(format!("mesh '{id}' was lost")))?;
+        let mut others: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (tag, k) in m.primitives.iter().flat_map(|p| &p.by_tag) {
+            let of = |f: &(usize, &engine3d_geometry::Face)| f.1.tag.as_ref() == Some(tag);
+            let faces = asset.mesh.faces.iter().enumerate().filter(of).map(|f| f.0);
+            match others.iter_mut().find(|o| o.0 == *k) {
+                Some(o) => o.1.extend(faces),
+                None => others.push((*k, faces.collect())),
+            }
+        }
+        others.iter_mut().for_each(|o| o.1.sort_unstable());
         parts.push(Part {
+            others,
             normals: normals(&asset.mesh),
             mesh: asset.mesh.clone(),
             material: m.primitives.first().and_then(|p| p.material),

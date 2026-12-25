@@ -1165,6 +1165,8 @@ pub(super) fn scene_import(
         mat_ids.push(id);
     }
     let mut prim_ids: Vec<Vec<(String, Option<String>)>> = Vec::new();
+    // Other materials, by mesh and tag.
+    let mut by_tag: HashMap<String, std::collections::BTreeMap<String, String>> = HashMap::new();
     let mut prim_weights: HashMap<String, &Vec<Vec<(u32, f64)>>> = HashMap::new();
     for (i, gm) in doc.meshes.iter().enumerate() {
         let base = gm.name.clone().unwrap_or_else(|| format!("mesh{i}"));
@@ -1228,6 +1230,9 @@ pub(super) fn scene_import(
             if let Some(w) = &pr.skin_weights {
                 prim_weights.insert(id.clone(), w);
             }
+            let named = pr.by_tag.iter();
+            let named = named.map(|(t, m)| (t.clone(), mat_ids[*m].clone()));
+            by_tag.insert(id.clone(), named.collect());
             list.push((id, pr.material.map(|m| mat_ids[m].clone())));
         }
         prim_ids.push(list);
@@ -1299,6 +1304,7 @@ pub(super) fn scene_import(
             visible: true,
             skin: None,
             shapes: Default::default(),
+            materials: (prims.first().and_then(|p| by_tag.get(&p.0)).cloned()).unwrap_or_default(),
             whole: None,
             one: false,
         };
@@ -1321,6 +1327,7 @@ pub(super) fn scene_import(
                 visible: true,
                 skin: None,
                 shapes: Default::default(),
+                materials: by_tag.get(mesh).cloned().unwrap_or_default(),
                 whole: None,
                 one: false,
             };

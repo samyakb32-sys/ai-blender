@@ -230,7 +230,10 @@ fn render(
         )
         .with_path("/size"));
     }
-    let draw_ids = prep::drawable_nodes(scene);
+    // One thing to draw for each material of a node; what is reported are nodes.
+    let parted = scene.parted();
+    let scene: &Scene = &parted;
+    let (draw_ids, wholes) = prep::drawable_nodes(scene);
     if draw_ids.len() > u16::MAX as usize {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidValue,
@@ -478,6 +481,7 @@ fn render(
             let passes = &job.passes;
             let names = &job.cameras;
             let frames = &job.frames;
+            let wholes = &wholes;
             scope.spawn(move || loop {
                 let next = job_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 let Ok(EncodeJob {
@@ -493,6 +497,14 @@ fn render(
                 else {
                     break;
                 };
+                if wholes.len() > objects.len() {
+                    for id in &mut readback.ids {
+                        *id = (*id as usize)
+                            .checked_sub(1)
+                            .and_then(|i| wholes.get(i).copied())
+                            .unwrap_or(*id);
+                    }
+                }
                 if let Some(params) = &ao {
                     ao::apply(&mut readback, params);
                 }
@@ -880,6 +892,11 @@ fn render(
                         for (o, n) in objects.iter_mut().zip(seen) {
                             o.pixels_through_glass = n;
                         }
+                    }
+                    let nodes = draw_ids.len() - prep::parts_among(&draw_ids);
+                    for (i, o) in objects.split_off(nodes).into_iter().enumerate() {
+                        objects[wholes[nodes + i] as usize - 1].pixels_through_glass +=
+                            o.pixels_through_glass;
                     }
                     let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
                         tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,

@@ -236,6 +236,7 @@ pub fn store(
             visible: true,
             skin: None,
             shapes: Default::default(),
+            materials: node.materials.clone(),
             whole: None,
             one: false,
         };

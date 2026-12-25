@@ -257,12 +257,38 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             shapes: Vec::new(),
             primitives: Vec::new(),
         };
-        for p in m["primitives"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let mut all = (m["primitives"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .peekable();
+        while let Some(p) = all.next() {
             if p["mode"].as_u64().unwrap_or(4) != 4 {
                 skipped_modes += 1;
                 continue;
             }
-            let mesh = r.primitive(p).map_err(|e| format!("mesh {mi}: {e}"))?;
+            // Our own files: one mesh whose faces have materials by tag.
+            let mut one = vec![p];
+            let mut by_tag: Vec<(String, usize)> = Vec::new();
+            let mut taken = tags_of(p);
+            while let Some(q) = all.next_if(|q| {
+                let tags = tags_of(q);
+                q["attributes"] == p["attributes"]
+                    && q["targets"] == p["targets"]
+                    && q["mode"].as_u64().unwrap_or(4) == 4
+                    && q["indices"].is_u64()
+                    && p["indices"].is_u64()
+                    && q["material"].is_u64()
+                    && !tags.is_empty()
+                    && tags.is_disjoint(&taken)
+            }) {
+                let m = q["material"].as_u64().unwrap_or(0) as usize;
+                let tags = tags_of(q);
+                by_tag.extend(tags.iter().map(|t| ((*t).to_owned(), m)));
+                taken.extend(tags);
+                one.push(q);
+            }
+            let mesh = r.primitive(&one).map_err(|e| format!("mesh {mi}: {e}"))?;
             if !p["attributes"]["JOINTS_1"].is_null() {
                 warnings.push(format!(
                     "mesh {mi}: more than 4 joint influences per vertex; only JOINTS_0/WEIGHTS_0 imported"
@@ -272,6 +298,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             out.primitives.push(GPrim {
                 mesh,
                 material: p["material"].as_u64().map(|v| v as usize),
+                by_tag,
                 skin_weights,
                 shapes,
                 moves: Vec::new(),
@@ -486,7 +513,8 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
     }
     for m in &meshes {
         for p in &m.primitives {
-            if p.material.is_some_and(|i| i >= materials.len()) {
+            let mut all = p.material.iter().chain(p.by_tag.iter().map(|t| &t.1));
+            if all.any(|i| *i >= materials.len()) {
                 return Err("a primitive references a missing material".into());
             }
         }
@@ -791,8 +819,9 @@ impl Reader<'_> {
     #[allow(clippy::type_complexity)]
     fn primitive(
         &self,
-        p: &Value,
+        all: &[&Value],
     ) -> Result<(Mesh, Option<Vec<Vec<(u32, f64)>>>, Vec<Vec<[f32; 3]>>), String> {
+        let p = all[0];
         let pos_i = p["attributes"]["POSITION"]
             .as_u64()
             .ok_or("primitive without POSITION")? as usize;
@@ -815,7 +844,7 @@ impl Reader<'_> {
             }
             None => None,
         };
-        let idx: Vec<usize> = match p["indices"].as_u64() {
+        let mut idx: Vec<usize> = match p["indices"].as_u64() {
             Some(a) => self
                 .accessor(a as usize)?
                 .0
@@ -841,7 +870,23 @@ impl Reader<'_> {
             }
             _ => None,
         };
-        let tags = tag_runs(&p["extras"][TAGS_EXTRA], idx.len() / 3);
+        let mut tags = tag_runs(&p["extras"][TAGS_EXTRA], idx.len() / 3);
+        for q in &all[1..] {
+            let a = q["indices"].as_u64().ok_or("primitive without indices")?;
+            let more: Vec<usize> = (self.accessor(a as usize)?.0)
+                .into_iter()
+                .map(|v| v as usize)
+                .collect();
+            if more.iter().any(|&i| i >= nv) {
+                return Err("an index is out of range".into());
+            }
+            let n = more.len() / 3;
+            let named = tag_runs(&q["extras"][TAGS_EXTRA], n);
+            let tags = tags.get_or_insert_with(|| vec![None; idx.len() / 3]);
+            tags.extend(named.unwrap_or_else(|| vec![None; n]));
+            idx.truncate(idx.len() / 3 * 3);
+            idx.extend(&more[..n * 3]);
+        }
         let mut weld = Welder::default();
         let mut faces = Vec::with_capacity(idx.len() / 3);
         for (ti, t) in idx.chunks_exact(3).enumerate() {
@@ -917,6 +962,16 @@ impl Reader<'_> {
 
 /// Expand `{"tags": [...], "runs": [[tag index or -1, triangle count], ...]}`.
 /// At most one tag per triangle is read, whatever the runs claim.
+/// The tags of a primitive's faces, if every face has one; else none.
+fn tags_of(p: &Value) -> std::collections::BTreeSet<&str> {
+    let v = &p["extras"][TAGS_EXTRA];
+    let (Some(names), Some(runs)) = (v["tags"].as_array(), v["runs"].as_array()) else {
+        return Default::default();
+    };
+    let named = |r: &Value| names.get(usize::try_from(r[0].as_i64()?).ok()?)?.as_str();
+    runs.iter().filter_map(named).collect()
+}
+
 fn tag_runs(v: &Value, triangles: usize) -> Option<Vec<Option<String>>> {
     let tags: Vec<&str> = v["tags"]
         .as_array()?

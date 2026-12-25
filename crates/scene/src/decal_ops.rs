@@ -457,6 +457,7 @@ pub(in crate::ops) fn node_decal(
         visible: true,
         skin: skin.is_some().then(|| own("skin")),
         shapes: Default::default(),
+        materials: Default::default(),
         whole: None,
         one: true,
     };

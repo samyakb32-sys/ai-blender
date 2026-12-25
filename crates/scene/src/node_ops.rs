@@ -272,7 +272,8 @@ pub fn material_nodes(
             .nodes
             .values()
             .filter(|v| v.mesh.as_deref() == Some(id.as_str()))
-            .filter_map(|v| v.material.as_deref())
+            .flat_map(|v| v.material.iter().chain(v.materials.values()))
+            .map(String::as_str)
             .filter(|m| {
                 *m != o.id
                     && scene

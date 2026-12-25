@@ -33,6 +33,8 @@ pub struct GMesh {
 pub struct GPrim {
     pub mesh: Mesh,
     pub material: Option<usize>,
+    /// Other materials, of the faces with these tags.
+    pub by_tag: Vec<(String, usize)>,
     /// Per mesh vertex (after welding): `(joint slot in the node's skin, weight)` pairs
     /// with non-zero weight, if the primitive has JOINTS_0 and WEIGHTS_0.
     pub skin_weights: Option<Vec<Vec<(u32, f64)>>>,

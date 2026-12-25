@@ -90,12 +90,15 @@ START = [
     {"op": "volume.smoke", "id": "vs", "sources": [{"at": [0, 0, -4], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
     {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
     {"op": "mesh.modify", "id": "m_cut", "source": "m_b", "steps": [{"kind": "cut", "keep": [1, 2, 0], "at": 0.1}, {"kind": "delete", "faces": "cut"}, {"kind": "fill"}, {"kind": "cut", "keep": "both", "at": [0, 0.1, 0]}, {"kind": "pull", "at": [0.5, 0, 0], "by": [0.1, 0, 0], "scale": 1.2, "reach": 2}, {"kind": "follow", "axis": "x", "path": [[0, 0, 0], [1, 1, 0], [2, 0, 1]]}]},
+    {"op": "mesh.modify", "id": "m_tag", "source": "m_b", "steps": [{"kind": "cut", "keep": "both", "at": 0.1}, {"kind": "tag", "faces": {"where": "p.y - 0.1"}, "name": "cap"}]},
     {"op": "mesh.modify", "id": "m_mod", "source": "m_b", "steps": [{"kind": "twist", "axis": "y", "deg": 40}, {"kind": "shell", "thickness": 0.05}, {"kind": "decimate", "ratio": 0.5}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm", "coat": 0.5, "sheen": [1, 0.5, 0.2], "subsurface": 0.05},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0, "attenuation_color": [0.9, 0.5, 0.1], "attenuation_distance": 0.2},
     {"op": "material.create", "id": "mf", "base_color": [0.2, 0.4, 0.9, 1], "opacity": 0.4},
+    {"op": "node.create", "id": "many", "mesh": "m_tag", "material": "mm", "materials": {"cap": "mg", "bottom": "mf"}, "translation": [2, 0, -2]},
+    {"op": "node.update", "id": "many", "materials": {"cap": "mf", "bottom": None}},
     {"op": "material.nodes", "id": "ms", "size": 64, "alpha": "atan2(uv.x, uv.y)", "alpha_blend": True},
     {"op": "physics.simulate", "nodes": ["n_1", {"node": "n_3", "velocity": [1, 0, 0]}], "to": 5, "joints": [{"kind": "hinge", "a": "n_1", "at": [1, 1, 0], "motor": {"speed": 90, "force": 5, "to": 3}}]},
     {"op": "physics.simulate", "nodes": ["n_1", "n_3"], "to": 5, "joints": [{"kind": "slide", "a": "n_1", "b": "n_3", "at": [1, 1, 0], "limits": [-0.1, 0.1], "spring": {"hertz": 2, "damping": 0.3}, "breaks": 50}, {"kind": "rope", "a": "n_3", "at": [3, 0, 0], "to": [3, 3, 0], "length": 4}, {"kind": "ball", "a": "n_3", "at": [3, 0, 0], "swing_deg": 30}, {"kind": "spring", "a": "n_1", "b": "n_3", "at": [1, 0, 0], "to": [3, 0, 0]}]},
@@ -327,8 +330,9 @@ class Gen:
             t = "null" if self.r.random() < 0.05 else next(x for x in t if x != "null")
         if t == "object":
             if isinstance(s.get("additionalProperties"), dict):
-                names = self.r.sample(["up", "wide", "in", "out"], self.r.randint(1, 2))
-                return {k: self.value(s["additionalProperties"], k, name, depth + 1) for k in names}
+                faces = field == "materials"
+                names = self.r.sample(TAGS if faces else ["up", "wide", "in", "out"], self.r.randint(1, 2))
+                return {k: self.value(s["additionalProperties"], "material" if faces else k, name, depth + 1) for k in names}
             need = s.get("required", [])
             return {
                 k: self.value(v, k, name, depth + 1)

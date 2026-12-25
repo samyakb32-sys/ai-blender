@@ -100,6 +100,11 @@ fn mistakes_are_told_where_they_are() {
             "/ops/0/svg",
             "nothing",
         ),
+        (
+            json!({"svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><path d='M5 5-1e39-7A9 9 0 1 1 2 4Z'/></svg>"}),
+            "/ops/0/svg",
+            "without end",
+        ),
         (json!({"path":"none.svg"}), "/ops/0/path", "asset"),
         (json!({"svg":BADGE,"depth":-1}), "/ops/0/depth", "depth"),
     ] {

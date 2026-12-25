@@ -1183,6 +1183,8 @@ pub enum ModifyStep {
     },
     /// Leaves faces out.
     Delete { faces: FaceSelector },
+    /// Names faces, in place of the tag they had: for `materials` of a node, or later steps.
+    Tag { faces: FaceSelector, name: String },
     /// Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is
     /// closed by a lid tagged `cut`. `keep: "both"` only adds edges there, to pull or bend at.
     #[serde(alias = "bisect", alias = "slice")]
@@ -1283,8 +1285,8 @@ pub enum ModifyStep {
 }
 
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
-/// mirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, repeat,
-/// move, smooth, decimate, remesh, weld, wrap.
+/// mirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, tag,
+/// repeat, move, smooth, decimate, remesh, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshModify {
@@ -2725,6 +2727,10 @@ pub struct NodeCreate {
     pub mesh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// Other materials for some faces, by their tag: `{"inside": "gold", "lid": "wood"}`.
+    /// `mesh.modify` with a `tag` step names any faces.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub materials: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// Local translation, default `[0,0,0]`.
@@ -2789,6 +2795,14 @@ pub struct NodeUpdate {
         deserialize_with = "nullable"
     )]
     pub material: Option<Nullable<String>>,
+    /// Materials of faces with these tags; `null` takes one away, or all of them. Tags not
+    /// named keep theirs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
+    pub materials: Option<Nullable<std::collections::BTreeMap<String, Option<String>>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -5777,6 +5791,9 @@ pub struct NodeReport {
     pub mesh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// Those of faces with these tags.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub materials: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
     pub visible: bool,

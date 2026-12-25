@@ -392,6 +392,18 @@ impl Stack<'_> {
                 cut::follow(m, axis.index(), &way, stretch.unwrap_or(true))
             }
             S::Delete { faces } => modify::without(m, &self.faces(m, faces, &field("faces"))?),
+            S::Tag { faces, name } => {
+                let word = !name.is_empty() && name.len() <= 128;
+                if !word || name == "all" || name.chars().any(char::is_control) {
+                    let text = "a tag is a name of 1 to 128 characters, not \"all\"";
+                    return Err(self.bad(&field("name"), text));
+                }
+                let mut out = m.clone();
+                for i in self.faces(m, faces, &field("faces"))? {
+                    out.faces[i].tag = Some(name.clone());
+                }
+                out
+            }
             S::Repeat {
                 count,
                 step,

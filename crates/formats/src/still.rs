@@ -32,7 +32,61 @@ struct Part {
     mesh: Mesh,
     /// Corners of the triangles, by point.
     triangles: Vec<[u32; 3]>,
-    material: Option<String>,
+    /// The face each is of.
+    faces: Vec<u32>,
+    /// Its materials, and the faces each is on.
+    looks: Vec<(Option<String>, Vec<usize>)>,
+}
+
+impl Part {
+    /// Which of its materials each face has.
+    fn look_of_faces(&self) -> Vec<usize> {
+        let mut out = vec![0; self.mesh.faces.len()];
+        for (k, (_, faces)) in self.looks.iter().enumerate().skip(1) {
+            faces.iter().for_each(|f| out[*f] = k);
+        }
+        out
+    }
+
+    /// One part for each material: where points have the colours.
+    fn apart(self) -> Vec<Part> {
+        if self.looks.len() < 2 {
+            return vec![self];
+        }
+        let look = self.look_of_faces();
+        let one = |(k, (material, _)): (usize, &(Option<String>, Vec<usize>))| {
+            let mut number = vec![u32::MAX; self.mesh.positions.len()];
+            let mut kept: Vec<usize> = Vec::new();
+            let own = (self.triangles.iter().zip(&self.faces)).filter(|t| look[*t.1 as usize] == k);
+            let own = own.map(|(t, _)| {
+                t.map(|i| {
+                    let n = &mut number[i as usize];
+                    if *n == u32::MAX {
+                        *n = kept.len() as u32;
+                        kept.push(i as usize);
+                    }
+                    *n
+                })
+            });
+            let triangles: Vec<[u32; 3]> = own.collect();
+            let colors = &self.mesh.colors;
+            Part {
+                name: self.name.clone(),
+                faces: vec![0; triangles.len()],
+                triangles,
+                looks: vec![(material.clone(), Vec::new())],
+                mesh: Mesh {
+                    positions: kept.iter().map(|i| self.mesh.positions[*i]).collect(),
+                    faces: Vec::new(),
+                    colors: kept
+                        .iter()
+                        .filter_map(|i| colors.get(*i).copied())
+                        .collect(),
+                },
+            }
+        };
+        self.looks.iter().enumerate().map(one).collect()
+    }
 }
 
 fn bad(field: &str, m: String) -> ErrorInfo {
@@ -89,9 +143,10 @@ pub fn export(
             [p] => p.name.clone(),
             _ => stem.to_owned(),
         };
-        let first = parts[0].material.clone();
-        let same = parts.iter().all(|p| p.material == first);
-        parts = vec![part(name, one, first.filter(|_| same))];
+        let first = parts[0].looks[0].0.clone();
+        let mut all = parts.iter().flat_map(|p| &p.looks);
+        let same = all.all(|l| l.0 == first);
+        parts = vec![part(name, one, vec![(first.filter(|_| same), Vec::new())])];
         if kind != Kind::Stl && !same {
             warnings.push("one body has one colour: those of its parts are left out".into());
         }
@@ -176,14 +231,17 @@ pub fn export(
         Kind::Stl => stl(&parts),
         Kind::ThreeMf => three_mf(scene, &parts),
         Kind::Obj => obj(scene, &parts, stem),
-        Kind::Ply => ply(scene, &parts),
+        Kind::Ply => {
+            let apart: Vec<Part> = parts.into_iter().flat_map(Part::apart).collect();
+            ply(scene, &apart)
+        }
     }?;
     warnings.append(&mut files.warnings);
     files.warnings = warnings;
     Ok((files, report))
 }
 
-fn part(name: String, mesh: Mesh, material: Option<String>) -> Part {
+fn part(name: String, mesh: Mesh, looks: Vec<(Option<String>, Vec<usize>)>) -> Part {
     let d = mesh.to_draw_mesh();
     let at = |i: &u32| d.source_vertex[*i as usize];
     Part {
@@ -194,7 +252,8 @@ fn part(name: String, mesh: Mesh, material: Option<String>) -> Part {
             .collect(),
         name,
         mesh,
-        material,
+        faces: d.triangle_face,
+        looks,
     }
 }
 
@@ -253,7 +312,9 @@ fn gather(scene: &Scene, o: &Options) -> Result<Vec<Part>, ErrorInfo> {
                 }
             }
         }
-        out.push(part(id.clone(), mesh, node.material.clone()));
+        let looks = posed.material_parts(id).into_iter();
+        let looks = looks.map(|(m, f)| (m.map(str::to_owned), f)).collect();
+        out.push(part(id.clone(), mesh, looks));
     }
     Ok(out)
 }
@@ -292,8 +353,9 @@ fn stl(parts: &[Part]) -> Result<Files, ErrorInfo> {
     Ok(files(out))
 }
 
-fn material<'a>(scene: &'a Scene, p: &Part) -> Option<&'a Material> {
-    scene.materials.get(p.material.as_ref()?).map(|m| &**m)
+fn material<'a>(scene: &'a Scene, p: &Part, look: usize) -> Option<&'a Material> {
+    let id = p.looks[look].0.as_ref()?;
+    scene.materials.get(id).map(|m| &**m)
 }
 
 /// A linear colour as bytes that screens show.
@@ -309,10 +371,10 @@ fn shown(c: [f64; 3]) -> [u8; 3] {
     })
 }
 
-/// Colour of each point: that of the material times that of the mesh.
-fn colors(scene: &Scene, p: &Part) -> Vec<[u8; 3]> {
+/// Colour of each point: that of one of its materials times that of the mesh.
+fn colors(scene: &Scene, p: &Part, look: usize) -> Vec<[u8; 3]> {
     let plain = Material::default();
-    let base = material(scene, p).unwrap_or(&plain).base_color;
+    let base = material(scene, p, look).unwrap_or(&plain).base_color;
     let of = |i: usize| {
         let own = p.mesh.colors.get(i).map_or([1.0; 3], |c| c.map(f64::from));
         shown([0, 1, 2].map(|k| base[k] * own[k]))
@@ -340,13 +402,16 @@ fn three_mf(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n<metadata name=\"Application\">engine3d</metadata>\n<resources>\n",
     );
     // One colour for each triangle: of its first corner.
-    let shades: Vec<Vec<[u8; 3]>> = parts.iter().map(|p| colors(scene, p)).collect();
+    let of = |p: &Part| (0..p.looks.len()).map(|l| colors(scene, p, l)).collect();
+    let shades: Vec<Vec<Vec<[u8; 3]>>> = parts.iter().map(of).collect();
+    let looks: Vec<Vec<usize>> = parts.iter().map(Part::look_of_faces).collect();
     let mut all: BTreeSet<[u8; 3]> = BTreeSet::new();
     // Slicers offer a filament for each: keep them few.
     let coarse = |c: [u8; 3]| c.map(|v| (f64::from(v) / 51.0).round() as u8 * 51);
     let plain = |k: usize| parts[k].mesh.colors.is_empty();
-    let shade = |k: usize, i: u32| {
-        let c = shades[k][i as usize];
+    let shade = |k: usize, t: usize| {
+        let look = looks[k][parts[k].faces[t] as usize];
+        let c = shades[k][look][parts[k].triangles[t][0] as usize];
         if plain(k) {
             c
         } else {
@@ -354,7 +419,7 @@ fn three_mf(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
         }
     };
     for (k, p) in parts.iter().enumerate() {
-        all.extend(p.triangles.iter().map(|t| shade(k, t[0])));
+        all.extend((0..p.triangles.len()).map(|t| shade(k, t)));
     }
     let all: Vec<[u8; 3]> = all.into_iter().collect();
     s.push_str("<basematerials id=\"1\">\n");
@@ -376,12 +441,11 @@ fn three_mf(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
             let _ = writeln!(s, "<vertex x=\"{x:.5}\" y=\"{y:.5}\" z=\"{z:.5}\"/>");
         }
         s.push_str("</vertices><triangles>\n");
-        for t in &p.triangles {
-            let [a, b, c] = t;
+        for (n, [a, b, c]) in p.triangles.iter().enumerate() {
             if a == b || b == c || a == c {
                 continue;
             }
-            let i = all.binary_search(&shade(k, *a)).unwrap_or(0);
+            let i = all.binary_search(&shade(k, n)).unwrap_or(0);
             let _ = writeln!(
                 s,
                 "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\" pid=\"1\" p1=\"{i}\"/>"
@@ -422,7 +486,7 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
     let (mut v, mut vt, mut vn) = (1usize, 1usize, 1usize);
     let mut used: BTreeSet<Option<&String>> = BTreeSet::new();
     for p in parts {
-        used.insert(p.material.as_ref());
+        used.extend(p.looks.iter().map(|l| l.0.as_ref()));
         let _ = writeln!(s, "o {}", word(&p.name));
         for (i, [x, y, z]) in p.mesh.positions.iter().enumerate() {
             let _ = write!(s, "v {x:.6} {y:.6} {z:.6}");
@@ -440,12 +504,28 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
         for [x, y, z] in &normals {
             let _ = writeln!(s, "vn {x:.4} {y:.4} {z:.4}");
         }
-        let _ = writeln!(s, "usemtl {}\ns 1", name_of(p.material.as_ref()));
+        // Where the normals and pictures of each face begin.
+        let mut begins = Vec::with_capacity(p.mesh.faces.len());
         for f in &p.mesh.faces {
-            let k = f.indices.len();
-            if k < 3 {
-                continue;
+            begins.push((vn, vt));
+            if f.indices.len() >= 3 {
+                vn += f.indices.len();
             }
+            vt += f.uvs.len();
+        }
+        let look = p.look_of_faces();
+        let mut order: Vec<usize> = (0..look.len())
+            .filter(|i| p.mesh.faces[*i].indices.len() >= 3)
+            .collect();
+        order.sort_by_key(|i| look[*i]);
+        let mut last = None;
+        for i in order {
+            if last.replace(look[i]) != Some(look[i]) {
+                let id = p.looks[look[i]].0.as_ref();
+                let _ = writeln!(s, "usemtl {}\ns 1", name_of(id));
+            }
+            let (f, (vn, vt)) = (&p.mesh.faces[i], begins[i]);
+            let k = f.indices.len();
             s.push('f');
             for (c, i) in f.indices.iter().enumerate() {
                 let i = v + *i as usize;
@@ -457,8 +537,6 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
                 };
             }
             s.push('\n');
-            vn += k;
-            vt += f.uvs.len();
         }
         v += p.mesh.positions.len();
     }
@@ -512,12 +590,12 @@ fn ply(scene: &Scene, parts: &[Part]) -> Result<Files, ErrorInfo> {
     .into_bytes();
     let mut pictures = BTreeSet::new();
     for p in parts {
-        for (at, c) in p.mesh.positions.iter().zip(colors(scene, p)) {
+        for (at, c) in p.mesh.positions.iter().zip(colors(scene, p, 0)) {
             at.iter()
                 .for_each(|x| out.extend((*x as f32).to_le_bytes()));
             out.extend(c);
         }
-        if material(scene, p).is_some_and(|m| m.textures.contains_key("base_color")) {
+        if material(scene, p, 0).is_some_and(|m| m.textures.contains_key("base_color")) {
             pictures.insert(p.name.as_str());
         }
     }

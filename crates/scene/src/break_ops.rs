@@ -124,56 +124,59 @@ pub fn node_break(
         }
     }
 
-    let mut add = |scene: &mut Scene, id: String, parent: &str, mesh: Mesh, at: DVec3, material| {
-        let mesh_id = format!("{id}_mesh");
-        scene.meshes.insert(mesh_id.clone(), MeshAsset::new(mesh));
-        ch.create(&mesh_id);
-        let one = Node {
-            parent: Some(parent.to_owned()),
-            children: Vec::new(),
-            mesh: Some(mesh_id),
-            material,
-            local: Trs {
-                translation: at.to_array(),
-                ..Trs::default()
-            },
-            visible: true,
-            skin: None,
-            shapes: Default::default(),
-            whole: None,
-            one: false,
+    let mut add =
+        |scene: &mut Scene, id: String, parent: &str, mesh: Mesh, at: DVec3, own: bool| {
+            let mesh_id = format!("{id}_mesh");
+            scene.meshes.insert(mesh_id.clone(), MeshAsset::new(mesh));
+            ch.create(&mesh_id);
+            let one = Node {
+                parent: Some(parent.to_owned()),
+                children: Vec::new(),
+                mesh: Some(mesh_id),
+                material: if own {
+                    node.material.clone()
+                } else {
+                    o.inside.clone()
+                },
+                local: Trs {
+                    translation: at.to_array(),
+                    ..Trs::default()
+                },
+                visible: true,
+                skin: None,
+                shapes: Default::default(),
+                materials: if own {
+                    node.materials.clone()
+                } else {
+                    Default::default()
+                },
+                whole: None,
+                one: false,
+            };
+            scene.nodes.insert(id.clone(), Arc::new(one));
+            attach(scene, &id, Some(parent));
+            ch.create(&id);
         };
-        scene.nodes.insert(id.clone(), Arc::new(one));
-        attach(scene, &id, Some(parent));
-        ch.create(&id);
-    };
     for (k, m) in made.into_iter().enumerate() {
         // Each turns about its own middle.
         let b = m.local_bounds();
         let at = (b.min + b.max) / 2.0;
         let m = m.transformed(&DMat4::from_translation(-at));
         let id = name(k);
-        let Some(inside) = &o.inside else {
-            add(scene, id, &o.id, m, at, node.material.clone());
+        if o.inside.is_none() {
+            add(scene, id, &o.id, m, at, true);
             continue;
-        };
+        }
         let is_in = |i: &usize| m.faces[*i].tag.as_deref() == Some(INSIDE);
         let (inner, outer): (Vec<usize>, Vec<usize>) = (0..m.faces.len()).partition(is_in);
         if outer.is_empty() {
-            add(scene, id, &o.id, m, at, Some(inside.clone()));
+            add(scene, id, &o.id, m, at, false);
             continue;
         }
-        add(
-            scene,
-            id.clone(),
-            &o.id,
-            some_faces(&m, &outer),
-            at,
-            node.material.clone(),
-        );
+        add(scene, id.clone(), &o.id, some_faces(&m, &outer), at, true);
         let id_in = format!("in_{id}");
         let m = some_faces(&m, &inner);
-        add(scene, id_in, &id, m, DVec3::ZERO, Some(inside.clone()));
+        add(scene, id_in, &id, m, DVec3::ZERO, false);
     }
     if let Some(n) = scene.nodes.get_mut(&o.id) {
         let n = Arc::make_mut(n);

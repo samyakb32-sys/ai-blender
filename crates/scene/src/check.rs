@@ -162,10 +162,9 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
         .iter()
         .filter(|it| selected.contains(it.id))
         .filter(|it| {
-            scene.nodes[it.id]
-                .material
-                .as_ref()
-                .is_none_or(|m| !scene.materials.contains_key(m))
+            // The first is that of the faces with no material of their own.
+            let first = scene.material_parts(it.id).first().and_then(|p| p.0);
+            first.is_none_or(|m| !scene.materials.contains_key(m))
         })
         .map(|it| it.id.to_owned())
         .collect();

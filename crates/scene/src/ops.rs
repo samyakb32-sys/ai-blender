@@ -370,6 +370,9 @@ pub fn apply_op_with(
             if let Some(mat) = &o.material {
                 require(scene, &cx, "material", mat, Kind::Material)?;
             }
+            for (tag, mat) in &o.materials {
+                face_material(scene, &cx, o.mesh.as_deref(), tag, mat)?;
+            }
             if let Some(parent) = &o.parent {
                 require(scene, &cx, "parent", parent, Kind::Node)?;
             }
@@ -396,6 +399,7 @@ pub fn apply_op_with(
                 visible: o.visible.unwrap_or(true),
                 skin: o.skin.clone(),
                 shapes: Default::default(),
+                materials: o.materials.clone(),
                 whole: None,
                 one: false,
             };
@@ -423,6 +427,20 @@ pub fn apply_op_with(
                     n.material = Some(m.clone());
                 }
                 Some(Nullable::Clear(())) => n.material = None,
+                None => {}
+            }
+            match &o.materials {
+                Some(Nullable::Set(by)) => {
+                    for (tag, mat) in by {
+                        let Some(mat) = mat else {
+                            n.materials.remove(tag);
+                            continue;
+                        };
+                        face_material(scene, &cx, n.mesh.as_deref(), tag, mat)?;
+                        n.materials.insert(tag.clone(), mat.clone());
+                    }
+                }
+                Some(Nullable::Clear(())) => n.materials.clear(),
                 None => {}
             }
             set_trs(
@@ -1371,6 +1389,33 @@ fn check_skin_mesh(
         .with_hint(
             "A skin's weights belong to one mesh; create a skin for this mesh with skin.create.",
         ))
+}
+
+/// Checks one of a node's `materials`.
+fn face_material(
+    scene: &Scene,
+    cx: &Ctx,
+    mesh: Option<&str>,
+    tag: &str,
+    material: &str,
+) -> Result<(), ErrorInfo> {
+    let field = format!("materials/{}", tag.replace('~', "~0").replace('/', "~1"));
+    require(scene, cx, &field, material, Kind::Material)?;
+    let Some(asset) = mesh.and_then(|m| scene.meshes.get(m)) else {
+        let text = "materials by face need a mesh";
+        return Err(cx.err(ErrorCode::InvalidValue, "materials", text));
+    };
+    if asset.tags.iter().any(|t| t == tag) {
+        return Ok(());
+    }
+    let text = format!("the mesh has no face with the tag '{tag}'");
+    let mut e = cx.err(ErrorCode::UnknownTag, &field, text);
+    e.candidates = suggest(tag, asset.tags.iter().map(String::as_str));
+    let hint = "mesh.modify with a \"tag\" step names faces";
+    Err(e.with_hint(match asset.tags.is_empty() {
+        true => format!("It has no tags. {hint}."),
+        false => format!("Its face tags are: {}. {hint}.", asset.tags.join(", ")),
+    }))
 }
 
 fn require(scene: &Scene, cx: &Ctx, field: &str, id: &str, kind: Kind) -> Result<(), ErrorInfo> {
