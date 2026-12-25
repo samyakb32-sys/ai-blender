@@ -154,8 +154,8 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     leaves it out with a warning. `metallic_roughness` (glTF packing) exports as is.
 20. **Shadows.** One directional shadow map (2048², 3x3 PCF), for the first light with `shadows` on. It is fitted to
     the drawn objects' bounds, drawn once per frame and shared by all cameras, and reused across requests while
-    its key (light, casters and their transforms) is unchanged. Alpha-masked materials cast opaque shadows (a
-    warning says so). Point and spot lights came later: each has its own 512² cube in one texture array
+    its key (light, casters and their transforms) is unchanged. Shadows of alpha-masked materials
+    have their holes (a second pipeline that reads the picture; solid things keep the cheap one). Point and spot lights came later: each has its own 512² cube in one texture array
     that grows with the number of lamps, and keeps it while its key is unchanged (`radius` softens it at `high`).
     This needs cube array textures (Vulkan, Metal, DX12; not WebGL2), so an adapter without them is refused. At
     most 16 lights of any kind are used (warning beyond that), and only one sun casts shadows.

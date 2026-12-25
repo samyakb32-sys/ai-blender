@@ -975,12 +975,6 @@ fn render(
     }
     stats.images = images.len();
     stats.ms = (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
-    if !suns.is_empty() && scene.materials.values().any(|m| m.alpha_cutoff.is_some()) {
-        warnings.push(
-            "alpha-masked materials cast shadows as if opaque (the shadow pass ignores alpha)"
-                .to_owned(),
-        );
-    }
     if behind {
         warnings.push("the focus is behind the camera or closer than its near plane, so everything is blurred".to_owned());
     }
@@ -1128,7 +1122,7 @@ fn draw_skinned(
     pass: &mut wgpu::RenderPass,
     draw: &FrameDraw,
     palettes: &Palettes,
-    materials: bool,
+    what: Draws,
 ) {
     for (d, &offset) in draw.skinned.iter().zip(&palettes.offsets) {
         let Some(m) = gpu.mesh(&d.mesh_hash) else {
@@ -1139,10 +1133,10 @@ fn draw_skinned(
         let Some(skin_buf) = skins.get(&key) else {
             continue;
         };
-        if m.index_count == 0 || (d.clear && !materials) {
+        if m.index_count == 0 || !what.takes(d.clear, d.cut) {
             continue;
         }
-        if materials {
+        if what != Draws::Solid {
             if let Some(bg) = gpu.material(&d.material_key) {
                 pass.set_bind_group(1, bg, &[]);
             }
@@ -1234,11 +1228,21 @@ fn draw_shadow(
     pass.set_pipeline(&gpu.shadow_pipeline);
     pass.set_bind_group(0, &bg, &[]);
     pass.set_vertex_buffer(1, instances.slice(..));
-    draw_batches(gpu, &mut pass, draw, false);
+    draw_batches(gpu, &mut pass, draw, Draws::Solid);
+    if draw.batches.iter().any(|b| b.cut) {
+        pass.set_pipeline(&gpu.shadow_cut_pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        draw_batches(gpu, &mut pass, draw, Draws::Cut);
+    }
     if let Some(p) = palettes {
         pass.set_pipeline(&gpu.shadow_skin_pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        draw_skinned(gpu, &mut pass, draw, p, false);
+        draw_skinned(gpu, &mut pass, draw, p, Draws::Solid);
+        if draw.skinned.iter().any(|d| d.cut) {
+            pass.set_pipeline(&gpu.shadow_cut_skin_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            draw_skinned(gpu, &mut pass, draw, p, Draws::Cut);
+        }
     }
 }
 
@@ -1303,16 +1307,36 @@ fn lamp_shadow_pass(
     out
 }
 
-fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, materials: bool) {
+/// Which things a pass draws.
+#[derive(Clone, Copy, PartialEq)]
+enum Draws {
+    /// All of them, with their materials.
+    All,
+    /// Casters of shadows without holes, without materials.
+    Solid,
+    /// Casters whose picture cuts holes into them, with their materials.
+    Cut,
+}
+
+impl Draws {
+    fn takes(self, clear: bool, cut: bool) -> bool {
+        match self {
+            Draws::All => true,
+            Draws::Solid => !clear && !cut,
+            Draws::Cut => !clear && cut,
+        }
+    }
+}
+
+fn draw_batches(gpu: &Gpu, pass: &mut wgpu::RenderPass, draw: &FrameDraw, what: Draws) {
     for b in &draw.batches {
         let Some(m) = gpu.mesh(&b.mesh_hash) else {
             continue;
         };
-        // Without materials these are shadow casters.
-        if m.index_count == 0 || (b.clear && !materials) {
+        if m.index_count == 0 || !what.takes(b.clear, b.cut) {
             continue;
         }
-        if materials {
+        if what != Draws::Solid {
             if let Some(bg) = gpu.material(&b.material_key) {
                 pass.set_bind_group(1, bg, &[]);
             }
@@ -1411,11 +1435,11 @@ fn draw_view(
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_vertex_buffer(1, inst.slice(..));
-            draw_batches(gpu, &mut pass, draw, true);
+            draw_batches(gpu, &mut pass, draw, Draws::All);
             if let Some(p) = palettes {
                 pass.set_pipeline(skin_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
-                draw_skinned(gpu, &mut pass, draw, p, true);
+                draw_skinned(gpu, &mut pass, draw, p, Draws::All);
             }
             if let Some(g) = ground {
                 pass.set_pipeline(pipeline);

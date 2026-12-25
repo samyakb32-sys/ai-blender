@@ -4691,14 +4691,9 @@ impl RenderRequest {
                     "is a colour behind everything",
                 ),
                 (
-                    self.gif.is_some(),
-                    "gif",
-                    "cannot be see-through; use frames, one PNG each",
-                ),
-                (
                     self.video.is_some(),
                     "video",
-                    "cannot be see-through; use frames, one PNG each",
+                    "cannot be see-through; use apng or gif",
                 ),
                 (paper, "drawn", "is on paper; with transparent use cartoon"),
             ] {
@@ -4741,7 +4736,7 @@ pub struct GifRange {
     pub from: i64,
     /// Last frame. For a loop, stop one step before the frame that looks like the first.
     pub to: i64,
-    /// Take every n-th frame: default 3 for a GIF (10 pictures a second), 1 for a video.
+    /// Take every n-th frame: default 3 for a GIF or an animated PNG (10 pictures a second), 1 for a video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<u32>,
 }
@@ -4761,6 +4756,10 @@ pub struct RenderRequest {
     /// Make one moving picture (GIF) per camera instead of PNGs; replaces `frames`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif: Option<GifRange>,
+    /// Make one animated PNG per camera; replaces `frames`. In full colour and, with
+    /// `transparent`, with soft edges: for stickers, web pages and slides. Larger than a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apng: Option<GifRange>,
     /// Make one video (.mp4, AV1) per camera; replaces `frames`. Full colour and far smaller
     /// than a GIF. Sides are at least 16 pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]

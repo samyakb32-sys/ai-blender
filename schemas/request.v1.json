@@ -745,7 +745,7 @@
           "type": "integer"
         },
         "step": {
-          "description": "Take every n-th frame: default 3 for a GIF (10 pictures a second), 1 for a video.",
+          "description": "Take every n-th frame: default 3 for a GIF or an animated PNG (10 pictures a second), 1 for a video.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -8913,6 +8913,17 @@
                 "boolean",
                 "null"
               ]
+            },
+            "apng": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GifRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Make one animated PNG per camera; replaces `frames`. In full colour and, with\n`transparent`, with soft edges: for stickers, web pages and slides. Larger than a video."
             },
             "background": {
               "description": "Colour behind everything, linear RGB 0..1, shown as set whatever the exposure and tone\nmapper; `ground` fades into it. Default dark grey `[0.045, 0.05, 0.06]`, or the sky with `preset: \"sky\"`. It gives no\nlight and is not seen in reflections.",

@@ -74,7 +74,9 @@ camera × frame × pass, in that order:
 picture per camera, at the scene's speed (GIF, so at most 256 colours a frame). `"video"` with
 the same fields writes an `.mp4` instead: every frame, full colour, a tenth of the size (AV1,
 which current browsers, phones and VLC play; iPhones and Macs only from the A17 and M3 chip on;
-no sound: see [Films](#films-several-shots-with-sound)). 70 frames of 480 x 480 take 17 s here, drawing included.
+no sound: see [Films](#films-several-shots-with-sound)). `"apng"` writes an animated PNG: full
+colour, sharp, larger than a GIF, and with soft see-through edges; browsers and most chat programs
+play it. 70 frames of 480 x 480 take 17 s here, drawing included.
 
 ![Two turning gears](docs/images/gears.gif)
 *`examples/gears.jsonl`*
@@ -91,7 +93,8 @@ PNGs on the same machine.
 ### Shading, shadows and exposure
 
 - **Materials**: glTF metal/roughness. Cook-Torrance with GGX, height-correlated Smith
-  visibility and Schlick Fresnel. `alpha_cutoff` discards fragments below it (glTF `MASK`).
+  visibility and Schlick Fresnel. `alpha_cutoff` discards fragments below it (glTF `MASK`),
+  and light falls through the holes.
 - **Glass**: `transmission` (0..1) and `ior` (1.5 glass, 1.33 water), always traced; see
   [Glass and reflections](#glass-and-reflections).
 - **Lacquer, cloth, skin and wax**: `coat`, `sheen` and `subsurface`; see
@@ -228,7 +231,7 @@ quality for final pictures without slowing the defaults:
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
 | `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
-| `transparent` | `false` | `true`: a PNG with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
+| `transparent` | `false` | `true`: a PNG (also `apng`, `gif`) with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
 | `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
@@ -298,6 +301,11 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   They fade as one picture: no insides, no far sides. Shadows fade along.
 - `opacity` on a material is for foil and gauze: both sides show, and what is between them. It does
   not bend light; for glass use `transmission`.
+- Holes of `alpha_cutoff` are there for light too, from the sun, lamps and in reflections: lace, fences,
+  leaves on a card, or a lantern whose stars are one SVG (`examples/lantern.jsonl`):
+
+![A lantern throws stars on the wall and floor](docs/images/lantern.jpg)
+
 - `alpha_blend` takes the alpha of a picture or formula as it is, with soft edges; `alpha_cutoff`
   makes it holes instead.
 - `attenuation_color` is what is left of white light after `attenuation_distance` metres of glass or
@@ -324,8 +332,9 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   shadows a little darker.
 - The sky or photo gives light and reflections but does not show. The floor still shows in mirrors.
 - It renders everything twice, so it takes twice as long. `grade` works on the objects alone.
-- Not with `background`, `gif`, `video`, films, or `drawn` ink and pencil (those are on paper; cartoon works).
-  For something that moves, ask for `frames`: one PNG each.
+- Moving: `apng` keeps the soft edges and shadows; in a `gif` a pixel is there or not, so its edges are
+  hard and its shadows are dots. Or ask for `frames`: one PNG each.
+- Not with `background`, `video`, films, or `drawn` ink and pencil (those are on paper; cartoon works).
 
 ### Cartoons, ink and pencil
 
@@ -404,7 +413,7 @@ Bounced light is traced on the CPU, so it is the same on every GPU. Each frame, 
 go into a bounding volume hierarchy; rays from a few thousand points in view (dense near
 corners, sparse on open surfaces) find which surfaces light them, on screen or not; those
 get their direct light with shadow rays, and up to eight further bounces follow between
-coarse groups of surfaces. Small bright things such as bulbs are sampled directly, like lamps.
+coarse groups of surfaces that see each other (inside and outside of a lantern are two). Small bright things such as bulbs are sampled directly, like lamps.
 In a closed sphere, where the exact answer is known, it is right to within 3%. It replaces the
 unshadowed ambient light of `standard`, so a closed room is dark unless something lights it.
 Cost on a 4-core machine with llvmpipe, median of 7: the reading corner at 900x600 takes 2.3 s,

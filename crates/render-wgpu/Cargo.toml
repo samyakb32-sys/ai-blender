@@ -24,6 +24,7 @@ blake3.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 base64.workspace = true
+gif = "0.14"
 
 [lints]
 workspace = true

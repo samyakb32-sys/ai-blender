@@ -38,6 +38,8 @@ pub struct Batch {
     pub count: u32,
     /// Glass: casts no solid shadow.
     pub clear: bool,
+    /// Full of holes: so is its shadow.
+    pub cut: bool,
 }
 
 /// One skinned node, drawn on its own with its joint palette.
@@ -50,6 +52,8 @@ pub struct SkinnedDraw {
     pub instance: u32,
     /// Glass: casts no solid shadow.
     pub clear: bool,
+    /// Full of holes: so is its shadow.
+    pub cut: bool,
     /// Mesh-local joint matrices: inverse(mesh_world) * joint_world * inverse_bind.
     pub palette: Vec<[[f32; 4]; 4]>,
 }
@@ -200,7 +204,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     let default_material = Material::default();
     // Group by (texture set, mesh) so each group is one instanced draw; BTreeMap keeps the
     // order stable.
-    let mut groups: BTreeMap<(String, &str, bool), Vec<Instance>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, &str, bool, bool), Vec<Instance>> = BTreeMap::new();
     let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
     let mut object_bounds = Vec::with_capacity(draw_ids.len());
@@ -279,7 +283,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             tint,
             under: under_bits(mat),
         };
-        let clear = instance.is_clear();
+        let (clear, cut) = (instance.is_clear(), instance.params[3] > 0.0);
         match skin {
             Some(skin) => {
                 let inv = if det.abs() > 1e-300 {
@@ -299,24 +303,26 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                         skin,
                         instance: 0,
                         clear,
+                        cut,
                         palette,
                     },
                     instance,
                 ));
             }
             None => groups
-                .entry((key.0, key.1, clear))
+                .entry((key.0, key.1, clear, cut))
                 .or_default()
                 .push(instance),
         }
     }
     let mut batches = Vec::with_capacity(groups.len());
     let mut instances = Vec::with_capacity(draw_ids.len());
-    for ((material_key, hash, clear), list) in groups {
+    for ((material_key, hash, clear, cut), list) in groups {
         batches.push(Batch {
             material_key,
             mesh_hash: hash.to_owned(),
             clear,
+            cut,
             first: instances.len() as u32,
             count: list.len() as u32,
         });
@@ -915,6 +921,12 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
         h.update(b.mesh_hash.as_bytes());
         for inst in &draw.instances[b.first as usize..(b.first + b.count) as usize] {
             h.update(bytemuck::cast_slice(&inst.model));
+            if b.cut {
+                h.update(bytemuck::cast_slice(&[inst.base_color[3], inst.params[3]]));
+            }
+        }
+        if b.cut {
+            h.update(b.material_key.as_bytes());
         }
     }
     // Skinned casters: their pose is in the palette.
@@ -925,6 +937,11 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
             &draw.instances[d.instance as usize].model,
         ));
         h.update(bytemuck::cast_slice(&d.palette));
+        if d.cut {
+            let inst = &draw.instances[d.instance as usize];
+            h.update(bytemuck::cast_slice(&[inst.base_color[3], inst.params[3]]));
+            h.update(d.material_key.as_bytes());
+        }
     }
     h.finalize()
 }

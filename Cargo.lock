@@ -583,6 +583,7 @@ dependencies = [
  "engine3d-protocol",
  "engine3d-runtime",
  "engine3d-scene",
+ "gif",
  "glam 0.30.10",
  "image",
  "png",

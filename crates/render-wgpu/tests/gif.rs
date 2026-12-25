@@ -88,6 +88,10 @@ fn a_video_holds_every_frame_at_the_scenes_speed() {
             json!({"video":{"from":0,"to":5},"gif":{"from":0,"to":5}}),
             "/outputs/0/video",
         ),
+        (
+            json!({"video":{"from":0,"to":5},"apng":{"from":0,"to":5}}),
+            "/outputs/0/video",
+        ),
         (json!({"video":{"from":0,"to":5000}}), "/outputs/0/video"),
         (
             json!({"video":{"from":0,"to":5},"size":[8,8]}),

@@ -362,6 +362,9 @@ pub struct Gpu {
     pub color_skin_pipeline: wgpu::RenderPipeline,
     pub id_skin_pipeline: wgpu::RenderPipeline,
     pub shadow_skin_pipeline: wgpu::RenderPipeline,
+    /// For casters with holes cut into them by a picture.
+    pub shadow_cut_pipeline: wgpu::RenderPipeline,
+    pub shadow_cut_skin_pipeline: wgpu::RenderPipeline,
     pub palette_layout: wgpu::BindGroupLayout,
     /// Skin vertex buffers by `mesh hash:weights hash`.
     pub skin_buffers: std::cell::RefCell<HashMap<String, wgpu::Buffer>>,
@@ -755,18 +758,17 @@ impl Gpu {
         };
         let pipeline = |label,
                         layout: &wgpu::PipelineLayout,
-                        vs,
+                        vs: &str,
                         fs: Option<(&str, &[Option<wgpu::ColorTargetState>])>,
                         count,
                         bias| {
-            let buffers: &[Option<wgpu::VertexBufferLayout>] =
-                if vs == "vs_skin" || vs == "vs_shadow_skin" {
-                    &skin_buffers
-                } else if vs == "vs_sky" {
-                    &[]
-                } else {
-                    &plain_buffers
-                };
+            let buffers: &[Option<wgpu::VertexBufferLayout>] = if vs.ends_with("_skin") {
+                &skin_buffers
+            } else if vs == "vs_sky" {
+                &[]
+            } else {
+                &plain_buffers
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -880,6 +882,23 @@ impl Gpu {
             },
         );
 
+        let cut_bias = wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        };
+        let holes = Some(("fs_shadow_cut", &[] as &[_]));
+        let shadow_cut_pipeline =
+            pipeline("shadow cut", &layout, "vs_shadow_cut", holes, 1, cut_bias);
+        let shadow_cut_skin_pipeline = pipeline(
+            "shadow cut skinned",
+            &skin_layout,
+            "vs_shadow_cut_skin",
+            holes,
+            1,
+            cut_bias,
+        );
+
         let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("material"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -983,6 +1002,8 @@ impl Gpu {
             color_skin_pipeline,
             id_skin_pipeline,
             shadow_skin_pipeline,
+            shadow_cut_pipeline,
+            shadow_cut_skin_pipeline,
             palette_layout,
             skin_buffers: Default::default(),
             uniform_align: limits.min_uniform_buffer_offset_alignment as u64,

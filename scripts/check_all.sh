@@ -71,6 +71,7 @@ run example_bake example examples/bake.jsonl INVALID_VALUE
 run example_scans example examples/scans.jsonl INVALID_VALUE examples/assets
 run example_layers example examples/layers.jsonl INVALID_VALUE
 run example_cutout example examples/cutout.jsonl INVALID_VALUE
+run example_lantern example examples/lantern.jsonl INVALID_VALUE
 run example_speak example examples/speak.jsonl INVALID_VALUE
 run example_finishes example examples/finishes.jsonl INVALID_VALUE
 run example_cartoon example examples/cartoon.jsonl INVALID_VALUE

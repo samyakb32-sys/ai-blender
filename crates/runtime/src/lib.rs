@@ -780,15 +780,21 @@ impl Runtime {
         let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
         // (field, range, step, most pictures)
         let most = self.config.max_images_per_request;
-        let clip = match (&req.gif, &req.video) {
-            (Some(_), Some(_)) => {
-                let m = "a render makes a gif or a video; add a second output for the other";
-                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/video"));
-            }
-            (Some(g), None) => Some(("gif", g, g.step.unwrap_or(3), most)),
-            (None, Some(v)) => Some(("video", v, v.step.unwrap_or(1), most.max(MAX_VIDEO_FRAMES))),
-            (None, None) => None,
-        };
+        let clips = [
+            ("gif", &req.gif, 3, most),
+            ("apng", &req.apng, 3, most),
+            ("video", &req.video, 1, most.max(MAX_VIDEO_FRAMES)),
+        ];
+        let mut clips = clips
+            .iter()
+            .filter_map(|(name, r, step, most)| Some((*name, r.as_ref()?, *step, *most)));
+        let clip = clips
+            .next()
+            .map(|(name, r, step, most)| (name, r, r.step.unwrap_or(step), most));
+        if let (Some((one, ..)), Some((two, ..))) = (clip, clips.next()) {
+            let m = format!("a render makes {one} or {two}; add a second output for the other");
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{two}")));
+        }
         if let Some((name, g, step, most)) = clip {
             let step = i64::from(step);
             let bad = |field: &str, m: String| {
@@ -833,7 +839,13 @@ impl Runtime {
                 let shots = out.images.iter().filter(|i| i.camera == *camera);
                 let shots: Vec<&[u8]> = shots.map(|i| &i.png[..]).collect();
                 let (made, mime, ending) = match name {
-                    "gif" => (moving::gif(&shots, size, seconds), "image/gif", "gif"),
+                    "gif" => {
+                        // Shadows on nothing are half see-through, which a GIF can only dot.
+                        let dots = req.ground.unwrap_or(false);
+                        let made = moving::gif(&shots, size, seconds, dots);
+                        (made, "image/gif", "gif")
+                    }
+                    "apng" => (moving::apng(&shots, size, seconds), "image/apng", "png"),
                     _ => (video::mp4(&shots, size, seconds), "video/mp4", "mp4"),
                 };
                 let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;

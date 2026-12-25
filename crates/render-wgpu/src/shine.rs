@@ -852,7 +852,7 @@ impl<'a> Tracer<'a> {
         (light, weight)
     }
 
-    /// Light falling on a place, divided by pi.
+    /// Light falling on a place, divided by pi. Asked for so often that walls are not looked for.
     fn falling(&self, pos: Vec3, n: Vec3, geo: Vec3, turn: f32) -> Vec3 {
         let turn = (turn, (turn * 7.0).fract());
         let mut sum = Vec3::ZERO;
@@ -874,7 +874,7 @@ impl<'a> Tracer<'a> {
                 sum += k * self.scene.lit(pos, geo, i, &l, self.light);
             }
         }
-        let (bounced, sky) = self.around.at(pos, n);
+        let (bounced, sky) = self.around.at(None, pos, n);
         sum + self.light.around.light(n, 1.0) * (self.light.env * sky) + bounced
     }
 
@@ -971,7 +971,7 @@ impl<'a> Tracer<'a> {
 
     /// Light from about direction `d` at a surface, without following a ray.
     fn about(&self, s: &Surface, d: Vec3, rough: f32) -> Vec3 {
-        let (bounced, sky) = self.around.at(s.pos, s.n);
+        let (bounced, sky) = self.around.at(Some(self.scene), s.pos, s.n);
         self.light.around.light(d, rough) * (self.light.env * sky) + bounced
     }
 

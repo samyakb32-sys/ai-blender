@@ -201,16 +201,45 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
 
 // ---- shadow pass (depth only) ----------------------------------------------------------
 
+fn seen_by_light(p: vec3<f32>, inst: InstanceIn) -> vec4<f32> {
+    return frame.light_view_proj * instance_model(inst) * vec4<f32>(p, 1.0);
+}
+
 @vertex
 fn vs_shadow(v: VertexIn, inst: InstanceIn) -> @builtin(position) vec4<f32> {
-    return frame.light_view_proj * instance_model(inst) * vec4<f32>(v.position, 1.0);
+    return seen_by_light(v.position, inst);
 }
 
 // Skinned casters deform in the shadow map exactly as in the colour pass.
 @vertex
 fn vs_shadow_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> @builtin(position) vec4<f32> {
-    let p = skin_matrix(s) * vec4<f32>(v.position, 1.0);
-    return frame.light_view_proj * instance_model(inst) * p;
+    return seen_by_light((skin_matrix(s) * vec4<f32>(v.position, 1.0)).xyz, inst);
+}
+
+// The same for casters with holes that a picture cuts into them.
+struct CutOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // Alpha of the material and the least that is kept.
+    @location(1) alpha: vec2<f32>,
+};
+
+@vertex
+fn vs_shadow_cut(v: VertexIn, inst: InstanceIn) -> CutOut {
+    return CutOut(seen_by_light(v.position, inst), v.uv, vec2<f32>(inst.base_color.a, inst.params.w));
+}
+
+@vertex
+fn vs_shadow_cut_skin(v: VertexIn, inst: InstanceIn, s: SkinIn) -> CutOut {
+    let p = (skin_matrix(s) * vec4<f32>(v.position, 1.0)).xyz;
+    return CutOut(seen_by_light(p, inst), v.uv, vec2<f32>(inst.base_color.a, inst.params.w));
+}
+
+@fragment
+fn fs_shadow_cut(in: CutOut) {
+    if (in.alpha.x * textureSample(t_base, s_mat, in.uv).a < in.alpha.y) {
+        discard;
+    }
 }
 
 // ---- helpers ---------------------------------------------------------------------------

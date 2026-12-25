@@ -190,12 +190,89 @@ fn a_grade_works_on_the_objects_alone() {
     assert!(same);
 }
 
+/// Frames of an animated PNG or a GIF: what each block says, and the pixels laid together.
+#[test]
+fn moving_pictures_are_see_through_too() {
+    let Some(rt) = runtime() else { return };
+    let mut all = ops(red());
+    let keys = json!({"op":"track.set","node":"ball","path":"translation","keys":[[0,[-0.4,0.5,0]],[9,[0.4,0.5,0]]]});
+    all.as_array_mut().unwrap().push(keys);
+    let more = |v: Value| {
+        let mut a = view(v);
+        a["transparent"] = json!(true);
+        a
+    };
+    let out = json!([
+        more(json!({"apng":{"from":0,"to":9},"ground":true})),
+        more(json!({"gif":{"from":0,"to":9}})),
+        more(json!({"frames":[0,3,6,9],"ground":true})),
+        more(json!({"frames":[0,3,6,9]}))
+    ]);
+    let r = rt.apply_value(json!({"version":1,"scene":"m","ops":all,"outputs":out}));
+    let v = serde_json::to_value(&r).unwrap();
+    let bytes = |i: usize, k: usize| {
+        assert_eq!(v["outputs"][i]["ok"], true, "{v}");
+        let id = v["outputs"][i]["artifacts"][k]["id"].as_str().unwrap();
+        rt.artifact(id).unwrap().bytes.to_vec()
+    };
+    let read = |png: Vec<u8>| {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut data).unwrap();
+        data
+    };
+    // The animated PNG has every frame exactly.
+    assert_eq!(v["outputs"][0]["artifacts"][0]["mime"], "image/apng");
+    let mut r = png::Decoder::new(std::io::Cursor::new(bytes(0, 0)))
+        .read_info()
+        .unwrap();
+    let a = *r.info().animation_control().unwrap();
+    assert_eq!((a.num_frames, a.num_plays), (4, 0));
+    let mut canvas = vec![0u8; SIZE[0] * SIZE[1] * 4];
+    let mut data = vec![0; r.output_buffer_size().unwrap()];
+    for k in 0..4 {
+        r.next_frame(&mut data).unwrap();
+        let f = *r.info().frame_control().unwrap();
+        assert_eq!((f.delay_num, f.delay_den), (100, 1000));
+        for y in 0..f.height as usize {
+            let w = f.width as usize * 4;
+            let to = ((y + f.y_offset as usize) * SIZE[0] + f.x_offset as usize) * 4;
+            canvas[to..to + w].copy_from_slice(&data[y * w..(y + 1) * w]);
+        }
+        assert!(canvas == read(bytes(2, k)), "frame {k}");
+    }
+    // The GIF has them with hard edges.
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let gif = bytes(1, 0);
+    let mut r = options.read_info(&gif[..]).unwrap();
+    for k in 0..4 {
+        let f = r.read_next_frame().unwrap().unwrap();
+        assert_eq!(f.dispose, gif::DisposalMethod::Background);
+        let own = read(bytes(3, k));
+        let (mut n, mut sum, mut far) = (0, 0, 0);
+        for (a, b) in f.buffer.chunks_exact(4).zip(own.chunks_exact(4)) {
+            assert_eq!(a[3] == 255, b[3] >= 128, "frame {k}");
+            if a[3] == 255 {
+                let off = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+                n += 1;
+                sum += u32::from(off);
+                far += u32::from(off > 24);
+            }
+        }
+        // 256 colours a frame: close on average, and only a few of the rare ones are not.
+        assert!(n > 500, "{n}");
+        assert!(sum < 4 * n && far * 200 < n, "{sum} {far} of {n}");
+    }
+}
+
 #[test]
 fn what_cannot_be_see_through_is_named() {
     let Some(rt) = runtime() else { return };
     for (more, at) in [
         (json!({"background":[0,0,0]}), "background"),
-        (json!({"gif":{"from":0,"to":9}}), "gif"),
         (json!({"video":{"from":0,"to":9}}), "video"),
         (json!({"drawn":"pencil"}), "drawn"),
     ] {
