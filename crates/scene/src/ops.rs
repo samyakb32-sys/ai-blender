@@ -386,6 +386,7 @@ pub fn apply_op_with(
                 skin: o.skin.clone(),
                 shapes: Default::default(),
                 whole: None,
+                one: false,
             };
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
@@ -830,6 +831,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
         Op::JointsSwing(o) => geo::swing_ops::joints_swing(scene, &cx, o, ch)?,

@@ -55,6 +55,8 @@ pub(super) mod shape_ops;
 pub(super) mod soft_ops;
 #[path = "swing_ops.rs"]
 pub(super) mod swing_ops;
+#[path = "thing_ops.rs"]
+pub(super) mod thing_ops;
 #[path = "tree_ops.rs"]
 pub(super) mod tree_ops;
 #[path = "view_import.rs"]
@@ -1278,6 +1280,7 @@ pub(super) fn scene_import(
             skin: None,
             shapes: Default::default(),
             whole: None,
+            one: false,
         };
         scene.nodes.insert(id.clone(), Arc::new(node));
         attach(scene, &id, parent.as_deref());
@@ -1299,6 +1302,7 @@ pub(super) fn scene_import(
                 skin: None,
                 shapes: Default::default(),
                 whole: None,
+                one: false,
             };
             scene.nodes.insert(cid.clone(), Arc::new(child));
             attach(scene, &cid, Some(&id));

@@ -1,0 +1,237 @@
+//! Ready-made furniture, vehicles and buildings: solids, paints and the parts that move, made
+//! from a kind, a size and a few colours. Everything stands on y = 0 about the origin and faces
+//! +Z. Knows nothing of scenes, files or GPUs.
+
+mod buildings;
+mod furniture;
+pub mod kit;
+mod vehicles;
+
+pub use kit::{Group, Kit, Paint, Picture};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Chair,
+    Armchair,
+    Sofa,
+    Stool,
+    Bench,
+    Table,
+    RoundTable,
+    Desk,
+    Bed,
+    Bookcase,
+    Cabinet,
+    Wardrobe,
+    TableLamp,
+    FloorLamp,
+    StreetLamp,
+    Car,
+    Van,
+    Truck,
+    Bus,
+    Sailboat,
+    House,
+    Apartments,
+    Office,
+    Shop,
+    Barn,
+    Room,
+}
+
+/// What was asked for. `None` is as usual for the kind.
+#[derive(Debug, Clone)]
+pub struct Look {
+    pub kind: Kind,
+    /// Width, height and depth in metres.
+    pub size: Option<[f64; 3]>,
+    pub color: Option<[f64; 3]>,
+    pub second: Option<[f64; 3]>,
+    pub floors: Option<u32>,
+    pub lit: bool,
+    pub seed: u64,
+}
+
+/// What to tell of a thing, with `{}` for its name.
+#[derive(Debug, Default, Clone)]
+pub struct Notes {
+    pub moves: Vec<String>,
+    /// Where its lamp shines from: place, lumens, radius.
+    pub light: Option<([f64; 3], f64, f64)>,
+    /// Where one can sit, on top of the seat.
+    pub seats: Vec<[f64; 3]>,
+    /// Storeys it got: a house has no sixty.
+    pub floors: Option<usize>,
+}
+
+/// The usual size, for what has parts of a fixed thickness; the others stretch.
+fn usual(kind: Kind) -> Option<[f64; 3]> {
+    Some(match kind {
+        Kind::Chair => [0.46, 0.88, 0.5],
+        Kind::Armchair => [0.92, 0.84, 0.90],
+        Kind::Sofa => [2.1, 0.84, 0.92],
+        Kind::Stool => [0.36, 0.5, 0.36],
+        Kind::Bench => [1.6, 0.84, 0.6],
+        Kind::Table => [1.6, 0.75, 0.9],
+        Kind::RoundTable => [1.1, 0.75, 1.1],
+        Kind::Desk => [1.4, 0.75, 0.7],
+        Kind::Bed => [1.6, 1.0, 2.1],
+        Kind::Bookcase => [0.9, 1.9, 0.3],
+        Kind::Cabinet => [1.0, 0.85, 0.45],
+        Kind::Wardrobe => [1.2, 2.0, 0.6],
+        Kind::TableLamp => [0.35, 0.5, 0.35],
+        Kind::FloorLamp => [0.45, 1.6, 0.45],
+        Kind::StreetLamp => [0.34, 5.4, 1.9],
+        Kind::House => [9.5, 9.0, 8.0],
+        Kind::Apartments => [18.0, 9.0, 12.0],
+        Kind::Office => [24.0, 24.0, 24.0],
+        Kind::Shop => [8.0, 7.0, 9.0],
+        Kind::Barn => [9.0, 8.2, 13.0],
+        Kind::Room => [5.0, 2.7, 4.0],
+        Kind::Car | Kind::Van | Kind::Truck | Kind::Bus | Kind::Sailboat => return None,
+    })
+}
+
+/// Makes it. Sizes far from the usual ones are made in the nearest that keeps every part, and
+/// stretched from there: a chair for a doll is a small chair, not a chair without legs.
+pub fn make(o: &Look) -> (Kit, Notes) {
+    let Some((size, usual)) = o.size.zip(usual(o.kind)) else {
+        return shaped(o);
+    };
+    let near = [0, 1, 2].map(|a| size[a].clamp(usual[a] * 0.55, usual[a] * 20.0));
+    let (mut kit, mut notes) = shaped(&Look {
+        size: Some(near),
+        ..o.clone()
+    });
+    if near != size {
+        let by = [0, 1, 2].map(|a| size[a] / near[a]);
+        let scale = |p: &mut [f64; 3]| (0..3).for_each(|a| p[a] *= by[a]);
+        for g in &mut kit.groups {
+            g.at *= glam::DVec3::from_array(by);
+        }
+        for m in kit.solids.values_mut() {
+            m.positions.iter_mut().for_each(scale);
+        }
+        notes.seats.iter_mut().for_each(scale);
+        if let Some(l) = &mut notes.light {
+            scale(&mut l.0);
+        }
+    }
+    (kit, notes)
+}
+
+fn shaped(o: &Look) -> (Kit, Notes) {
+    let mut k = Kit::new(o.seed);
+    let mut notes = Notes::default();
+    let n = &mut notes;
+    match o.kind {
+        Kind::Chair => furniture::chair(&mut k, o, n),
+        Kind::Armchair => furniture::sofa(&mut k, o, n, [0.92, 0.84, 0.90]),
+        Kind::Sofa => furniture::sofa(&mut k, o, n, [2.1, 0.84, 0.92]),
+        Kind::Stool => furniture::stool(&mut k, o, n),
+        Kind::Bench => furniture::bench(&mut k, o, n),
+        Kind::Table => furniture::table(&mut k, o),
+        Kind::RoundTable => furniture::round_table(&mut k, o),
+        Kind::Desk => furniture::desk(&mut k, o, n),
+        Kind::Bed => furniture::bed(&mut k, o),
+        Kind::Bookcase => furniture::bookcase(&mut k, o),
+        Kind::Cabinet => furniture::cabinet(&mut k, o, n),
+        Kind::Wardrobe => furniture::wardrobe(&mut k, o, n),
+        Kind::TableLamp => furniture::table_lamp(&mut k, o, n),
+        Kind::FloorLamp => furniture::floor_lamp(&mut k, o, n),
+        Kind::StreetLamp => furniture::street_lamp(&mut k, o, n),
+        Kind::Car => vehicles::car(&mut k, o, n),
+        Kind::Van => vehicles::van(&mut k, o, n),
+        Kind::Truck => vehicles::truck(&mut k, o, n),
+        Kind::Bus => vehicles::bus(&mut k, o, n),
+        Kind::Sailboat => vehicles::sailboat(&mut k, o, n),
+        Kind::House => buildings::house(&mut k, o, n),
+        Kind::Apartments => buildings::apartments(&mut k, o, n),
+        Kind::Office => buildings::office(&mut k, o, n),
+        Kind::Shop => buildings::shop(&mut k, o, n),
+        Kind::Barn => buildings::barn(&mut k, o, n),
+        Kind::Room => buildings::room(&mut k, o, n),
+    }
+    (k, notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solids_are_sound_in_any_size() {
+        let kinds = [
+            Kind::Chair,
+            Kind::Sofa,
+            Kind::Stool,
+            Kind::Bench,
+            Kind::Table,
+            Kind::RoundTable,
+            Kind::Desk,
+            Kind::Bed,
+            Kind::Bookcase,
+            Kind::Cabinet,
+            Kind::Wardrobe,
+            Kind::TableLamp,
+            Kind::FloorLamp,
+            Kind::StreetLamp,
+            Kind::Car,
+            Kind::Van,
+            Kind::Truck,
+            Kind::Bus,
+            Kind::Sailboat,
+            Kind::House,
+            Kind::Apartments,
+            Kind::Office,
+            Kind::Shop,
+            Kind::Barn,
+            Kind::Room,
+        ];
+        let sizes = [
+            None,
+            Some([0.05; 3]),
+            Some([3.0, 2.0, 4.0]),
+            Some([300.0, 0.1, 9.0]),
+            Some([0.1, 80.0, 0.1]),
+        ];
+        for kind in kinds {
+            for size in sizes {
+                for floors in [None, Some(1), Some(9)] {
+                    let look = Look {
+                        kind,
+                        size,
+                        color: None,
+                        second: None,
+                        floors,
+                        lit: true,
+                        seed: 3,
+                    };
+                    let (kit, _) = make(&look);
+                    let mut faces = 0;
+                    for ((g, p), m) in &kit.solids {
+                        let what = format!(
+                            "{kind:?} {size:?} {floors:?} {}/{}",
+                            kit.groups[*g].name, kit.paints[*p].name
+                        );
+                        assert!(
+                            m.positions.iter().flatten().all(|v| v.is_finite()),
+                            "{what}"
+                        );
+                        let n = m.positions.len() as u32;
+                        for f in &m.faces {
+                            assert!(f.indices.len() >= 3, "{what}");
+                            assert!(f.indices.iter().all(|i| *i < n), "{what}");
+                            assert!(f.uvs.is_empty() || f.uvs.len() == f.indices.len(), "{what}");
+                        }
+                        faces += m.faces.len();
+                    }
+                    assert!(faces > 20, "{kind:?} {size:?}");
+                    if size.is_none() {
+                        assert!(faces < 100_000, "{kind:?} {floors:?}: {faces}");
+                    }
+                }
+            }
+        }
+    }
+}

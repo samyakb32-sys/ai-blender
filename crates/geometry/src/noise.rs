@@ -220,7 +220,9 @@ pub(crate) fn look(p: Pattern, x: f64, y: f64, repeat: u32, seed: u64) -> [f64; 
             // Two boards end to end in each column, not level with their neighbours.
             let v = 2.0 * (y + random([col, 1, 3], seed));
             let board = random([col, (v as i64) % 2, 5], seed);
-            let j = joint(u.fract(), v.fract(), 0.012, 1.0).max(0.0);
+            // Boards are longer than wide: their joints are as thin at the ends as along them.
+            let long = 2.0 / n;
+            let j = joint(u.fract(), v.fract(), 0.012 * long, long).max(0.0);
             let g = grain(2 * r, 40.0 * board);
             let tone = (0.6 * g + 0.4 * board).clamp(0.0, 1.0);
             [tone, j, (1.0 - 0.25 * g) * (1.0 - j)]

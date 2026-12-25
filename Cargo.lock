@@ -603,6 +603,7 @@ dependencies = [
  "engine3d-people",
  "engine3d-physics",
  "engine3d-protocol",
+ "engine3d-things",
  "glam 0.30.10",
  "serde",
  "serde_json",
@@ -615,6 +616,14 @@ dependencies = [
  "lewton",
  "nanomp3",
  "ropus",
+]
+
+[[package]]
+name = "engine3d-things"
+version = "0.1.0"
+dependencies = [
+ "engine3d-geometry",
+ "glam 0.30.10",
 ]
 
 [[package]]

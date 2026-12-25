@@ -18,7 +18,7 @@ const TONES: [[f64; 3]; 6] = [
     [0.075, 0.034, 0.021],
 ];
 
-fn within(
+pub(super) fn within(
     cx: &Ctx,
     name: &str,
     v: Option<f64>,
@@ -34,7 +34,11 @@ fn within(
     }
 }
 
-fn color(cx: &Ctx, name: &str, v: Option<[f64; 3]>) -> Result<Option<[f64; 3]>, ErrorInfo> {
+pub(super) fn color(
+    cx: &Ctx,
+    name: &str,
+    v: Option<[f64; 3]>,
+) -> Result<Option<[f64; 3]>, ErrorInfo> {
     match v {
         Some(c) if !c.iter().all(|v| (0.0..=1.0).contains(v)) => {
             let m = format!("{name} must be three numbers from 0 to 1");
@@ -45,7 +49,7 @@ fn color(cx: &Ctx, name: &str, v: Option<[f64; 3]>) -> Result<Option<[f64; 3]>, 
 }
 
 /// One's own if none is given: from the name.
-fn seed(given: Option<u64>, id: &str) -> u64 {
+pub(super) fn seed(given: Option<u64>, id: &str) -> u64 {
     given.unwrap_or_else(|| {
         let hash = blake3::hash(id.as_bytes());
         u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()) >> 16
@@ -320,13 +324,18 @@ fn place(
         skin: None,
         shapes: Default::default(),
         whole: None,
+        one: false,
     };
     let root = Trs {
         translation: at,
         rotation: DQuat::from_rotation_y(turn.to_radians()).to_array(),
         ..Trs::default()
     };
-    add(scene, base, plain(None, root));
+    let group = Node {
+        one: true,
+        ..plain(None, root)
+    };
+    add(scene, base, group);
     ch.create(base);
     for j in &who.joints {
         let up = j.parent.map(|k| &who.joints[k]);

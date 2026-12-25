@@ -156,6 +156,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "model.create")]
+    ModelCreate(ModelCreate),
     #[serde(rename = "animal.create")]
     AnimalCreate(AnimalCreate),
     #[serde(rename = "character.create")]
@@ -275,6 +277,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
@@ -1905,9 +1908,10 @@ pub struct NodeMove {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Vec<String>>,
     /// Nodes below it that roll along: their origin is the hub, the size comes from their mesh.
+    /// `car_wheel_*` names all that start so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheels: Option<Vec<String>>,
-    /// Those among the wheels that steer.
+    /// Those among the wheels that steer (`car_wheel_f*`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steers: Option<Vec<String>>,
 }
@@ -3166,6 +3170,73 @@ pub struct AnimalCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horns: Option<bool>,
     /// Where the patches are. Default: from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    Chair,
+    Armchair,
+    Sofa,
+    Stool,
+    Bench,
+    Table,
+    RoundTable,
+    Desk,
+    Bed,
+    Bookcase,
+    Cabinet,
+    Wardrobe,
+    TableLamp,
+    FloorLamp,
+    StreetLamp,
+    Car,
+    Van,
+    Truck,
+    Bus,
+    Sailboat,
+    House,
+    Apartments,
+    Office,
+    Shop,
+    Barn,
+    Room,
+}
+
+/// Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group
+/// `id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that
+/// `material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for
+/// `node.move`), doors and drawers (`track.set`). The answer's note names them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCreate {
+    pub id: String,
+    pub kind: ModelKind,
+    /// Where its middle stands on the ground, default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// `[width, height, depth]` in metres. Default as usual for its kind; the note tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    /// Linear colour of the main thing: wood of a table, cloth of a sofa, a car's paint, walls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Linear colour of the other thing: a chair's seat, handles, a bed's cover, a roof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_color: Option<[f64; 3]>,
+    /// Storeys of a building, 1 to 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floors: Option<u32>,
+    /// Switched on: a lamp shines (adds the light `{id}_light`), a car has its lights on, some
+    /// windows of a house are lit. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit: Option<bool>,
+    /// Which books stand on a shelf, which windows are lit. Default: from the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
 }
@@ -5395,6 +5466,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "model.create" => {
+            r#"{"op":"model.create","id":"seat","kind":"chair","at":[0,0,1],"facing_deg":180}"#
+        }
         "animal.create" => r#"{"op":"animal.create","id":"rex","kind":"dog","at":[1,0,0]}"#,
         "character.create" => {
             r#"{"op":"character.create","id":"mia","sex":"female","age":30,"hair":"bob","top":"sweater","bottom":"trousers","face":{"smile":0.5}}"#
@@ -5489,6 +5563,11 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "character" | "human.create" | "person.create" | "mesh.human" | "mesh.person"
         | "mesh.character" | "character.add" | "human" | "person" | "avatar.create"
         | "character.human" | "mesh.humanoid" => "character.create",
+        "model" | "model.add" | "model.load" | "thing.create" | "object.create" | "prop.create"
+        | "asset.create" | "furniture" | "furniture.create" | "chair.create" | "table.create"
+        | "sofa.create" | "bed.create" | "lamp.create" | "vehicle.create" | "car.create"
+        | "bus.create" | "truck.create" | "boat.create" | "building.create" | "house.create"
+        | "room.create" => "model.create",
         "animal" | "animal.add" | "animal.make" | "character.animal" | "mesh.animal"
         | "animal.dog" | "animal.cat" | "animal.fox" | "animal.horse" | "animal.cow"
         | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "creature.create"

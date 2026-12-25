@@ -1168,6 +1168,37 @@
       ],
       "type": "object"
     },
+    "ModelKind": {
+      "enum": [
+        "chair",
+        "armchair",
+        "sofa",
+        "stool",
+        "bench",
+        "table",
+        "round_table",
+        "desk",
+        "bed",
+        "bookcase",
+        "cabinet",
+        "wardrobe",
+        "table_lamp",
+        "floor_lamp",
+        "street_lamp",
+        "car",
+        "van",
+        "truck",
+        "bus",
+        "sailboat",
+        "house",
+        "apartments",
+        "office",
+        "shop",
+        "barn",
+        "room"
+      ],
+      "type": "string"
+    },
     "ModifyStep": {
       "description": "One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.",
       "oneOf": [
@@ -2470,7 +2501,7 @@
               ]
             },
             "steers": {
-              "description": "Those among the wheels that steer.",
+              "description": "Those among the wheels that steer (`car_wheel_f*`).",
               "items": {
                 "type": "string"
               },
@@ -2499,7 +2530,7 @@
               "description": "Default `full`."
             },
             "wheels": {
-              "description": "Nodes below it that roll along: their origin is the hub, the size comes from their mesh.",
+              "description": "Nodes below it that roll along: their origin is the hub, the size comes from their mesh.\n`car_wheel_*` names all that start so.",
               "items": {
                 "type": "string"
               },
@@ -6367,6 +6398,113 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group\n`id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that\n`material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for\n`node.move`), doors and drawers (`track.set`). The answer's note names them.",
+          "properties": {
+            "at": {
+              "description": "Where its middle stands on the ground, default the origin.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Linear colour of the main thing: wood of a table, cloth of a sofa, a car's paint, walls.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "floors": {
+              "description": "Storeys of a building, 1 to 60.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ModelKind"
+            },
+            "lit": {
+              "description": "Switched on: a lamp shines (adds the light `{id}_light`), a car has its lights on, some\nwindows of a house are lit. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "model.create",
+              "type": "string"
+            },
+            "second_color": {
+              "description": "Linear colour of the other thing: a chair's seat, handles, a bed's cover, a roof.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Which books stand on a shelf, which windows are lit. Default: from the id.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "`[width, height, depth]` in metres. Default as usual for its kind; the note tells.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "kind"
           ],
           "type": "object"
         },

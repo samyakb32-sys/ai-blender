@@ -271,17 +271,38 @@ fn wheels(
     pose: &crate::eval::Pose,
     ch: &mut Changes,
 ) -> Result<Vec<Wheel>, ErrorInfo> {
-    let list = o.wheels.as_deref().unwrap_or_default();
-    let steers = o.steers.as_deref().unwrap_or_default();
-    if let Some(i) = steers.iter().position(|s| !list.contains(s)) {
-        let m = format!("'{}' is not one of the `wheels`", steers[i]);
+    let below = subtree(scene, &o.id);
+    // `car_wheel_*` is every node below it whose name starts so.
+    let spelled = |list: Option<&[String]>| -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        for (i, n) in list.unwrap_or_default().iter().enumerate() {
+            let some: Vec<String> = match n.strip_suffix('*') {
+                Some(s) => below
+                    .iter()
+                    .filter(|b| b.starts_with(s) && **b != o.id)
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            };
+            let some = if some.is_empty() {
+                vec![n.clone()]
+            } else {
+                some
+            };
+            out.extend(some.into_iter().map(|s| (i, s)));
+        }
+        out
+    };
+    let list = spelled(o.wheels.as_deref());
+    let steers = spelled(o.steers.as_deref());
+    if let Some((i, s)) = steers.iter().find(|s| !list.iter().any(|w| w.1 == s.1)) {
+        let m = format!("'{s}' is not one of the `wheels`");
         return Err(invalid(cx, &format!("steers/{i}"), &o.id, m));
     }
-    let below = subtree(scene, &o.id);
     let turn = |m: &DMat4| m.to_scale_rotation_translation().1;
     let carrier = &pose.world[&o.id];
     let mut out = Vec::new();
-    for (i, id) in list.iter().enumerate() {
+    for (i, id) in &list {
         let field = format!("wheels/{i}");
         require(scene, cx, &field, id, Kind::Node)?;
         if *id == o.id || !below.contains(id) {
@@ -320,7 +341,7 @@ fn wheels(
         out.push(Wheel {
             id: id.clone(),
             radius: reach,
-            ahead: steers.contains(id).then_some(at),
+            ahead: steers.iter().any(|s| s.1 == *id).then_some(at),
             into: (turn(&pose.world[parent]).inverse() * turn(carrier)).normalize(),
             local: DQuat::from_array(pose.local[id].rotation),
         });

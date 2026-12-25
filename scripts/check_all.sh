@@ -63,6 +63,7 @@ run example_character example examples/character.jsonl INVALID_VALUE
 run example_wave example examples/wave.jsonl INVALID_VALUE
 run example_follow example examples/follow.jsonl INVALID_VALUE
 run example_animals example examples/animals.jsonl INVALID_VALUE
+run example_models example examples/models.jsonl INVALID_VALUE
 run example_finishes example examples/finishes.jsonl INVALID_VALUE
 run example_cartoon example examples/cartoon.jsonl INVALID_VALUE
 run example_grade example examples/grade.jsonl INVALID_VALUE

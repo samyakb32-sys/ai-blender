@@ -741,6 +741,32 @@ keyframes:
 - Not covered: likeness to a breed, face shapes, `character.play` and `character.hold`, and gaits for
   four-legged characters from elsewhere. An animal with fur is 4 to 16 MB in a GLB, without under 4.
 
+### Ready-made furniture, vehicles and buildings
+
+![A taxi drives past a house, a shop and flats with lit windows at dusk](docs/images/street.gif)
+![A room with a bookcase, a sofa with a woman on it, an armchair and lamps](docs/images/room.jpg)
+*`examples/models.jsonl`: everything but the road, the trees and the woman is one `model.create` each*
+
+```json
+{"op":"model.create","id":"taxi","kind":"car","color":[0.62,0.33,0.015],"lit":true},
+{"op":"node.move","id":"taxi","path":[[-14,0,0],[15,0,0]],"to":78,
+ "wheels":["taxi_wheel_*"],"steers":["taxi_wheel_f*"]}
+```
+
+- `kind`: `chair`, `armchair`, `sofa`, `stool`, `bench`, `table`, `round_table`, `desk`, `bed`,
+  `bookcase`, `cabinet`, `wardrobe`, `table_lamp`, `floor_lamp`, `street_lamp`; `car`, `van`, `truck`,
+  `bus`, `sailboat`; `house`, `apartments`, `office`, `shop`, `barn`, and `room` (a floor and three
+  walls to furnish).
+- Optional: `at` (the middle of its foot), `facing_deg`, `size` [width, height, depth], `color`,
+  `second_color`, `floors`, `lit` (lamps, headlights, some of the windows), `seed` (which books, which
+  windows). They stand on y = 0 and face +Z.
+- What moves is a node of its own at its hinge or hub: wheels, doors, drawers, a sail. The notes in the
+  answer give their names and how far they go, the size it came to, the materials to repaint with
+  `material.update`, and for seats where to stop and the `seat` for `character.move`.
+- `check` takes each for one object, so its joints are no mistakes.
+- Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
+  curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
+
 ### Characters that move by themselves
 
 ![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)

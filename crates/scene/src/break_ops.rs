@@ -141,6 +141,7 @@ pub fn node_break(
             skin: None,
             shapes: Default::default(),
             whole: None,
+            one: false,
         };
         scene.nodes.insert(id.clone(), Arc::new(one));
         attach(scene, &id, Some(parent));

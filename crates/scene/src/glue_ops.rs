@@ -237,6 +237,7 @@ pub fn store(
             skin: None,
             shapes: Default::default(),
             whole: None,
+            one: false,
         };
         scene.nodes.insert(id.clone(), Arc::new(one));
         attach(scene, &id, Some(&group));

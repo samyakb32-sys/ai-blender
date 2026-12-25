@@ -5,6 +5,7 @@ members = [
     "crates/geometry",
     "crates/import",
     "crates/people",
+    "crates/things",
     "crates/physics",
     "crates/sound",
     "crates/scene",
@@ -30,6 +31,7 @@ engine3d-protocol = { path = "crates/protocol" }
 engine3d-geometry = { path = "crates/geometry", default-features = false }
 engine3d-import = { path = "crates/import" }
 engine3d-people = { path = "crates/people" }
+engine3d-things = { path = "crates/things" }
 engine3d-physics = { path = "crates/physics" }
 engine3d-sound = { path = "crates/sound" }
 engine3d-scene = { path = "crates/scene" }
@@ -70,6 +72,8 @@ opt-level = 3
 [profile.dev.package.engine3d-physics]
 opt-level = 2
 [profile.dev.package.engine3d-people]
+opt-level = 2
+[profile.dev.package.engine3d-things]
 opt-level = 2
 [profile.dev.package.engine3d-geometry]
 opt-level = 2

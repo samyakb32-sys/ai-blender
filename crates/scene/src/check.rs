@@ -19,11 +19,16 @@ pub const TOL: f64 = 0.002;
 /// At most this many overlapping pairs get an exact intersection volume.
 const MAX_EXACT_PAIRS: usize = 200;
 
+/// Points of a skinned mesh that are looked at for whether they are inside another.
+const MAX_POINTS: usize = 300;
+
 struct Item<'a> {
     id: &'a str,
     bounds: Aabb,
     /// World-space triangles of a closed, unskinned mesh, for exact overlap volumes.
     solid: Option<(Tris, f64)>,
+    /// World-space points of a skinned mesh as it is posed.
+    points: Option<Vec<DVec3>>,
 }
 
 pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::ErrorInfo> {
@@ -98,6 +103,7 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
             id,
             bounds: b,
             solid,
+            points: pose.skinned_positions(scene, id),
         });
     }
     if !tiny.is_empty() {
@@ -123,7 +129,9 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
 
     // Open meshes: fine to draw, but not solids (booleans, volume, 3D printing).
     let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for it in items.iter().filter(|it| selected.contains(it.id)) {
+    // Ready-made ones have openings where they need them.
+    let own = |it: &&Item| selected.contains(it.id) && made_as(scene, it.id).is_none();
+    for it in items.iter().filter(own) {
         let m = scene.nodes[it.id].mesh.as_deref().unwrap_or_default();
         if scene
             .meshes
@@ -258,6 +266,10 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
             if o.min_element() <= TOL {
                 continue;
             }
+            // Parts of one ready-made thing.
+            if made_as(scene, a.id).is_some_and(|t| made_as(scene, b.id) == Some(t)) {
+                continue;
+            }
             let (va, vb) = (a.solid.as_ref().map(|s| s.1), b.solid.as_ref().map(|s| s.1));
             // Same box and same volume: a duplicate. Decided before any kernel call,
             // because coincident surfaces are the kernels' hardest input.
@@ -377,6 +389,33 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                     if (sa > 8.0 * sb && open(a.id)) || (sb > 8.0 * sa && open(b.id)) {
                         continue;
                     }
+                    // Nor does the box of walls round someone in a room: count their points
+                    // that are inside the walls themselves.
+                    let within = match (&a.points, &a.solid, &b.points, &b.solid) {
+                        (Some(p), _, _, Some((t, _))) => Some((a.id, p, b.id, t)),
+                        (_, Some((t, _)), Some(p), _) => Some((b.id, p, a.id, t)),
+                        _ => None,
+                    };
+                    if let Some((who, points, what, solid)) = within {
+                        let share = inside(points, solid);
+                        if share > 0.02 {
+                            issues.push(Issue {
+                                code: "INTERSECTING".into(),
+                                severity: if share > 0.25 && !joined {
+                                    Severity::Warning
+                                } else {
+                                    Severity::Info
+                                },
+                                message: format!(
+                                    "{:.0}% of '{who}' is inside '{what}'",
+                                    share * 100.0
+                                ),
+                                nodes,
+                                fix: vec![],
+                            });
+                        }
+                        continue;
+                    }
                     let share = bv / sa.min(sb).max(1e-12);
                     issues.push(Issue {
                         code: "INTERSECTING".into(),
@@ -409,6 +448,44 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
             fix: vec![],
         });
     }
+}
+
+/// The share of some points that lie inside a solid: where its surface goes round them.
+fn inside(points: &[DVec3], solid: &Tris) -> f64 {
+    let step = points.len().div_ceil(MAX_POINTS).max(1);
+    let corners: Vec<DVec3> = solid
+        .positions
+        .iter()
+        .map(|p| DVec3::from_array(*p))
+        .collect();
+    let box_ = corners
+        .iter()
+        .fold(Aabb::EMPTY, |b, p| b.union(&Aabb { min: *p, max: *p }));
+    let (mut all, mut within) = (0usize, 0usize);
+    for p in points.iter().step_by(step) {
+        all += 1;
+        if p.cmplt(box_.min).any() || p.cmpgt(box_.max).any() {
+            continue;
+        }
+        let mut angle = 0.0;
+        for t in &solid.triangles {
+            let [a, b, c] = t.map(|i| corners[i as usize] - *p);
+            let (la, lb, lc) = (a.length(), b.length(), c.length());
+            let under = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+            angle += a.dot(b.cross(c)).atan2(under);
+        }
+        // Twice this is the angle the surface is seen under: a full turn from inside.
+        if angle.abs() > std::f64::consts::PI {
+            within += 1;
+        }
+    }
+    within as f64 / all.max(1) as f64
+}
+
+/// The ready-made thing a node is a part of.
+fn made_as<'a>(scene: &'a Scene, id: &'a str) -> Option<&'a str> {
+    let up = |id: &&str| scene.nodes.get(*id).and_then(|n| n.parent.as_deref());
+    std::iter::successors(Some(id), up).find(|p| scene.nodes.get(*p).is_some_and(|n| n.one))
 }
 
 /// Whether node `a` is a parent of `b`, or a parent's parent.
