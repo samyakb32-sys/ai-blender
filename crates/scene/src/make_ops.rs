@@ -8,7 +8,7 @@ use crate::eval::Pose;
 use crate::model::{Kind, Scene};
 use engine3d_geometry::extrude::{contains, crossing, extrude, onto, tidy, Region, Rounding};
 use engine3d_geometry::noise::{self, random, Map};
-use engine3d_geometry::{sweep, text, Face, Mesh};
+use engine3d_geometry::{sweep, text, unwrap, Face, Mesh};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::{DQuat, DVec2, DVec3};
 use std::collections::HashMap;
@@ -321,6 +321,31 @@ pub fn mesh_displace(
     store(scene, cx, &o.id, m, ch)
 }
 
+const MAX_LAID_OUT: usize = 200_000;
+
+/// Where the parts of a layout are.
+fn places(id: &str, m: &Mesh) -> Option<String> {
+    let l = unwrap::layout(m)?;
+    let n = l.islands.len();
+    let mut out = format!(
+        "{id}: {n} part{} in a picture {:.3} m wide, at worst {:.2} times too large or small. In a 1000 x 1000 drawing (y down) they are at x, y, width, height:",
+        if n == 1 { "" } else { "s" },
+        l.metres,
+        l.stretch
+    );
+    for (name, i) in unwrap::names(m, &l).iter().zip(&l.islands).take(16) {
+        let (at, size) = (i.min * 1000.0, (i.max - i.min) * 1000.0);
+        out += &format!(
+            " {name} {:.0} {:.0} {:.0} {:.0};",
+            at.x, at.y, size.x, size.y
+        );
+    }
+    if n > 16 {
+        out += &format!(" and {} smaller ones", n - 16);
+    }
+    Some(out.trim_end_matches(';').to_owned())
+}
+
 pub fn mesh_unwrap(
     scene: &mut Scene,
     cx: &Ctx,
@@ -329,14 +354,53 @@ pub fn mesh_unwrap(
 ) -> Result<(), ErrorInfo> {
     new_id(scene, cx, &o.id)?;
     require(scene, cx, "source", &o.source, Kind::Mesh)?;
-    let tile = positive(cx, "tile", o.tile.unwrap_or(1.0), &o.id)?;
     let src = &scene.meshes[&o.source];
-    let b = src.local_bounds;
-    if !b.is_empty() && b.min.abs().max(b.max.abs()).max_element() / tile > 1e6 {
-        let m = "tile is more than a million times smaller than the mesh";
-        return Err(invalid(cx, "tile", &o.id, m));
-    }
-    let m = noise::unwrap(&src.mesh, tile);
+    let flat = o.islands || o.seams.is_some() || o.angle_deg.is_some() || o.stretch.is_some();
+    let m = if flat {
+        if o.tile.is_some() {
+            let m = "tile repeats a picture over the surface, islands gives every part its own place: one of them";
+            return Err(invalid(cx, "tile", &o.id, m));
+        }
+        let angle_deg = o.angle_deg.unwrap_or(66.0);
+        if !(1.0..=180.0).contains(&angle_deg) {
+            let m = format!("must be 1 to 180, got {angle_deg}");
+            return Err(invalid(cx, "angle_deg", &o.id, &m));
+        }
+        let stretch = o.stretch.unwrap_or(1.5);
+        if !(1.05..=10.0).contains(&stretch) {
+            let m = format!("must be 1.05 to 10, got {stretch}");
+            return Err(invalid(cx, "stretch", &o.id, &m));
+        }
+        if src.mesh.faces.len() > MAX_LAID_OUT {
+            let m = format!(
+                "{} faces are too many to lay out (at most {MAX_LAID_OUT}); node.bake lays out large things by itself",
+                src.mesh.faces.len()
+            );
+            return Err(invalid(cx, "source", &o.id, &m));
+        }
+        let at = match &o.seams {
+            Some(s) => super::select_edges(cx, "seams", &src.mesh, &src.tags, s)?,
+            None => Default::default(),
+        };
+        let m = unwrap::islands(
+            &src.mesh,
+            &unwrap::Seams {
+                at,
+                angle_deg,
+                stretch,
+            },
+        );
+        ch.notes.extend(places(&o.id, &m));
+        m
+    } else {
+        let tile = positive(cx, "tile", o.tile.unwrap_or(1.0), &o.id)?;
+        let b = src.local_bounds;
+        if !b.is_empty() && b.min.abs().max(b.max.abs()).max_element() / tile > 1e6 {
+            let m = "tile is more than a million times smaller than the mesh";
+            return Err(invalid(cx, "tile", &o.id, m));
+        }
+        noise::unwrap(&src.mesh, tile)
+    };
     store(scene, cx, &o.id, m, ch)?;
     // Its points stay where they are.
     let redo = |m: &Mesh| Some(m.clone());

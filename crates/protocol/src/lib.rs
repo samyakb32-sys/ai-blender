@@ -1052,8 +1052,11 @@ pub struct MeshDisplace {
     pub seed: Option<u32>,
 }
 
-/// A copy of a mesh whose textures lie flat on it from six sides at one real size, like
-/// Blender's cube projection. Primitives stretch one picture over each face instead.
+/// A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on
+/// it from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.
+/// With `islands` the surface is cut open and laid out flat, every part with a place of its own
+/// in one picture: to paint labels, faces and packaging. The response notes where each part
+/// is; an export with format `svg` draws it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshUnwrap {
@@ -1062,6 +1065,20 @@ pub struct MeshUnwrap {
     /// Metres one texture picture covers, default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<f64>,
+    /// Lay it out flat instead. The fields below say how, and each of them implies this.
+    #[serde(default)]
+    pub islands: bool,
+    /// Edges to cut at, besides those that `angle_deg` finds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seams: Option<EdgeSelector>,
+    /// Cut where the surface turns by more than this. Default 66; 180 keeps as much together as
+    /// goes (a box unfolds in one piece).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f64>,
+    /// Cut again where a place would come out this many times too large or small. Default 1.5;
+    /// 1.1 gives more and flatter parts, as sewing patterns need. 1.05 to 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<f64>,
 }
 
 /// Faces of a mesh: a tag such as `"top"`, `"all"`, those that face one way, those where a
@@ -5584,6 +5601,9 @@ pub enum ExportFormat {
     Obj,
     /// Shape and point colours of one moment, in metres, Y up.
     Ply,
+    /// How a mesh's textures lie on it, as a drawing to paint over, or to print, cut out and
+    /// fold: a 1000 x 1000 picture with one named group for each part, dashed where it folds.
+    Svg,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -5605,7 +5625,11 @@ pub struct ExportRequest {
     /// stl, 3mf, obj, ply: only these nodes and what is below them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<String>>,
-    /// stl, 3mf, obj, ply: the longest side in millimetres. Default: life size.
+    /// svg: the mesh to draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
+    /// stl, 3mf, obj, ply: the longest side in millimetres; svg: how wide the drawing is.
+    /// Default: life size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mm: Option<f64>,
     /// stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps

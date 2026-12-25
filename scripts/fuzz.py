@@ -103,6 +103,7 @@ START = [
     {"op": "mesh.modify", "id": "m_tag", "source": "m_b", "steps": [{"kind": "cut", "keep": "both", "at": 0.1}, {"kind": "tag", "faces": {"where": "p.y - 0.1"}, "name": "cap"}]},
     {"op": "mesh.modify", "id": "m_mod", "source": "m_b", "steps": [{"kind": "twist", "axis": "y", "deg": 40}, {"kind": "shell", "thickness": 0.05}, {"kind": "decimate", "ratio": 0.5}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
+    {"op": "mesh.unwrap", "id": "m_i", "source": "m_b", "islands": True, "seams": {"parallel": "y"}, "angle_deg": 50, "stretch": 1.2},
     {"op": "mesh.box", "id": "spare"},
     {"op": "material.create", "id": "mm", "coat": 0.5, "sheen": [1, 0.5, 0.2], "subsurface": 0.05},
     {"op": "material.create", "id": "mg", "transmission": 1, "ior": 1.33, "roughness": 0, "attenuation_color": [0.9, 0.5, 0.1], "attenuation_distance": 0.2},

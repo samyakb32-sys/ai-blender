@@ -15,6 +15,7 @@ mod change;
 pub mod fbx;
 mod gather;
 pub mod glb;
+pub mod layout;
 pub mod still;
 pub mod usd;
 

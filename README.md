@@ -527,6 +527,28 @@ Images become textures with `texture.create`, then go in material slots:
   renders, and shows colours only. `gif` and `video` work as well (a video does not carry the note).
 - Cameras without perspective are written to and read from GLB, FBX and USD. A zoom is in none of these files.
 
+### Painting things all around
+
+![A cereal box, a mug, a paper house and the sheet it is folded from](docs/images/unwrap.jpg)
+*`examples/unwrap.jsonl`*
+
+```json
+{"op":"mesh.unwrap","id":"cereal_uv","source":"cereal","islands":true}
+{"op":"texture.create","id":"art","svg":"<svg viewBox=\"0 0 1000 1000\">...</svg>"}
+{"kind":"export","format":"svg","mesh":"cereal_uv","path":"layout.svg"}
+```
+
+- `islands` cuts a surface open and lays it out flat, each part upright and at the same scale. The
+  response says where they are: `cereal_uv: 6 parts in a picture 0.516 m wide ... front 6 6 368 542; back 381 6 368 542; ...`
+  (x, y, width, height in a drawing of 1000 x 1000). A texture drawn to these numbers fits.
+- It cuts where the surface turns by more than `angle_deg` (66), at the `seams` you name (edges as in
+  `mesh.bevel`), and again where something would come out more than `stretch` (1.5) times too large or small. A ball
+  comes in two halves, a cone in a fan. With `"angle_deg":180` a box or house stays in one piece.
+- The SVG export draws the layout, one named group per part, dashed where it folds. It is as wide in
+  millimetres as the real thing (or `size_mm`): print it, cut it out and fold it.
+- Seams of round things run up their back. Up to 200,000 faces; a tree becomes thousands of parts.
+  For repeating pictures (bricks, wood) use `tile` as before.
+
 ### Materials by formula
 
 ![Rust on a pot, moss on a rock, glowing cracks, bricks](docs/images/materials.jpg)

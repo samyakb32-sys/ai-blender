@@ -29,7 +29,7 @@ fn flat(p: DVec3, axis: usize) -> DVec2 {
 const CELLS: f64 = 1024.0;
 
 /// The cells of a part's plane whose middles lie in a polygon.
-fn covers(q: &[DVec2], cell: f64, mut on: impl FnMut([i32; 2])) {
+pub(crate) fn covers(q: &[DVec2], cell: f64, mut on: impl FnMut([i32; 2])) {
     let q: Vec<DVec2> = q.iter().map(|p| *p / cell).collect();
     let lo = q.iter().fold(DVec2::INFINITY, |a, p| a.min(*p));
     let hi = q.iter().fold(DVec2::NEG_INFINITY, |a, p| a.max(*p));
@@ -62,6 +62,46 @@ fn covers(q: &[DVec2], cell: f64, mut on: impl FnMut([i32; 2])) {
 /// Parts are what one sees from one of six sides, all at one scale.
 pub fn atlas(mesh: &Mesh) -> Mesh {
     atlas_with(mesh, |_| 1.0)
+}
+
+/// Where boxes of these sizes go in a picture 1 wide and high, and the scale at which they all
+/// fit with a border around each.
+pub(crate) fn pack(size: &[DVec2]) -> (Vec<DVec2>, f64) {
+    // Shelves, highest first, at the largest scale at which all fit.
+    let mut order: Vec<usize> = (0..size.len()).collect();
+    order.sort_by(|a, b| size[*b].y.total_cmp(&size[*a].y).then(a.cmp(b)));
+    // Many small parts get by with less of a border.
+    let margin = MARGIN.min(0.25 / (size.len().max(1) as f64).sqrt());
+    let place = |scale: f64, at: &mut Vec<DVec2>| {
+        at.resize(size.len(), DVec2::ZERO);
+        let (mut x, mut y, mut high) = (margin, margin, 0.0f64);
+        for i in &order {
+            let s = size[*i] * scale;
+            if x + s.x + margin > 1.0 {
+                (x, y, high) = (margin, y + high + margin, 0.0);
+            }
+            at[*i] = DVec2::new(x, y);
+            x += s.x + margin;
+            high = high.max(s.y);
+            if x > 1.0 + 1e-12 || y + high + margin > 1.0 {
+                return false;
+            }
+        }
+        true
+    };
+    let long = size.iter().map(|s| s.max_element()).fold(1e-300, f64::max);
+    let (mut low, mut high) = (0.0, 1.0 / long);
+    let mut at = Vec::new();
+    for _ in 0..40 {
+        let mid = (low + high) / 2.0;
+        if place(mid, &mut at) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    place(low, &mut at);
+    (at, low)
 }
 
 /// Like [`atlas`]; a face takes `scale` times as much of the picture's width as others.
@@ -160,41 +200,8 @@ pub fn atlas_with(mesh: &Mesh, scale: impl Fn(usize) -> f64) -> Mesh {
         }
         boxes.push((lo, hi));
     }
-    // Shelves, highest first, at the largest scale at which all fit.
-    let mut order: Vec<usize> = (0..boxes.len()).collect();
     let size: Vec<DVec2> = boxes.iter().map(|(lo, hi)| *hi - *lo).collect();
-    order.sort_by(|a, b| size[*b].y.total_cmp(&size[*a].y).then(a.cmp(b)));
-    // Many small parts get by with less of a border.
-    let margin = MARGIN.min(0.25 / (boxes.len().max(1) as f64).sqrt());
-    let place = |scale: f64, at: &mut Vec<DVec2>| {
-        at.resize(boxes.len(), DVec2::ZERO);
-        let (mut x, mut y, mut high) = (margin, margin, 0.0f64);
-        for i in &order {
-            let s = size[*i] * scale;
-            if x + s.x + margin > 1.0 {
-                (x, y, high) = (margin, y + high + margin, 0.0);
-            }
-            at[*i] = DVec2::new(x, y);
-            x += s.x + margin;
-            high = high.max(s.y);
-            if x > 1.0 + 1e-12 || y + high + margin > 1.0 {
-                return false;
-            }
-        }
-        true
-    };
-    let long = size.iter().map(|s| s.max_element()).fold(1e-300, f64::max);
-    let (mut low, mut high) = (0.0, 1.0 / long);
-    let mut at = Vec::new();
-    for _ in 0..40 {
-        let mid = (low + high) / 2.0;
-        if place(mid, &mut at) {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    place(low, &mut at);
+    let (at, low) = pack(&size);
     let mut out = mesh.clone();
     for (i, f) in out.faces.iter_mut().enumerate() {
         if part[i] == NONE {

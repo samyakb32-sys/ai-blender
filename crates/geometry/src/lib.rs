@@ -34,6 +34,7 @@ pub mod sweep;
 pub mod text;
 pub mod tree;
 mod triangulate;
+pub mod unwrap;
 
 pub use triangulate::triangulate_polygon;
 

@@ -253,7 +253,7 @@ fn positive(cx: &Ctx, field: &str, v: f64, id: &str) -> Result<f64, ErrorInfo> {
 }
 
 /// Resolve an edge selector against `mesh`, with `field` as the error path.
-fn select_edges(
+pub(super) fn select_edges(
     cx: &Ctx,
     field: &str,
     mesh: &Mesh,

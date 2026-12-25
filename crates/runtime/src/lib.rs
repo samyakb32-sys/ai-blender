@@ -642,7 +642,11 @@ impl Runtime {
         if let Some((kind, mime)) = still {
             return self.export_still(scene, req, kind, mime, result);
         }
+        if req.format == p::ExportFormat::Svg {
+            return self.export_layout(scene, req, result);
+        }
         let only = [
+            (req.mesh.is_some(), "mesh"),
             (req.frame.is_some(), "frame"),
             (req.nodes.is_some(), "nodes"),
             (req.size_mm.is_some(), "size_mm"),
@@ -650,7 +654,12 @@ impl Runtime {
             (req.detail.is_some(), "detail"),
         ];
         if let Some((_, name)) = only.iter().find(|o| o.0) {
-            let m = format!("{name} goes with stl, 3mf, obj and ply");
+            let m = match *name {
+                "mesh" => {
+                    "mesh goes with svg; for other formats name nodes, or leave it out".into()
+                }
+                _ => format!("{name} goes with stl, 3mf, obj and ply"),
+            };
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}")));
         }
         if req.format != p::ExportFormat::Glb {
@@ -684,6 +693,44 @@ impl Runtime {
         Ok(())
     }
 
+    /// The layout of one mesh, as a drawing.
+    fn export_layout(
+        &self,
+        scene: &Scene,
+        req: &p::ExportRequest,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        let bad = |field: &str, m: &str| {
+            Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{field}")))
+        };
+        let other = [
+            (req.frame.is_some(), "frame"),
+            (req.nodes.is_some(), "nodes"),
+            (req.solid, "solid"),
+            (req.detail.is_some(), "detail"),
+            (req.sidecar, "sidecar"),
+            (req.animation == Some(true), "animation"),
+        ];
+        if let Some((_, name)) = other.iter().find(|o| o.0) {
+            return bad(
+                name,
+                "svg draws how the textures of one mesh lie: mesh, size_mm",
+            );
+        }
+        let Some(mesh) = &req.mesh else {
+            return bad("mesh", "svg needs the mesh to draw");
+        };
+        let out = engine3d_formats::layout::svg(scene, mesh, req.size_mm)?;
+        let art = self.store(
+            out.into_bytes(),
+            "image/svg+xml",
+            req.path.as_deref(),
+            req.inline,
+        )?;
+        result.artifacts.push(art);
+        Ok(())
+    }
+
     /// One moment as plain shapes.
     fn export_still(
         &self,
@@ -696,6 +743,7 @@ impl Runtime {
         for (set, name) in [
             (req.sidecar, "sidecar"),
             (req.animation == Some(true), "animation"),
+            (req.mesh.is_some(), "mesh"),
         ] {
             if set {
                 let m = format!("this format holds one moment, and no {name}");
