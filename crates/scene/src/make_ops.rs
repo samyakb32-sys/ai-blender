@@ -479,8 +479,14 @@ struct Kept {
 }
 
 impl Kept {
-    fn new(scene: &Scene, pose: &Pose, nodes: &[String], clear: f64) -> Kept {
-        let mut tris = Vec::new();
+    fn new(
+        scene: &Scene,
+        pose: &Pose,
+        nodes: &[String],
+        views: Vec<[DVec2; 3]>,
+        clear: f64,
+    ) -> Kept {
+        let mut tris = views;
         for id in nodes {
             let Some(m) = &scene.nodes[id].mesh else {
                 continue;
@@ -542,6 +548,33 @@ impl Kept {
                 })
         })
     }
+}
+
+/// The ground a camera needs free for things that reach `wide` from their middle: what it sees up
+/// to a third of the way to what it looks at, from there on narrower. What stands behind that stays.
+fn view(cam: &crate::model::Camera, wide: f64) -> Vec<[DVec2; 3]> {
+    let flat = |p: [f64; 3]| DVec2::new(p[0], p[2]);
+    let (eye, to) = (flat(cam.eye), flat(cam.target));
+    let long = (to - eye).length();
+    let ahead = (to - eye).try_normalize().unwrap_or(DVec2::X);
+    let side = ahead.perp();
+    // For a picture of 16 by 9.
+    let half = match cam.ortho_height {
+        Some(h) => h / 2.0,
+        None => (cam.vertical_fov_deg.to_radians() / 2.0).tan() * long / 3.0,
+    } * 16.0
+        / 9.0;
+    let at = |far: f64, across: f64| [-1.0, 1.0].map(|s| eye + ahead * far + side * across * s);
+    let rows = [
+        at(-wide, wide),
+        at(0.0, wide),
+        at(long / 3.0, half + wide),
+        at(long, wide),
+    ];
+    let quads = rows.windows(2);
+    quads
+        .flat_map(|w| [[w[0][0], w[0][1], w[1][1]], [w[0][0], w[1][1], w[1][0]]])
+        .collect()
 }
 
 pub fn node_scatter(
@@ -612,8 +645,13 @@ pub fn node_scatter(
         return Err(invalid(cx, "clear", &o.id, "must be 0 or more"));
     }
     let mut avoid = Vec::new();
+    let mut cameras = Vec::new();
     for (i, a) in o.avoid.iter().enumerate() {
         let field = format!("avoid/{i}");
+        if let Some(cam) = scene.cameras.get(a) {
+            cameras.push(cam.clone());
+            continue;
+        }
         require(scene, cx, &field, a, Kind::Node)?;
         let below = super::physics_ops::subtree(scene, a);
         if below.contains(&o.id) {
@@ -670,7 +708,15 @@ pub fn node_scatter(
             invalid(cx, "on", &o.id, m).with_hint("Raise max_slope_deg, or widen between_y.")
         );
     }
-    let kept = Kept::new(scene, &pose, &avoid, clear);
+    // How far a large one reaches to its sides.
+    let wide = src.mesh.as_ref().map_or(0.0, |m| {
+        let by = DVec3::from_array(src.local.scale).abs().max_element() * large;
+        let far = |p: &[f64; 3]| p[0].hypot(p[2]);
+        let points = &scene.meshes[m].mesh.positions;
+        points.iter().map(far).fold(0.0, f64::max) * by
+    });
+    let views = cameras.iter().flat_map(|c| view(c, wide)).collect();
+    let kept = Kept::new(scene, &pose, &avoid, views, clear);
     let to_parent = src
         .parent
         .as_ref()

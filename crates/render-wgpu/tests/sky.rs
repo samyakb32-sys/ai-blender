@@ -312,6 +312,41 @@ fn small_things_in_a_big_land_have_sharp_shadows() {
 }
 
 #[test]
+fn a_road_far_away_lies_on_its_ground_without_gaps() {
+    // Two strips seen from 400 m: one 5 cm above the ground, one as far below it.
+    let Some(r) = renderer() else { return };
+    for quality in ["standard", "high"] {
+        let s = shot(
+            &r,
+            json!([
+                {"op":"material.create","id":"red","base_color":[1,0,0,1],"roughness":1},
+                {"op":"material.create","id":"green","base_color":[0,1,0,1],"roughness":1},
+                {"op":"mesh.plane","id":"g","size":[500,500],"divisions":90},
+                {"op":"mesh.plane","id":"r","size":[60,480],"divisions":70},
+                {"op":"node.create","id":"ground","mesh":"g","material":"green"},
+                {"op":"node.create","id":"road","mesh":"r","material":"red","translation":[-40,0.05,0]},
+                {"op":"node.create","id":"pipe","mesh":"r","material":"red","translation":[40,-0.05,0]},
+                sun(50.0, 30.0),
+                look([0.0, 300.0, 300.0], [0.0, 0.0, 0.0])
+            ]),
+            json!({"quality":quality}),
+        );
+        for y in (N * 4 / 10..N * 7 / 10).step_by(2) {
+            let [red, green, _] = s.at(N / 2 - 6, y);
+            assert!(
+                red > green + 40,
+                "{quality}: a gap in row {y}: {red} {green}"
+            );
+            let [red, green, _] = s.at(N / 2 + 6, y);
+            assert!(
+                green > red + 40,
+                "{quality}: seen through in row {y}: {red} {green}"
+            );
+        }
+    }
+}
+
+#[test]
 fn far_things_pale_in_haze() {
     let Some(rt) = renderer() else { return };
     // Two black walls that look equally large, one ten times as far away.

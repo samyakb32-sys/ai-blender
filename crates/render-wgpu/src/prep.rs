@@ -971,7 +971,14 @@ pub fn env_scale(lights: &[RenderLight], exposure: f64) -> f64 {
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     let mut u = FrameUniform::zeroed();
     u.counts[1] = v.bands;
-    u.view_proj = v.view_proj.as_mat4().to_cols_array_2d();
+    // Depth from 1 at the camera to 0 far away (see the pipelines).
+    let turned = DMat4::from_cols_array_2d(&[
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ]);
+    u.view_proj = (turned * v.view_proj).as_mat4().to_cols_array_2d();
     u.view = v.view.as_mat4().to_cols_array_2d();
     u.camera_pos = v.eye.as_vec4().to_array();
     for (i, l) in v.lights.iter().enumerate() {

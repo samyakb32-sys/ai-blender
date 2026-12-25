@@ -4,7 +4,7 @@ use super::super::{finite, new_id, Changes, Ctx};
 use super::physics_ops::{invalid, ranged};
 use super::positive;
 use crate::model::{MeshAsset, Scene};
-use engine3d_geometry::land::{Kind, Land, Level, Road};
+use engine3d_geometry::land::{surface, Kind, Lake, Land, Level, River, Road, Shaped, Water};
 use engine3d_geometry::{Face, Mesh};
 use engine3d_protocol::{self as p, ErrorInfo, TerrainKind};
 use glam::{DVec2, DVec3};
@@ -59,13 +59,15 @@ pub fn mesh_terrain(
         None if matches!(kind, Kind::Mountains | Kind::Valley) => Some(0.62 * height),
         None => None,
     };
-    if o.level.len() > MAX_PLACES || o.roads.len() > MAX_PLACES {
-        let f = if o.level.len() > MAX_PLACES {
-            "level"
-        } else {
-            "roads"
-        };
-        return Err(bad(f, format!("at most {MAX_PLACES}")));
+    for (f, count) in [
+        ("level", o.level.len()),
+        ("lakes", o.lakes.len()),
+        ("rivers", o.rivers.len()),
+        ("roads", o.roads.len()),
+    ] {
+        if count > MAX_PLACES {
+            return Err(bad(f, format!("at most {MAX_PLACES}")));
+        }
     }
     let on = |field: &str, at: [f64; 2]| -> Result<DVec2, ErrorInfo> {
         for k in 0..2 {
@@ -98,20 +100,82 @@ pub fn mesh_terrain(
             height,
         });
     }
+    let way = |list: &str, i: usize, points: &[[f64; 2]]| -> Result<Vec<DVec2>, ErrorInfo> {
+        let f = format!("{list}/{i}/path");
+        if !(2..=MAX_POINTS).contains(&points.len()) {
+            let m = format!("needs 2 to {MAX_POINTS} points, got {}", points.len());
+            return Err(bad(&f, m));
+        }
+        let mut path = Vec::new();
+        for (k, at) in points.iter().enumerate() {
+            path.push(on(&format!("{f}/{k}"), *at)?);
+        }
+        if path.windows(2).all(|w| w[0].distance(w[1]) < 1e-6) {
+            return Err(bad(&f, "all its points are at one place".into()));
+        }
+        Ok(path)
+    };
+    let cell = long / f64::from(detail);
+    let mut lakes = Vec::new();
+    for (i, l) in o.lakes.iter().enumerate() {
+        let f = |name: &str| format!("lakes/{i}/{name}");
+        for s in l.size {
+            let s = positive(cx, &f("size"), s, &o.id)?;
+            if s > long || s < 4.0 * cell {
+                let m = format!(
+                    "{s} m does not suit this land: from four of its cells of {cell:.2} m (more `detail`: smaller ones) to its size"
+                );
+                return Err(bad(&f("size"), m));
+            }
+        }
+        let depth = l
+            .depth
+            .unwrap_or((0.05 * l.size[0].min(l.size[1])).min(20.0));
+        let depth = positive(cx, &f("depth"), depth, &o.id)?;
+        if depth > long / 4.0 {
+            return Err(bad(
+                &f("depth"),
+                format!("{depth} m does not suit this land"),
+            ));
+        }
+        let level = match l.level {
+            Some(h) if finite(cx, &f("level"), h)?.abs() > 4.0 * height => {
+                return Err(bad(&f("level"), format!("{h} m is far off this land")));
+            }
+            h => h,
+        };
+        lakes.push(Lake {
+            at: on(&f("at"), l.at)?,
+            size: DVec2::from_array(l.size),
+            depth,
+            level,
+        });
+    }
+    let mut rivers = Vec::new();
+    for (i, r) in o.rivers.iter().enumerate() {
+        let f = |name: &str| format!("rivers/{i}/{name}");
+        let path = way("rivers", i, &r.path)?;
+        let width = positive(cx, &f("width"), r.width.unwrap_or(8.0), &o.id)?;
+        if width > long / 4.0 || width < 2.0 * cell {
+            let m = format!(
+                "{width} m does not suit this land: at least two of its cells of {cell:.2} m (more `detail`: smaller ones), at most a quarter of its size"
+            );
+            return Err(bad(&f("width"), m));
+        }
+        let depth = positive(cx, &f("depth"), r.depth.unwrap_or(width / 8.0), &o.id)?;
+        if depth > width {
+            return Err(bad(&f("depth"), "deeper than it is wide".into()));
+        }
+        rivers.push(River { path, width, depth });
+    }
+    let water_id = format!("{}_water", o.id);
+    if !(lakes.is_empty() && rivers.is_empty()) {
+        new_id(scene, cx, &water_id)?;
+    }
     let mut roads = Vec::new();
     for (i, r) in o.roads.iter().enumerate() {
         let f = |name: &str| format!("roads/{i}/{name}");
-        if !(2..=MAX_POINTS).contains(&r.path.len()) {
-            let m = format!("needs 2 to {MAX_POINTS} points, got {}", r.path.len());
-            return Err(bad(&f("path"), m));
-        }
-        let mut path = Vec::new();
-        for (k, at) in r.path.iter().enumerate() {
-            path.push(on(&f(&format!("path/{k}")), *at)?);
-        }
-        if path.windows(2).all(|w| w[0].distance(w[1]) < 1e-6) {
-            return Err(bad(&f("path"), "all its points are at one place".into()));
-        }
+        let path = way("roads", i, &r.path)?;
         let width = positive(cx, &f("width"), r.width.unwrap_or(6.0), &o.id)?;
         if width > long / 4.0 || width < long / 5000.0 {
             let m = format!("{width} m does not suit a land of {long} m");
@@ -133,10 +197,17 @@ pub fn mesh_terrain(
         closed: o.closed,
         snow,
         levels,
+        lakes,
+        rivers,
         roads,
     };
-    let (field, ways) = land.field();
-    let mesh = land.mesh(&field, o.colors != Some(false));
+    let shaped = land.shape();
+    let mesh = land.mesh(&shaped, o.colors != Some(false));
+    let Shaped {
+        field,
+        ways,
+        waters,
+    } = shaped;
     let top = mesh.positions.iter().max_by(|a, b| a[1].total_cmp(&b[1]));
     let top = top.copied().unwrap_or_default();
     let mut note = format!(
@@ -153,9 +224,40 @@ pub fn mesh_terrain(
     for l in &land.levels {
         note += &format!("; level at [{}, {:.2}, {}]", l.at.x, field.at(l.at), l.at.y);
     }
+    for w in &waters {
+        note += &match w {
+            Water::Lake { lake, level, .. } => {
+                format!(
+                    "; water of the lake at [{}, {level:.2}, {}]",
+                    lake.at.x, lake.at.y
+                )
+            }
+            Water::River { way, .. } => match (way.first(), way.last()) {
+                (Some(a), Some(b)) => format!(
+                    "; river from [{:.0}, {:.1}, {:.0}] to [{:.0}, {:.1}, {:.0}]",
+                    a.x, a.y, a.z, b.x, b.y, b.z
+                ),
+                _ => String::new(),
+            },
+        };
+    }
     ch.notes.push(note);
     scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
     ch.create(&o.id);
+    if !waters.is_empty() {
+        let top = surface(&field, &waters);
+        if top.faces.is_empty() {
+            return Err(bad(
+                "lakes",
+                "none of the water lies above the ground".into(),
+            ));
+        }
+        ch.notes.push(format!(
+            "{water_id} is the water, coloured by depth: show it with a white material of roughness 0.05"
+        ));
+        scene.meshes.insert(water_id.clone(), MeshAsset::new(top));
+        ch.create(&water_id);
+    }
     if !land.roads.is_empty() {
         let mut strip = Mesh::default();
         for ((r, way), asked) in land.roads.iter().zip(&ways).zip(&o.roads) {

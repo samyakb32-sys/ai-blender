@@ -313,6 +313,10 @@ pub fn blackbody(kelvin: f64) -> DVec3 {
     c / c.max_element().max(1e-300)
 }
 
+fn truth(yes: bool) -> DVec3 {
+    DVec3::splat(f64::from(u8::from(yes)))
+}
+
 fn linear(v: f64) -> f64 {
     if v <= 0.04045 {
         v / 12.92
@@ -327,8 +331,10 @@ enum Token {
     Color(DVec3),
     Name(String),
     Sign(char),
-    /// `<=`, `>=`
+    /// `<=`, `>=`, `==`, `!=`
     OrEqual(char),
+    /// `&&`, `||`
+    Both(char),
 }
 
 fn tokens(text: &str) -> Result<Vec<Token>, String> {
@@ -377,12 +383,19 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
                 }
                 out.push(Token::Name(c[from..i].iter().collect()));
             }
-            v @ ('<' | '>') if next == '=' => {
+            v @ ('<' | '>' | '=' | '!') if next == '=' => {
                 out.push(Token::OrEqual(v));
                 i += 2;
             }
+            v @ ('&' | '|') if next == v => {
+                out.push(Token::Both(v));
+                i += 2;
+            }
+            v @ ('&' | '|' | '=') => {
+                return Err(format!("'{v}' has no meaning here; there is '{v}{v}'"));
+            }
             v @ ('+' | '-' | '*' | '/' | '%' | '^' | '(' | ')' | ',' | '.' | '<' | '>' | '?'
-            | ':') => {
+            | ':' | '!') => {
                 out.push(Token::Sign(v));
                 i += 1;
             }
@@ -416,6 +429,17 @@ impl Reader {
         yes
     }
 
+    /// `&&` or `||`, or the word for it.
+    fn both(&mut self, c: char, word: &str) -> bool {
+        let yes = match self.tokens.get(self.at) {
+            Some(Token::Both(d)) => *d == c,
+            Some(Token::Name(n)) => n == word,
+            _ => false,
+        };
+        self.at += usize::from(yes);
+        yes
+    }
+
     fn need(&mut self, c: char) -> Result<(), Trouble> {
         if self.sign(c) {
             return Ok(());
@@ -434,6 +458,7 @@ fn shown(t: &Token) -> String {
         Token::Name(n) => format!("'{n}'"),
         Token::Sign(c) => format!("'{c}'"),
         Token::OrEqual(c) => format!("'{c}='"),
+        Token::Both(c) => format!("'{c}{c}'"),
     }
 }
 
@@ -563,7 +588,7 @@ impl Builder<'_> {
         if self.depth > MAX_DEPTH {
             return Err(format!("nested deeper than {MAX_DEPTH}").into());
         }
-        let a = self.compare(r)?;
+        let a = self.any(r)?;
         let made = if r.sign('?') {
             let b = self.either(r)?;
             r.need(':')?;
@@ -581,8 +606,44 @@ impl Builder<'_> {
         made
     }
 
+    /// `a || b`; `a or b` too.
+    fn any(&mut self, r: &mut Reader) -> Made {
+        let mut a = self.every(r)?;
+        while r.both('|', "or") {
+            let b = self.every(r)?;
+            let wind = self.still(&[a, b]);
+            let or = |a: DVec3, b: DVec3| truth(a.x > 0.5 || b.x > 0.5);
+            a = self.two(or, a, b, Some(false), wind)?;
+        }
+        Ok(a)
+    }
+
+    /// `a && b`; `a and b` too.
+    fn every(&mut self, r: &mut Reader) -> Made {
+        let mut a = self.compare(r)?;
+        while r.both('&', "and") {
+            let b = self.compare(r)?;
+            let wind = self.still(&[a, b]);
+            let and = |a: DVec3, b: DVec3| truth(a.x > 0.5 && b.x > 0.5);
+            a = self.two(and, a, b, Some(false), wind)?;
+        }
+        Ok(a)
+    }
+
     fn compare(&mut self, r: &mut Reader) -> Made {
         let a = self.sums(r)?;
+        if let Some(Token::OrEqual(c @ ('=' | '!'))) = r.tokens.get(r.at) {
+            // As near as makes no difference.
+            let same: Two = if *c == '=' {
+                |a, b| truth((a - b).abs().max_element() < 1e-9)
+            } else {
+                |a, b| truth((a - b).abs().max_element() >= 1e-9)
+            };
+            r.at += 1;
+            let b = self.sums(r)?;
+            let wind = self.still(&[a, b]);
+            return self.two(same, a, b, Some(false), wind);
+        }
         let turned = match r.tokens.get(r.at) {
             Some(Token::Sign(c @ ('<' | '>')) | Token::OrEqual(c)) => *c == '<',
             _ => return Ok(a),
@@ -658,6 +719,20 @@ impl Builder<'_> {
 
     fn signed(&mut self, r: &mut Reader) -> Made {
         let mut turned = false;
+        if r.sign('!') {
+            let mut yes = false;
+            while r.sign('!') {
+                yes = !yes;
+            }
+            let a = self.power(r)?;
+            let wind = self.still(&[a]);
+            let to: One = if yes {
+                |a| truth(a.x > 0.5)
+            } else {
+                |a| truth(a.x <= 0.5)
+            };
+            return self.one(to, a, Some(false), wind);
+        }
         loop {
             if r.sign('-') {
                 turned = !turned;
@@ -1174,6 +1249,14 @@ mod tests {
             ("uv.y * 10", 2.5),
             ("uv.x > 0.4 ? 5 : 6", 5.0),
             ("uv.x <= 0.4 ? 5 : 6", 6.0),
+            ("uv.x > 1 || uv.y < 1 && t > 2 ? 5 : 6", 6.0),
+            ("uv.x > 1 or uv.y < 1 and t < 2 ? 5 : 6", 5.0),
+            ("!(uv.x > 1) + 1", 2.0),
+            ("!!(uv.x > 1) + 1", 1.0),
+            ("uv.x == 0.5 ? 5 : 6", 5.0),
+            ("uv.x != 0.5 ? 5 : 6", 6.0),
+            ("uv == vec3(0.5, 0.25, 0)", 1.0),
+            ("uv == vec3(0.5, 0.2, 0)", 0.0),
             ("smoothstep(0, 1, t)", 0.5),
             ("smoothstep(1, 0, 0.25)", 0.84375),
             ("mix(2, 4, t)", 3.0),
@@ -1231,6 +1314,9 @@ mod tests {
             (vec![], "noise(uv, t)", "out", "plain number"),
             (vec![], "edge()", "out", "name the mesh"),
             (vec![], "1 $ 2", "out", "no meaning"),
+            (vec![], "1 | 2", "out", "there is '||'"),
+            (vec![], "t = 2", "out", "there is '=='"),
+            (vec![], "t > 2 ||", "out", "ends too early"),
             (vec![("a", "b"), ("b", "a")], "a", "b", "needs itself"),
             (vec![("a", "1 +")], "2", "a", "ends too early"),
         ] {

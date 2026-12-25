@@ -1084,10 +1084,41 @@ pub struct TerrainRoad {
     pub lines: bool,
 }
 
+/// A lake sunk into the ground, with a shore that winds. Its water is part of the mesh `ID_water`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainLake {
+    /// x and z of its middle, metres from the middle of the land.
+    pub at: [f64; 2],
+    /// Metres across along x and z, about.
+    pub size: [f64; 2],
+    /// Default a twentieth of its shorter side, at most 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// Height of the water. Default: that of the low ground round it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+}
+
+/// A river. It cuts into the ground where that rises, for water never runs uphill; begin or end it
+/// in a lake to join them. Its water is part of the mesh `ID_water`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainRiver {
+    /// Points `[x, z]` from its source down; bends are rounded.
+    pub path: Vec<[f64; 2]>,
+    /// Default 8; at least two cells of the land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Default an eighth of the width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+}
+
 /// A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or
 /// the sea) at y = 0. It is coloured by height and slope: show it with a white material of
 /// roughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level
-/// place for a house with `level`, a road with `roads`.
+/// place for a house with `level`, water with `lakes` and `rivers`, a road with `roads`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshTerrain {
@@ -1122,7 +1153,13 @@ pub struct MeshTerrain {
     /// Places made level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level: Vec<TerrainLevel>,
-    /// Roads; their surface is a second mesh, `ID_road`.
+    /// Their water is a second mesh, `ID_water`, dark where it is deep: show it with a smooth material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lakes: Vec<TerrainLake>,
+    /// Water of the same mesh `ID_water`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rivers: Vec<TerrainRiver>,
+    /// Roads, over water on a dam; their surface is a second mesh, `ID_road`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roads: Vec<TerrainRoad>,
 }
@@ -1459,7 +1496,7 @@ pub struct NodeScatter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groves: Option<f64>,
     /// Not on, over or under these nodes and what is below them, seen from above: roads, houses,
-    /// a pond.
+    /// a pond. A camera: they do not stand in its way to what it looks at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
     /// How many metres they keep from the nodes in `avoid`. Default 1.
@@ -2845,7 +2882,7 @@ impl Formula {
 /// files. Used again on the same `id` it replaces the maps named.
 ///
 /// Formulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,
-/// numbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and
+/// numbers, `#rrggbb`, + - * / % ^, < > == && || !, `a ? b : c`, `.x .y .z`, the names in `let`, and
 /// abs floor ceil fract sqrt exp log sin cos tan atan2(y,x) min max pow mod step smoothstep(from,to,x)
 /// clamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb
 /// hsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)

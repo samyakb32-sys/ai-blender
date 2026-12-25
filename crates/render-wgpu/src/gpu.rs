@@ -852,11 +852,18 @@ impl Gpu {
             cull_mode: None,
             ..Default::default()
         };
-        let depth = |bias| {
+        // What a camera sees has its depth from 1 before it to 0 far away: with floating numbers
+        // that is as fine at a kilometre as at a metre. Shadow maps have it the other way round.
+        let depth = |vs: &str, bias| {
+            let nearer = if vs.starts_with("vs_shadow") {
+                wgpu::CompareFunction::Less
+            } else {
+                wgpu::CompareFunction::Greater
+            };
             Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(nearer),
                 stencil: Default::default(),
                 bias,
             })
@@ -884,7 +891,7 @@ impl Gpu {
                     buffers,
                 },
                 primitive,
-                depth_stencil: depth(bias),
+                depth_stencil: depth(vs, bias),
                 multisample: wgpu::MultisampleState {
                     count,
                     ..Default::default()

@@ -577,7 +577,7 @@ What Blender does with a graph of shader nodes takes one op with a few formulas 
 - Patterns: `noise` `ridged` `cracks` `cells` `random` of a place; `bricks` `tiles` `planks`
   `wood` `marble` `checker` `stripes` `dots` `pebbles` of `(uv, repeat)`, each giving `.x` tone,
   `.y` joint and `.z` height. Colours are written `#b5541c`, `rgb()`, `hsv()`, `blackbody(1900)`
-  or `ramp(x, #.., #..)`. The rest is as in GLSL: `mix`, `smoothstep`, `a ? b : c`, ...
+  or `ramp(x, #.., #..)`. The rest is as in GLSL: `mix`, `smoothstep`, `a ? b : c`, `&&`, `||`, ...
 - With `mesh` nothing repeats or stretches, and the mesh gets UVs to match. Without it the result
   is a picture that repeats, for any mesh with UVs; a warning says if a formula leaves a seam.
 - The result is baked into textures (`size`, default 1024), so it shows in reflections, bounced
@@ -1515,6 +1515,9 @@ make no wake; `mesh.liquid` is for splashes and surf.
   a white material of roughness 0.95; `"colors":false` leaves them out.
 - `level` makes places flat for a house, `roads` cuts and fills the ground along a path and makes its surface as a
   second mesh, `ID_road`. The response notes the heights. Cars drive on it with `node.move` and `"on":"road"`.
+- `lakes` and `rivers` sink into the ground, with shores of sand and pebbles, and share one mesh for their water, `ID_water`, dark
+  where it is deep. A river cuts through what stands in its way, for water never runs uphill; one that ends in a lake
+  comes to its level. Roads cross them on a dam. See [Lakes and rivers](#lakes-and-rivers).
 - **`on`** stands things on the ground, whatever its height: `model.create`, `character.create`, `animal.create`,
   `node.create`, `node.update`, `node.pattern` (fence posts) and `camera.look_at` take it. The y given is then how far above
   the ground. Parked cars tilt with the slope; a house stands at the lowest place below it, with a warning if the ground
@@ -1522,14 +1525,33 @@ make no wake; `mesh.liquid` is for splashes and surf.
   `{"kind":"inspect","heights":{"on":"ground","at":[[0,0],[12,-40]]}}`.
 - `"closed":true` puts mountains at the far end (-z) of a valley as well.
 - `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
-  roads and houses (`avoid`, `clear`).
+  roads and houses (`avoid`, `clear`). A camera in `avoid` keeps its view: nothing stands between it and what it looks at.
 - An `island` has its beach at y = 0, where `mesh.ocean` lies, and the sea floor beyond.
 - `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
   gets a white material too.
 
-It is one surface of heights: no caves and no overhangs. No rivers or lakes with water in them are made (a plane or
-`mesh.liquid` can be put there), and right before the camera the cells show: give it more `detail`, or put a smaller
+It is one surface of heights: no caves and no overhangs, and right before the camera the cells show: give it more `detail`, or put a smaller
 piece with grass (`mesh.hair`) there.
+
+#### Lakes and rivers
+
+![A mountain lake that mirrors woods, clouds and a sailing boat](docs/images/lake.jpg)
+*`examples/lake.jsonl`: the lake, its river and the road are part of one `mesh.terrain`*
+
+```json
+{"op":"mesh.terrain","id":"land","kind":"valley","closed":true,"size":[640,640],"lakes":[{"at":[-20,60],"size":[125,180]}],"rivers":[{"path":[[40,-215],[-14,-130],[16,-70],[-12,20]],"width":10}]},
+{"op":"material.nodes","id":"wet","base_color":[1,1,1],"roughness":0.05,"tile":10,"height":"0.004*noise(uv*vec3(9,14,1)) + 0.0015*noise(uv*vec3(26,34,1) + 3)"},
+{"op":"node.create","id":"water","mesh":"land_water","material":"wet"},
+{"op":"model.create","id":"boat","kind":"sailboat","at":[6,-0.15,84],"on":"water"}
+```
+
+- `quality: "high"` mirrors mountains, trees and clouds; `standard` only the sky. Bumps as low as above make a calm lake;
+  five times as high, a breezy one that glitters. The water runs down the river 15 m in ten seconds with
+  `{"op":"value.animate","id":"wet","keys":{"texture_offset":[[0,[0,0]],[300,[0,1.5]]]}}`; ripples on the lake drift with it.
+- `level` of a lake sets its height, else it takes that of the low ground round it; the note says it. `on: "water"` puts boats
+  on it, `avoid: ["water"]` keeps trees out.
+- Rivers are at least two cells wide (`detail` makes cells smaller). There are no waterfalls, no waves on the shore, and one
+  cannot see to the bottom: the water is opaque and only coloured as if it were clear at its edge.
 
 **Many trees.** What a camera does not see is not drawn, and of trees so far away that a leaf is smaller than a pixel only
 a part of the leaves is drawn, each larger, so that they cover as much. Checked: pictures of the valley above before and after

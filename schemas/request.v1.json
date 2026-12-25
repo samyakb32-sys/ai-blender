@@ -3819,7 +3819,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope: show it with a white material of\nroughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, a road with `roads`.",
+          "description": "A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or\nthe sea) at y = 0. It is coloured by height and slope: show it with a white material of\nroughness 0.95. A note says how high it is where. Trees and rocks come on it with `node.scatter`, a level\nplace for a house with `level`, water with `lakes` and `rivers`, a road with `roads`.",
           "properties": {
             "closed": {
               "default": false,
@@ -3856,6 +3856,13 @@
             "kind": {
               "$ref": "#/$defs/TerrainKind"
             },
+            "lakes": {
+              "description": "Their water is a second mesh, `ID_water`, dark where it is deep: show it with a smooth material.",
+              "items": {
+                "$ref": "#/$defs/TerrainLake"
+              },
+              "type": "array"
+            },
             "level": {
               "description": "Places made level.",
               "items": {
@@ -3867,8 +3874,15 @@
               "const": "mesh.terrain",
               "type": "string"
             },
+            "rivers": {
+              "description": "Water of the same mesh `ID_water`.",
+              "items": {
+                "$ref": "#/$defs/TerrainRiver"
+              },
+              "type": "array"
+            },
             "roads": {
-              "description": "Roads; their surface is a second mesh, `ID_road`.",
+              "description": "Roads, over water on a dam; their surface is a second mesh, `ID_road`.",
               "items": {
                 "$ref": "#/$defs/TerrainRoad"
               },
@@ -4777,7 +4791,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,\nwood that runs through the whole object. What Blender does with a graph of shader nodes.\nThe result is baked into textures, so it also shows in reflections, bounced light and GLB\nfiles. Used again on the same `id` it replaces the maps named.\n\nFormulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,\nnumbers, `#rrggbb`, + - * / % ^, < >, `a ? b : c`, `.x .y .z`, the names in `let`, and\nabs floor ceil fract sqrt exp log sin cos tan atan2(y,x) min max pow mod step smoothstep(from,to,x)\nclamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb\nhsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)\nridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the\nmiddle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker\nstripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also\nedge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.",
+          "description": "A material worked out by formulas: rust at the edges, dirt in the corners, moss on top,\nwood that runs through the whole object. What Blender does with a graph of shader nodes.\nThe result is baked into textures, so it also shows in reflections, bounced light and GLB\nfiles. Used again on the same `id` it replaces the maps named.\n\nFormulas know `p` (place on the mesh in metres), `n` (normal; `n.y` is 1 on top), `uv`,\nnumbers, `#rrggbb`, + - * / % ^, < > == && || !, `a ? b : c`, `.x .y .z`, the names in `let`, and\nabs floor ceil fract sqrt exp log sin cos tan atan2(y,x) min max pow mod step smoothstep(from,to,x)\nclamp(x,low,high) mix(a,b,share) saturate length distance dot cross normalize vec2 vec3 rgb\nhsv blackbody(kelvin) ramp(x,colour,colour,...). Patterns, 0 to 1: noise(p,detail)\nridged(p,detail) cracks(p) (0 in the crack) random(floor(p)) cells(p) (.x distance to the\nmiddle, .y to the border, .z a number per cell). bricks tiles planks wood marble checker\nstripes dots pebbles (uv,repeat): .x tone, .y share of joint, .z height. With `mesh` also\nedge(metres): 1 on sharp edges, and cavity(metres): 1 deep in corners.",
           "properties": {
             "alpha": {
               "anyOf": [
@@ -5561,7 +5575,7 @@
               ]
             },
             "avoid": {
-              "description": "Not on, over or under these nodes and what is below them, seen from above: roads, houses,\na pond.",
+              "description": "Not on, over or under these nodes and what is below them, seen from above: roads, houses,\na pond. A camera: they do not stand in its way to what it looks at.",
               "items": {
                 "type": "string"
               },
@@ -12637,6 +12651,53 @@
         }
       ]
     },
+    "TerrainLake": {
+      "additionalProperties": false,
+      "description": "A lake sunk into the ground, with a shore that winds. Its water is part of the mesh `ID_water`.",
+      "properties": {
+        "at": {
+          "description": "x and z of its middle, metres from the middle of the land.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "depth": {
+          "description": "Default a twentieth of its shorter side, at most 20.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "level": {
+          "description": "Height of the water. Default: that of the low ground round it.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Metres across along x and z, about.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "size"
+      ],
+      "type": "object"
+    },
     "TerrainLevel": {
       "additionalProperties": false,
       "description": "A place made level, for a house or a village.",
@@ -12667,6 +12728,45 @@
       "required": [
         "at",
         "radius"
+      ],
+      "type": "object"
+    },
+    "TerrainRiver": {
+      "additionalProperties": false,
+      "description": "A river. It cuts into the ground where that rises, for water never runs uphill; begin or end it\nin a lake to join them. Its water is part of the mesh `ID_water`.",
+      "properties": {
+        "depth": {
+          "description": "Default an eighth of the width.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Points `[x, z]` from its source down; bends are rounded.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "Default 8; at least two cells of the land.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },

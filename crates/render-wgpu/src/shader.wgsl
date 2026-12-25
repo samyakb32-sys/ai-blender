@@ -1335,7 +1335,7 @@ struct SkyOut {
 fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
     let at = vec2<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
     var out: SkyOut;
-    out.clip = vec4<f32>(at, 0.99999994, 1.0);
+    out.clip = vec4<f32>(at, 1e-30, 1.0);
     out.at = at;
     return out;
 }

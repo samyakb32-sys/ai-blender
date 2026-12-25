@@ -56,6 +56,78 @@ fn a_valley_with_a_road_a_house_place_and_trees_that_keep_off_it() {
 }
 
 #[test]
+fn a_lake_and_a_river_are_one_mesh_that_trees_keep_off() {
+    let rt = Runtime::new(Config::default());
+    let v = ask(
+        &rt,
+        json!([
+            {"op":"mesh.terrain","id":"land","kind":"valley","size":[300,300],"detail":128,
+             "lakes":[{"at":[0,40],"size":[60,90],"level":4}],
+             "rivers":[{"path":[[10,-140],[0,20]]}]},
+            {"op":"node.create","id":"ground","mesh":"land"},
+            {"op":"node.create","id":"water","mesh":"land_water"},
+            {"op":"mesh.box","id":"b","size":[1,4,1]},
+            {"op":"node.create","id":"tree","mesh":"b"},
+            {"op":"node.scatter","id":"tree","on":"ground","count":300,"avoid":["water"]},
+            {"op":"node.create","id":"boat","mesh":"b","translation":[0,2,40],"on":"water"}
+        ]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("water of the lake at [0, 4.00, 40]"),
+        "{note}"
+    );
+    assert!(note.contains("river from [10, "), "{note}");
+    let s = rt.session("s").lock().unwrap().snapshot();
+    let boat = s.nodes["boat"].local.translation[1];
+    // The water is 4 m high, and it is 2 m above it with its lower side.
+    assert!((boat - 8.0).abs() < 1e-6, "{boat}");
+    let land = &s.meshes["land"].mesh.positions;
+    let at = |x: f64, z: f64| {
+        let far = |p: &&[f64; 3]| (p[0] - x).hypot(p[2] - z);
+        land.iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap()[1]
+    };
+    assert!((at(0.0, 40.0) - 1.0).abs() < 0.2, "3 m deep in the middle");
+    for (id, n) in s.nodes.iter().filter(|n| n.0.starts_with("tree")) {
+        let [x, _, z] = n.local.translation;
+        let in_lake = (x / 24.0).hypot((z - 40.0) / 36.0) < 1.0;
+        assert!(!in_lake, "{id} stands in the lake at {x}, {z}");
+    }
+}
+
+#[test]
+fn a_camera_keeps_its_view() {
+    let trees = |avoid: Value| {
+        let rt = Runtime::new(Config::default());
+        let v = ask(
+            &rt,
+            json!([
+            {"op":"mesh.plane","id":"p","size":[200,200]},
+            {"op":"node.create","id":"ground","mesh":"p"},
+            {"op":"camera.look_at","id":"cam","eye":[0,2,90],"target":[0,2,0]},
+            {"op":"mesh.box","id":"b","size":[4,9,4]},
+            {"op":"node.create","id":"tree","mesh":"b"},
+            {"op":"node.scatter","id":"tree","on":"ground","count":1200,"avoid":avoid}]),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        let s = rt.session("s").lock().unwrap().snapshot();
+        let nodes = s.nodes.iter().filter(|n| n.0.starts_with("tree"));
+        let at = nodes.map(|n| n.1.local.translation);
+        at.map(|t| (t[0], t[2])).collect::<Vec<_>>()
+    };
+    // Between it and the middle, by the width of a box.
+    let blocks = |t: &&(f64, f64)| t.0.abs() < 3.0 && t.1 > 0.0 && t.1 < 93.0;
+    assert!(trees(json!([])).iter().filter(blocks).count() > 5);
+    let all = trees(json!(["cam"]));
+    assert_eq!(all.iter().filter(blocks).count(), 0);
+    let behind = all.iter().filter(|t| t.0.abs() < 3.0 && t.1 < -6.0);
+    assert!(behind.count() > 5, "what is behind stays");
+}
+
+#[test]
 fn an_island_lies_in_the_sea_and_colours_can_be_left_out() {
     let rt = Runtime::new(Config::default());
     let v = ask(
@@ -118,6 +190,31 @@ fn what_cannot_be_is_said() {
         (json!({"wear":9}), "wear"),
         (json!({"level":[{"at":[500,0],"radius":5}]}), "level/0/at"),
         (json!({"level":[{"at":[0,0],"radius":0}]}), "level/0/radius"),
+        (
+            json!({"lakes":[{"at":[0,900],"size":[50,50]}]}),
+            "lakes/0/at",
+        ),
+        (
+            json!({"lakes":[{"at":[0,0],"size":[50,2]}]}),
+            "lakes/0/size",
+        ),
+        (
+            json!({"lakes":[{"at":[0,0],"size":[50,50],"depth":0}]}),
+            "lakes/0/depth",
+        ),
+        (
+            json!({"lakes":[{"at":[0,0],"size":[50,50],"level":9000}]}),
+            "lakes/0/level",
+        ),
+        (json!({"rivers":[{"path":[[0,0]]}]}), "rivers/0/path"),
+        (
+            json!({"rivers":[{"path":[[0,0],[0,90]],"width":1}]}),
+            "rivers/0/width",
+        ),
+        (
+            json!({"rivers":[{"path":[[0,0],[0,90]],"depth":50}]}),
+            "rivers/0/depth",
+        ),
         (json!({"roads":[{"path":[[0,0]]}]}), "roads/0/path"),
         (json!({"roads":[{"path":[[0,0],[0,0]]}]}), "roads/0/path"),
         (

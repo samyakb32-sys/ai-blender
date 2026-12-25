@@ -8,6 +8,9 @@ use glam::{DVec2, DVec3};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+mod water;
+pub use water::{surface, Lake, River, Water};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mountains,
@@ -50,7 +53,19 @@ pub struct Land {
     /// Snow lies from here up.
     pub snow: Option<f64>,
     pub levels: Vec<Level>,
+    pub lakes: Vec<Lake>,
+    pub rivers: Vec<River>,
     pub roads: Vec<Road>,
+}
+
+/// The ground, and what lies in it.
+#[derive(Debug, Clone)]
+pub struct Shaped {
+    pub field: Field,
+    /// The middle of every road.
+    pub ways: Vec<Vec<DVec3>>,
+    /// Lakes, then rivers, in the order given.
+    pub waters: Vec<Water>,
 }
 
 /// Heights on a grid, row after row along z.
@@ -124,6 +139,25 @@ impl Field {
         ) / self.cell
     }
 
+    /// Places along a path every so many metres; bends are rounded, ends stay.
+    fn winding(&self, path: &[DVec2], width: f64) -> Vec<DVec2> {
+        let gap = (width * 0.5).max(self.cell * 0.5);
+        let mut way: Vec<DVec2> = Vec::new();
+        for w in path.windows(2) {
+            let n = ((w[1] - w[0]).length() / gap).ceil().max(1.0) as usize;
+            way.extend((0..n).map(|k| w[0].lerp(w[1], k as f64 / n as f64)));
+        }
+        way.extend(path.last());
+        let last = way.len().saturating_sub(1);
+        for _ in 0..12 {
+            let old = way.clone();
+            for k in 1..last {
+                way[k] = (old[k - 1] + old[k] * 2.0 + old[k + 1]) / 4.0;
+            }
+        }
+        way
+    }
+
     /// The same ground on another grid.
     fn on(&self, n: [usize; 2], cell: f64) -> Field {
         let mut out = Field::new(n, cell);
@@ -149,6 +183,23 @@ fn layers(p: DVec2, seed: u64, count: u32) -> f64 {
 fn step(a: f64, b: f64, v: f64) -> f64 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// How far a place is from the middle of a way, and how high that is there.
+fn nearest(way: &[DVec3], p: DVec2) -> (f64, f64) {
+    let mut best = (f64::MAX, 0.0);
+    for w in way.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (pa, pb) = (DVec2::new(a.x, a.z), DVec2::new(b.x, b.z));
+        let along = pb - pa;
+        let t = (p - pa).dot(along) / along.length_squared().max(1e-12);
+        let t = t.clamp(0.0, 1.0);
+        let far = (p - pa - along * t).length();
+        if far < best.0 {
+            best = (far, a.y + (b.y - a.y) * t);
+        }
+    }
+    best
 }
 
 impl Land {
@@ -198,9 +249,8 @@ impl Land {
         }
     }
 
-    /// Heights in metres, the lowest ground at 0 (an island goes on below it), and the middle of
-    /// every road.
-    pub fn field(&self) -> (Field, Vec<Vec<DVec3>>) {
+    /// Heights in metres, the lowest ground at 0 (an island and the beds of lakes go on below it).
+    pub fn shape(&self) -> Shaped {
         let long = self.size[0].max(self.size[1]);
         let grid = |detail: usize| {
             let cell = long / detail as f64;
@@ -331,8 +381,14 @@ impl Land {
             let by = self.height / top;
             f.h.iter_mut().filter(|h| **h > 0.0).for_each(|h| *h *= by);
         }
-        let ways = self.level(&mut f);
-        (f, ways)
+        self.flatten(&mut f);
+        let waters = water::flood(&mut f, &self.lakes, &self.rivers, self.seed);
+        let ways = self.pave(&mut f, &waters);
+        Shaped {
+            field: f,
+            ways,
+            waters,
+        }
     }
 
     /// How far outside an island's shore a place is, as a number below 0.
@@ -347,7 +403,7 @@ impl Land {
         0.83 - p.length() + 0.5 * bend.x + 0.25 * blocks
     }
 
-    fn level(&self, f: &mut Field) -> Vec<Vec<DVec3>> {
+    fn flatten(&self, f: &mut Field) {
         for l in &self.levels {
             let near = |f: &Field, i: usize| (f.place(i) - l.at).length();
             let height = l.height.unwrap_or_else(|| {
@@ -369,24 +425,15 @@ impl Land {
                 f.h[i] = height + (f.h[i] - height) * keep;
             }
         }
+    }
+
+    fn pave(&self, f: &mut Field, waters: &[Water]) -> Vec<Vec<DVec3>> {
         let mut ways = Vec::new();
         for r in &self.roads {
-            let way = self.road(f, r);
+            let way = self.road(f, r, waters);
             let half = r.width / 2.0 + f.cell * 0.75;
             for i in 0..f.h.len() {
-                let p = f.place(i);
-                let mut best = (f64::MAX, 0.0);
-                for w in way.windows(2) {
-                    let (a, b) = (w[0], w[1]);
-                    let (pa, pb) = (DVec2::new(a.x, a.z), DVec2::new(b.x, b.z));
-                    let along = pb - pa;
-                    let t = (p - pa).dot(along) / along.length_squared().max(1e-12);
-                    let t = t.clamp(0.0, 1.0);
-                    let far = (p - pa - along * t).length();
-                    if far < best.0 {
-                        best = (far, a.y + (b.y - a.y) * t);
-                    }
-                }
+                let best = nearest(&way, f.place(i));
                 let wide = (1.5 * (f.h[i] - best.1).abs()).max(r.width * 0.75);
                 let keep = step(0.0, wide, best.0 - half);
                 f.h[i] = best.1 + (f.h[i] - best.1) * keep;
@@ -397,28 +444,25 @@ impl Land {
     }
 
     /// The middle of a road, every so many metres, at heights that rise and fall gently.
-    fn road(&self, f: &Field, r: &Road) -> Vec<DVec3> {
-        let gap = (r.width * 0.5).max(f.cell * 0.5);
-        let mut way: Vec<DVec2> = Vec::new();
-        for w in r.path.windows(2) {
-            let n = ((w[1] - w[0]).length() / gap).ceil().max(1.0) as usize;
-            way.extend((0..n).map(|k| w[0].lerp(w[1], k as f64 / n as f64)));
-        }
-        way.extend(r.path.last());
-        // Bends are rounded, ends stay.
+    fn road(&self, f: &Field, r: &Road, waters: &[Water]) -> Vec<DVec3> {
+        let way = f.winding(&r.path, r.width);
         let last = way.len().saturating_sub(1);
-        for _ in 0..12 {
-            let old = way.clone();
-            for k in 1..last {
-                way[k] = (old[k - 1] + old[k] * 2.0 + old[k + 1]) / 4.0;
-            }
-        }
-        let mut y: Vec<f64> = way.iter().map(|p| f.at(*p)).collect();
+        // It crosses water on a dam.
+        let dry: Vec<f64> = (way.iter())
+            .map(|p| {
+                let near = waters.iter().map(|w| w.off(*p));
+                let wet = near.filter(|o| o.0 < r.width).map(|o| o.1 + 0.12 * r.width);
+                wet.fold(f64::MIN, f64::max)
+            })
+            .collect();
+        let mut y: Vec<f64> = (way.iter().zip(&dry))
+            .map(|(p, d)| f.at(*p).max(*d))
+            .collect();
         for _ in 0..200 {
             let old = y.clone();
             for k in 0..y.len() {
                 let (a, b) = (old[k.saturating_sub(1)], old[(k + 1).min(last)]);
-                y[k] = (a + old[k] * 2.0 + b) / 4.0;
+                y[k] = ((a + old[k] * 2.0 + b) / 4.0).max(dry[k]);
             }
         }
         let on = |(p, y): (&DVec2, &f64)| DVec3::new(p.x, *y, p.y);
@@ -426,7 +470,8 @@ impl Land {
     }
 
     /// The ground as a mesh in metres about its middle; a picture on it covers 10 of them.
-    pub fn mesh(&self, f: &Field, colored: bool) -> Mesh {
+    pub fn mesh(&self, shaped: &Shaped, colored: bool) -> Mesh {
+        let f = &shaped.field;
         let [nx, nz] = f.n;
         let places: Vec<DVec2> = (0..f.h.len()).map(|i| f.place(i)).collect();
         let on = |(p, h): (&DVec2, &f64)| [p.x, *h, p.y];
@@ -449,13 +494,19 @@ impl Land {
         Mesh {
             positions: places.iter().zip(&f.h).map(on).collect(),
             faces,
-            colors: if colored { self.colors(f) } else { Vec::new() },
+            colors: if colored {
+                self.colors(shaped)
+            } else {
+                Vec::new()
+            },
             smooth_deg: Some(180.0),
         }
     }
 
     /// What grows or lies on it, as light.
-    fn colors(&self, f: &Field) -> Vec<[f32; 3]> {
+    fn colors(&self, shaped: &Shaped) -> Vec<[f32; 3]> {
+        const PEBBLES: DVec3 = DVec3::new(0.2, 0.18, 0.145);
+        let f = &shaped.field;
         const SAND: DVec3 = DVec3::new(0.56, 0.42, 0.25);
         const GRASS: DVec3 = DVec3::new(0.08, 0.115, 0.03);
         const DRY: DVec3 = DVec3::new(0.2, 0.18, 0.07);
@@ -523,6 +574,18 @@ impl Land {
                     }
                     None => c,
                 };
+                // Sand and pebbles by lakes and rivers, darker where they are wet.
+                let shore = shaped.waters.iter().fold((0.0f64, 0.0f64), |s, w| {
+                    let (d, level) = w.off(p);
+                    let up = h - level;
+                    let wide = w.strand() * (1.0 + 0.7 * patch);
+                    if d > 3.0 * w.strand().max(f.cell) {
+                        return s;
+                    }
+                    let bare = step(0.15 * wide, 0.04 * wide, up);
+                    (s.0.max(bare), s.1.max(step(0.03 * wide, -0.01 * wide, up)))
+                });
+                let c = c.lerp(PEBBLES * (1.0 - 0.6 * shore.1), shore.0);
                 (c * (1.0 + 0.25 * fine))
                     .clamp(DVec3::ZERO, DVec3::ONE)
                     .as_vec3()
@@ -773,6 +836,8 @@ mod tests {
             closed: false,
             snow: None,
             levels: Vec::new(),
+            lakes: Vec::new(),
+            rivers: Vec::new(),
             roads: Vec::new(),
         }
     }
@@ -782,17 +847,18 @@ mod tests {
         for kind in KINDS {
             for wear in [0.0, 0.5, 2.0] {
                 let l = Land { wear, ..land(kind) };
-                let f = l.field().0;
+                let shaped = l.shape();
+                let f = &shaped.field;
                 assert_eq!(f.n, [97, 65]);
                 let top = f.h.iter().fold(f64::MIN, |a, b| a.max(*b));
                 let low = f.h.iter().fold(f64::MAX, |a, b| a.min(*b));
                 assert!((40.0..75.0).contains(&top), "{kind:?} {wear}: {top}");
                 let sea = if kind == Kind::Island { -21.5 } else { -1e-9 };
                 assert!(low >= sea && low < 1.0, "{kind:?} {wear}: {low}");
-                let m = l.mesh(&f, true);
+                let m = l.mesh(&shaped, true);
                 assert_eq!(m.colors.len(), m.positions.len());
                 assert!(m.faces[0].indices.len() == 4);
-                assert_eq!(f.h, l.field().0.h, "the same every time");
+                assert_eq!(f.h, l.shape().field.h, "the same every time");
             }
         }
     }
@@ -809,7 +875,7 @@ mod tests {
             wear: 0.0,
             ..l.clone()
         };
-        let (worn, raw) = (pits(&l.field().0), pits(&raw.field().0));
+        let (worn, raw) = (pits(&l.shape().field), pits(&raw.shape().field));
         assert!(worn < 30, "{worn} {raw}");
     }
 
@@ -829,7 +895,7 @@ mod tests {
             ],
             width: 8.0,
         }];
-        let (f, ways) = l.field();
+        let Shaped { field: f, ways, .. } = l.shape();
         for (x, z) in [(30.0, 20.0), (45.0, 30.0), (12.0, 10.0)] {
             assert!((f.at(DVec2::new(x, z)) - 22.0).abs() < 1e-6);
         }
@@ -847,6 +913,71 @@ mod tests {
                 (f.at(p) - w[0].y).abs() < 0.25,
                 "the ground is where the road is"
             );
+        }
+    }
+    #[test]
+    fn water_lies_between_its_shores_and_runs_down() {
+        for kind in [Kind::Valley, Kind::Hills, Kind::Mountains] {
+            let mut l = land(kind);
+            let p = DVec2::new;
+            l.lakes = vec![Lake {
+                at: p(-20.0, 10.0),
+                size: p(80.0, 60.0),
+                depth: 5.0,
+                level: None,
+            }];
+            l.rivers = vec![River {
+                path: vec![p(100.0, -80.0), p(60.0, -20.0), p(-10.0, 5.0)],
+                width: 9.0,
+                depth: 1.5,
+            }];
+            l.roads = vec![Road {
+                path: vec![p(90.0, 60.0), p(40.0, -90.0)],
+                width: 6.0,
+            }];
+            let shaped = l.shape();
+            let f = &shaped.field;
+            let [Water::Lake { level, .. }, Water::River { way, .. }] = &shaped.waters[..] else {
+                panic!("{kind:?}: {:?}", shaped.waters);
+            };
+            for w in way.windows(2) {
+                assert!(w[1].y <= w[0].y + 1e-9, "{kind:?}: uphill at {w:?}");
+            }
+            let end = way.last().unwrap();
+            assert!((end.y - level).abs() < 1e-9, "{kind:?}: {end} in {level}");
+            let road = |q: DVec2| nearest(&shaped.ways[0], q).0 < 25.0;
+            let (mut deepest, mut wet) = (0.0f64, 0);
+            for i in 0..f.h.len() {
+                let q = f.place(i);
+                if road(q) {
+                    continue;
+                }
+                let offs: Vec<(f64, f64)> = shaped.waters.iter().map(|w| w.off(q)).collect();
+                if offs.iter().any(|o| o.0 < 0.0) {
+                    let under = |o: &(f64, f64)| o.0 >= 0.0 || f.h[i] < o.1;
+                    assert!(offs.iter().all(under), "{kind:?}: dry at {q}");
+                    deepest = deepest.max(level - f.h[i]);
+                    wet += 1;
+                } else if let Some(o) = offs.iter().find(|o| o.0 < 4.0) {
+                    assert!(f.h[i] > o.1, "{kind:?}: spills at {q}: {} {o:?}", f.h[i]);
+                }
+            }
+            assert!((4.0..7.0).contains(&deepest), "{kind:?}: {deepest}");
+            // About the ellipse of 80 by 60 m, and the river.
+            assert!((300..900).contains(&wet), "{kind:?}: {wet}");
+            for m in &shaped.ways[0] {
+                let over = way.iter().any(|w| p(w.x - m.x, w.z - m.z).length() < 3.0);
+                let y = nearest(way, p(m.x, m.z)).1;
+                assert!(!over || m.y > y + 0.5, "{kind:?}: the road is under water");
+            }
+            let top = surface(f, &shaped.waters);
+            assert_eq!(top.colors.len(), top.positions.len());
+            for q in &top.positions {
+                assert!(q[1] >= level - 1e-9, "{q:?}");
+            }
+            // Its picture goes on the way the river runs.
+            let last = top.faces.last().unwrap();
+            assert!(last.uvs[3][1] > last.uvs[0][1], "{:?}", last.uvs);
         }
     }
 }

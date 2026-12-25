@@ -31,6 +31,7 @@ is printed per request.
 | `flat.jsonl` | Views without perspective: a furnished room as a floor plan (walls cut at 1.4 m, drawn as a cartoon) and as an isometric picture with one wall taken away, the front and side of a house, and a 360° picture from the middle of the room; a cut beyond the house is rejected |
 | `unwrap.jsonl` | Things painted all around: a cereal box, a mug and a paper house are laid out flat, painted with drawings made to their layout, and the sheet the house folds from lies beside it; the layouts are written as SVG; one picture per part and a repeating one at once is rejected |
 | `landscape.jsonl` | Under drifting clouds that shade the land, and in haze: a mountain valley with a road, a driving car, a house and 1500 trees that keep off them, and an island in the sea; two pictures, one GIF, one refused place |
+| `lake.jsonl` | A mountain lake that mirrors woods, clouds and a sailing boat, with a river running into it, a road that crosses the river, a house and a meadow with grass; one picture, one refused lake |
 | `ocean.jsonl` | Two sailing boats and a buoy ride the waves of a fresh wind, with white caps; a clip that starts again without a jump, one picture, one refused height |
 | `low_poly.jsonl` | A low-poly landscape whose every facet shows, and one ball shaded three ways; one picture, one refused angle |
 | `faces.jsonl` | `materials` by face tag: a bowl with gold inside, a bottle with label and cap, a beach ball, letters with red sides, a pencil, each one node; a tag that no face has is rejected |
