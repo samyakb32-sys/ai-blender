@@ -474,9 +474,14 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
     the points. `bevel` rounds the edges of both ends. Tags: `front`/`back`, `top`/`bottom` or
     `right`/`left`, and `side`, `hole`, `bevel`.
   - `mesh.text`: solid letters; `size` is the height of a capital. Also `depth`, `bevel`, `align`,
-    `line_spacing`, and `font` for a TTF/OTF file under the asset root. The built-in font (DejaVu
-    Sans Bold) has Latin, Greek and Cyrillic. Scripts whose letters change shape when joined, such as
-    Hindi and Arabic, are not supported.
+    `line_spacing`, and `font` for a TTF/OTF file under the asset root. The built-in fonts
+    have Latin, Greek, Cyrillic, Arabic, Hebrew, Hindi (Devanagari), Bengali, Punjabi, Gujarati,
+    Odia, Tamil, Telugu, Kannada and Malayalam, also mixed; they step in for letters that `font`
+    does not have. Letters join and change shape as they should, and joined ones are one solid.
+    Chinese, Japanese and Korean need a `font`. See [`examples/scripts.jsonl`](examples/scripts.jsonl):
+
+![Hello world in Hindi, eight more Indian scripts, Arabic and Hebrew as solid letters](docs/images/scripts.jpg)
+
   - `mesh.polygons`: `vertices` and `faces` as numbers, for anything else.
 - **Noise and texture layout.** `mesh.displace` moves a mesh's points by noise: terrain from
   a finely divided plane (`along: "up"`), rocks and bushes from a sphere (`kind: "ridged"`).
@@ -1158,7 +1163,8 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
 - `look` takes what `render.settings` takes (quality, preset, tonemap, focus...), for the film or
   one shot. Exposure is chosen once per shot, so it does not flicker.
 - Titles have a soft shadow, break long lines by themselves and stay inside the picture. The
-  built-in font has Latin, Greek and Cyrillic letters, but not e.g. Hindi, Arabic or Chinese.
+  built-in fonts have Latin, Greek, Cyrillic, Arabic, Hebrew and the main Indian scripts, but not
+  e.g. Chinese.
 - A sound is one of `make`, `tune` and `file` (.wav, .mp3, .ogg under the asset root).
   - `make`, once: step, thud, knock, clang, glass, crash, pop, click, beep, bell, whoosh, splash,
     boom; going on: wind, rain, fire, water, engine, night, birds. They are worked out from

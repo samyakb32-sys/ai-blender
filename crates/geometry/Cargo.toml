@@ -24,6 +24,9 @@ glam.workspace = true
 boolmesh = { workspace = true, optional = true }
 manifold3d = { workspace = true, optional = true }
 ttf-parser = "0.25"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+i_overlay = "9.5"
 png = "0.18"
 
 [lints]

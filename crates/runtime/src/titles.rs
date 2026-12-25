@@ -383,7 +383,7 @@ mod tests {
         assert!(!edge(2) && !edge(317));
         for (t, field) in [
             (title(" "), "/text"),
-            (title("नमस्ते"), "/text"),
+            (title("中文"), "/text"),
             (
                 p::FilmTitle {
                     place: Some("left".into()),

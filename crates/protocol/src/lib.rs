@@ -868,7 +868,8 @@ pub struct MeshText {
     /// Distance between lines, times the normal one. Default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_spacing: Option<f64>,
-    /// A TrueType or OpenType font file under the asset root.
+    /// A TrueType or OpenType font file under the asset root. The built-in ones (Latin, Greek,
+    /// Cyrillic, Arabic, Hebrew, Indian scripts) step in for letters it does not have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
     /// Straight pieces per curve, 1..=32, default 6.

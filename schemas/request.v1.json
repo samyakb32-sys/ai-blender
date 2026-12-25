@@ -2508,7 +2508,7 @@
               ]
             },
             "font": {
-              "description": "A TrueType or OpenType font file under the asset root.",
+              "description": "A TrueType or OpenType font file under the asset root. The built-in ones (Latin, Greek,\nCyrillic, Arabic, Hebrew, Indian scripts) step in for letters it does not have.",
               "type": [
                 "string",
                 "null"
