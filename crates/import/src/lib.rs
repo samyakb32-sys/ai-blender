@@ -82,6 +82,20 @@ pub const GLASS: &str = "engine3d|Transmission";
 pub const IOR: &str = "engine3d|IOR";
 /// And whether both sides are drawn.
 pub const TWO_SIDED: &str = "engine3d|TwoSided";
+/// The numbers of [`document::Finish`], in the order of [`document::Finish::numbers`].
+pub const FINISH: [&str; 11] = [
+    "engine3d|Coat",
+    "engine3d|CoatRoughness",
+    "engine3d|SheenR",
+    "engine3d|SheenG",
+    "engine3d|SheenB",
+    "engine3d|SheenRoughness",
+    "engine3d|Subsurface",
+    "engine3d|SubsurfaceOwnColor",
+    "engine3d|SubsurfaceR",
+    "engine3d|SubsurfaceG",
+    "engine3d|SubsurfaceB",
+];
 
 /// Reads a file of a format that holds a whole scene. `name` is the file's own name, for
 /// what it refers to.

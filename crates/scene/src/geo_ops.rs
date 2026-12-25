@@ -4,8 +4,8 @@ use super::skin_ops::normalise;
 use super::MAX_TRACK_KEYS;
 use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, unknown, Changes, Ctx};
 use crate::model::{
-    Kind, Material, MeshAsset, Moves, Node, Scene, Skin, TextureAsset, Track, Trs, MAX_JOINTS,
-    TICKS_PER_FRAME,
+    Finish, Kind, Material, MeshAsset, Moves, Node, Scene, Skin, TextureAsset, Track, Trs,
+    MAX_JOINTS, TICKS_PER_FRAME,
 };
 use crate::ops::{attach, AssetLoader};
 use base64::Engine as _;
@@ -1096,6 +1096,14 @@ pub(super) fn scene_import(
             alpha_cutoff: gm.alpha_cutoff.map(clamp),
             transmission: clamp(gm.transmission),
             ior: gm.ior.clamp(1.0, 4.0),
+            finish: Finish {
+                coat: clamp(gm.finish.coat),
+                coat_roughness: clamp(gm.finish.coat_roughness),
+                sheen: gm.finish.sheen.map(clamp),
+                sheen_roughness: clamp(gm.finish.sheen_roughness),
+                subsurface: clamp(gm.finish.subsurface),
+                subsurface_color: gm.finish.subsurface_color.map(|c| c.map(clamp)),
+            },
             double_sided: gm.double_sided,
             ..Material::default()
         };

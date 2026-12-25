@@ -1813,6 +1813,29 @@ pub struct MaterialCreate {
     /// How strongly glass bends light, 1..4, default 1.5: water 1.33, glass 1.5, diamond 2.4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ior: Option<f64>,
+    /// A layer of clear lacquer on top, 0..1: car paint, varnished wood, glazed pottery, wet
+    /// things. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat: Option<f64>,
+    /// How rough that layer is, 0..1, default 0.03.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat_roughness: Option<f64>,
+    /// Linear colour of the soft light at the edges of cloth: velvet, satin, felt, fuzz.
+    /// Default black: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheen: Option<Vec3>,
+    /// How widely the sheen spreads, 0..1, default 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheen_roughness: Option<f64>,
+    /// How far light travels under the surface, in metres, 0 to 1, default 0: skin 0.008, wax
+    /// and soap 0.02, marble 0.01, milk 0.015, leaves 0.002. Edges of shadows soften, and thin
+    /// parts glow with a light behind them. Traced, so it takes longer to render.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface: Option<f64>,
+    /// How far red, green and blue travel in proportion, 0..1 each. Default: `base_color`, its
+    /// strongest channel as 1. Skin: `[1, 0.35, 0.2]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface_color: Option<Vec3>,
     /// Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed
     /// (G = roughness, B = metallic); `roughness` is a single-channel map read from R.
     /// Texture values multiply the matching factors.
@@ -2163,6 +2186,18 @@ pub struct MaterialUpdate {
     pub transmission: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ior: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat_roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheen: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheen_roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsurface_color: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_cutoff: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3711,6 +3746,48 @@ pub struct Focus {
     pub f_stop: Option<f64>,
 }
 
+/// A picture that looks drawn: a style, or `{"style", "lines", "line_color", "bands"}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Drawn {
+    /// `cartoon`, `ink` or `pencil`.
+    Style(String),
+    With(DrawnLook),
+}
+
+impl Drawn {
+    pub fn look(&self) -> DrawnLook {
+        match self {
+            Drawn::Style(s) => DrawnLook {
+                style: Some(s.clone()),
+                ..Default::default()
+            },
+            Drawn::With(l) => l.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawnLook {
+    /// `cartoon` (default): plain colours, light in a few bands, outlines. `ink`: black strokes
+    /// on white paper, closer and crossed in the dark. `pencil`: the same in grey, by an
+    /// unsteady hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Width of the outlines in pixels, 0 to 32; 0 for none. Default: height of the picture /
+    /// 320.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<f64>,
+    /// Colour of the lines and strokes, linear RGB 0..1. Default nearly black, grey for
+    /// `pencil`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_color: Option<[f64; 3]>,
+    /// `cartoon`: how many steps of brightness, 1 to 8. Default 3; 1 leaves the light out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<u32>,
+}
+
 /// The look every render of this scene has unless the request says otherwise: fields left out
 /// of a `render` output come from here. Kept with the scene, so undo and replay know it.
 /// Sending it again replaces all of it; without any field it is cleared. Fields mean what
@@ -3757,6 +3834,9 @@ pub struct RenderSettings {
     /// 0 to 4; 0.5 is a film camera's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_blur: Option<f64>,
+    /// `cartoon`, `ink` or `pencil`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Drawn>,
 }
 
 impl RenderSettings {
@@ -3788,6 +3868,7 @@ impl RenderSettings {
         r.glow = r.glow.or(self.glow);
         r.focus = r.focus.or_else(|| self.focus.clone());
         r.motion_blur = r.motion_blur.or(self.motion_blur);
+        r.drawn = r.drawn.or_else(|| self.drawn.clone());
         r
     }
 }
@@ -3831,6 +3912,30 @@ impl RenderRequest {
             return Err(
                 bad("/motion_blur", "must be 0 to 4".into()).with_hint("0.5 is a film camera's.")
             );
+        }
+        if let Some(d) = &self.drawn {
+            let l = d.look();
+            let own = |field: &str| match d {
+                Drawn::Style(_) => "/drawn".to_owned(),
+                Drawn::With(_) => format!("/drawn/{field}"),
+            };
+            if let Some(s) = l.style.as_deref() {
+                if !["cartoon", "ink", "pencil"].contains(&s) {
+                    let m = format!("unknown drawn style '{s}'");
+                    return Err(
+                        bad(&own("style"), m).with_hint("Styles are cartoon, ink and pencil.")
+                    );
+                }
+            }
+            if l.lines.is_some_and(|v| !(0.0..=32.0).contains(&v)) {
+                return Err(bad("/drawn/lines", "must be 0 to 32 pixels".into()));
+            }
+            if (l.line_color).is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                return Err(bad("/drawn/line_color", "must be 0 to 1 per colour".into()));
+            }
+            if l.bands.is_some_and(|v| !(1..=8).contains(&v)) {
+                return Err(bad("/drawn/bands", "must be 1 to 8".into()));
+            }
         }
         if let Some(f) = &self.focus {
             let named = [f.node.is_some(), f.at.is_some(), f.distance.is_some()];
@@ -4006,6 +4111,11 @@ pub struct RenderRequest {
     /// camera's, 1 twice as much, at most 4. Default 0, none. Changes only the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_blur: Option<f64>,
+    /// Looks drawn instead of photographed: `"cartoon"`, `"ink"`, `"pencil"`, or an object with
+    /// `style`, `lines` (width in pixels), `line_color` and `bands`. Changes only the colour
+    /// pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Drawn>,
     /// `color`, `object_id`, `depth`. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,

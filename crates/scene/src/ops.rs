@@ -3,7 +3,7 @@
 //! partially applying.
 
 use crate::model::{
-    Camera, Kind, Light, Material, MeshAsset, Node, Scene, TextureAsset, Track, Trs,
+    Camera, Finish, Kind, Light, Material, MeshAsset, Node, Scene, TextureAsset, Track, Trs,
     TICKS_PER_FRAME,
 };
 use base64::Engine as _;
@@ -267,6 +267,13 @@ pub fn apply_op_with(
                 o.alpha_cutoff,
                 o.double_sided,
             )?;
+            set_finish(
+                &cx,
+                &mut m.finish,
+                [o.coat, o.coat_roughness, o.sheen_roughness, o.subsurface],
+                o.sheen,
+                o.subsurface_color,
+            )?;
             for (slot, tex) in [
                 ("base_color", &o.base_color_texture),
                 ("normal", &o.normal_texture),
@@ -300,6 +307,13 @@ pub fn apply_op_with(
                 (o.transmission, o.ior),
                 o.alpha_cutoff,
                 o.double_sided,
+            )?;
+            set_finish(
+                &cx,
+                &mut m.finish,
+                [o.coat, o.coat_roughness, o.sheen_roughness, o.subsurface],
+                o.sheen,
+                o.subsurface_color,
             )?;
             for (slot, tex) in [
                 ("base_color", &o.base_color_texture),
@@ -1523,6 +1537,38 @@ fn set_material_fields(
     }
     if let Some(d) = double_sided {
         m.double_sided = d;
+    }
+    Ok(())
+}
+
+fn set_finish(
+    cx: &Ctx,
+    f: &mut Finish,
+    [coat, coat_roughness, sheen_roughness, subsurface]: [Option<f64>; 4],
+    sheen: Option<[f64; 3]>,
+    subsurface_color: Option<[f64; 3]>,
+) -> Result<(), ErrorInfo> {
+    for (field, v, to) in [
+        ("coat", coat, &mut f.coat),
+        ("coat_roughness", coat_roughness, &mut f.coat_roughness),
+        ("sheen_roughness", sheen_roughness, &mut f.sheen_roughness),
+        ("subsurface", subsurface, &mut f.subsurface),
+    ] {
+        if let Some(v) = v {
+            *to = unit01(cx, field, v)?;
+        }
+    }
+    let color = |field: &str, c: [f64; 3]| -> Result<[f64; 3], ErrorInfo> {
+        for (k, v) in c.iter().enumerate() {
+            unit01(cx, &format!("{field}/{k}"), *v)?;
+        }
+        Ok(c)
+    };
+    if let Some(c) = sheen {
+        f.sheen = color("sheen", c)?;
+    }
+    if let Some(c) = subsurface_color {
+        f.subsurface_color = Some(color("subsurface_color", c)?);
     }
     Ok(())
 }

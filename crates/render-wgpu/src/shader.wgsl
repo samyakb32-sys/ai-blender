@@ -29,7 +29,7 @@ struct Frame {
     // x: size of a sun shadow map's texel in UV
     // w: filter (0 3x3 PCF, 1 contact-hardening: blocker search + 16-tap Poisson disk)
     shadow: vec4<f32>,
-    // x: number of lights
+    // x: number of lights, y: steps of brightness of a cartoon (0: smooth)
     counts: vec4<u32>,
     // Suns: w layer of the shadow map + 1 (0: no shadow).
     // Point and spot light shadows: x near, y far, z bulb radius in metres (0: hard edges),
@@ -130,6 +130,8 @@ struct VertexOut {
     @location(7) view_depth: f32,
     // 1 for the ground floor (fades into the background at its edge), else 0.
     @location(8) @interpolate(flat) ground: f32,
+    // The fourth numbers of the normal matrix: see `Instance` in gpu.rs.
+    @location(9) @interpolate(flat) finish: vec3<f32>,
 };
 
 // Joint palette of one skinned draw, in mesh-local space:
@@ -191,6 +193,7 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     out.object_id = inst.object_id;
     out.view_depth = -(frame.view * world).z;
     out.ground = inst.emissive.w;
+    out.finish = vec3<f32>(inst.n0.w, inst.n1.w, inst.n2.w);
     return out;
 }
 
@@ -704,11 +707,66 @@ fn bounced_light(clip: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> Around {
     return o;
 }
 
+// GGX highlight with height-correlated Smith visibility, without the Fresnel term.
+fn highlight(a2: f32, n_dot_h: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * dd * dd);
+    let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
+                   + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
+    return d * vis;
+}
+
+// Sheen of cloth: the distribution of Estevez and Kulla with the visibility of Neubelt.
+fn sheen_light(rough: f32, n_dot_h: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    let inv = 1.0 / max(rough * rough, 0.0064);
+    let d = (2.0 + inv) * pow(max(1.0 - n_dot_h * n_dot_h, 0.0), inv * 0.5) / (2.0 * PI);
+    return d / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v));
+}
+
+// Share of even light that a white sheen sends to the camera: a fit of the integral.
+fn sheen_share(rough: f32, x: f32) -> f32 {
+    let r = vec4<f32>(1.0, rough, rough * rough, rough * rough * rough);
+    let k = dot(r, vec4<f32>(2.025, -8.677, 11.173, -5.074))
+        + x * (dot(r, vec4<f32>(-23.083, 96.64, -148.991, 74.239))
+        + x * (dot(r, vec4<f32>(32.86, -170.503, 289.603, -152.37))
+        + x * dot(r, vec4<f32>(-24.268, 116.304, -190.822, 99.049))));
+    return clamp(exp(k), 0.0, 1.0);
+}
+
 struct Shaded {
     hdr: vec3<f32>,
     // Floor coverage after its edge fade (1 elsewhere).
     alpha: f32,
+    // 1: `hdr` is the colour of a cartoon, shown as it is.
+    plain: f32,
 };
+
+fn brightness(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// How bright a white thing looks in this light, 0..1.
+fn looks(light: f32) -> f32 {
+    return pow(clamp(tone_mapped(vec3<f32>(max(light, 0.0))).g, 0.0, 1.0), 1.0 / 2.2);
+}
+
+// Colour of a cartoon: that of the body, in a few steps of the light on it (`white`: what a
+// white surface would send back), and a hard highlight where it is glossy.
+fn cartoon(body: vec3<f32>, white: vec3<f32>, gloss: f32, glint: f32, glow: vec3<f32>) -> vec3<f32> {
+    let n = f32(frame.counts.y);
+    let light = brightness(white);
+    let x = looks(light) * n;
+    let edge = clamp(fwidth(x), 1e-3, 0.5);
+    let step_up = smoothstep(1.0 - edge, 1.0, fract(x));
+    var level = 1.0;
+    if (n > 1.5) {
+        level = 0.3 + 0.7 * min(floor(x) + step_up, n - 1.0) / (n - 1.0);
+    }
+    let tint = mix(vec3<f32>(1.0), white / max(light, 1e-6), 0.6);
+    let shine = smoothstep(glint - 0.03, glint + 0.03, looks(gloss));
+    let c = mix(body * tint * pow(level, 2.2), vec3<f32>(1.0), shine * 0.8);
+    return min(c + tone_mapped(glow), vec3<f32>(1.0));
+}
 
 fn shade(in: VertexOut, front: bool) -> Shaded {
     let s = surface(in, front);
@@ -727,13 +785,35 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     if ((in.object_id >> 16u) > 0u) {
         p = traced(in.clip, in.object_id & 0xffffu);
     }
-    let mirrors_panels = p.a > 0.0 && s.rough < 0.08;
+    // Lacquer on top, the sheen of cloth, and light under the surface.
+    let coats = unpack4x8unorm(u32(in.finish.x));
+    let coat = coats.x;
+    let coat_rough = max(coats.y, 0.03);
+    let sheen = vertex_color(in.finish.y);
+    let sheened = in.finish.y > 0.0;
+    let under = in.finish.z > 0.0 && clear == 0.0 && p.a > 0.0;
+    // The traced picture is the one in the coat, if there is one.
+    // `SHARP` in shine.rs: in rougher ones lamps are worked out, not traced.
+    let mirrors_panels = p.a > 0.0 && s.rough < 0.04 && coat == 0.0 && !under;
+    let coat_mirrors = p.a > 0.0 && coat_rough < 0.04 && !under;
     let flat_n = normalize(in.normal);
     let side_n = flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0);
 
     // On the land of a photo: the light it had when the photo was taken.
     let on_photo = in.ground > 0.5 && frame.disc_dir.w > 0.5;
+    let coat_v = max(dot(side_n, v), 1e-4);
+    let coat_f = coat * (0.04 + 0.96 * pow(1.0 - min(coat_v, 1.0), 5.0));
+    let coat_a2 = coat_rough * coat_rough * coat_rough * coat_rough;
+    var sheen_e = 0.0;
+    if (sheened) {
+        sheen_e = sheen_share(coats.z, min(n_dot_v, 1.0));
+    }
+    // What the layers above leave for the surface itself.
+    let below = (1.0 - coat_f) * (1.0 - max(max(sheen.r, sheen.g), sheen.b) * sheen_e);
+    let solid_color = diffuse_color * select(1.0, 0.0, under);
     var open = vec3<f32>(0.0);
+    // The light on it as a white surface would send it back, for cartoons.
+    var white = vec3<f32>(0.0);
     var direct = vec3<f32>(0.0);
     // Area lights with traced shadows, which have the colour of glass in them.
     var panels = vec3<f32>(0.0);
@@ -748,10 +828,19 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             let c = area_look_up(at, 0);
             let total = area_look_up(at, 32);
             let f = f0 + (1.0 - f0) * total.y / max(total.x, 1e-4);
-            var got = (1.0 - f) * diffuse_color * panel_share(i, in.world_pos, turn);
+            var share = panel_share(i, in.world_pos, turn);
+            var got = (1.0 - f) * solid_color * share;
             if (!mirrors_panels) {
                 let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
                 got = got + f * total.x * panel_share(i, in.world_pos, m * turn);
+            }
+            got = got * below + sheen * (sheen_e * share * (1.0 - coat_f));
+            if (coat > 0.0 && !coat_mirrors) {
+                let at = vec2<f32>(coat_rough, sqrt(1.0 - min(coat_v, 1.0))) * 31.0;
+                let c = area_look_up(at, 0);
+                let total = area_look_up(at, 32);
+                let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
+                got = got + coat * (0.04 * total.x + 0.96 * total.y) * panel_share(i, in.world_pos, m * turn);
             }
             if (all(got <= vec3<f32>(0.0))) {
                 continue;
@@ -759,13 +848,18 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             got = got * frame.light_color[i].rgb;
             let layer = i32(frame.light_color[i].w) - 1;
             if (layer >= 0 && clear <= 0.5) {
-                panels = panels + got * panel_shadow(layer, in.clip, in.world_pos, side_n);
+                let seen = panel_shadow(layer, in.clip, in.world_pos, side_n);
+                panels = panels + got * seen;
+                white = white + share * seen * frame.light_color[i].rgb;
                 continue;
             }
             if (frame.light_shadow[i].w > 0.5) {
-                got = got * point_shadow_factor(frame.light_shadow[i], in.world_pos, flat_n, ld.xyz, in.clip, 24);
+                let seen = point_shadow_factor(frame.light_shadow[i], in.world_pos, flat_n, ld.xyz, in.clip, 24);
+                got = got * seen;
+                share = share * seen;
             }
             direct = direct + got;
+            white = white + share * frame.light_color[i].rgb;
             continue;
         }
         var l = -ld.xyz;
@@ -798,13 +892,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let h = normalize(l + v);
         let n_dot_h = max(dot(n, h), 0.0);
         let v_dot_h = max(dot(v, h), 0.0);
-        let dd = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
-        let d = a2 / (PI * dd * dd);
-        let vis = 0.5 / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2)
-                       + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2));
-        let f = f0 + (1.0 - f0) * pow(1.0 - v_dot_h, 5.0);
-        let spec = d * vis * f;
-        let diff = (1.0 - f) * diffuse_color / PI;
+        let grazing = pow(1.0 - v_dot_h, 5.0);
+        let f = f0 + (1.0 - f0) * grazing;
+        let spec = highlight(a2, n_dot_h, n_dot_l, n_dot_v) * f;
+        let diff = (1.0 - f) * solid_color / PI;
         var shade = atten;
         if (ld.w < 0.5) {
             let layer = i32(frame.light_shadow[i].w) - 1;
@@ -814,8 +905,17 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         } else if (frame.light_shadow[i].w > 0.5) {
             shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);
         }
-        let got = (diff + spec) * n_dot_l * frame.light_color[i].rgb;
+        var sent = (diff + spec) * below;
+        if (sheened) {
+            sent = sent + sheen * (sheen_light(coats.z, n_dot_h, n_dot_l, n_dot_v) * (1.0 - coat_f));
+        }
+        if (coat > 0.0) {
+            let c = highlight(coat_a2, max(dot(side_n, h), 0.0), max(dot(side_n, l), 1e-4), coat_v);
+            sent = sent + coat * (0.04 + 0.96 * grazing) * c;
+        }
+        let got = sent * n_dot_l * frame.light_color[i].rgb;
         direct = direct + got * shade;
+        white = white + n_dot_l / PI * shade * frame.light_color[i].rgb;
         if (on_photo && ld.w < 0.5 && dot(l, frame.disc_dir.xyz) > 0.99999) {
             open = open + got;
         }
@@ -850,17 +950,54 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             } else {
                 glass = environment(-v, s.rough) * frame.env.x * s.base.rgb * clear;
             }
-        } else if (p.a > 0.0) {
+        } else if (p.a > 0.0 && coat == 0.0 && !under) {
             prefiltered = p.rgb;
         }
     }
     let spec_occ = clamp(pow(n_dot_v + s.occlusion, exp2(-16.0 * s.rough - 1.0)) - 1.0 + s.occlusion, 0.0, 1.0);
-    let ambient = diffuse_color * irradiance * s.occlusion
+    var ambient = solid_color * irradiance * s.occlusion
                 + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ;
+    if (under) {
+        ambient = ambient + diffuse_color * p.rgb * ((1.0 - f0) * s.occlusion);
+    }
+    if (sheened || coat > 0.0) {
+        ambient = ambient * below + sheen * irradiance * (sheen_e * s.occlusion * (1.0 - coat_f));
+    }
+    if (coat > 0.0) {
+        let r = reflect(-v, side_n);
+        var seen = environment(r, coat_rough) * frame.env.x * around.light.a + around.light.rgb;
+        if (p.a > 0.0 && !under && clear == 0.0) {
+            seen = p.rgb;
+        }
+        ambient = ambient + coat * seen * env_brdf(vec3<f32>(0.04), coat_rough, coat_v) * spec_occ;
+    }
 
     var o: Shaded;
     o.hdr = direct + panels + ambient + glass + s.emissive;
     o.alpha = 1.0;
+    o.plain = 0.0;
+    if (frame.counts.y > 0u) {
+        white = white * around.through + irradiance * s.occlusion;
+        if (under) {
+            white = p.rgb;
+        }
+        var body = diffuse_color;
+        let rest = o.hdr - s.emissive;
+        var gloss = brightness(rest - diffuse_color * white);
+        // Nothing dull has highlights.
+        var glint = select(0.5, 2.0, min(s.rough, select(1.0, coat_rough, coat > 0.0)) > 0.45);
+        if (s.metallic > 0.5) {
+            body = f0;
+            white = rest / max(f0, vec3<f32>(0.02));
+            gloss = brightness(white);
+            glint = 0.93;
+        }
+        let c = cartoon(body, white, gloss, glint, s.emissive);
+        if (clear < 0.5) {
+            o.hdr = c;
+            o.plain = 1.0;
+        }
+    }
     if (on_photo) {
         open = open + (diffuse_color * environment(n, 1.0)
             + environment(r, s.rough) * env_brdf(f0, s.rough, n_dot_v)) * frame.env.x;
@@ -957,6 +1094,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
     }
     let hdr = sh.hdr * veil.a + veil.rgb;
     var ldr = tone_mapped(hdr);
+    if (sh.plain > 0.5) {
+        ldr = min(sh.hdr * veil.a + tone_mapped(veil.rgb), vec3<f32>(1.0));
+    }
     // Fade the floor into the background towards its edge.
     if (sh.alpha < 1.0) {
         ldr = mix(backdrop(normalize(in.world_pos - frame.camera_pos.xyz), in.clip), ldr, sh.alpha);

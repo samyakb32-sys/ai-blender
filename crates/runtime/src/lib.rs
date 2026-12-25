@@ -98,6 +98,26 @@ pub struct RenderJob {
     pub focus: Option<p::Focus>,
     /// Share of a frame during which things that move smear.
     pub motion_blur: f64,
+    /// Looks drawn instead of photographed.
+    pub drawn: Option<Drawn>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawnStyle {
+    Cartoon,
+    Ink,
+    Pencil,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drawn {
+    pub style: DrawnStyle,
+    /// Width of the outlines in pixels.
+    pub lines: f64,
+    /// Linear.
+    pub line_color: [f64; 3],
+    /// Steps of brightness of a cartoon.
+    pub bands: u32,
 }
 
 impl RenderJob {
@@ -917,6 +937,25 @@ impl Runtime {
                 ))
             }
         };
+        let drawn = req.drawn.as_ref().map(|d| {
+            let l = d.look();
+            let style = match l.style.as_deref() {
+                Some("ink") => DrawnStyle::Ink,
+                Some("pencil") => DrawnStyle::Pencil,
+                _ => DrawnStyle::Cartoon,
+            };
+            let grey = if style == DrawnStyle::Pencil {
+                0.045
+            } else {
+                0.006
+            };
+            Drawn {
+                style,
+                lines: l.lines.unwrap_or((size[1] as f64 / 320.0).clamp(1.0, 32.0)),
+                line_color: l.line_color.unwrap_or([grey; 3]),
+                bands: l.bands.unwrap_or(3),
+            }
+        });
         // Traced light darkens corners and contacts by itself.
         let bounce = req.bounce.unwrap_or(high_quality);
         let job = RenderJob {
@@ -933,12 +972,13 @@ impl Runtime {
             tonemap,
             background: req.background,
             ground: req.ground.unwrap_or(false),
-            ao: req.ao.unwrap_or(high_quality && !bounce),
+            ao: req.ao.unwrap_or(high_quality && !bounce && drawn.is_none()),
             reflections: req.reflections.unwrap_or(high_quality),
             bounce,
             glow: req.glow.unwrap_or(high_quality),
             focus: req.focus.clone(),
             motion_blur: req.motion_blur.unwrap_or(0.0),
+            drawn,
         };
         let out = if views.iter().all(|v| v.lights.is_empty()) {
             let moved = views.into_iter().map(|v| v.cameras).collect();

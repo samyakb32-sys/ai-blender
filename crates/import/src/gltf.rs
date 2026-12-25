@@ -13,6 +13,45 @@ use engine3d_geometry::Mesh;
 use glam::{DMat4, DQuat};
 use serde_json::Value;
 
+/// Key in a material's `extras` for light under the surface: glTF has no field for it.
+pub const SUBSURFACE_EXTRA: &str = "engine3d_subsurface";
+
+fn finish(m: &Value, i: usize, warnings: &mut Vec<String>) -> Finish {
+    let mut f = Finish::default();
+    let three = |v: &Value| -> Option<[f64; 3]> {
+        let v = v.as_array().filter(|v| v.len() == 3)?;
+        Some([0, 1, 2].map(|k| v[k].as_f64().unwrap_or(0.0)))
+    };
+    let coat = &m["extensions"]["KHR_materials_clearcoat"];
+    let sheen = &m["extensions"]["KHR_materials_sheen"];
+    if coat.is_object() {
+        f.coat = coat["clearcoatFactor"].as_f64().unwrap_or(0.0);
+        f.coat_roughness = coat["clearcoatRoughnessFactor"].as_f64().unwrap_or(0.0);
+    }
+    if sheen.is_object() {
+        f.sheen = three(&sheen["sheenColorFactor"]).unwrap_or([0.0; 3]);
+        f.sheen_roughness = sheen["sheenRoughnessFactor"].as_f64().unwrap_or(0.0);
+    }
+    let pictures = [
+        &coat["clearcoatTexture"],
+        &coat["clearcoatRoughnessTexture"],
+        &coat["clearcoatNormalTexture"],
+        &sheen["sheenColorTexture"],
+        &sheen["sheenRoughnessTexture"],
+    ];
+    if pictures.iter().any(|t| !t.is_null()) {
+        warnings.push(format!(
+            "material {i}: textures of its coat or sheen are not imported; both are even"
+        ));
+    }
+    let under = &m["extras"][SUBSURFACE_EXTRA];
+    if let Some(d) = under["distance"].as_f64() {
+        f.subsurface = d;
+        f.subsurface_color = three(&under["color"]);
+    }
+    f
+}
+
 /// Key in a primitive's `extras` holding engine3d face tags (see `engine3d-formats`).
 pub const TAGS_EXTRA: &str = "engine3d_face_tags";
 
@@ -197,6 +236,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
             ior: m["extensions"]["KHR_materials_ior"]["ior"]
                 .as_f64()
                 .unwrap_or(1.5),
+            finish: finish(m, i, &mut warnings),
             double_sided: m["doubleSided"].as_bool().unwrap_or(false),
             textures,
         });

@@ -558,6 +558,19 @@ impl Scene {
         })
     }
 
+    /// Where a ray meets one object within `max`, farther than `after`.
+    pub fn trace_own(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        (after, max): (f32, f32),
+        object: u32,
+    ) -> Option<crate::bvh::Hit> {
+        self.bvh.trace(org, dir, max, false, |h| {
+            h.t > after && self.index(h.tri) == object && self.solid(self.object(h.tri), h)
+        })
+    }
+
     /// Colour of white light after the glass between two points; `None` if something solid is
     /// in the way.
     fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {

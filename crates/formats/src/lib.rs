@@ -281,6 +281,20 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 mat["extensions"]["KHR_materials_ior"] = json!({"ior": m.ior});
             }
         }
+        let f = &m.finish;
+        if f.coat > 0.0 {
+            mat["extensions"]["KHR_materials_clearcoat"] = json!({
+                "clearcoatFactor": f.coat, "clearcoatRoughnessFactor": f.coat_roughness});
+        }
+        if f.sheen != [0.0; 3] {
+            mat["extensions"]["KHR_materials_sheen"] = json!({
+                "sheenColorFactor": f.sheen, "sheenRoughnessFactor": f.sheen_roughness});
+        }
+        if f.subsurface > 0.0 {
+            // glTF has no such field; other programs show the plain colour.
+            mat["extras"][engine3d_import::gltf::SUBSURFACE_EXTRA] =
+                json!({"distance": f.subsurface, "color": f.subsurface_color});
+        }
         if let Some(c) = m.alpha_cutoff {
             mat["alphaMode"] = json!("MASK");
             mat["alphaCutoff"] = json!(c);
@@ -854,6 +868,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         "KHR_materials_emissive_strength",
         "KHR_materials_transmission",
         "KHR_materials_ior",
+        "KHR_materials_clearcoat",
+        "KHR_materials_sheen",
     ]
     .into_iter()
     .filter(|name| materials.iter().any(|m| !m["extensions"][name].is_null()))

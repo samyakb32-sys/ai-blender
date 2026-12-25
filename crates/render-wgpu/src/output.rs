@@ -175,6 +175,15 @@ pub fn srgb_level(l: f32) -> f32 {
     c.clamp(0.0, 1.0) * 255.0
 }
 
+pub fn from_srgb(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 pub fn to_srgb(l: f32) -> u8 {
     (srgb_level(l) + 0.5) as u8
 }

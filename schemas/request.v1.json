@@ -389,6 +389,61 @@
         }
       ]
     },
+    "Drawn": {
+      "anyOf": [
+        {
+          "description": "`cartoon`, `ink` or `pencil`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/DrawnLook"
+        }
+      ],
+      "description": "A picture that looks drawn: a style, or `{\"style\", \"lines\", \"line_color\", \"bands\"}`."
+    },
+    "DrawnLook": {
+      "additionalProperties": false,
+      "properties": {
+        "bands": {
+          "description": "`cartoon`: how many steps of brightness, 1 to 8. Default 3; 1 leaves the light out.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line_color": {
+          "description": "Colour of the lines and strokes, linear RGB 0..1. Default nearly black, grey for\n`pencil`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lines": {
+          "description": "Width of the outlines in pixels, 0 to 32; 0 for none. Default: height of the picture /\n320.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "style": {
+          "description": "`cartoon` (default): plain colours, light in a few bands, outlines. `ink`: black strokes\non white paper, closer and crossed in the dark. `pencil`: the same in grey, by an\nunsteady hand.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "EdgeSelector": {
       "anyOf": [
         {
@@ -2773,6 +2828,17 @@
                 "null"
               ]
             },
+            "drawn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Drawn"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`cartoon`, `ink` or `pencil`."
+            },
             "exposure_ev100": {
               "format": "double",
               "type": [
@@ -3016,6 +3082,22 @@
                 "null"
               ]
             },
+            "coat": {
+              "description": "A layer of clear lacquer on top, 0..1: car paint, varnished wood, glazed pottery, wet\nthings. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "coat_roughness": {
+              "description": "How rough that layer is, 0..1, default 0.03.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "double_sided": {
               "type": [
                 "boolean",
@@ -3093,6 +3175,48 @@
             "roughness_texture": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "sheen": {
+              "description": "Linear colour of the soft light at the edges of cloth: velvet, satin, felt, fuzz.\nDefault black: none.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sheen_roughness": {
+              "description": "How widely the sheen spreads, 0..1, default 0.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "subsurface": {
+              "description": "How far light travels under the surface, in metres, 0 to 1, default 0: skin 0.008, wax\nand soap 0.02, marble 0.01, milk 0.015, leaves 0.002. Edges of shadows soften, and thin\nparts glow with a light behind them. Traced, so it takes longer to render.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "subsurface_color": {
+              "description": "How far red, green and blue travel in proportion, 0..1 each. Default: `base_color`, its\nstrongest channel as 1. Skin: `[1, 0.35, 0.2]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
                 "null"
               ]
             },
@@ -3280,6 +3404,20 @@
               ],
               "description": "Texture IDs; `null` clears a slot."
             },
+            "coat": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "coat_roughness": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "double_sided": {
               "type": [
                 "boolean",
@@ -3374,6 +3512,44 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "sheen": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sheen_roughness": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "subsurface": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "subsurface_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
               ]
             },
             "transmission": {
@@ -7582,6 +7758,17 @@
                 "null"
               ]
             },
+            "drawn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Drawn"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Looks drawn instead of photographed: `\"cartoon\"`, `\"ink\"`, `\"pencil\"`, or an object with\n`style`, `lines` (width in pixels), `line_color` and `bands`. Changes only the colour\npass."
+            },
             "exposure_ev100": {
               "description": "Camera exposure as EV100. Default: chosen from the strongest light so a white\nsurface facing it is near full brightness. The value used is reported in\n`render.exposure_ev100`; pass it back to match exposure across requests.",
               "format": "double",
@@ -8421,6 +8608,17 @@
             "string",
             "null"
           ]
+        },
+        "drawn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Drawn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`cartoon`, `ink` or `pencil`."
         },
         "exposure_ev100": {
           "format": "double",

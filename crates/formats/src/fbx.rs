@@ -9,9 +9,9 @@
 
 use crate::gather::{bound, gather, parts_of, Gathered, Part};
 use engine3d_geometry::Mesh;
-use engine3d_import::document::{GChannel, GLightKind, GMaterial, GPath, GEOMETRY};
+use engine3d_import::document::{Finish, GChannel, GLightKind, GMaterial, GPath, GEOMETRY};
 use engine3d_import::image;
-use engine3d_import::{GLASS, IOR, TWO_SIDED};
+use engine3d_import::{FINISH, GLASS, IOR, TWO_SIDED};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_scene::Scene;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
@@ -1022,30 +1022,45 @@ impl Writer<'_> {
                 "material '{name}' is glass; FBX has only see-through, which does not bend the light"
             ));
         }
+        if m.finish.coat > 0.0 || m.finish.sheen != [0.0; 3] || m.finish.subsurface > 0.0 {
+            self.warnings.push(format!(
+                "material '{name}': FBX has no fields for coat, sheen and light under the \
+                 surface; only this engine reads them back"
+            ));
+        }
+        let mut finish = Vec::new();
+        if m.finish != Finish::default() {
+            let numbers = FINISH.iter().zip(m.finish.numbers());
+            finish.extend(numbers.map(|(name, v)| number(name, v)));
+        }
         let kids = vec![
             int("Version", 102),
             text("ShadingModel", "phong"),
             int("MultiLayer", 0),
-            props(vec![
-                color("DiffuseColor", base),
-                number("DiffuseFactor", 1.0),
-                color("EmissiveColor", tone),
-                number("EmissiveFactor", glow),
-                color("AmbientColor", [0.0; 3]),
-                color("TransparentColor", [1.0; 3]),
-                number("TransparencyFactor", through),
-                number("Opacity", 1.0 - through),
-                color("SpecularColor", [1.0; 3]),
-                number("SpecularFactor", 0.25),
-                number("Shininess", shine),
-                number("ShininessExponent", shine),
-                color("ReflectionColor", [1.0; 3]),
-                number("ReflectionFactor", m.metallic),
-                // For this engine alone.
-                number(GLASS, m.transmission),
-                number(IOR, m.ior),
-                number(TWO_SIDED, f64::from(u8::from(m.double_sided))),
-            ]),
+            props({
+                let mut all = vec![
+                    color("DiffuseColor", base),
+                    number("DiffuseFactor", 1.0),
+                    color("EmissiveColor", tone),
+                    number("EmissiveFactor", glow),
+                    color("AmbientColor", [0.0; 3]),
+                    color("TransparentColor", [1.0; 3]),
+                    number("TransparencyFactor", through),
+                    number("Opacity", 1.0 - through),
+                    color("SpecularColor", [1.0; 3]),
+                    number("SpecularFactor", 0.25),
+                    number("Shininess", shine),
+                    number("ShininessExponent", shine),
+                    color("ReflectionColor", [1.0; 3]),
+                    number("ReflectionFactor", m.metallic),
+                    // For this engine alone.
+                    number(GLASS, m.transmission),
+                    number(IOR, m.ior),
+                    number(TWO_SIDED, f64::from(u8::from(m.double_sided))),
+                ];
+                all.extend(finish);
+                all
+            }),
         ];
         let id = self.add("Material", name, "Material", "", kids);
         let packed = picture("metallic_roughness");

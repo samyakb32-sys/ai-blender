@@ -232,6 +232,43 @@ fn is_default_ior(v: &f64) -> bool {
     *v == DEFAULT_IOR
 }
 
+/// What a surface has besides colour and gloss: see `Finish` in the import crate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finish {
+    pub coat: f64,
+    pub coat_roughness: f64,
+    pub sheen: [f64; 3],
+    pub sheen_roughness: f64,
+    /// Metres.
+    pub subsurface: f64,
+    pub subsurface_color: Option<[f64; 3]>,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        engine3d_import::document::Finish::default().into()
+    }
+}
+
+impl From<engine3d_import::document::Finish> for Finish {
+    fn from(f: engine3d_import::document::Finish) -> Self {
+        Finish {
+            coat: f.coat,
+            coat_roughness: f.coat_roughness,
+            sheen: f.sheen,
+            sheen_roughness: f.sheen_roughness,
+            subsurface: f.subsurface,
+            subsurface_color: f.subsurface_color,
+        }
+    }
+}
+
+impl Finish {
+    fn is_plain(&self) -> bool {
+        *self == Finish::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Material {
     pub base_color: [f64; 4],
@@ -246,6 +283,8 @@ pub struct Material {
     /// Refractive index of glass.
     #[serde(skip_serializing_if = "is_default_ior")]
     pub ior: f64,
+    #[serde(skip_serializing_if = "Finish::is_plain")]
+    pub finish: Finish,
     pub double_sided: bool,
 }
 
@@ -261,6 +300,7 @@ impl Default for Material {
             alpha_cutoff: None,
             transmission: 0.0,
             ior: DEFAULT_IOR,
+            finish: Finish::default(),
             double_sided: false,
         }
     }

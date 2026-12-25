@@ -38,6 +38,8 @@ fn bad_values_name_the_field() {
     let rt = Runtime::new(Config::default());
     for (field, value) in [
         ("transmission", 1.2),
+        ("coat", 1.5),
+        ("subsurface", -0.1),
         ("transmission", -0.1),
         ("ior", 0.9),
         ("ior", 9.0),
@@ -103,4 +105,30 @@ fn glass_survives_a_glb_round_trip() {
         ext["KHR_materials_transmission"]
     );
     assert_eq!(back["KHR_materials_ior"], ext["KHR_materials_ior"]);
+
+    let (data, doc) = glb(
+        "c",
+        json!([
+            {"op":"material.create","id":"paint","coat":0.9,"coat_roughness":0.1,
+             "sheen":[0.5,0.2,0.1],"sheen_roughness":0.6,
+             "subsurface":0.02,"subsurface_color":[1,0.5,0.25]},
+            {"op":"material.create","id":"plain"},
+            {"op":"mesh.box","id":"b"},
+            {"op":"node.create","id":"n","mesh":"b","material":"paint"},
+            {"op":"node.create","id":"k","mesh":"b","material":"plain"}
+        ]),
+    );
+    let of = |doc: &Value, name: &str| {
+        let all = doc["materials"].as_array().unwrap();
+        all.iter().find(|m| m["name"] == name).unwrap().clone()
+    };
+    let paint = of(&doc, "paint");
+    let coat = &paint["extensions"]["KHR_materials_clearcoat"];
+    assert_eq!(coat["clearcoatFactor"], 0.9);
+    assert_eq!(coat["clearcoatRoughnessFactor"], 0.1);
+    let sheen = &paint["extensions"]["KHR_materials_sheen"];
+    assert_eq!(sheen["sheenColorFactor"], json!([0.5, 0.2, 0.1]));
+    assert!(of(&doc, "plain")["extensions"].is_null());
+    let (_, back) = glb("d", json!([{"op":"scene.import","data_base64":data}]));
+    assert_eq!(of(&back, "paint"), paint);
 }

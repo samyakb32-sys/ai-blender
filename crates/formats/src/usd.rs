@@ -1158,6 +1158,14 @@ impl Writer<'_> {
         if m.ior != 1.5 || m.transmission > 0.0 {
             o.line(format_args!("float inputs:ior = {}", num(m.ior)));
         }
+        if m.finish.coat > 0.0 {
+            let (coat, rough) = (m.finish.coat, m.finish.coat_roughness);
+            o.line(format_args!("float inputs:clearcoat = {}", num(coat)));
+            o.line(format_args!(
+                "float inputs:clearcoatRoughness = {}",
+                num(rough)
+            ));
+        }
         o.line("token outputs:surface");
         o.end();
         if painted {

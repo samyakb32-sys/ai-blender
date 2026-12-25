@@ -96,8 +96,9 @@ pub fn halo(draw: &FrameDraw) -> Option<Vec<[f32; 3]>> {
     any.then_some(out)
 }
 
-/// Mark the metal and glossy objects whose reflections are traced (with `reflections`), and
-/// return their bounds and those of the glass, which always is.
+/// Mark the metal and glossy objects whose reflections are traced (with `reflections`) and those
+/// with light under the surface, which always is, and return their bounds and those of the
+/// glass.
 pub fn mark_shiny(draw: &mut FrameDraw, reflections: bool) -> Vec<(u32, Aabb)> {
     let mut out = Vec::new();
     for i in &mut draw.instances {
@@ -105,7 +106,9 @@ pub fn mark_shiny(draw: &mut FrameDraw, reflections: bool) -> Vec<(u32, Aabb)> {
         let Some(bounds) = draw.object_bounds.get((id as usize).wrapping_sub(1)) else {
             continue;
         };
-        if reflections && is_shiny(i.params[0], i.params[1]) {
+        let [coat, coat_rough, _] = i.coat();
+        let shiny = is_shiny(i.params[0], i.params[1]) || coat > 0.0 && is_shiny(0.0, coat_rough);
+        if reflections && shiny || i.normal[2][3] > 0.0 {
             i.object_id |= crate::gpu::SHINY;
         }
         if i.object_id > 0xffff && !bounds.is_empty() {
@@ -153,6 +156,41 @@ fn glass_bits(m: &Material) -> u32 {
     }
     let r = (m.ior - 1.0) / (m.ior + 1.0);
     through << 24 | ((r * r * 255.0).round() as u32) << 17
+}
+
+/// The fourth numbers of [`Instance::normal`].
+fn finish_bits(m: &Material) -> [f32; 3] {
+    let f = &m.finish;
+    let byte = |v: f64| (v * 255.0).round() as u32;
+    let coat = if f.coat > 0.0 {
+        byte(f.coat).max(1) | byte(f.coat_roughness) << 8
+    } else {
+        0
+    };
+    let sheen = crate::gpu::pack_color(f.sheen.map(|v| v as f32));
+    let rough = if sheen > 0.0 {
+        byte(f.sheen_roughness)
+    } else {
+        0
+    };
+    // Metal lets nothing in, and glass is traced as such.
+    let under = if m.transmission > 0.0 || m.metallic > 0.5 {
+        0.0
+    } else {
+        f.subsurface as f32
+    };
+    [(coat | rough << 16) as f32, sheen, under]
+}
+
+/// [`Instance::under`].
+fn under_bits(m: &Material) -> u32 {
+    let c = m.finish.subsurface_color.unwrap_or_else(|| {
+        let c = [m.base_color[0], m.base_color[1], m.base_color[2]];
+        let most = c.iter().copied().fold(1e-6, f64::max);
+        c.map(|v| v / most)
+    });
+    let c = c.map(|v| (v * 255.0).round() as u32);
+    c[0] | c[1] << 8 | c[2] << 16
 }
 
 pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw {
@@ -203,12 +241,13 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             (0.0, !0)
         };
         let key = (material_key(scene, &mat.textures), asset.hash.as_str());
+        let [coat, sheen, under] = finish_bits(mat);
         let instance = Instance {
             model: world.as_mat4().to_cols_array_2d(),
             normal: [
-                nm.x_axis.as_vec3().extend(0.0).to_array(),
-                nm.y_axis.as_vec3().extend(0.0).to_array(),
-                nm.z_axis.as_vec3().extend(0.0).to_array(),
+                nm.x_axis.as_vec3().extend(coat).to_array(),
+                nm.y_axis.as_vec3().extend(sheen).to_array(),
+                nm.z_axis.as_vec3().extend(under).to_array(),
             ],
             base_color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
             params: [
@@ -221,7 +260,7 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             object_id: (i as u32 + 1) | glass_bits(mat),
             ior: mat.ior as f32,
             tint,
-            _pad: 0,
+            under: under_bits(mat),
         };
         let clear = instance.is_clear();
         match skin {
@@ -671,7 +710,7 @@ pub fn ground_instance(bounds: &Aabb, color: [f32; 4]) -> Instance {
         object_id: 0,
         ior: 1.5,
         tint: !0,
-        _pad: 0,
+        under: 0,
     }
 }
 
@@ -724,6 +763,8 @@ pub struct ViewSetup<'a> {
     pub gi_texel: u32,
     /// The traced light includes the shadows of area lights.
     pub traced_panels: bool,
+    /// Steps of brightness of a cartoon (0: smooth).
+    pub bands: u32,
     /// Colour behind everything (linear), unless the sky shows there.
     pub background: Option<[f64; 3]>,
 }
@@ -737,6 +778,7 @@ pub fn env_scale(lights: &[RenderLight], exposure: f64) -> f64 {
 
 pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     let mut u = FrameUniform::zeroed();
+    u.counts[1] = v.bands;
     u.view_proj = v.view_proj.as_mat4().to_cols_array_2d();
     u.view = v.view.as_mat4().to_cols_array_2d();
     u.camera_pos = v.eye.as_vec3().extend(1.0).to_array();

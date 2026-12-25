@@ -475,6 +475,12 @@ fn materials(doc: &mut Document, scene: &ufbx::Scene, load: Loader) {
             let p = ufbx::find_prop(&m.element.props, name)?;
             Some(p.value_vec4.x).filter(|v| v.is_finite())
         };
+        let mut finish = Finish {
+            coat: real(&p.coat_factor, 0.0),
+            coat_roughness: real(&p.coat_roughness, 0.03),
+            ..Finish::default()
+        };
+        finish.set(|k| own(crate::FINISH[k]));
         let through = own(crate::GLASS).unwrap_or(through.max(1.0 - opacity));
         let cut = p.opacity.texture.is_some() && p.opacity.texture_enabled;
         doc.materials.push(GMaterial {
@@ -487,6 +493,7 @@ fn materials(doc: &mut Document, scene: &ufbx::Scene, load: Loader) {
             alpha_cutoff: cut.then_some(0.5),
             transmission: if cut { 0.0 } else { through.clamp(0.0, 1.0) },
             ior: own(crate::IOR).unwrap_or(real(&p.specular_ior, 1.5)),
+            finish,
             double_sided: own(crate::TWO_SIDED).is_none_or(|v| v != 0.0),
             textures,
         });

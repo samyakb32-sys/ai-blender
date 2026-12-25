@@ -54,7 +54,7 @@ pub struct Vertex {
 /// [`Vertex::color`] of white.
 pub const WHITE: f32 = 16_777_215.0;
 
-fn pack_color(c: [f32; 3]) -> f32 {
+pub fn pack_color(c: [f32; 3]) -> f32 {
     let [r, g, b] = c.map(|v| crate::output::to_srgb(v) as u32);
     (r | g << 8 | b << 16) as f32
 }
@@ -66,6 +66,9 @@ pub const SHINY: u32 = 1 << 16;
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Instance {
     pub model: [[f32; 4]; 4],
+    /// The fourth numbers hold the finish. First: coat, its roughness and that of the sheen, 8
+    /// bits each as a whole number. Second: colour of the sheen, sRGB in the same way. Third:
+    /// how far light travels under the surface, in metres.
     pub normal: [[f32; 4]; 3],
     pub base_color: [f32; 4],
     pub params: [f32; 4],
@@ -77,7 +80,8 @@ pub struct Instance {
     pub ior: f32,
     /// The mean colour of a mesh that shines in its own colours, else white: 8 bits each.
     pub tint: u32,
-    pub _pad: u32,
+    /// How far red, green and blue travel under the surface in proportion: 8 bits each.
+    pub under: u32,
 }
 
 #[repr(C)]
@@ -145,6 +149,22 @@ struct GpuTexture {
 }
 
 impl Instance {
+    /// Share of the coat, its roughness and that of the sheen.
+    pub fn coat(&self) -> [f32; 3] {
+        let v = self.normal[0][3] as u32;
+        [0, 8, 16].map(|k| (v >> k & 255) as f32 / 255.0)
+    }
+
+    pub fn sheen(&self) -> [f32; 3] {
+        let v = self.normal[1][3] as u32;
+        [0, 8, 16].map(|k| crate::output::from_srgb((v >> k & 255) as u8))
+    }
+
+    /// How far each colour travels under the surface, in metres (0: it does not).
+    pub fn under(&self) -> [f32; 3] {
+        [0, 8, 16].map(|k| (self.under >> k & 255) as f32 / 255.0 * self.normal[2][3])
+    }
+
     /// The light it gives off, on average over the mesh.
     pub fn shines(&self) -> [f32; 3] {
         let share = |k: usize| (self.tint >> (8 * k) & 255) as f32 / 255.0;

@@ -34,8 +34,15 @@ const BRIGHTEST: f32 = 24.0;
 const ROUGH_RAYS: usize = 24;
 /// Rays from a rough surface that is seen in or through another one.
 const SPLIT_RAYS: f32 = 12.0;
+/// Roughness that stands for light from under a surface, which takes as many rays.
+const UNDER: f32 = 0.5;
+/// Rays per rendered pixel for that light.
+const UNDER_RAYS: usize = 16;
 /// Surfaces smoother than this take one ray.
 const ROUGH: f32 = 0.08;
+/// First surfaces smoother than this mirror area lights by rays: the bright picture of a lamp in
+/// a rougher one has soft edges, which few rays show as grain.
+const SHARP: f32 = 0.04;
 /// Rays to an area light from a surface seen in a mirror or through glass, along each side.
 const PANEL_RAYS: f32 = 4.0;
 /// The same for a surface that sends little light.
@@ -73,6 +80,36 @@ fn env_brdf(f0: Vec3, rough: f32, n_dot_v: f32) -> Vec3 {
     ];
     let a = (r[0] * r[0]).min((-9.28 * n_dot_v).exp2()) * r[0] + r[1];
     f0 * (-1.04 * a + r[2]) + (1.04 * a + r[3])
+}
+
+/// How much of the light falling on a surface leaves it `r` metres on, per square metre, if it
+/// travels `mean` metres on average (Burley's normalised diffusion).
+fn seeps(r: f32, mean: f32) -> f32 {
+    let d = (mean / 2.5).max(1e-6);
+    let r = r.max(d * 1e-3);
+    ((-r / d).exp() + (-r / (3.0 * d)).exp()) / (8.0 * std::f32::consts::PI * d * r)
+}
+
+/// `sheen_light` in shader.wgsl.
+fn sheen_light(rough: f32, n_dot_h: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    let inv = 1.0 / (rough * rough).max(0.0064);
+    let d = (2.0 + inv) * (1.0 - n_dot_h * n_dot_h).max(0.0).powf(inv * 0.5);
+    d / std::f32::consts::TAU / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v))
+}
+
+/// `sheen_share` in shader.wgsl.
+fn sheen_share(rough: f32, x: f32) -> f32 {
+    let r = [1.0, rough, rough * rough, rough * rough * rough];
+    let k = [
+        [2.025, -8.677, 11.173, -5.074],
+        [-23.083, 96.64, -148.991, 74.239],
+        [32.86, -170.503, 289.603, -152.37],
+        [-24.268, 116.304, -190.822, 99.049],
+    ]
+    .map(|k: [f32; 4]| (0..4).map(|i| k[i] * r[i]).sum::<f32>());
+    (k[0] + x * (k[1] + x * (k[2] + x * k[3])))
+        .exp()
+        .clamp(0.0, 1.0)
 }
 
 /// The glass a ray is inside of, outermost first: object and refractive index.
@@ -130,6 +167,9 @@ struct Path {
 struct Pixel {
     sum: Vec3,
     weight: f32,
+    /// Light from under the surface, and the weights it counts with.
+    under: Vec3,
+    under_weight: Vec3,
     /// How many, and the sum of their brightness on screen and of its square.
     count: f32,
     light: f32,
@@ -148,6 +188,8 @@ impl Default for Pixel {
         Pixel {
             sum: Vec3::ZERO,
             weight: 0.0,
+            under: Vec3::ZERO,
+            under_weight: Vec3::ZERO,
             count: 0.0,
             light: 0.0,
             square: 0.0,
@@ -246,6 +288,7 @@ impl Path {
 }
 
 /// A surface a ray met.
+#[derive(Clone)]
 struct Surface {
     object: u32,
     pos: Vec3,
@@ -263,9 +306,32 @@ struct Surface {
     /// The ray came from outside.
     front: bool,
     thin: bool,
+    /// The normal without the bumps of a picture, which lacquer fills.
+    even: Vec3,
+    coat: f32,
+    coat_rough: f32,
+    sheen: Vec3,
+    sheen_rough: f32,
+    /// How far each colour travels below, in metres.
+    under: Vec3,
 }
 
 impl Surface {
+    /// The lacquer on it by itself.
+    fn lacquer(&self) -> Surface {
+        Surface {
+            n: self.even,
+            base: Vec3::ZERO,
+            metallic: 0.0,
+            rough: self.coat_rough,
+            emission: Vec3::ZERO,
+            glass: 0.0,
+            coat: 0.0,
+            sheen: Vec3::ZERO,
+            ..self.clone()
+        }
+    }
+
     fn f0(&self) -> Vec3 {
         let r = (self.ior - 1.0) / (self.ior + 1.0);
         let dielectric = if self.glass > 0.0 { r * r } else { 0.04 };
@@ -482,11 +548,19 @@ impl<'a> Tracer<'a> {
                 .as_vec3();
             let near = near.as_vec3();
             let h = self.scene.trace(near, dir, f32::INFINITY, false, true)?;
-            let s = self.surface(&h, near, dir);
+            let mut s = self.surface(&h, near, dir);
             let id = self.scene.objects[s.object as usize]
                 .source
                 .instance
                 .object_id;
+            if s.glass > 0.0 {
+                s.under = Vec3::ZERO;
+            } else if s.under != Vec3::ZERO {
+                // What seeps out changes slowly: like the mirror image in a rough surface.
+                (s.n, s.rough) = (s.even, UNDER);
+            } else if s.coat > 0.0 {
+                s = s.lacquer();
+            }
             (id > 0xffff).then_some((s, dir, id & 0xffff))
         };
         // Add samples to a pixel. Those that meet another object than the first did not count.
@@ -508,6 +582,8 @@ impl<'a> Tracer<'a> {
                 }
                 let rays = if s.rough < ROUGH {
                     1
+                } else if s.under != Vec3::ZERO {
+                    UNDER_RAYS / samples
                 } else {
                     (ROUGH_RAYS / samples / if samples == 1 { 4 } else { 1 }).max(1)
                 };
@@ -528,7 +604,13 @@ impl<'a> Tracer<'a> {
                             spread(r * samples + k, rays * samples, turn)
                         },
                     };
-                    let c = if s.glass > 0.0 {
+                    let c = if s.under != Vec3::ZERO {
+                        let k = r * samples + k + (i % w) * 5 + (i / w) * 3;
+                        let (light, weight) = self.seeping(&s, k, path.turn);
+                        at.under += light;
+                        at.under_weight += weight;
+                        continue;
+                    } else if s.glass > 0.0 {
                         self.glass(&s, dir, path)
                     } else {
                         let k = env_brdf(s.f0(), s.rough, s.n.dot(-dir).max(1e-4));
@@ -536,7 +618,9 @@ impl<'a> Tracer<'a> {
                     };
                     sum += c.min(Vec3::splat(BRIGHTEST)) / rays as f32;
                 }
-                at.add(sum, self.tonemap);
+                if s.under == Vec3::ZERO {
+                    at.add(sum, self.tonemap);
+                }
             }
         };
         // First half of the samples, or every other pixel; then, of what is smooth, only
@@ -561,14 +645,14 @@ impl<'a> Tracer<'a> {
             }
             at
         });
-        // Per pixel: light and object, normal and roughness.
+        // Per pixel: light and object, normal, roughness and the weights in that light.
         let mut out = par::map(w * h, |i| {
             let mut at = half[i].clone();
             if at.object == 0 && samples > 1 {
                 add(i, &mut at, samples / 2..samples, false);
             }
             if at.object == 0 {
-                return ([0.0; 4], Vec3::ZERO, 0.0);
+                return ([0.0; 4], Vec3::ZERO, 0.0, Vec3::ONE);
             }
             if at.rough < ROUGH {
                 let (u, v) = (i % w, i / w);
@@ -611,17 +695,26 @@ impl<'a> Tracer<'a> {
                     }
                 }
             }
+            if at.count == 0.0 && at.under_weight == Vec3::ZERO {
+                // No ray found the surface again: its neighbours will do.
+                return ([0.0; 4], Vec3::ZERO, 0.0, Vec3::ONE);
+            }
+            if at.under_weight != Vec3::ZERO {
+                let light = at.under.extend(at.object as f32).to_array();
+                return (light, at.n, at.rough, at.under_weight);
+            }
             (
                 (at.sum / at.weight.max(1e-6))
                     .extend(at.object as f32)
                     .to_array(),
                 at.n,
                 at.rough,
+                Vec3::ONE,
             )
         });
-        if out.iter().any(|(_, _, rough)| *rough >= ROUGH) {
+        if out.iter().any(|(_, _, rough, _)| *rough >= ROUGH) {
             let blurred = par::map(out.len(), |i| {
-                let (c, n, rough) = out[i];
+                let (c, n, rough, _) = out[i];
                 if rough < ROUGH {
                     return c;
                 }
@@ -629,22 +722,26 @@ impl<'a> Tracer<'a> {
                 let reach = match rough {
                     r if r < 0.2 => 1,
                     r if r < 0.3 => 2,
+                    r if r == UNDER => 5,
                     _ => 3,
                 };
                 let (x, y) = (i % w, i / w);
                 let mut sum = Vec3::ZERO;
-                let mut total = 0.0;
+                let mut total = Vec3::ZERO;
                 for v in y.saturating_sub(reach)..(y + reach + 1).min(h) {
                     for u in x.saturating_sub(reach)..(x + reach + 1).min(w) {
-                        let (d, m, _) = &out[v * w + u];
+                        let (d, m, _, weight) = &out[v * w + u];
                         if d[3] == c[3] && m.dot(n) > 0.95 {
-                            let k = 1.0 - 0.2 * u.abs_diff(x).max(v.abs_diff(y)) as f32;
+                            let apart = u.abs_diff(x).max(v.abs_diff(y));
+                            let k = 1.0 - apart as f32 / (reach.max(4) + 1) as f32;
                             sum += Vec3::from_slice(d) * k;
-                            total += k;
+                            total += *weight * k;
                         }
                     }
                 }
-                (sum / total).extend(c[3]).to_array()
+                (sum / total.max(Vec3::splat(1e-12)))
+                    .extend(c[3])
+                    .to_array()
             });
             for (o, b) in out.iter_mut().zip(blurred) {
                 o.0 = b;
@@ -655,6 +752,78 @@ impl<'a> Tracer<'a> {
             size: [w as u32, h as u32],
             data: out.into_iter().map(|o| o.0).collect(),
         })
+    }
+
+    /// Light that falls on the surface near a point and comes out there, and the weights it
+    /// counts with, for one ray through the body that looks for places near.
+    fn seeping(&self, s: &Surface, k: usize, (x, y): (f32, f32)) -> (Vec3, Vec3) {
+        let (t, b) = s.even.any_orthonormal_pair();
+        // Mostly straight down; along the surface for what is round a corner.
+        let axes = [(s.even, 0.5), (t, 0.25), (b, 0.25)];
+        let [d, u, v] = [[s.even, t, b], [t, b, s.even], [b, s.even, t]][[0, 1, 0, 2][k % 4]];
+        let mean = s.under[(k / 4 + k) % 3].max(1e-6) / 2.5;
+        let far = s.under.max_element() / 2.5 * 12.0;
+        let (long, x) = if x < 0.25 {
+            (mean, x * 4.0)
+        } else {
+            (mean * 3.0, (x - 0.25) / 0.75)
+        };
+        let r = (-(1.0 - x * 0.98).ln() * long).min(far * 0.99);
+        let (sin, cos) = (y * std::f32::consts::TAU).sin_cos();
+        let half = (far * far - r * r).sqrt();
+        let org = s.pos + (u * cos + v * sin) * r + d * half;
+        let (mut light, mut weight) = (Vec3::ZERO, Vec3::ZERO);
+        let side = if s.front { 1.0 } else { -1.0 };
+        let mut after = 0.0;
+        for _ in 0..4 {
+            let Some(h) = self.scene.trace_own(org, -d, (after, half * 2.0), s.object) else {
+                break;
+            };
+            after = h.t + self.scene.skin(s.pos);
+            let pos = org - d * h.t;
+            let geo = self.scene.geometric(h.tri) * side;
+            let n = self.scene.smooth(h.tri, h.u, h.v) * side;
+            let way = pos - s.pos;
+            let seep = |r: f32| Vec3::from_array([0, 1, 2].map(|c| seeps(r, s.under[c])));
+            // How likely any of the rays was to come by here.
+            let chance: f32 = axes
+                .iter()
+                .map(|(a, p)| {
+                    let r = (way - *a * way.dot(*a)).length();
+                    p * geo.dot(*a).abs() * seep(r).element_sum() / 3.0
+                })
+                .sum();
+            let w = seep(way.length()) / chance.max(1e-12);
+            weight += w;
+            light += w * self.falling(pos, n, geo, y);
+        }
+        (light, weight)
+    }
+
+    /// Light falling on a place, divided by pi.
+    fn falling(&self, pos: Vec3, n: Vec3, geo: Vec3, turn: f32) -> Vec3 {
+        let turn = (turn, (turn * 7.0).fract());
+        let mut sum = Vec3::ZERO;
+        for i in 0..self.light.lights.len() {
+            if let Some(l) = self.light.panel(i) {
+                if l.reaches(pos, n) {
+                    let mut k = l.diffuse(pos, n);
+                    if self.light.lights[i].shadows {
+                        k *= self.scene.panel_share(l, pos, geo, turn, 1, 1);
+                    }
+                    sum += k;
+                }
+                continue;
+            }
+            let l = self.light.arriving(i, pos, turn);
+            let k = n.dot(l.dir);
+            if k > 0.0 && geo.dot(l.dir) > 0.0 && l.light != Vec3::ZERO {
+                let k = l.light * (k * std::f32::consts::FRAC_1_PI);
+                sum += k * self.scene.lit(pos, geo, i, &l, self.light);
+            }
+        }
+        let (bounced, sky) = self.around.at(pos, n);
+        sum + self.light.around.light(n, 1.0) * (self.light.env * sky) + bounced
     }
 
     /// Light a ray brings back.
@@ -735,7 +904,8 @@ impl<'a> Tracer<'a> {
         let front = geo.dot(dir) < 0.0;
         let side = if front { 1.0 } else { -1.0 };
         let geo = geo * side;
-        let mut n = self.scene.smooth(h.tri, h.u, h.v) * side;
+        let even = self.scene.smooth(h.tri, h.u, h.v) * side;
+        let mut n = even;
         if let Some(map) = &maps.normal {
             // The frame of `surface` in shader.wgsl, from the triangle's edges.
             let t = &self.scene.tris[h.tri as usize];
@@ -755,10 +925,16 @@ impl<'a> Tracer<'a> {
             }
         }
         // A smoothed normal can face away at an outline.
-        let facing = -n.dot(dir);
-        if facing < 1e-3 {
-            n = (n - dir * (1e-3 - facing)).normalize();
-        }
+        let toward = |n: Vec3| {
+            let facing = -n.dot(dir);
+            if facing < 1e-3 {
+                (n - dir * (1e-3 - facing)).normalize()
+            } else {
+                n
+            }
+        };
+        let (n, even) = (toward(n), toward(even));
+        let [coat, coat_rough, sheen_rough] = i.coat();
         let read = |t: &Option<std::sync::Arc<crate::textures::FullTexture>>, srgb| {
             t.as_ref().map_or([1.0; 4], |t| t.at(uv, srgb))
         };
@@ -779,6 +955,12 @@ impl<'a> Tracer<'a> {
             ior: i.ior,
             front,
             thin: o.thin,
+            even,
+            coat,
+            coat_rough: coat_rough.max(0.03),
+            sheen: Vec3::from_array(i.sheen()),
+            sheen_rough,
+            under: Vec3::from_array(i.under()),
         }
     }
 
@@ -809,7 +991,7 @@ impl<'a> Tracer<'a> {
         let org = s.pos + s.geo * self.scene.skin(s.pos);
         let p = Path {
             straight: false,
-            panels: s.rough < ROUGH,
+            panels: s.rough < if p.depth == 1 { SHARP } else { ROUGH },
             crossed: Crossed::default(),
             ..p
         };
@@ -884,10 +1066,56 @@ impl<'a> Tracer<'a> {
         sum
     }
 
+    /// A surface with a sheen.
+    fn cloth(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        let (n, v) = (s.n, -dir);
+        let n_dot_v = n.dot(v).clamp(1e-4, 1.0);
+        let e = sheen_share(s.sheen_rough, n_dot_v);
+        let mut light = self.about(s, n, 1.0) * e;
+        for i in 0..self.light.lights.len() {
+            if let Some(l) = self.light.panel(i) {
+                if l.reaches(s.pos, n) {
+                    let share = if self.light.lights[i].shadows {
+                        self.scene.panel_share(l, s.pos, s.geo, p.turn, 1, 1)
+                    } else {
+                        Vec3::ONE
+                    };
+                    light += l.diffuse(s.pos, n) * share * e;
+                }
+                continue;
+            }
+            let l = self.light.arriving(i, s.pos, p.turn);
+            let n_dot_l = n.dot(l.dir);
+            if n_dot_l > 0.0 && s.geo.dot(l.dir) > 0.0 && l.light != Vec3::ZERO {
+                let h = (l.dir + v).normalize();
+                let k = sheen_light(s.sheen_rough, n.dot(h).clamp(0.0, 1.0), n_dot_l, n_dot_v);
+                let lit = self.scene.lit(s.pos, s.geo, i, &l, self.light);
+                light += l.light * lit * (n_dot_l * k);
+            }
+        }
+        let bare = Surface {
+            sheen: Vec3::ZERO,
+            ..s.clone()
+        };
+        s.sheen * light + self.shade(&bare, dir, p) * (1.0 - s.sheen.max_element() * e)
+    }
+
     /// Light a surface sends back along `dir`: `shade` in shader.wgsl.
     fn shade(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        if s.coat > 0.0 {
+            let f = s.coat * (0.04 + 0.96 * (1.0 + s.even.dot(dir)).clamp(0.0, 1.0).powi(5));
+            let bare = Surface {
+                coat: 0.0,
+                ..s.clone()
+            };
+            let top = self.shade(&s.lacquer(), dir, p.next(f));
+            return self.shade(&bare, dir, p) * (1.0 - f) + top * s.coat;
+        }
         let (n, v) = (s.n, -dir);
         let n_dot_v = n.dot(v).max(1e-4);
+        if s.sheen != Vec3::ZERO {
+            return self.cloth(s, dir, p);
+        }
         let f0 = s.f0();
         let diffuse = s.base * ((1.0 - s.metallic) * (1.0 - s.glass));
         let mut c = s.emission;

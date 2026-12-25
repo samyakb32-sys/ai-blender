@@ -78,6 +78,71 @@ pub struct GAnimation {
     pub channels: Vec<GChannel>,
 }
 
+/// What a surface has besides colour and gloss.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finish {
+    /// Share of a layer of clear lacquer on top, and its roughness.
+    pub coat: f64,
+    pub coat_roughness: f64,
+    /// Colour of the light at the edges of cloth, and how widely it spreads.
+    pub sheen: [f64; 3],
+    pub sheen_roughness: f64,
+    /// How far light travels under the surface, in metres, and the colours in proportion
+    /// (`None`: as the base colour).
+    pub subsurface: f64,
+    pub subsurface_color: Option<[f64; 3]>,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Finish {
+            coat: 0.0,
+            coat_roughness: 0.03,
+            sheen: [0.0; 3],
+            sheen_roughness: 0.4,
+            subsurface: 0.0,
+            subsurface_color: None,
+        }
+    }
+}
+
+impl Finish {
+    /// All of it as numbers, for files that have no fields of their own for it.
+    pub fn numbers(&self) -> [f64; 11] {
+        let (s, c) = (self.sheen, self.subsurface_color.unwrap_or([1.0; 3]));
+        let own = f64::from(u8::from(self.subsurface_color.is_some()));
+        [
+            self.coat,
+            self.coat_roughness,
+            s[0],
+            s[1],
+            s[2],
+            self.sheen_roughness,
+            self.subsurface,
+            own,
+            c[0],
+            c[1],
+            c[2],
+        ]
+    }
+
+    /// Back from [`Finish::numbers`]; what is missing stays as it is.
+    pub fn set(&mut self, get: impl Fn(usize) -> Option<f64>) {
+        let mut n = self.numbers();
+        for (k, v) in n.iter_mut().enumerate() {
+            *v = get(k).filter(|v| v.is_finite()).unwrap_or(*v);
+        }
+        *self = Finish {
+            coat: n[0],
+            coat_roughness: n[1],
+            sheen: [n[2], n[3], n[4]],
+            sheen_roughness: n[5],
+            subsurface: n[6],
+            subsurface_color: (n[7] > 0.5).then_some([n[8], n[9], n[10]]),
+        };
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GMaterial {
     pub name: Option<String>,
@@ -88,6 +153,7 @@ pub struct GMaterial {
     pub alpha_cutoff: Option<f64>,
     pub transmission: f64,
     pub ior: f64,
+    pub finish: Finish,
     pub double_sided: bool,
     /// (engine slot name, image index)
     pub textures: Vec<(String, usize)>,

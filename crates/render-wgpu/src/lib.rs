@@ -24,6 +24,7 @@
 mod ao;
 mod area;
 mod blur;
+mod drawn;
 mod gi;
 mod glow;
 mod gpu;
@@ -42,7 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use engine3d_protocol::{ErrorCode, ErrorInfo, RenderStats, VisibleObject};
-use engine3d_runtime::{RenderBackend, RenderJob, RenderOutput, RenderedImage};
+use engine3d_runtime::{DrawnStyle, RenderBackend, RenderJob, RenderOutput, RenderedImage};
 use engine3d_scene::{Material, Pose, Scene};
 use glam::{DVec3, Vec3};
 use wgpu::util::DeviceExt;
@@ -147,6 +148,7 @@ impl RenderBackend for GpuRenderer {
 struct Pending {
     index: usize,
     ao: Option<ao::AoParams>,
+    drawn: Option<drawn::Params>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
     /// Smoke and fire, and whether flames get a halo.
     veil: (Option<Arc<volume::Seen>>, bool),
@@ -162,6 +164,7 @@ struct EncodeJob {
     /// Full-size readback, before ambient occlusion and downsampling.
     readback: Readback,
     ao: Option<ao::AoParams>,
+    drawn: Option<drawn::Params>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
     veil: (Option<Arc<volume::Seen>>, bool),
     blur: (Option<blur::Lens>, Option<blur::Moves>),
@@ -387,7 +390,11 @@ fn render(
     let total = nc * nf;
     let slots = slots.min(total).max(1);
     // `quality: "high"` renders at twice the size and box-filters down after readback.
-    let ss = if job.high_quality && w * 2 <= gpu.max_dim && h * 2 <= gpu.max_dim {
+    // Lines and strokes need it too.
+    let ss = if (job.high_quality || job.drawn.is_some())
+        && w * 2 <= gpu.max_dim
+        && h * 2 <= gpu.max_dim
+    {
         2
     } else {
         1
@@ -408,6 +415,38 @@ fn render(
         ..Default::default()
     };
     let aspect = w as f64 / h as f64;
+    let bands = match job.drawn {
+        Some(d) if d.style == DrawnStyle::Cartoon => d.bands,
+        _ => 0,
+    };
+    let strands = Arc::new(if job.drawn.is_some() {
+        let mut bodies: Vec<&String> = Vec::new();
+        let mut one = |id| {
+            let node = &scene.nodes[id];
+            let mesh = node.mesh.as_ref().and_then(|m| scene.meshes.get(m));
+            let tag = mesh.and_then(|m| m.mesh.faces.first()?.tag.as_deref());
+            let body = node.parent.as_ref().unwrap_or(id);
+            let known = bodies.iter().position(|b| *b == body);
+            let body = known.unwrap_or_else(|| {
+                bodies.push(body);
+                bodies.len() - 1
+            });
+            (matches!(tag, Some("hair" | "fur")), body + 1)
+        };
+        std::iter::once((false, 0))
+            .chain(draw_ids.iter().map(&mut one))
+            .collect()
+    } else {
+        Vec::new()
+    });
+    let drawn = job.drawn.map(|d| drawn::Params {
+        style: d.style,
+        width: d.lines as f32 * ss as f32,
+        color: d.line_color.map(|c| output::srgb_level(c as f32)),
+        stroke: ((h as f32 / 110.0).max(3.0) * ss as f32).round(),
+        tan_v: 0.0,
+        strands,
+    });
     let mut results: Vec<Option<Result<Vec<RenderedImage>, String>>> =
         (0..total).map(|_| None).collect();
 
@@ -433,6 +472,7 @@ fn render(
                     index,
                     mut readback,
                     ao,
+                    drawn,
                     halo,
                     veil,
                     blur,
@@ -444,7 +484,10 @@ fn render(
                 if let Some(params) = &ao {
                     ao::apply(&mut readback, params);
                 }
-                // The floor's negative depths only feed ambient occlusion.
+                if let Some(params) = &drawn {
+                    drawn::apply(&mut readback, params);
+                }
+                // The floor's negative depths only feed the two above.
                 for d in &mut readback.depth {
                     if *d < 0.0 {
                         *d = 0.0;
@@ -507,6 +550,7 @@ fn render(
                 index: p.index,
                 readback,
                 ao: p.ao,
+                drawn: p.drawn,
                 halo: p.halo,
                 veil: p.veil,
                 blur: p.blur,
@@ -775,6 +819,7 @@ fn render(
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                         traced_panels,
                         background,
+                        bands,
                     });
                     if let Some((s, _)) = &seen {
                         let pixel = |n: u32| 1.0 / (n * ss) as f32;
@@ -871,6 +916,10 @@ fn render(
                     pending[slot] = Some(Pending {
                         index: ci * nf + fi,
                         ao,
+                        drawn: drawn.as_ref().map(|d| drawn::Params {
+                            tan_v: (cam.vertical_fov_deg.to_radians() * 0.5).tan() as f32,
+                            ..d.clone()
+                        }),
                         halo: halo.clone(),
                         veil: (seen.map(|s| s.0), job.glow),
                         blur: (lens, moves),

@@ -94,6 +94,8 @@ PNGs on the same machine.
   visibility and Schlick Fresnel. `alpha_cutoff` discards fragments below it (glTF `MASK`).
 - **Glass**: `transmission` (0..1) and `ior` (1.5 glass, 1.33 water), always traced; see
   [Glass and reflections](#glass-and-reflections).
+- **Lacquer, cloth, skin and wax**: `coat`, `sheen` and `subsurface`; see
+  [Lacquer, velvet and wax](#lacquer-velvet-and-wax).
 - **Environment** (`preset`): `studio` (default) is a built-in analytic studio: a
   grey gradient plus four soft boxes, used for diffuse and specular image lighting
   (split-sum). `flat` is an even grey sky; `none` is black (direct light only). Its
@@ -254,6 +256,54 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 - GLB files carry glass as `KHR_materials_transmission` and `KHR_materials_ior`.
 - Above 3 million triangles nothing is traced: the render warns, and reflections and glass
   show only the environment.
+
+### Cartoons, ink and pencil
+
+![A woman and a dog walk through a cartoon meadow](docs/images/cartoon.gif)
+![The same scene in ink and in pencil](docs/images/drawings.jpg)
+*[`examples/cartoon.jsonl`](examples/cartoon.jsonl): one scene, three values of `drawn`.*
+
+```json
+{"kind": "render", "camera": "cam", "preset": "sky", "drawn": "cartoon", "gif": {"from": 0, "to": 78, "step": 3}}
+{"kind": "render", "camera": "cam", "drawn": {"style": "cartoon", "bands": 2, "lines": 4, "line_color": [0.1, 0.01, 0.2]}}
+```
+
+- `drawn` works for pictures, GIFs, films (`look`) and `render.settings`: `cartoon`, `ink` or
+  `pencil`, or an object with `style`, `lines` (pixels, default height / 320, 0 for none),
+  `line_color` and, for cartoons, `bands` (1 to 8 steps of light, default 3).
+- Lines go around objects, where one part passes in front of another, and along sharp edges.
+  They are found in the finished picture and are equally wide near and far. Small things
+  (eyes far away) get none, and lines that would fill a hand far away get thinner.
+- Hair and fur are outlined as one with the body. Glass stays as it is, with an outline.
+- Strokes keep their place in the picture while things move behind them.
+- Pictures are rendered at twice the size, as with `quality: "high"`. IDs and depth do not
+  change.
+
+### Lacquer, velvet and wax
+
+![A lacquered toy car, a jade rabbit on a velvet cushion and a burning candle on a varnished table](docs/images/finishes.jpg)
+*[`examples/finishes.jsonl`](examples/finishes.jsonl)*
+
+```json
+{"op": "material.create", "id": "car_paint", "base_color": [0.55, 0.015, 0.02, 1], "metallic": 0.5, "roughness": 0.45, "coat": 1}
+{"op": "material.create", "id": "velvet", "base_color": [0.03, 0.02, 0.12, 1], "roughness": 1, "sheen": [0.35, 0.3, 0.95], "sheen_roughness": 0.3}
+{"op": "material.create", "id": "wax", "base_color": [0.9, 0.72, 0.5, 1], "roughness": 0.45, "subsurface": 0.03, "subsurface_color": [1, 0.5, 0.22]}
+```
+
+- `coat` (0..1, `coat_roughness` default 0.03) lays clear lacquer over the material: car paint,
+  varnish, glaze, wet things. It has its own highlights, and with `quality: "high"` it mirrors
+  the scene.
+- `sheen` is the colour of the light at the edges of cloth (velvet, satin, felt), and
+  `sheen_roughness` how widely it spreads.
+- `subsurface` is how far light travels under the surface, in metres: skin 0.008, marble 0.01,
+  wax 0.02, leaves 0.002. Shadows get soft edges and thin parts glow with a light behind them.
+  `subsurface_color` says how far each colour gets (skin `[1, 0.35, 0.2]`); without it, as the
+  base colour. Rays probe the body around each pixel (Burley's diffusion), at any quality, so
+  such objects take longer. Metal and glass ignore it. Light passes only through the object
+  itself, and what is seen in a mirror or through glass is drawn without it.
+- GLB carries coat and sheen as `KHR_materials_clearcoat` and `KHR_materials_sheen`, USD the
+  coat only. `subsurface` in GLB and all three in FBX are kept for this engine; other programs
+  show the plain colour.
 
 Tracing runs on the CPU. On the build machine (4 cores, llvmpipe), against the cube-map
 probes it replaced, at `high`: the smooth shapes scene 1.4 s (was 1.5 s), the reading corner
@@ -673,7 +723,7 @@ keyframes:
 - It goes on from where the character is at frame `from`, and blends out of what it was doing.
   Keys of other joints (fingers, faces) stay. `in_place: true` walks on the spot, for games.
 - The result is ordinary joint keyframes: undo takes them back, GLB carries them.
-- Not covered: animals, and walking around obstacles by itself. Plan the way with the points in
+- Not covered: walking around obstacles by itself. Plan the way with the points in
   `to`.
 
 ### Hands that hold things

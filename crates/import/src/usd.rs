@@ -1612,6 +1612,7 @@ impl<'a> Reader<'a> {
             alpha_cutoff: None,
             transmission: 0.0,
             ior: 1.5,
+            finish: Finish::default(),
             double_sided: true,
             textures: Vec::new(),
         };
@@ -1751,6 +1752,8 @@ impl<'a> Reader<'a> {
             }
             None => {}
         }
+        out.finish.coat = first("clearcoat").unwrap_or(0.0);
+        out.finish.coat_roughness = first("clearcoatRoughness").unwrap_or(0.01);
         let cut = first("opacityThreshold").filter(|t| *t > 0.0);
         let through = 1.0 - first("opacity").unwrap_or(1.0).clamp(0.0, 1.0);
         match inputs.get("opacity") {
