@@ -140,7 +140,7 @@ impl Poses {
     pub(super) fn at(&self, i: usize) -> &Pose {
         &self.0[i.min(self.0.len() - 1)]
     }
-    fn places(&self, id: &str) -> Option<(Vec<Place>, DVec3)> {
+    pub(super) fn places(&self, id: &str) -> Option<(Vec<Place>, DVec3)> {
         let mut out = Vec::with_capacity(self.0.len());
         let (_, scale) = taken_apart(&self.0[0].world[id])?;
         for p in &self.0 {
@@ -1206,7 +1206,7 @@ fn blocks_name(of: &HashMap<String, usize>, k: usize) -> &str {
     first.max_by_key(|(_, v)| **v).map_or("?", |(n, _)| n)
 }
 
-fn extent(scene: &Scene, id: &str) -> f64 {
+pub(super) fn extent(scene: &Scene, id: &str) -> f64 {
     let mesh = scene.nodes[id].mesh.as_ref();
     let b = mesh.map(|m| scene.meshes[m].local_bounds);
     b.filter(|b| !b.is_empty())

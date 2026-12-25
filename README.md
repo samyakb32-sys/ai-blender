@@ -1460,6 +1460,32 @@ another give the inside a mesh of its own. `pull` needs points where it pulls: u
   file. If its faces have no tags, they get the names of their materials: `{"materials":{"Eyes":"green"}}` then
   changes one of them. Only pieces that move differently (other shapes or bones) stay nodes of their own.
 
+### Open sea
+
+![A sailing boat, a buoy and another boat far away on a sea with white caps](docs/images/ocean.jpg)
+![The same as a clip that starts again without a jump](docs/images/ocean.gif)
+*`examples/ocean.jsonl`: one `mesh.ocean`; both boats and the buoy are in its `floats`*
+
+```json
+{"op":"mesh.ocean","id":"sea","wind":10,"heading_deg":65,"foam":1.5,"to":180,"repeat":true,"floats":["boat","buoy"]}
+```
+
+- `wind` (m/s) makes the waves, as long and high as in nature: 2 is a calm lake, 5 half a metre, 8 1.4 m with the
+  first white caps, 12 three metres, 18 a storm. `height` changes only how high they are.
+- It goes to the horizon (`reach`, 2000 m) and its net is finest at `at`: put that where the camera looks. No bottom
+  and no shore; rocks and land stand in it.
+- `floats` ride on it: they heave, roll and drift, on top of the way they go with `node.move`. Place them as they lie in
+  calm water. A boat without a deck shows water inside.
+- `foam` makes a second mesh, `ID_foam`, for a white material. `repeat` makes a clip without a jump.
+- Its look is up to the material: dark, smooth, and small ripples as bumps (a picture covers 10 m):
+  `{"op":"material.nodes","id":"water","base_color":[0.01,0.05,0.07],"roughness":0.1,"tile":10,"height":"0.05*noise(uv*vec3(9,14,1)) + 0.03*noise(uv*vec3(26,34,1) + 3)"}`.
+  `quality: "high"` mirrors what stands on it.
+- In files it is heavy: with `detail` 64, `reach` 200 and without foam a GLB of six seconds has 9 MB instead of hundreds. Render with `"ground":false`.
+
+The waves are a sum of 132, each at the speed of its length (spectrum of Pierson and Moskowitz, Gerstner's motion). Checked:
+heights as the wind makes them within 12 %, things float where the water is. They do not break onto a beach, and ships
+make no wake; `mesh.liquid` is for splashes and surf.
+
 ### Things that float
 
 ![Ice cubes drop into tea and come up again](docs/images/floating.gif)
@@ -2091,7 +2117,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

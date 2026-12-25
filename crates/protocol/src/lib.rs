@@ -142,6 +142,8 @@ pub enum Op {
     VolumeSmoke(VolumeSmoke),
     #[serde(rename = "mesh.rope")]
     MeshRope(MeshRope),
+    #[serde(rename = "mesh.ocean")]
+    MeshOcean(MeshOcean),
     #[serde(rename = "mesh.particles")]
     MeshParticles(MeshParticles),
     #[serde(rename = "volume.create")]
@@ -276,6 +278,7 @@ impl Op {
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::VolumeSmoke(_) => "volume.smoke",
             Op::MeshRope(_) => "mesh.rope",
+            Op::MeshOcean(_) => "mesh.ocean",
             Op::MeshParticles(_) => "mesh.particles",
             Op::VolumeCreate(_) => "volume.create",
             Op::VolumeDelete(_) => "volume.delete",
@@ -2528,6 +2531,61 @@ pub struct MeshRope {
     /// What a long one lies on. Default: at y = 0, or at its lowest end if that is lower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor: Option<PhysicsFloor>,
+}
+
+/// Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The
+/// result is a mesh in world coordinates: show it with a `node.create` without a transform, and a
+/// dark blue-green smooth material (`[0.01,0.05,0.07,1]`, roughness 0.12). It has no bottom and no
+/// shore; land and rocks simply stand in it. `mesh.liquid` is for water in vessels, splashes and surf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshOcean {
+    pub id: String,
+    /// Metres per second, 0.5 to 25, default 7. 2: a calm lake; 5: a breeze, waves of half a metre;
+    /// 8: 1.4 m and white caps; 12: 3 m, rough; 18: a storm with 7 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<f64>,
+    /// Where the waves run to: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_deg: Option<f64>,
+    /// Metres from trough to crest of the higher waves, if not what the wind makes; up to 2.5 times that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// How sharp the crests are, 0 to 1. Default 0.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choppy: Option<f64>,
+    /// The level of the calm water, and the place where its net is finest: what the camera looks
+    /// at. Default `[0, 0, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Metres from `at` to its edge, 5 to 20000. Default 2000: the horizon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<f64>,
+    /// Points on every ring of its net, 32 to 512. Default 200: cells of 3 cm at one metre
+    /// from `at`, 30 cm at ten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// First frame of the motion, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame of the motion. Without `from` and `to` it stands still, for one picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// The last frame is as the first, for a GIF that goes on and on. Best with 6 seconds or more.
+    /// Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<bool>,
+    /// White caps, a second mesh `ID_foam` to show with a white material: 1 is as much as such a
+    /// wind makes (nearly none below 6 m/s), up to 20. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foam: Option<f64>,
+    /// Nodes that ride on it: they get keyframes that heave, roll and drift with the waves, on top of
+    /// the way they already go (`node.move`). Place them as they lie in calm water.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floats: Vec<String>,
+    /// Another number, another sea. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// Sparks, embers, rain, snow, dust, confetti, or copies of a mesh (leaves, coins): many small
@@ -6299,6 +6357,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "volume.smoke" => {
             r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
         }
+        "mesh.ocean" => {
+            r#"{"op":"mesh.ocean","id":"sea","wind":8,"heading_deg":60,"foam":1,"to":240,"repeat":true,"floats":["boat"]}"#
+        }
         "mesh.rope" => {
             r#"{"op":"mesh.rope","id":"cable","a":[-2,3,0],"b":{"node":"lamp"},"length":4.5,"radius":0.01,"to":90}"#
         }
@@ -6404,6 +6465,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         }
         "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
         | "fade.in" | "fade.out" => "node.fade",
+        "mesh.sea" | "mesh.waves" | "mesh.lake" | "ocean.create" | "water.create" => "mesh.ocean",
         "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"
         | "mesh.wire" | "rope.create" => "mesh.rope",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",

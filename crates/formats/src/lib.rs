@@ -427,6 +427,15 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 let n = b.floats(&less(&shape.normals, &d.normals), "VEC3", 3, None, false);
                 targets.push(json!({"POSITION": p, "NORMAL": n}));
             }
+            let size = targets.len() * d.positions.len() * 24;
+            if size > 100_000_000 {
+                warnings.push(format!(
+                    "mesh '{id}' moves through {} shapes of {} points, {} MB of the file; make it with less detail or fewer frames for a smaller one",
+                    targets.len(),
+                    d.positions.len(),
+                    size / 1_000_000
+                ));
+            }
             morphs.insert(id, (times, targets));
         }
         if let Some(named) = &asset.shapes {
