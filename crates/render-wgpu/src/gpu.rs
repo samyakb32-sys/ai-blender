@@ -156,6 +156,10 @@ pub struct FrameUniform {
     /// Smoke and fire: nearest and farthest depth, and one over the size of the picture in
     /// pixels (0: none).
     pub volume: [f32; 4],
+    /// Hazy air (`haze::Air`): share of light a metre takes, one over the height that thins it.
+    pub haze: [f32; 4],
+    /// Its colour (w 1), or that of the horizon.
+    pub haze_tint: [f32; 4],
 }
 
 /// Per draw vertex: four joint indices and four weights.

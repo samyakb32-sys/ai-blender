@@ -842,6 +842,7 @@ pub struct ViewSetup<'a> {
     pub around: crate::sky::Around<'a>,
     /// Shadow maps of directional lights in use.
     pub sun_shadows: &'a [SunShadow],
+    pub air: crate::haze::Air,
     /// Corner of the image of traced reflections and glass, if there is one.
     pub shine_at: Option<[u32; 2]>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
@@ -909,6 +910,8 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             u.light_color[i][3] = k as f32 + 1.0;
         }
     }
+    u.haze = [v.air.takes, v.air.thins, 0.0, 0.0];
+    u.haze_tint = v.air.tint.to_array();
     u.gi[0] = v.gi_texel as f32;
     if v.eye.w == 0.0 {
         // As at 40 degrees where the picture is as high.

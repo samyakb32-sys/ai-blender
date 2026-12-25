@@ -144,6 +144,8 @@ pub struct Lighting<'a> {
     /// Factor for the light from around, and what is there.
     pub env: f32,
     pub around: sky::Around<'a>,
+    /// What far things pale into, for what is seen by mirrors and through glass.
+    pub air: crate::haze::Air,
     /// Per light: shadow rays stop this far from a point light, like its shadow map's near plane.
     pub near: &'a [f32],
     /// Per light: the rectangle of an area light.
@@ -1928,6 +1930,11 @@ mod tests {
         exposure: 1.0,
         env: 1.0,
         around: sky::Around::None,
+        air: crate::haze::Air {
+            takes: 0.0,
+            thins: 0.0,
+            tint: glam::Vec4::ZERO,
+        },
         near: &[],
         panels: &[],
     };

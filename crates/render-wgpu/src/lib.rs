@@ -28,11 +28,13 @@ mod alpha;
 mod ao;
 mod area;
 mod blur;
+mod clouds;
 mod drawn;
 mod gi;
 mod glow;
 mod gpu;
 mod grade;
+mod haze;
 mod output;
 mod photo;
 mod prep;
@@ -426,15 +428,25 @@ fn render(
             match sun {
                 Some(sun) => {
                     let of = |l: &prep::RenderLight| (l.sun_dir(), l.color, l.intensity);
-                    let of = (of(sun), moon.map(of));
+                    let of = (of(sun), moon.map(of), job.clouds);
                     let key = blake3::hash(format!("{of:?}").as_bytes());
                     let ground = Vec3::from_slice(&prep::GROUND_COLOR[..3]);
-                    Some(gpu.sky(key, |_| Ok((sky::SkyMap::new(sun, moon, ground), None)))?)
+                    Some(gpu.sky(key, |_| {
+                        let map = sky::SkyMap::new(sun, moon, ground, job.clouds.as_ref());
+                        Ok((map, None))
+                    })?)
                 }
                 None => None,
             }
         }
     };
+    if let Some(c) = job.clouds.as_ref().map(sky::closed).filter(|c| *c > 0.0) {
+        // Little of the sun comes straight through.
+        for l in lights.iter_mut().filter(|l| l.is_sun() || l.moon.is_some()) {
+            l.intensity *= 1.0 - 0.97 * c;
+            l.key_lux *= 1.0 - 0.97 * c;
+        }
+    }
     let sky = kept.as_ref().map(|k| &k.map);
     let sky_view = kept.as_ref().map(|k| k.view.clone());
     let ev100 = job.exposure_ev100.unwrap_or_else(|| {
@@ -467,6 +479,7 @@ fn render(
         (_, "flat") => sky::Around::Flat,
         _ => sky::Around::Studio,
     };
+    let air = haze::Air::new(job.haze.as_ref());
     let ground_color = match around.photo() {
         Some(p) => p.ground.extend(1.0).to_array(),
         None => prep::GROUND_COLOR,
@@ -858,6 +871,7 @@ fn render(
                     lights: &lights,
                     exposure,
                     env: env as f32,
+                    air,
                     around,
                     near: &near,
                     panels: &panels,
@@ -955,6 +969,7 @@ fn render(
                         tonemap: job.tonemap,
                         shine_at: shine.as_ref().map(|s| s.at),
                         lamp_shadows: &lamp_shadows,
+                        air,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                         traced_panels,
                         background,

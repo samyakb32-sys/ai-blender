@@ -1493,9 +1493,9 @@ make no wake; `mesh.liquid` is for splashes and surf.
 *`examples/landscape.jsonl`: two `mesh.terrain`, trees by `node.scatter`, the car by `node.move`, the sea by `mesh.ocean`*
 
 ```json
-{"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13,"height":1.2}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7}]},
+{"op":"mesh.terrain","id":"land","kind":"valley","size":[600,600],"height":150,"level":[{"at":[-24,120],"radius":13,"height":1.2}],"roads":[{"path":[[10,290],[14,60],[0,-290]],"width":7,"lines":true}]},
 {"op":"node.create","id":"ground","mesh":"land","material":"white"},
-{"op":"node.create","id":"road","mesh":"land_road","material":"asphalt"},
+{"op":"node.create","id":"road","mesh":"land_road","material":"white"},
 {"op":"node.scatter","id":"pine","on":"ground","count":1500,"between_y":[3,80],"groves":90,"max_slope_deg":38,"avoid":["road","house"],"clear":3}
 ```
 
@@ -1509,6 +1509,9 @@ make no wake; `mesh.liquid` is for splashes and surf.
 - `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
   roads and houses (`avoid`, `clear`).
 - An `island` has its beach at y = 0, where `mesh.ocean` lies, and the sea floor beyond.
+
+- `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
+  gets a white material too.
 
 It is one surface of heights: no caves and no overhangs. No rivers or lakes with water in them are made (a plane or
 `mesh.liquid` can be put there), and right before the camera the cells show: give it more `detail`, or put a smaller
@@ -1744,6 +1747,26 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
 - `"hdri":{"path":"place.hdr"}` puts a real place around the scene instead, see below.
 - Clouds are `volume.create` (see [Smoke, fire, clouds and fog](#smoke-fire-clouds-and-fog)). GLB has no sky; sun
   and moon are exported as directional lights.
+
+### Clouds and haze
+
+```json
+{"kind":"render","camera":"cam","preset":"sky","clouds":0.35,"haze":2200}
+```
+
+(The two pictures under [Landscapes](#landscapes) have both.)
+
+- `clouds`: the share of the sky they cover. `0.2` a few white heaps, `0.5` half the sky, `1` closed and grey: then the
+  sun is hidden and there are hardly any shadows. As an object: `kind` (`heaps`, or `wisps`: thin streaks high up),
+  `cover`, `height` in metres, `seed` for another sky. They are seen behind everything, in mirrors, water and glass,
+  and they light the scene.
+- `haze`: how far one sees, in metres. Far things pale into the colour of the horizon, which gives landscapes and
+  streets their depth: `10000` a summer's day, `2000` mist, `300` fog. As an object: `visibility`, `top` for ground fog
+  (metres of height at which it has thinned to a third, so that hills stand out of it) and `color` for dust, smoke or
+  murky water. It works with every preset and with photos.
+
+The clouds stand still, do not come nearer when the camera flies, and throw no shadows on the land. Haze has no beams of
+light in it (for those, `volume.create`). A sky with clouds takes a few seconds to work out, once for all pictures that show it.
 
 ### Night
 

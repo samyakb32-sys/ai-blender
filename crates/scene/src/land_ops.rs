@@ -154,8 +154,15 @@ pub fn mesh_terrain(
     ch.create(&o.id);
     if !land.roads.is_empty() {
         let mut strip = Mesh::default();
-        for (r, way) in land.roads.iter().zip(&ways) {
-            pave(&mut strip, way, r.width, field.cell);
+        for ((r, way), asked) in land.roads.iter().zip(&ways).zip(&o.roads) {
+            pave(&mut strip, way, r.width, field.cell, asked.lines);
+        }
+        if o.roads.iter().any(|r| r.lines) {
+            ch.notes.push(format!(
+                "{road_id} has its own colours: show it with a white material"
+            ));
+        } else {
+            strip.colors.clear();
         }
         scene.meshes.insert(road_id.clone(), MeshAsset::new(strip));
         ch.create(&road_id);
@@ -163,8 +170,14 @@ pub fn mesh_terrain(
     Ok(())
 }
 
+const ASPHALT: [f32; 3] = [0.05, 0.05, 0.054];
+const PAINT: [f32; 3] = [0.72, 0.72, 0.7];
+
 /// The surface of a road along its middle. Its picture is as long as the road is wide.
-fn pave(out: &mut Mesh, way: &[DVec3], width: f64, cell: f64) {
+fn pave(out: &mut Mesh, way: &[DVec3], width: f64, cell: f64, lines: bool) {
+    if lines {
+        return pave_lined(out, way, width, cell);
+    }
     let start = out.positions.len() as u32;
     let lift = (0.01 * width).max(0.02 * cell);
     let mut long = 0.0;
@@ -181,6 +194,7 @@ fn pave(out: &mut Mesh, way: &[DVec3], width: f64, cell: f64) {
         out.positions.push((*p - side + up).to_array());
         out.positions.push((*p + side + up).to_array());
     }
+    out.colors.resize(out.positions.len(), ASPHALT);
     for i in 0..way.len().saturating_sub(1) {
         let k = start + 2 * i as u32;
         out.faces.push(Face {
@@ -193,5 +207,69 @@ fn pave(out: &mut Mesh, way: &[DVec3], width: f64, cell: f64) {
             ],
             tag: None,
         });
+    }
+}
+
+/// The same with lines painted on it, for a road 6 m wide 12 cm, with dashes of 3 m.
+fn pave_lined(out: &mut Mesh, way: &[DVec3], width: f64, cell: f64) {
+    let k = width / 6.0;
+    let (paint, dash, every, edge) = (0.12 * k, 3.0 * k, 7.5 * k, width / 2.0);
+    let up = DVec3::Y * (0.01 * width).max(0.02 * cell);
+    // Places along it: middle, half the way across, metres from its start.
+    let mut at: Vec<(DVec3, DVec3, f64)> = Vec::new();
+    let mut long = 0.0;
+    for (i, p) in way.iter().enumerate() {
+        let (a, b) = (way[i.saturating_sub(1)], way[(i + 1).min(way.len() - 1)]);
+        let side = DVec3::new(-(b.z - a.z), 0.0, b.x - a.x);
+        let side = side.try_normalize().unwrap_or(DVec3::X);
+        if let Some(&(q, s, from)) = at.last().filter(|_| i > 0) {
+            long += p.distance(way[i - 1]);
+            // Where dashes begin and end in between.
+            let first = (from / every).floor() as i64;
+            for n in first..=(long / every) as i64 {
+                for cut in [n as f64 * every, n as f64 * every + dash] {
+                    if cut > from + 1e-6 * k && cut < long - 1e-6 * k {
+                        let t = (cut - from) / (long - from);
+                        let s = s.lerp(side, t).try_normalize().unwrap_or(side);
+                        at.push((q.lerp(*p, t), s, cut));
+                    }
+                }
+            }
+        }
+        at.push((*p, side, long));
+    }
+    let bounds = [
+        -edge,
+        -edge + 2.0 * paint,
+        -edge + 3.0 * paint,
+        -paint / 2.0,
+        paint / 2.0,
+        edge - 3.0 * paint,
+        edge - 2.0 * paint,
+        edge,
+    ];
+    for (n, across) in bounds.windows(2).enumerate() {
+        for w in at.windows(2) {
+            let middle = (w[0].2 + w[1].2) / 2.0;
+            let painted = match n {
+                1 | 5 => true,
+                3 => middle.rem_euclid(every) < dash,
+                _ => false,
+            };
+            let start = out.positions.len() as u32;
+            let mut uvs = Vec::with_capacity(4);
+            for (e, a) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
+                let (p, side, far) = w[e];
+                out.positions.push((p + side * across[a] + up).to_array());
+                uvs.push([(across[a] / width + 0.5) as f32, (far / width) as f32]);
+            }
+            let color = if painted { PAINT } else { ASPHALT };
+            out.colors.resize(out.positions.len(), color);
+            out.faces.push(Face {
+                indices: vec![start, start + 1, start + 2, start + 3],
+                uvs,
+                tag: None,
+            });
+        }
     }
 }

@@ -906,7 +906,7 @@ impl<'a> Tracer<'a> {
             }
         }
         let Some(mut h) = hit else {
-            return self.nothing(dir, p.straight);
+            return self.nothing(org, dir, p.straight);
         };
         // A glass on a table: both are at the same place, and rounding would say which is met
         // first. It is always the glass that ends.
@@ -930,7 +930,7 @@ impl<'a> Tracer<'a> {
         // Out of the bottom of a glass that stands on it the floor is still seen.
         let bare = self.bare_floor && p.straight && p.inside.object().is_none();
         if bare && self.scene.object(h.tri).ground {
-            return self.nothing(dir, true);
+            return self.nothing(org, dir, true);
         }
         let mut c = self.shade(&s, dir, p);
         if let Some(k) = p.inside.object().and_then(|o| {
@@ -938,6 +938,10 @@ impl<'a> Tracer<'a> {
             o.source.absorbs
         }) {
             c *= (-k * h.t).exp();
+        }
+        if self.light.air.is_there() && p.inside.object().is_none() {
+            let through = self.light.air.through(org, dir, h.t);
+            c = self.air_light(dir).lerp(c, through);
         }
         if let Some(photo) = self.light.around.photo() {
             if self.scene.object(h.tri).ground && self.background.is_none() {
@@ -953,7 +957,7 @@ impl<'a> Tracer<'a> {
         if s.cover >= 1.0 {
             return c;
         }
-        let behind = self.nothing(dir, p.straight);
+        let behind = self.nothing(org, dir, p.straight);
         if !p.straight {
             return behind.lerp(c, s.cover);
         }
@@ -966,12 +970,21 @@ impl<'a> Tracer<'a> {
     }
 
     /// What is seen where there is no surface.
-    fn nothing(&self, dir: Vec3, straight: bool) -> Vec3 {
+    fn nothing(&self, org: Vec3, dir: Vec3, straight: bool) -> Vec3 {
         if let Some(b) = self.background.filter(|_| straight) {
             b
         } else {
-            self.light.around.light(dir, 0.0) * self.light.env
+            let c = self.light.around.light(dir, 0.0) * self.light.env;
+            let through = self.light.air.through(org, dir, f32::INFINITY);
+            if through < 1.0 {
+                return self.air_light(dir).lerp(c, through);
+            }
+            c
         }
+    }
+
+    fn air_light(&self, dir: Vec3) -> Vec3 {
+        self.light.air.light(&self.light.around, dir) * self.light.env
     }
 
     /// Light from about direction `d` at a surface, without following a ray.

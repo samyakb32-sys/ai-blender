@@ -63,6 +63,11 @@ struct Frame {
     // Smoke and fire: nearest and farthest depth in `veil`; one over the size of the picture
     // in pixels (0: none).
     volume: vec4<f32>,
+    // Hazy air (haze.rs): share of light a metre takes away at y = 0 (0: none); one over the
+    // height that thins it to a third (0: as thick everywhere).
+    haze: vec4<f32>,
+    // Its colour (w 1), or that of the horizon.
+    haze_tint: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -332,7 +337,7 @@ fn softbox(d: vec3<f32>, c: vec3<f32>, radius2: f32, power: f32, rough: f32) -> 
 
 // Relative environment radiance in direction d, prefiltered for `rough` (1 = diffuse).
 // The sky in direction `d`: `SkyMap::level` in sky.rs.
-fn sky_level(d: vec3<f32>, level: i32) -> vec3<f32> {
+fn sky_level(d: vec3<f32>, level: i32) -> vec4<f32> {
     let below = i32(textureDimensions(sky_map).y) - 32;
     var size = vec2<i32>(i32(textureDimensions(sky_map).x), below);
     var corner = vec2<i32>(0);
@@ -346,10 +351,10 @@ fn sky_level(d: vec3<f32>, level: i32) -> vec3<f32> {
     let y = clamp(row * f32(size.y) - 0.5, 0.0, f32(size.y - 1));
     let i = (vec2<i32>(i32(floor(x)), i32(floor(x)) + 1) + size.x) % size.x;
     let j = min(vec2<i32>(i32(y), i32(y) + 1), vec2<i32>(size.y - 1));
-    let a = textureLoad(sky_map, corner + vec2<i32>(i.x, j.x), 0).rgb;
-    let b = textureLoad(sky_map, corner + vec2<i32>(i.y, j.x), 0).rgb;
-    let c = textureLoad(sky_map, corner + vec2<i32>(i.x, j.y), 0).rgb;
-    let e = textureLoad(sky_map, corner + vec2<i32>(i.y, j.y), 0).rgb;
+    let a = textureLoad(sky_map, corner + vec2<i32>(i.x, j.x), 0);
+    let b = textureLoad(sky_map, corner + vec2<i32>(i.y, j.x), 0);
+    let c = textureLoad(sky_map, corner + vec2<i32>(i.x, j.y), 0);
+    let e = textureLoad(sky_map, corner + vec2<i32>(i.y, j.y), 0);
     return mix(mix(a, b, fract(x)), mix(c, e, fract(x)), fract(y));
 }
 
@@ -358,7 +363,7 @@ fn environment(d: vec3<f32>, rough: f32) -> vec3<f32> {
     if (preset > 2.5) {
         let l = clamp(rough, 0.0, 1.0) * 4.0;
         let i = min(i32(l), 3);
-        return mix(sky_level(d, i), sky_level(d, i + 1), l - f32(i));
+        return mix(sky_level(d, i), sky_level(d, i + 1), l - f32(i)).rgb;
     }
     if (preset < 0.5) {
         return vec3<f32>(0.0);
@@ -1142,6 +1147,61 @@ fn veiled(clip: vec4<f32>, depth: f32) -> vec4<f32> {
     return textureSampleLevel(veil, smooth_sampler, at, 0.0);
 }
 
+fn haze_at(y: f32) -> f32 {
+    return exp(min(-frame.haze.y * y, 3.0));
+}
+
+// Share of light that gets to `eye` from `far` metres along `d` (`Air::through`; below 0: from
+// beyond everything).
+fn through_air(eye: vec3<f32>, d: vec3<f32>, reach: f32) -> f32 {
+    if (frame.haze.x <= 0.0) {
+        return 1.0;
+    }
+    var far = reach;
+    if (far < 0.0 && d.y < 0.0) {
+        // The land that goes on below the horizon.
+        far = select(1e9, eye.y / -d.y, eye.y > 0.0);
+    }
+    if (far < 0.0 && frame.haze.y == 0.0) {
+        return 1.0;
+    }
+    if (frame.haze.y == 0.0) {
+        return exp(-frame.haze.x * far);
+    }
+    let rise = frame.haze.y * d.y;
+    var length = 0.0;
+    if (far < 0.0) {
+        length = haze_at(eye.y) / max(rise, 1e-6);
+    } else if (abs(rise * far) < 1e-2) {
+        length = far * haze_at(eye.y + d.y * far * 0.5);
+    } else {
+        length = (haze_at(eye.y) - haze_at(eye.y + d.y * far)) / rise;
+    }
+    return exp(-frame.haze.x * length);
+}
+
+// Light of the haze in direction `d` (`Air::light`).
+fn air_light(d: vec3<f32>) -> vec3<f32> {
+    let c = environment(normalize(normalize(vec3<f32>(d.x, 0.0, d.z + 1e-9)) + vec3<f32>(0.0, 0.004, 0.0)), 0.0) * frame.env.x;
+    if (frame.haze_tint.w > 0.0) {
+        return frame.haze_tint.rgb * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+    return c;
+}
+
+// The light `c` of what is `far` metres away in direction `d`, as it gets here.
+fn hazed(c: vec3<f32>, eye: vec3<f32>, d: vec3<f32>, far: f32) -> vec3<f32> {
+    if (frame.haze.x <= 0.0) {
+        return c;
+    }
+    return mix(air_light(d), c, through_air(eye, d, far));
+}
+
+// Height of the eye over which haze lies before the sky.
+fn eye_for_sky() -> vec3<f32> {
+    return frame.camera_pos.xyz * frame.camera_pos.w;
+}
+
 // What shows in direction `d` where there is nothing.
 fn backdrop(d: vec3<f32>, clip: vec4<f32>) -> vec3<f32> {
     let veil = veiled(clip, 1e30);
@@ -1152,7 +1212,8 @@ fn backdrop(d: vec3<f32>, clip: vec4<f32>) -> vec3<f32> {
         // Shown as it is, so the smoke is mapped alone.
         return min(frame.background.rgb * veil.a + tone_mapped(veil.rgb), vec3<f32>(1.0));
     }
-    return tone_mapped(environment(d, 0.0) * frame.env.x * veil.a + veil.rgb);
+    let c = hazed(environment(d, 0.0) * frame.env.x, eye_for_sky(), d, -1.0);
+    return tone_mapped(c * veil.a + veil.rgb);
 }
 
 fn hash3(p: vec3<f32>) -> vec3<f32> {
@@ -1246,8 +1307,13 @@ fn fs_sky(in: SkyOut) -> ColorOut {
     var sun = 1.0 - smoothstep(1.0 - width, 1.0 + width, off);
     // The ground hides it.
     sun = sun * step(0.0, d.y) * step(0.0, dot(d, to_sun));
+    let through = through_air(eye_for_sky(), d, -1.0);
+    if (frame.env.y > 2.5) {
+        // Closed clouds hide it.
+        sun = sun * sky_level(d, 0).a;
+    }
     let veil = veiled(in.clip, 1e30);
-    let disc = frame.disc_color.rgb * veil.a + veil.rgb;
+    let disc = frame.disc_color.rgb * through * veil.a + veil.rgb;
     let px = length(fwidth(d)) * 0.7;
     var out: ColorOut;
     let night = frame.night.x > 0.0 && d.y > 0.0;
@@ -1258,9 +1324,10 @@ fn fs_sky(in: SkyOut) -> ColorOut {
     var hdr = environment(d, 0.0) * frame.env.x;
     var more = vec3<f32>(0.0);
     if (night) {
-        more = night_sky(d, px) * frame.night.x;
+        // Clouds hide the stars.
+        more = night_sky(d, px) * frame.night.x * sky_level(d, 0).a;
     }
-    if (frame.moon_dir.w != 0.0) {
+    if (frame.moon_dir.w != 0.0 && sky_level(d, 0).a > 0.02) {
         let m = frame.moon_dir.xyz;
         let side = normalize(cross(vec3<f32>(0.0, 1.0, 0.0001), m));
         let radius = 0.00465 * frame.moon_color.w;
@@ -1283,7 +1350,7 @@ fn fs_sky(in: SkyOut) -> ColorOut {
         let glow = 0.06 * lit / (1.0 + away * away * 0.4);
         more = more + frame.moon_color.rgb * glow * (1.0 - cover);
     }
-    hdr = mix(hdr + more, frame.disc_color.rgb, sun);
+    hdr = hazed(mix(hdr + more, frame.disc_color.rgb, sun), eye_for_sky(), d, -1.0);
     out.color = vec4<f32>(tone_mapped(hdr * veil.a + veil.rgb), 1.0);
     return out;
 }
@@ -1306,7 +1373,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> ColorOut {
         out.color = vec4<f32>(tone_mapped(land * veil.a + veil.rgb), 1.0);
         return out;
     }
-    let hdr = sh.hdr * veil.a + veil.rgb;
+    let ahead = -to_viewer(in.world_pos);
+    let far = in.view_depth / max(dot(ahead, -vec3<f32>(frame.view[0].z, frame.view[1].z, frame.view[2].z)), 1e-3);
+    let hdr = hazed(sh.hdr, in.world_pos - ahead * far, ahead, far) * veil.a + veil.rgb;
     var ldr = tone_mapped(hdr);
     if (sh.plain > 0.5) {
         ldr = min(sh.hdr * veil.a + tone_mapped(veil.rgb), vec3<f32>(1.0));

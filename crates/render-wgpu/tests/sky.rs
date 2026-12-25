@@ -160,3 +160,139 @@ fn the_floor_goes_over_into_the_ground() {
         assert!((0..3).all(|k| (a[k] - b[k]).abs() <= 6), "{y}: {a:?} {b:?}");
     }
 }
+
+#[test]
+fn clouds_show_behind_everything_and_in_a_mirror() {
+    let Some(rt) = renderer() else { return };
+    let up = look([0.0, 1.0, 0.0], [0.0, 4.0, 4.0]);
+    let grey = |c: [i32; 3]| c[2] - c[0] < 25;
+    let share = |s: &Shot| s.rgb.iter().filter(|c| grey(c.map(i32::from))).count() * 100 / (N * N);
+    let of = |clouds: Value| {
+        let extra = json!({"clouds":clouds});
+        shot(&rt, json!([sun(50.0, 180.0), up]), extra)
+    };
+    let (clear, some, all) = (of(json!(0.0)), of(json!(0.5)), of(json!(1.0)));
+    let shares = [&clear, &some, &all].map(share);
+    assert!(shares[0] == 0 && shares[2] > 95, "{shares:?}");
+    assert!((15..90).contains(&shares[1]), "{shares:?}");
+    // Half a sky of clouds leaves the sun; a closed one is exposed for its own light.
+    assert_eq!(clear.ev, some.ev);
+    assert!(
+        all.ev < clear.ev - 0.5 && all.ev > clear.ev - 4.0,
+        "{}",
+        all.ev
+    );
+    // A mirror on the ground shows the same sky, upside down.
+    let ops = json!([
+        sun(50.0, 180.0),
+        {"op":"material.create","id":"m","base_color":[1,1,1,1],"metallic":1,"roughness":0},
+        {"op":"mesh.plane","id":"p","size":[400,400]},
+        {"op":"node.create","id":"n","mesh":"p","material":"m"},
+        look([0.0, 1.0, 0.0], [0.0, -2.0, 4.0])
+    ]);
+    for traced in [false, true] {
+        let extra = json!({"clouds":0.5,"reflections":traced});
+        let seen = shot(&rt, ops.clone(), extra);
+        let same = (0..N * N).filter(|i| {
+            let (x, y) = (i % N, i / N);
+            let (a, b) = (seen.at(x, y), some.at(x, N - 1 - y));
+            (0..3).all(|k| (a[k] - b[k]).abs() < 30)
+        });
+        let same = same.count() * 100 / (N * N);
+        assert!(same > 85, "{same} of 100 are alike, traced: {traced}");
+    }
+}
+
+#[test]
+fn a_closed_sky_leaves_hardly_any_shadow() {
+    let Some(rt) = renderer() else { return };
+    let ops = json!([
+        sun(35.0, 90.0),
+        {"op":"material.create","id":"m","base_color":[0.6,0.6,0.6,1],"roughness":1},
+        {"op":"mesh.plane","id":"p","size":[400,400]},
+        {"op":"mesh.box","id":"b","size":[1,2,1]},
+        {"op":"node.create","id":"n","mesh":"p","material":"m"},
+        {"op":"node.create","id":"post","mesh":"b","material":"m","translation":[0,1,0]},
+        look([0.0, 8.0, 0.5], [0.0, 0.0, 0.0])
+    ]);
+    let of = |clouds: f64| {
+        let s = shot(&rt, ops.clone(), json!({"clouds":clouds}));
+        // Beside the post: in its shadow, and on the side of the sun.
+        [s.at(26, 48), s.at(70, 48)].map(|c| c.iter().sum::<i32>())
+    };
+    let (sunny, dull) = (of(0.3), of(1.0));
+    assert!(sunny[1] - sunny[0] > 120, "{sunny:?}");
+    assert!((dull[1] - dull[0]).abs() < 30, "{dull:?}");
+    assert!((200..680).contains(&dull[1]), "{dull:?}");
+}
+
+#[test]
+fn far_things_pale_in_haze() {
+    let Some(rt) = renderer() else { return };
+    // Two black walls that look equally large, one ten times as far away.
+    let ops = |eye_y: f64| {
+        json!([
+            sun(40.0, 180.0),
+            {"op":"material.create","id":"m","base_color":[0,0,0,1],"roughness":1},
+            {"op":"mesh.box","id":"near","size":[20,40,1]},
+            {"op":"mesh.box","id":"far","size":[200,400,1]},
+            {"op":"node.create","id":"a","mesh":"near","material":"m","translation":[-12,0,-60]},
+            {"op":"node.create","id":"b","mesh":"far","material":"m","translation":[120,0,-600]},
+            look([0.0, eye_y, 0.0], [0.0, eye_y, -10.0])
+        ])
+    };
+    let sum = |c: [i32; 3]| c.iter().sum::<i32>();
+    let (left, right) = ((24, 46), (72, 46));
+    let of = |eye_y: f64, extra: Value| {
+        let s = shot(&rt, ops(eye_y), extra);
+        [left, right].map(|(x, y)| sum(s.at(x, y)))
+    };
+    let clear = of(2.0, json!({}));
+    let mist = of(2.0, json!({"haze":1000}));
+    let fog = of(2.0, json!({"haze":100}));
+    assert!((clear[0] - clear[1]).abs() < 20, "{clear:?}");
+    assert!(
+        mist[0] > clear[0] + 20 && mist[1] > mist[0] + 150,
+        "{mist:?}"
+    );
+    assert!(fog[1] > 400 && (fog[1] - fog[0]).abs() < 90, "{fog:?}");
+    // Ground fog 3 m deep hides nothing for an eye far above it.
+    let low = json!({"haze":{"visibility":100,"top":3}});
+    let (within, above) = (of(2.0, low.clone()), of(60.0, low));
+    assert!(
+        within[1] > 350 && above[1] < within[1] - 200,
+        "{within:?} {above:?}"
+    );
+    // Red dust.
+    let dust = json!({"haze":{"visibility":300,"color":[1,0.2,0.05]}});
+    let s = shot(&rt, ops(2.0), dust);
+    let c = s.at(right.0, right.1);
+    assert!(c[0] > c[2] + 80, "{c:?}");
+}
+
+#[test]
+fn mistakes_with_clouds_and_haze_are_named() {
+    let rt = Runtime::new(Config::default());
+    for (extra, path) in [
+        (json!({"clouds":2}), "clouds"),
+        (json!({"clouds":0.3,"preset":"studio"}), "clouds"),
+        (json!({"clouds":{"cover":-1}}), "clouds/cover"),
+        (json!({"clouds":{"height":9}}), "clouds/height"),
+        (json!({"haze":0}), "haze"),
+        (json!({"haze":{"visibility":0}}), "haze/visibility"),
+        (json!({"haze":{"visibility":50,"top":0}}), "haze/top"),
+        (
+            json!({"haze":{"visibility":50,"color":[2,0,0]}}),
+            "haze/color",
+        ),
+    ] {
+        let mut out = json!({"kind":"render","camera":"cam"});
+        let more = extra.as_object().unwrap().clone();
+        out.as_object_mut().unwrap().extend(more);
+        let ops = json!([look([0.0, 1.0, 5.0], [0.0; 3])]);
+        let r = rt.apply_value(json!({"version":1,"scene":"s","ops":ops,"outputs":[out]}));
+        let r = serde_json::to_value(r).unwrap();
+        let text = r.to_string();
+        assert!(text.contains(&format!("/outputs/0/{path}\"")), "{text}");
+    }
+}

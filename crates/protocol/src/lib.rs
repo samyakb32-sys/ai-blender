@@ -1078,6 +1078,10 @@ pub struct TerrainRoad {
     /// Default 6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
+    /// White lines along both edges and dashes in the middle. The mesh of the roads then has its
+    /// own colours: show it with a white material.
+    #[serde(default)]
+    pub lines: bool,
 }
 
 /// A landscape as water and wind shape it, in metres about its middle, with its lowest ground (or
@@ -4922,6 +4926,91 @@ pub struct Focus {
     pub f_stop: Option<f64>,
 }
 
+/// Clouds: how much of the sky they cover, or an object.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Clouds {
+    /// 0 to 1: 0.2 a few, 0.5 half the sky, 1 all grey.
+    Cover(f64),
+    With(CloudLook),
+}
+
+impl Clouds {
+    pub fn look(&self) -> CloudLook {
+        match self {
+            Clouds::Cover(c) => CloudLook {
+                cover: Some(*c),
+                ..Default::default()
+            },
+            Clouds::With(l) => *l,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloudLook {
+    /// `heaps` (default): white heaps with flat bottoms, as on a summer's day; closed and grey
+    /// towards `cover` 1. `wisps`: thin veils and streaks high up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CloudKind>,
+    /// Share of the sky, 0 to 1. Default 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<f64>,
+    /// Metres above the ground, 200 to 15000; also makes them larger. Default 1400, `wisps` 8000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Another number, another sky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudKind {
+    #[default]
+    Heaps,
+    Wisps,
+}
+
+/// Hazy air: how far one sees in metres, or an object.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Haze {
+    /// Metres at which a dark hill can just be told from the sky: 300 fog, 2000 mist, 10000 a
+    /// summer's day.
+    Visibility(f64),
+    With(HazeLook),
+}
+
+impl Haze {
+    pub fn look(&self) -> HazeLook {
+        match self {
+            Haze::Visibility(v) => HazeLook {
+                visibility: *v,
+                top: None,
+                color: None,
+            },
+            Haze::With(l) => *l,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HazeLook {
+    /// Metres at which a dark hill can just be told from the sky (at y = 0 with `top`).
+    pub visibility: f64,
+    /// Ground fog: metres above y = 0 at which it has thinned to a third, so that hills stand
+    /// out of it. Left out: as thick everywhere, and the sky stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<f64>,
+    /// Linear RGB 0..1, as bright as the horizon: dust, smoke, murky water. Left out: the colour
+    /// of the horizon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+}
+
 /// A picture that looks drawn: a style, or `{"style", "lines", "line_color", "bands"}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -5151,6 +5240,12 @@ pub struct RenderSettings {
     /// 0 to 4; 0.5 is a film camera's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_blur: Option<f64>,
+    /// Share of the sky, or an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Clouds>,
+    /// Metres one can see, or an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haze: Option<Haze>,
     /// `cartoon`, `ink` or `pencil`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
@@ -5174,10 +5269,15 @@ impl RenderSettings {
         // The scene's shape is not that of a picture all around.
         r.size = r.size.or(self.size.filter(|_| !r.panorama));
         // Whichever of the two the request names wins over the scene's.
-        if r.preset.is_none() && r.hdri.is_none() {
+        let own = r.preset.is_some() || r.hdri.is_some();
+        if !own {
             r.preset.clone_from(&self.preset);
             r.hdri.clone_from(&self.hdri);
         }
+        // The scene's clouds are those of its own sky.
+        let sky = r.hdri.is_none() && r.preset.as_deref().is_none_or(|p| p == "sky");
+        r.clouds = r.clouds.or(self.clouds.filter(|_| sky));
+        r.haze = r.haze.or(self.haze);
         r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
         r.quality = r.quality.or_else(|| self.quality.clone());
         r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
@@ -5238,6 +5338,41 @@ impl RenderRequest {
             return Err(
                 bad("/motion_blur", "must be 0 to 4".into()).with_hint("0.5 is a film camera's.")
             );
+        }
+        if let Some(c) = &self.clouds {
+            let own = |field: &str| match c {
+                Clouds::Cover(_) => "/clouds".to_owned(),
+                Clouds::With(_) => format!("/clouds/{field}"),
+            };
+            if self.hdri.is_some() || self.preset.as_deref().is_some_and(|p| p != "sky") {
+                return Err(bad("/clouds", "clouds need the sky behind them".into())
+                    .with_hint("Use preset \"sky\", with light.sun for the sun."));
+            }
+            let l = c.look();
+            if l.cover.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+                return Err(bad(&own("cover"), "must be 0 to 1".into())
+                    .with_hint("0.2 a few clouds, 0.5 half the sky, 1 all grey."));
+            }
+            if l.height.is_some_and(|v| !(200.0..=15000.0).contains(&v)) {
+                return Err(bad(&own("height"), "must be 200 to 15000 metres".into()));
+            }
+        }
+        if let Some(h) = &self.haze {
+            let own = |field: &str| match h {
+                Haze::Visibility(_) => "/haze".to_owned(),
+                Haze::With(_) => format!("/haze/{field}"),
+            };
+            let l = h.look();
+            if !(0.1..=1e7).contains(&l.visibility) {
+                return Err(bad(&own("visibility"), "must be 0.1 to 1e7 metres".into())
+                    .with_hint("How far one sees: 300 fog, 2000 mist, 10000 a summer's day."));
+            }
+            if l.top.is_some_and(|v| !(0.01..=1e5).contains(&v)) {
+                return Err(bad("/haze/top", "must be 0.01 to 100000 metres".into()));
+            }
+            if (l.color).is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                return Err(bad("/haze/color", "must be 0 to 1 per colour".into()));
+            }
         }
         if let Some(g) = &self.grade {
             let Some(l) = g.look() else {
@@ -5465,6 +5600,17 @@ pub struct RenderRequest {
     /// reflections. Replaces `preset`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri: Option<Hdri>,
+    /// Clouds in the sky (`preset: "sky"`, taken when no preset is named): `0.4`, or an object with
+    /// `kind` (`heaps`, `wisps`), `cover`, `height` and `seed`. Seen behind everything, in
+    /// reflections and as light. They stand still and leave the sun free; with
+    /// `cover` near 1 they hide it, and there are hardly any shadows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Clouds>,
+    /// Air that is not quite clear, so that far things pale and turn blue, and pictures get
+    /// depth: metres one can see (`3000`), or an object with `visibility`, `top` (ground fog)
+    /// and `color`. For mountains, streets in the morning, fog, water that is not clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haze: Option<Haze>,
     /// Camera exposure as EV100. Default: chosen from the strongest light so a white
     /// surface facing it is near full brightness. The value used is reported in
     /// `render.exposure_ev100`; pass it back to match exposure across requests.

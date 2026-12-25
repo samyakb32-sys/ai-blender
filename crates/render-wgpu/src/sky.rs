@@ -4,6 +4,7 @@ use engine3d_protocol::Hdri;
 use engine3d_scene::sky::Sky;
 use glam::{DVec3, Vec3};
 
+use crate::clouds::Field;
 use crate::par;
 use crate::photo::{turned, Photo};
 use crate::prep::{LightKind, RenderLight};
@@ -12,6 +13,8 @@ use crate::prep::{LightKind, RenderLight};
 /// columns go around and the rows from the zenith down, finer near the horizon.
 const SHARP: [usize; 2] = [256, 128];
 const BLURRED: [usize; 2] = [64, 32];
+/// The sharp part where there are clouds.
+const CLOUDED: [usize; 2] = [4096, 1024];
 /// Sky seen from the scene, in cd/m2.
 pub struct SkyMap {
     pub data: Vec<[f32; 4]>,
@@ -126,14 +129,15 @@ fn texel(size: [usize; 2], x: usize, y: usize) -> (Vec3, f32) {
 /// Fill in the four blurred copies below the `sharp` table.
 fn blur(data: &mut [[f32; 4]], sharp: [usize; 2]) {
     // Each copy averages a small version of the sky over the lobe of its roughness.
-    let (by, small) = (sharp[0] / BLURRED[0], BLURRED[0] * BLURRED[1]);
+    let by = [sharp[0] / BLURRED[0], sharp[1] / BLURRED[1]];
+    let small = BLURRED[0] * BLURRED[1];
     let from: Vec<(Vec3, f32, Vec3)> = (0..small)
         .map(|i| {
             let (x, y) = (i % BLURRED[0], i / BLURRED[0]);
             let mut sum = Vec3::ZERO;
             let mut areas = 0.0;
-            for k in 0..by * by {
-                let (x, y) = (x * by + k % by, y * by + k / by);
+            for k in 0..by[0] * by[1] {
+                let (x, y) = (x * by[0] + k % by[0], y * by[1] + k / by[0]);
                 let area = texel(sharp, x, y).1;
                 sum += Vec3::from_slice(&data[y * sharp[0] + x][..3]) * area;
                 areas += area;
@@ -186,6 +190,12 @@ fn scale(sun: &RenderLight, to_sun: DVec3, sky: &Sky) -> f64 {
     }
 }
 
+/// How far the clouds hide the sun: 1 where they leave no gap.
+pub fn closed(of: &engine3d_runtime::Clouds) -> f64 {
+    let heaps = of.kind == engine3d_runtime::CloudKind::Heaps;
+    f64::from(u8::from(heaps)) * ((of.cover - 0.9) / 0.08).clamp(0.0, 1.0)
+}
+
 /// The light to expose for, and the lux of the sky on level ground.
 fn key(sun: &RenderLight, to_sun: DVec3, skylight: DVec3) -> (f64, f64) {
     let lux = skylight.dot(DVec3::new(0.2126, 0.7152, 0.0722));
@@ -197,7 +207,12 @@ impl SkyMap {
     /// The sky around `sun`, made brighter or darker as that light is. The ground below is
     /// `ground` (its colour), lit by both.
     /// Moonlight makes a sky as sunlight does, only that much darker.
-    pub fn new(sun: &RenderLight, moon: Option<&RenderLight>, ground: Vec3) -> SkyMap {
+    pub fn new(
+        sun: &RenderLight,
+        moon: Option<&RenderLight>,
+        ground: Vec3,
+        clouds: Option<&engine3d_runtime::Clouds>,
+    ) -> SkyMap {
         let to_sun = -sun.sun_dir().unwrap_or(DVec3::NEG_Y);
         let sky = Sky::new(to_sun);
         let scale = scale(sun, to_sun, &sky);
@@ -238,17 +253,67 @@ impl SkyMap {
                 data[y * SHARP[0] + x] = c.extend(1.0).to_array();
             }
         }
-        blur(&mut data, SHARP);
+        let mut sharp = SHARP;
+        if let Some(of) = clouds.filter(|c| c.cover > 0.0) {
+            let whole = |l: &RenderLight| DVec3::from_array(l.color) * l.intensity;
+            // Lit by whichever is up. A sun just below the ground still reaches them.
+            let after = (1.0 + to_sun.y * 12.0).clamp(0.0, 1.0);
+            let (dir, shines) = match moon {
+                Some(m) if to_sun.y < -0.08 => {
+                    (-m.sun_dir().unwrap_or(DVec3::NEG_Y), whole(m) * 0.5)
+                }
+                _ => (to_sun, whole(sun) * after),
+            };
+            let field = Field::new(of, dir.normalize(), shines, skylight);
+            let clear = SkyMap {
+                data,
+                sharp,
+                #[cfg(test)]
+                lux: 0.0,
+                key: 0.0,
+                photo: None,
+            };
+            sharp = CLOUDED;
+            let closed = closed(of) as f32;
+            let rows = par::map(sharp[1], |y| {
+                (0..sharp[0])
+                    .map(|x| {
+                        let (d, _) = texel(sharp, x, y);
+                        let c = field.seen(d.as_dvec3());
+                        // The sun and the moon shine as bright as they are set, so no cloud
+                        // stands before them, but where all is closed.
+                        let near = [Some(to_sun), moon.map(|_| dir)];
+                        let near = near.into_iter().flatten().map(|s| s.as_vec3().dot(d));
+                        let off = near.fold(-1.0, f32::max).clamp(-1.0, 1.0).acos();
+                        let t = ((off - 0.02) / 0.1).clamp(0.0, 1.0);
+                        let there = (t * t * (3.0 - 2.0 * t)).max(closed);
+                        let through = 1.0 - (1.0 - c.clear as f32) * there;
+                        let seen = clear.level(d, 0) * through + c.light.as_vec3() * there;
+                        seen.extend(through).to_array()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            data = rows.into_iter().flatten().collect();
+            data.resize(sharp[0] * (sharp[1] + BLURRED[1]), [0.0; 4]);
+        }
+        blur(&mut data, sharp);
         let (key, _lux) = key(sun, to_sun, sky.skylight * scale);
         let key = key.max(moon.map_or(0.0, |m| m.intensity));
-        SkyMap {
+        let mut map = SkyMap {
             data,
-            sharp: SHARP,
+            sharp,
             #[cfg(test)]
             lux: _lux,
             key,
             photo: None,
+        };
+        if let Some(closed) = clouds.map(closed).filter(|c| *c > 0.0) {
+            // No sun to expose for, only what comes down through the clouds.
+            let up = map.at(Vec3::Y, 1.0).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            let lux = f64::from(up) * std::f64::consts::PI;
+            map.key = key * (1.0 - closed) + lux * closed;
         }
+        map
     }
 
     /// Lux on level ground under such a sun: unlike the [`key`](Self::key) it never rises
@@ -380,7 +445,7 @@ mod tests {
             key_lux: lux,
             moon: None,
         };
-        SkyMap::new(&sun, None, Vec3::splat(0.4))
+        SkyMap::new(&sun, None, Vec3::splat(0.4), None)
     }
 
     #[test]

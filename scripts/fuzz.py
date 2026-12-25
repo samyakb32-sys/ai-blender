@@ -94,7 +94,7 @@ START = [
     {"op": "mesh.rope", "id": "m_rs", "look": "spring", "a": [0, 3, 0], "b": {"node": "n_1"}, "coils": 5, "coil_radius": 0.05},
     {"op": "mesh.rope", "id": "m_rc", "look": "chain", "a": {"node": "n_1"}, "length": 0.4, "radius": 0.01},
     {"op": "mesh.terrain", "id": "m_tn", "kind": "island", "size": [40, 30], "detail": 24, "level": [{"at": [2, 3], "radius": 4}],
-     "roads": [{"path": [[-9, 0], [0, 4], [9, 0]], "width": 1}]},
+     "roads": [{"path": [[-9, 0], [0, 4], [9, 0]], "width": 1, "lines": True}]},
     {"op": "mesh.ocean", "id": "m_oc", "wind": 9, "foam": 2, "to": 4, "repeat": True, "detail": 32, "reach": 60, "floats": ["cork"]},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
@@ -222,9 +222,9 @@ class Server:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, bufsize=0,
         )  # fmt: skip
 
-    def ask(self, request):
+    def ask(self, request, limit=15):
         self.p.stdin.write(json.dumps(request).encode() + b"\n")
-        reply, end = bytearray(), time.time() + 15
+        reply, end = bytearray(), time.time() + limit
         while not reply.endswith(b"\n"):
             ready = select.select([self.p.stdout], [], [], max(0, end - time.time()))[0]
             chunk = os.read(self.p.stdout.fileno(), 1 << 20) if ready else b""
@@ -235,12 +235,12 @@ class Server:
                 said = self.err.read().decode(errors="replace")[-300:]
                 self.err.truncate(0)
                 self.start()
-                raise Dead(f"crash: {said}" if ready else "no reply in 15 s")
+                raise Dead(f"crash: {said}" if ready else f"no reply in {limit} s")
             reply += chunk
         return json.loads(reply)
 
-    def apply(self, scene, ops, outputs=()):
-        return self.ask({"version": 1, "scene": scene, "ops": ops, "outputs": list(outputs)})
+    def apply(self, scene, ops, outputs=(), limit=15):
+        return self.ask({"version": 1, "scene": scene, "ops": ops, "outputs": list(outputs)}, limit)
 
     def stop(self):
         self.p.stdin.close()
@@ -275,6 +275,8 @@ class Gen:
             if name == "volume.smoke":
                 op["to"] = 3
                 op.setdefault("lead_in", 0.1)
+        if name == "mesh.terrain":
+            op.setdefault("detail", 32)
         if name == "material.nodes":
             op["size"] = 64
         if name == "node.break":
@@ -441,7 +443,7 @@ def fuzz_ops(server, rng, end):
         with_all = rng.random() < 0.2
         ops = START if with_all else LIGHT
         scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15]), ops), []
-        start = server.apply(scene, ops)
+        start = server.apply(scene, ops, limit=90)  # one of each: 10 s in a debug build
         if not start["ok"]:  # else everything below would be tried on an empty scene
             raise SystemExit(f"the start scene is refused: {json.dumps(start['error'])}")
         before = start["scene_hash"]

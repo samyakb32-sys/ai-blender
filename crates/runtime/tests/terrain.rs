@@ -74,6 +74,39 @@ fn an_island_lies_in_the_sea_and_colours_can_be_left_out() {
 }
 
 #[test]
+fn a_road_with_lines_has_its_own_colours() {
+    let rt = Runtime::new(Config::default());
+    let v = ask(
+        &rt,
+        json!([{"op":"mesh.terrain","id":"h","kind":"hills","detail":64,"roads":[
+            {"path":[[-100,0],[0,30],[100,0]],"width":6,"lines":true},
+            {"path":[[0,-100],[0,-60]]}]}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let s = rt.session("s").lock().unwrap().snapshot();
+    let m = &s.meshes["h_road"].mesh;
+    assert_eq!(m.colors.len(), m.positions.len());
+    let area = |f: &engine3d_geometry::Face| {
+        let p: Vec<glam::DVec3> = f
+            .indices
+            .iter()
+            .map(|i| m.positions[*i as usize].into())
+            .collect();
+        (p[2] - p[0]).cross(p[3] - p[1]).length() / 2.0
+    };
+    let (mut white, mut all) = (0.0, 0.0);
+    for f in &m.faces {
+        all += area(f);
+        if m.colors[f.indices[0] as usize][0] > 0.5 {
+            white += area(f);
+        }
+    }
+    // Two lines of 12 cm, and dashes for 3 of 7.5 m, on a road 6 m wide and some 210 m long.
+    let share = white / (all - 40.0 * 6.0);
+    assert!((share - 0.12 * 2.4 / 6.0).abs() < 0.004, "{share}");
+}
+
+#[test]
 fn what_cannot_be_is_said() {
     let rt = Runtime::new(Config::default());
     for (more, at) in [

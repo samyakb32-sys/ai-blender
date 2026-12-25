@@ -77,6 +77,8 @@ pub struct RenderJob {
     /// A photo all around instead, with the bytes of its file.
     pub hdri: Option<(p::Hdri, Arc<Vec<u8>>)>,
     pub passes: Vec<String>,
+    pub clouds: Option<Clouds>,
+    pub haze: Option<Haze>,
     /// Fixed exposure; `None` lets the renderer choose and report it.
     pub exposure_ev100: Option<f64>,
     /// Where lights change over time: the scene with all of them at their brightest, and the
@@ -109,6 +111,22 @@ pub struct RenderJob {
     /// Colours of the finished picture.
     pub grade: Option<Grade>,
 }
+
+pub use p::CloudKind;
+
+/// Clouds in the sky.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clouds {
+    pub kind: CloudKind,
+    /// Share of the sky.
+    pub cover: f64,
+    /// Metres above the ground.
+    pub height: f64,
+    pub seed: u64,
+}
+
+/// Air that is not quite clear.
+pub use p::HazeLook as Haze;
 
 /// `GradeLook` of the protocol, with what was left out filled in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1003,7 +1021,12 @@ impl Runtime {
                 .with_hint("Passes are color, object_id, depth, base_color, normal and surface."));
             }
         }
-        let preset = req.preset.clone().unwrap_or_else(|| "studio".to_owned());
+        let usual = if req.clouds.is_some() {
+            "sky"
+        } else {
+            "studio"
+        };
+        let preset = req.preset.clone().unwrap_or_else(|| usual.to_owned());
         req.check_look()?;
         if let Some(node) = req.focus.as_ref().and_then(|f| f.node.as_ref()) {
             if !scene.nodes.contains_key(node) {
@@ -1140,6 +1163,21 @@ impl Runtime {
             preset,
             hdri,
             passes,
+            clouds: req.clouds.map(|c| {
+                let l = c.look();
+                let kind = l.kind.unwrap_or_default();
+                let high = match kind {
+                    CloudKind::Heaps => 1400.0,
+                    CloudKind::Wisps => 8000.0,
+                };
+                Clouds {
+                    kind,
+                    cover: l.cover.unwrap_or(0.4),
+                    height: l.height.unwrap_or(high),
+                    seed: l.seed.unwrap_or(1),
+                }
+            }),
+            haze: req.haze.map(|h| h.look()),
             exposure_ev100: req.exposure_ev100,
             brightest: None,
             high_quality,
