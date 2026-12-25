@@ -142,6 +142,7 @@ Four kinds, up to 16 lights in all (more are dropped, strongest first, with a wa
 
 - `light.sun`: the sun at a height above the horizon (`elevation_deg`, `azimuth_deg`), with the
   strength and colour it has there. See [Sky](#sky).
+- `light.moon`: moonlight, and in the sky its disc and stars. See [Night](#night).
 - `light.directional`: a sun of your own. `direction`, `lux` (default 10000). Up to four suns
   cast shadows, the strongest ones with `shadows` on; more light without (with a warning).
 - `light.point`: a bulb. `position`, `lumens` (default 800, a 60 W bulb), optional `range`
@@ -1595,8 +1596,32 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
   clear days (tests in `crates/scene/src/sky.rs`).
 - Below the horizon there is grey land with the colour of the `ground: true` floor, which goes over into it.
 - `"hdri":{"path":"place.hdr"}` puts a real place around the scene instead, see below.
-- Clouds are `volume.create` (see [Smoke, fire, clouds and fog](#smoke-fire-clouds-and-fog)). Not there yet: stars. GLB has no sky; the
-  sun is exported as a directional light.
+- Clouds are `volume.create` (see [Smoke, fire, clouds and fog](#smoke-fire-clouds-and-fog)). GLB has no sky; sun
+  and moon are exported as directional lights.
+
+### Night
+
+![A house by full moon, and a crescent at dusk](docs/images/night.jpg)
+*`examples/night.jsonl`: the same house by full moon, and at dusk with a crescent*
+
+```json
+{"op":"light.moon","id":"moon","elevation_deg":26,"azimuth_deg":205,"size":6}
+{"kind":"render","camera":"cam","preset":"sky"}
+```
+
+- `light.moon` alone makes it night: moonlight with shadows, a deep blue sky, stars, the Milky Way
+  and the moon's disc with its dark plains and a glow around it.
+- `lit` is its phase: 1 full, 0.5 half, 0.1 a crescent, negative with the lit side to the left. It
+  does not have to agree with where the sun is.
+- `size` is its width beside the real one, which looks small in pictures; the default is 2.
+  `lux` is its light: 1, four times that of a real full moon. The eye takes it for blue.
+- With `light.sun` below the horizon as well it is dusk: the first stars show at -4 degrees, all
+  of them at -13. By day the moon is a pale disc.
+- Dim skies stay dim: a picture at dusk or by night comes out up to two stops darker than one by
+  day, so that lit windows and lamps stand out. `exposure_ev100` sets it yourself.
+- `value.animate` moves the moon with `elevation_deg` and `azimuth_deg`, as it does the sun.
+- Stars are made up, not a map of the real ones. Stars and the disc are seen behind everything,
+  but not in mirrors, water or through glass.
 
 ### Photos of real places (HDRI)
 
@@ -1977,7 +2002,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

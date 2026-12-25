@@ -152,6 +152,8 @@ pub enum Op {
     LightDirectional(LightDirectional),
     #[serde(rename = "light.sun")]
     LightSun(LightSun),
+    #[serde(rename = "light.moon")]
+    LightMoon(LightMoon),
     #[serde(rename = "light.point")]
     LightPoint(LightPoint),
     #[serde(rename = "light.spot")]
@@ -287,6 +289,7 @@ impl Op {
             Op::NodeMakeUnique(_) => "node.make_unique",
             Op::LightDirectional(_) => "light.directional",
             Op::LightSun(_) => "light.sun",
+            Op::LightMoon(_) => "light.moon",
             Op::LightPoint(_) => "light.point",
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
@@ -2899,6 +2902,35 @@ pub struct LightSun {
     /// Default 45.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azimuth_deg: Option<f64>,
+    /// Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadows: Option<bool>,
+}
+
+/// The moon: a pale directional light, and with `preset: "sky"` its disc, a deep blue sky around
+/// it and stars. Without a `light.sun`, or with one below the horizon, it is night.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightMoon {
+    pub id: String,
+    /// Height above the horizon in degrees, -18 to 90, default 35. Low it is dim and orange.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_deg: Option<f64>,
+    /// Where it stands, as for `light.sun`: 0 is +Z, 90 is +X, 180 is -Z, in front of a camera
+    /// that looks along -Z. Default 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azimuth_deg: Option<f64>,
+    /// How much of its disc is lit: 1 (default) full, 0.5 half, 0.1 a crescent; negative with the
+    /// lit side to the left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit: Option<f64>,
+    /// Its width beside the real one (half a degree), default 2, up to 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Light high in the sky. The real full moon gives 0.25 lux, films use more: default 1, less
+    /// for a part of the disc. A lamp nearby outshines it; 5 to 20 keeps both visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lux: Option<f64>,
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
@@ -6165,6 +6197,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "texture.create" => {
             r#"{"op":"texture.create","id":"brick","pattern":{"kind":"bricks","repeat":4}}"#
         }
+        "light.moon" => {
+            r#"{"op":"light.moon","id":"moon","elevation_deg":30,"azimuth_deg":200,"lit":0.8,"size":4}"#
+        }
         "mesh.sphere" => r#"{"op":"mesh.sphere","id":"ball","radius":0.5}"#,
         "mesh.cylinder" => {
             r#"{"op":"mesh.cylinder","id":"cone","radius":0.5,"height":1,"top_radius":0}"#
@@ -6186,6 +6221,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
     }
     let meant = match name {
         "mesh.pillow" | "mesh.superellipsoid" => "mesh.cushion",
+        "sky.night" | "sky.stars" | "light.stars" | "light.night" | "moon.create" => "light.moon",
         "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
         "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",

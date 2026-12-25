@@ -221,6 +221,17 @@ pub fn sun(elevation_deg: f64) -> (f64, [f64; 3]) {
     (round(most), (light / most).to_array().map(round))
 }
 
+/// Lux and colour of a moon at this height that gives `lux` high up. The eye takes its light for
+/// blue.
+pub fn moon(elevation_deg: f64, lux: f64) -> (f64, [f64; 3]) {
+    let (low, color) = sun(elevation_deg);
+    let (high, white) = sun(90.0);
+    let blue = [0.62, 0.78, 1.0];
+    let color = [0, 1, 2].map(|k| color[k] / white[k] * blue[k]);
+    let most = color.iter().copied().fold(1e-9, f64::max);
+    (lux * low / high * most, color.map(|c| c / most))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

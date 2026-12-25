@@ -375,6 +375,8 @@ pub struct RenderLight {
     /// Illuminance it gives the scene, in lux: for a point light, at the scene's centre
     /// (no closer than a quarter of the scene's radius). Ranks lights and sets exposure.
     pub key_lux: f64,
+    /// Set for the moon.
+    pub moon: Option<engine3d_scene::model::Moon>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -397,6 +399,11 @@ pub enum LightKind {
 }
 
 impl RenderLight {
+    /// Whether it is one of those that make the day.
+    pub fn is_sun(&self) -> bool {
+        self.moon.is_none() && self.sun_dir().is_some()
+    }
+
     pub fn sun_dir(&self) -> Option<DVec3> {
         match self.kind {
             LightKind::Directional(d) => Some(d),
@@ -454,6 +461,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                 lux,
                 color,
                 shadows,
+                moon,
             } => RenderLight {
                 kind: LightKind::Directional(
                     DVec3::from_array(*direction).normalize_or(DVec3::NEG_Y),
@@ -463,7 +471,9 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                 range: None,
                 radius: 0.0,
                 shadows: *shadows,
-                key_lux: *lux,
+                // By moonlight pictures stay dark.
+                key_lux: if moon.is_some() { lux * MOONLIT } else { *lux },
+                moon: *moon,
             },
             Light::Point {
                 position,
@@ -484,6 +494,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                     radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
                     key_lux: cd / d2,
+                    moon: None,
                 }
             }
             Light::Spot {
@@ -514,6 +525,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                     radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
                     key_lux: cd / d2,
+                    moon: None,
                 }
             }
             Light::Area {
@@ -541,6 +553,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                     shadows: *shadows,
                     // Of a disc as big, seen face on.
                     key_lux: lumens / (std::f64::consts::PI * d2 + w * h),
+                    moon: None,
                 }
             }
         })
@@ -556,8 +569,14 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
     if let Surround::Photo(sun) = &surround {
         all.extend(*sun);
     }
-    if matches!(surround, Surround::Sky) && !all.iter().any(|l| l.sun_dir().is_some()) {
-        let dir = DVec3::new(0.45, -0.8, -0.4).normalize();
+    if matches!(surround, Surround::Sky) && !all.iter().any(RenderLight::is_sun) {
+        // With a moon alone it is night.
+        let night = all.iter().any(|l| l.moon.is_some());
+        let dir = if night {
+            DVec3::from_array([0.0, 0.4, 1.0]).normalize()
+        } else {
+            DVec3::new(0.45, -0.8, -0.4).normalize()
+        };
         let (lux, color) = engine3d_scene::sky::sun((-dir.y).asin().to_degrees());
         all.push(RenderLight {
             kind: LightKind::Directional(dir),
@@ -567,6 +586,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
             radius: 0.0,
             shadows: true,
             key_lux: lux,
+            moon: None,
         });
     }
     all.sort_by(|a, b| b.key_lux.total_cmp(&a.key_lux));
@@ -590,6 +610,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
             radius: 0.0,
             shadows: true,
             key_lux: DEFAULT_LUX,
+            moon: None,
         });
     }
     let suns = all
@@ -691,9 +712,27 @@ pub fn auto_ev100(lights: &[RenderLight], sky: Option<f64>) -> f64 {
     (ev * 1000.0).round() / 1000.0
 }
 
+/// The light to expose for under a sky that gives `lux`: dusk and night stay darker than day,
+/// by up to two stops.
+pub fn dim_sky(lux: f64) -> f64 {
+    let lux = lux.max(1.0);
+    let lost = (300.0 / lux).log2().max(0.0);
+    lux * (2.2 * (1.0 - (-lost / 5.0).exp())).exp2()
+}
+
+/// How much brighter moonlight counts than it is when a picture is exposed: two stops.
+const MOONLIT: f64 = 4.0;
+
+/// The moon of the sky, if it is up.
+pub fn brightest_moon(lights: &[RenderLight]) -> Option<&RenderLight> {
+    let up = |l: &&RenderLight| l.moon.is_some() && l.sun_dir().is_some_and(|d| d.y < 0.0);
+    let moons = lights.iter().filter(up);
+    moons.max_by(|a, b| a.intensity.total_cmp(&b.intensity))
+}
+
 /// The one that the sky belongs to.
 pub fn strongest_sun(lights: &[RenderLight]) -> Option<&RenderLight> {
-    let suns = lights.iter().filter(|l| l.sun_dir().is_some());
+    let suns = lights.iter().filter(|l| l.is_sun());
     suns.max_by(|a, b| a.intensity.total_cmp(&b.intensity))
 }
 
@@ -881,7 +920,8 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             .to_cols_array_2d();
         let photo = v.around.photo();
         u.disc_dir[3] = f32::from(photo.is_some());
-        let suns = v.lights.iter().filter_map(|l| Some((l, l.sun_dir()?)));
+        let suns = v.lights.iter().filter(|l| l.is_sun());
+        let suns = suns.filter_map(|l| Some((l, l.sun_dir()?)));
         // A photo shows only its own.
         let suns = suns.filter(|(_, d)| {
             photo.is_none_or(|p| p.to_sun.is_some_and(|s| s.dot(-d.as_vec3()) > 0.999_999))
@@ -893,6 +933,28 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             u.disc_color = [0, 1, 2, 3]
                 .map(|k| *l.color.get(k).unwrap_or(&0.0) * bright)
                 .map(|c| c.min(1e6) as f32);
+        }
+    }
+    if v.background.is_none() && v.around.code() > 2.5 && v.around.photo().is_none() {
+        let sun = strongest_sun(v.lights).and_then(RenderLight::sun_dir);
+        let low = sun.map_or(0.0, |d| d.y.clamp(-1.0, 1.0).asin().to_degrees());
+        // The first stars show when the sun is four degrees down.
+        let dark = ((low - 4.0) / 9.0).clamp(0.0, 1.0);
+        let dark = dark * dark * (3.0 - 2.0 * dark);
+        u.night[0] = dark as f32;
+        if let Some((l, m, d)) =
+            brightest_moon(v.lights).and_then(|l| Some((l, l.moon?, l.sun_dir()?)))
+        {
+            // Stars close to a bright moon's light are lost in it.
+            u.night[0] *= 1.0 - 0.5 * m.lit.abs() as f32;
+            u.moon_dir = (-d).as_vec3().extend(m.lit as f32).to_array();
+            // As bright as grey rock in the sun, but by night no brighter than can be shown
+            // with its spots.
+            let shown = (4000.0 * v.exposure).min(0.95);
+            let blue = DVec3::new(0.62, 0.78, 1.0);
+            let color = DVec3::from_array(l.color) / blue;
+            let color = color / color.max_element() * shown;
+            u.moon_color = color.as_vec3().extend(m.size as f32).to_array();
         }
     }
     if let Some([x, y]) = v.shine_at {
@@ -1002,6 +1064,7 @@ mod tests {
             radius: 0.0,
             shadows: false,
             key_lux: lux,
+            moon: None,
         };
         let ev = auto_ev100(&[l(12_000.0)], None);
         let white = 12_000.0 / std::f64::consts::PI * exposure(ev);

@@ -72,6 +72,7 @@ START = [
     {"op": "node.move", "id": "drive", "path": [[0, 0, 5], [4, 0, 6], [6, 1, 9]], "speed": 8, "from": 2, "on": ["n_0"], "lean": 1, "offset": -1, "wheels": ["wheel"], "steers": ["wheel"]},
     {"op": "node.create", "id": "bead", "mesh": "m_s"}, {"op": "node.pattern", "id": "bead", "pattern": {"kind": "path", "path": [[0, 3, 5], [2, 3, 6], [5, 4, 5], [0, 3, 5]], "count": 5, "turn": "full"}},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
+    {"op": "light.moon", "id": "l_moon", "elevation_deg": 30, "azimuth_deg": 200, "lit": -0.4, "size": 6, "lux": 2},
     {"op": "light.sun", "id": "l_sun", "elevation_deg": 12, "azimuth_deg": 200},
     {"op": "node.create", "id": "cork", "mesh": "m_b", "translation": [0, 6.4, 0], "scale": [0.4, 0.4, 0.4]},
     {"op": "node.create", "id": "pudding", "mesh": "m_c", "translation": [-3, 2, 0]},

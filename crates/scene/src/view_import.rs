@@ -252,6 +252,7 @@ pub fn light(doc: &Document, node: usize, world: &DMat4) -> Option<Light> {
             lux: fine(lux, MAX_VALUE),
             color,
             shadows,
+            moon: None,
         },
         GLightKind::Point { lumens } => Light::Point {
             position,

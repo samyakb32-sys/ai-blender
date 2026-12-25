@@ -54,6 +54,12 @@ struct Frame {
     // The disc of the sun in the sky: direction to it, radiance times exposure.
     disc_dir: vec4<f32>,
     disc_color: vec4<f32>,
+    // x: how much of the stars is seen
+    night: vec4<f32>,
+    // Direction to the moon; w: share of it that is lit, negative from the left (0: no moon).
+    moon_dir: vec4<f32>,
+    // Its colour as shown; w: size beside the real one.
+    moon_color: vec4<f32>,
     // Smoke and fire: nearest and farthest depth in `veil`; one over the size of the picture
     // in pixels (0: none).
     volume: vec4<f32>,
@@ -1126,6 +1132,66 @@ fn backdrop(d: vec3<f32>, clip: vec4<f32>) -> vec3<f32> {
     return tone_mapped(environment(d, 0.0) * frame.env.x * veil.a + veil.rgb);
 }
 
+fn hash3(p: vec3<f32>) -> vec3<f32> {
+    var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q = q + dot(q, q.yxz + 33.33);
+    return fract((q.xxy + q.yxx) * q.zyx);
+}
+
+fn soft_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    var sum = 0.0;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let c = vec3<f32>(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u));
+        let w = mix(1.0 - u, u, c);
+        sum = sum + w.x * w.y * w.z * hash3(i + c + 71.0).x;
+    }
+    return sum;
+}
+
+// Stars about `d`, a pixel `px` wide: one at most in each cell of a net on a cube.
+fn stars(d: vec3<f32>, px: f32, cells: f32, share: f32) -> vec3<f32> {
+    let a = abs(d);
+    var uv = d.yz / a.x;
+    var face = select(1.0, 2.0, d.x > 0.0);
+    if (a.y >= a.x && a.y >= a.z) {
+        uv = d.xz / a.y;
+        face = select(3.0, 4.0, d.y > 0.0);
+    } else if (a.z >= a.x) {
+        uv = d.xy / a.z;
+        face = select(5.0, 6.0, d.z > 0.0);
+    }
+    let stretch = max(a.x, max(a.y, a.z));
+    let at = uv * cells;
+    let cell = floor(at);
+    let h = hash3(vec3<f32>(cell + 200.0, face * 17.0 + cells));
+    if (h.z > share) {
+        return vec3<f32>(0.0);
+    }
+    let r = hash3(vec3<f32>(cell + 500.0, face * 31.0 + cells));
+    let off = (at - cell - 0.2 - 0.6 * h.xy) / cells * stretch;
+    let size = max(px * 0.8, 0.0007);
+    let near = exp(-dot(off, off) / (size * size));
+    // Many faint ones, few bright ones, some of them bluish, some orange.
+    let bright = 0.1 + 0.9 * r.x * r.x * r.x * r.x;
+    return mix(vec3<f32>(1.0, 0.8, 0.6), vec3<f32>(0.75, 0.86, 1.0), r.y) * bright * near;
+}
+
+// What the night adds to the sky, as shown: stars, the Milky Way, and never quite black.
+fn night_sky(d: vec3<f32>, px: f32) -> vec3<f32> {
+    // Low down the air swallows them.
+    let clear = smoothstep(0.0, 0.25, d.y);
+    let across = dot(d, normalize(vec3<f32>(0.55, 0.45, -0.7)));
+    let band = exp(-across * across * 22.0);
+    let cloud = soft_noise(d * 5.0) * 0.6 + soft_noise(d * 13.0) * 0.4;
+    let milky = band * smoothstep(0.3, 0.8, cloud);
+    var c = stars(d, px, 15.0, 0.45) * 2.2 + stars(d, px, 45.0, 0.25 + 0.6 * milky) * 0.8;
+    c = c + vec3<f32>(0.034, 0.036, 0.048) * milky;
+    return c * clear + vec3<f32>(0.0022, 0.0038, 0.0085) * (1.4 - 0.7 * d.y);
+}
+
 struct SkyOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) at: vec2<f32>,
@@ -1159,8 +1225,43 @@ fn fs_sky(in: SkyOut) -> ColorOut {
     sun = sun * step(0.0, d.y) * step(0.0, dot(d, to_sun));
     let veil = veiled(in.clip, 1e30);
     let disc = frame.disc_color.rgb * veil.a + veil.rgb;
+    let px = length(fwidth(d)) * 0.7;
     var out: ColorOut;
-    out.color = vec4<f32>(mix(backdrop(d, in.clip), tone_mapped(disc), sun), 1.0);
+    let night = frame.night.x > 0.0 && d.y > 0.0;
+    if (!night && (frame.moon_dir.w == 0.0 || d.y <= 0.0)) {
+        out.color = vec4<f32>(mix(backdrop(d, in.clip), tone_mapped(disc), sun), 1.0);
+        return out;
+    }
+    var hdr = environment(d, 0.0) * frame.env.x;
+    var more = vec3<f32>(0.0);
+    if (night) {
+        more = night_sky(d, px) * frame.night.x;
+    }
+    if (frame.moon_dir.w != 0.0) {
+        let m = frame.moon_dir.xyz;
+        let side = normalize(cross(vec3<f32>(0.0, 1.0, 0.0001), m));
+        let radius = 0.00465 * frame.moon_color.w;
+        // On its disc: right, up and towards us, as seen from the ground.
+        let p = vec2<f32>(-dot(d, side), dot(d, cross(m, side))) / radius;
+        let away = select(1e6, length(p), dot(d, m) > 0.0);
+        let cover = 1.0 - smoothstep(-px, px, (away - 1.0) * radius);
+        let n = vec3<f32>(p, sqrt(max(1.0 - away * away, 0.0)));
+        let lit = abs(frame.moon_dir.w);
+        let turn = acos(clamp(2.0 * lit - 1.0, -1.0, 1.0)) * sign(frame.moon_dir.w);
+        // Rock looks as bright at the edge as in the middle.
+        let light = dot(n, vec3<f32>(sin(turn), 0.0, cos(turn)));
+        let day = smoothstep(-0.02, 0.18 + 0.25 * (1.0 - lit), light);
+        let spots = soft_noise(n * 1.7 + 3.0) * 0.6 + soft_noise(n * 4.0) * 0.28 + soft_noise(n * 11.0) * 0.12;
+        let rock = mix(1.0, 0.45, smoothstep(0.42, 0.62, spots));
+        // The dark part: light from the earth, and the air in front.
+        let dark = 0.012 + 0.043 * lit;
+        more = mix(more, frame.moon_color.rgb * max(rock * day, dark), cover);
+        // A glow in the air about it.
+        let glow = 0.06 * lit / (1.0 + away * away * 0.4);
+        more = more + frame.moon_color.rgb * glow * (1.0 - cover);
+    }
+    hdr = mix(hdr + more, frame.disc_color.rgb, sun);
+    out.color = vec4<f32>(tone_mapped(hdr * veil.a + veil.rgb), 1.0);
     return out;
 }
 

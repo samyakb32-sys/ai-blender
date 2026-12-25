@@ -463,6 +463,17 @@ pub struct Whole {
     pub scale: [f64; 3],
 }
 
+/// What a moon has besides its light.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Moon {
+    /// Share of the disc that is lit, negative with the lit side to the left.
+    pub lit: f64,
+    /// Width beside the real one.
+    pub size: f64,
+    /// Lux high in the sky.
+    pub lux: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Light {
@@ -472,6 +483,9 @@ pub enum Light {
         lux: f64,
         color: [f64; 3],
         shadows: bool,
+        /// Set for the moon.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        moon: Option<Moon>,
     },
     Point {
         position: [f64; 3],

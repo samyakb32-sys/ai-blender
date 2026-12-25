@@ -196,18 +196,36 @@ fn key(sun: &RenderLight, to_sun: DVec3, skylight: DVec3) -> (f64, f64) {
 impl SkyMap {
     /// The sky around `sun`, made brighter or darker as that light is. The ground below is
     /// `ground` (its colour), lit by both.
-    pub fn new(sun: &RenderLight, ground: Vec3) -> SkyMap {
+    /// Moonlight makes a sky as sunlight does, only that much darker.
+    pub fn new(sun: &RenderLight, moon: Option<&RenderLight>, ground: Vec3) -> SkyMap {
         let to_sun = -sun.sun_dir().unwrap_or(DVec3::NEG_Y);
         let sky = Sky::new(to_sun);
         let scale = scale(sun, to_sun, &sky);
-        let direct = DVec3::from_array(sun.color) * (sun.intensity * to_sun.y.max(0.0));
-        let below = ground * ((direct + sky.skylight * scale) / std::f64::consts::PI).as_vec3();
+        let night = moon.map(|m| {
+            let to_moon = -m.sun_dir().unwrap_or(DVec3::NEG_Y);
+            let sky = Sky::new(to_moon);
+            // The eye sees it blue, and dimmer than what the moon shines on.
+            let scale = self::scale(m, to_moon, &sky) * DVec3::new(0.3, 0.42, 0.6);
+            (sky, scale)
+        });
+        let falls = |l: &RenderLight| {
+            let up = -l.sun_dir().map_or(0.0, |d| d.y);
+            DVec3::from_array(l.color) * (l.intensity * up.max(0.0))
+        };
+        let direct = falls(sun) + moon.map_or(DVec3::ZERO, falls);
+        let skylight = night
+            .as_ref()
+            .map_or(DVec3::ZERO, |(sky, scale)| sky.skylight * *scale);
+        let skylight = skylight + sky.skylight * scale;
+        let below = ground * ((direct + skylight) / std::f64::consts::PI).as_vec3();
         let mut data = vec![[0.0; 4]; SHARP[0] * (SHARP[1] + BLURRED[1])];
         let sharp = par::map(SHARP[1] / 2 + 1, |y| {
             (0..SHARP[0])
                 .map(|x| {
                     let (d, _) = texel(SHARP, x, y.min(SHARP[1] / 2 - 1));
-                    (sky.radiance(d.as_dvec3()) * scale).as_vec3()
+                    let d = d.as_dvec3();
+                    let more = night.as_ref().map(|(sky, scale)| sky.radiance(d) * *scale);
+                    (sky.radiance(d) * scale + more.unwrap_or(DVec3::ZERO)).as_vec3()
                 })
                 .collect::<Vec<_>>()
         });
@@ -222,6 +240,7 @@ impl SkyMap {
         }
         blur(&mut data, SHARP);
         let (key, _lux) = key(sun, to_sun, sky.skylight * scale);
+        let key = key.max(moon.map_or(0.0, |m| m.intensity));
         SkyMap {
             data,
             sharp: SHARP,
@@ -234,11 +253,12 @@ impl SkyMap {
 
     /// Lux on level ground under such a sun: unlike the [`key`](Self::key) it never rises
     /// while the sun sinks.
-    pub fn level_under(sun: &RenderLight) -> f64 {
+    pub fn level_under(sun: &RenderLight, moon: Option<&RenderLight>) -> f64 {
         let to_sun = -sun.sun_dir().unwrap_or(DVec3::NEG_Y);
         let sky = Sky::new(to_sun);
         let lux = key(sun, to_sun, sky.skylight * scale(sun, to_sun, &sky)).1;
-        lux + sun.intensity * to_sun.y.max(0.0)
+        let level = lux + sun.intensity * to_sun.y.max(0.0);
+        level.max(moon.map_or(0.0, |m| m.intensity))
     }
 
     /// A photo all around, as `h` places it, and the sun that was taken out of it.
@@ -287,6 +307,7 @@ impl SkyMap {
                 radius: 0.0,
                 shadows: true,
                 key_lux: top * scale,
+                moon: None,
             }
         });
         let facing = sun.map_or(0.0, |(_, c)| sunlight(c) * scale);
@@ -357,8 +378,9 @@ mod tests {
             radius: 0.0,
             shadows: true,
             key_lux: lux,
+            moon: None,
         };
-        SkyMap::new(&sun, Vec3::splat(0.4))
+        SkyMap::new(&sun, None, Vec3::splat(0.4))
     }
 
     #[test]

@@ -688,7 +688,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 direction: _,
                 lux,
                 color,
-                shadows: _,
+                ..
             } => {
                 lights.push(
                     json!({"name": id, "type": "directional", "color": color, "intensity": lux}),

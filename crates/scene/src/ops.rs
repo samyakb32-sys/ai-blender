@@ -687,6 +687,7 @@ pub fn apply_op_with(
                 lux,
                 color,
                 shadows: o.shadows.unwrap_or(true),
+                moon: None,
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
             if existed {
@@ -712,6 +713,42 @@ pub fn apply_op_with(
                 lux,
                 color,
                 shadows: o.shadows.unwrap_or(true),
+                moon: None,
+            };
+            scene.lights.insert(o.id.clone(), Arc::new(light));
+            if existed {
+                ch.update(&o.id)
+            } else {
+                ch.create(&o.id)
+            }
+        }
+        Op::LightMoon(o) => {
+            let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
+            scene.values.retain(|k, _| k.0 != o.id);
+            let within = |name: &str, v: Option<f64>, or: f64, low: f64, high: f64| {
+                let v = finite(&cx, name, v.unwrap_or(or))?;
+                if (low..=high).contains(&v) {
+                    return Ok(v);
+                }
+                let m = format!("{name} must be between {low} and {high}");
+                Err(cx.err(ErrorCode::InvalidValue, name, m).with_id(&o.id))
+            };
+            let up = within("elevation_deg", o.elevation_deg, 35.0, -18.0, 90.0)?;
+            let around = finite(&cx, "azimuth_deg", o.azimuth_deg.unwrap_or(45.0))?;
+            let lit = within("lit", o.lit, 1.0, -1.0, 1.0)?;
+            let size = within("size", o.size, 2.0, 0.1, 40.0)?;
+            let full = within("lux", o.lux, lit.abs(), 0.0, MAX_VALUE)?;
+            let (lux, color) = crate::sky::moon(up, full);
+            let light = Light::Directional {
+                direction: crate::values::from_sky(up, around),
+                lux,
+                color,
+                shadows: o.shadows.unwrap_or(true),
+                moon: Some(crate::model::Moon {
+                    lit,
+                    size,
+                    lux: full,
+                }),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
             if existed {

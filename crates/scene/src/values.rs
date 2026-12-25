@@ -233,6 +233,7 @@ impl Scene {
                 direction,
                 lux,
                 color,
+                moon,
                 ..
             },
             true,
@@ -246,7 +247,11 @@ impl Scene {
             *direction = from_sky(high, round);
             if up.is_some() {
                 // As high above the other horizon past the top.
-                (*lux, *color) = crate::sky::sun(high.min(180.0 - high));
+                let high = high.min(180.0 - high);
+                (*lux, *color) = match moon {
+                    Some(m) => crate::sky::moon(high, m.lux),
+                    None => crate::sky::sun(high),
+                };
             }
         }
         for (name, v) in now {

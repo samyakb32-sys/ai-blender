@@ -742,6 +742,7 @@ fn touches(op: &Op, node: &str, field: &str) -> Option<String> {
             _ => false,
         }),
         Op::LightDirectional(o) if field == "kind" && o.id == node => Some(String::new()),
+        Op::LightMoon(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::LightSun(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::LightPoint(o) if field == "kind" && o.id == node => Some(String::new()),
         Op::LightSpot(o) if field == "kind" && o.id == node => Some(String::new()),

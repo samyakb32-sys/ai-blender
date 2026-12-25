@@ -341,6 +341,7 @@ fn render(
             radius: 0.0,
             shadows: true,
             key_lux: 0.0,
+            moon: None,
         });
     }
     let lamps: Vec<(usize, DVec3)> = lights
@@ -362,12 +363,14 @@ fn render(
         Some(kept) => Some(kept),
         None => {
             let sun = prep::strongest_sun(&lights).filter(|_| job.preset == "sky");
+            let moon = prep::brightest_moon(&lights);
             match sun {
                 Some(sun) => {
-                    let of = (sun.sun_dir(), sun.color, sun.intensity);
+                    let of = |l: &prep::RenderLight| (l.sun_dir(), l.color, l.intensity);
+                    let of = (of(sun), moon.map(of));
                     let key = blake3::hash(format!("{of:?}").as_bytes());
                     let ground = Vec3::from_slice(&prep::GROUND_COLOR[..3]);
-                    Some(gpu.sky(key, |_| Ok((sky::SkyMap::new(sun, ground), None)))?)
+                    Some(gpu.sky(key, |_| Ok((sky::SkyMap::new(sun, moon, ground), None)))?)
                 }
                 None => None,
             }
@@ -377,23 +380,26 @@ fn render(
     let sky_view = kept.as_ref().map(|k| k.view.clone());
     let ev100 = job.exposure_ev100.unwrap_or_else(|| {
         let Some([all, now]) = &job.brightest else {
-            return prep::auto_ev100(&lights, sky.map(|s| s.key));
+            return prep::auto_ev100(&lights, sky.map(|s| prep::dim_sky(s.key)));
         };
         // Lamps go on and off without the picture making up for it. A sun that sinks is made
         // up for in part, and lamps are seen by it at night, as eyes do.
-        let level = |s: &Scene| {
+        let level = |s: &Scene, dim: fn(f64) -> f64| {
             let lights = prep::lights(s, &extent, surround.clone()).0;
             let sky = match (photo_sun, prep::strongest_sun(&lights)) {
                 (Some(_), _) => sky.map(|s| s.key),
-                (_, Some(sun)) if job.preset == "sky" => Some(sky::SkyMap::level_under(sun)),
+                (_, Some(sun)) if job.preset == "sky" => {
+                    Some(sky::SkyMap::level_under(sun, prep::brightest_moon(&lights)))
+                }
                 _ => None,
             };
-            prep::auto_ev100(&lights, sky)
+            prep::auto_ev100(&lights, sky.map(dim))
         };
-        let (most, now) = (level(all), level(now));
+        let (most, now) = (level(all, |lux| lux), level(now, |lux| lux));
+        let night = level(all, prep::dim_sky) - most;
         let lost = (most - now).max(0.0);
         let dimmer = DIMS.1 * (1.0 - (-lost * DIMS.0 / DIMS.1).exp());
-        ((now + dimmer) * 1000.0).round() / 1000.0
+        ((now + dimmer + night) * 1000.0).round() / 1000.0
     });
     let exposure = prep::exposure(ev100);
     let around = match (sky, job.preset.as_str()) {
