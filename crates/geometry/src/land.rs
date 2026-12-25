@@ -94,7 +94,7 @@ impl Field {
             } else {
                 std::f64::consts::SQRT_2
             };
-            on.then_some((z as usize * self.n[0] + x as usize, far))
+            on.then(|| (z as usize * self.n[0] + x as usize, far))
         })
     }
 

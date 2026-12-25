@@ -100,7 +100,7 @@ fn mistakes_name_the_field() {
         let r = run(&rt, json!([op]), json!([]));
         assert_eq!(r.error.unwrap().path.as_deref(), Some(path));
     }
-    let hint = run(&rt, json!([{"op":"mesh.terrain","id":"a"}]), json!([]));
+    let hint = run(&rt, json!([{"op":"mesh.noise","id":"a"}]), json!([]));
     assert!(hint.error.unwrap().hint.unwrap().contains("mesh.displace"));
 }
 
