@@ -989,6 +989,13 @@ fn render(
                     let view_proj = cam.projection(aspect) * view;
                     let tracer = world.as_ref().filter(|_| !shiny.is_empty()).map(|world| {
                         let eye = viewer(cam).as_vec4();
+                        let lens = cam.projection(aspect);
+                        let wide = (2.0 / (lens.y_axis.y * f64::from(h * ss))) as f32;
+                        let pixel = if lens.w_axis.w == 1.0 {
+                            (0.0, wide)
+                        } else {
+                            (wide, 0.0)
+                        };
                         shine::Tracer::new(
                             world,
                             &lighting,
@@ -996,7 +1003,7 @@ fn render(
                             job.tonemap,
                             background,
                             job.transparent,
-                            eye,
+                            (eye, pixel),
                         )
                     });
                     let shine = tracer.as_ref().and_then(|t| {

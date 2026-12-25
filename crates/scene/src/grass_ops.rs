@@ -18,7 +18,7 @@ const MAX_BLADES: u32 = 300_000;
 const EYES: usize = 32;
 
 /// The surface it grows on.
-struct Ground {
+pub(super) struct Ground {
     corners: Vec<[DVec3; 3]>,
     /// None: it has none of its own.
     colors: Vec<Option<[Vec3; 3]>>,
@@ -27,7 +27,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn of(
+    pub(super) fn of(
         scene: &Scene,
         cx: &Ctx,
         on: &BTreeSet<String>,
@@ -85,7 +85,7 @@ impl Ground {
     }
 
     /// Height, way up and colour of the highest there.
-    fn at(&self, p: DVec2) -> Option<(f64, DVec3, Option<Vec3>)> {
+    pub(super) fn at(&self, p: DVec2) -> Option<(f64, DVec3, Option<Vec3>)> {
         let from = DVec3::new(p.x, self.top + 1.0, p.y).as_vec3();
         let hit = self
             .tree

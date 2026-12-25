@@ -202,6 +202,11 @@ fn nearest(way: &[DVec3], p: DVec2) -> (f64, f64) {
     best
 }
 
+/// Keeps an island's shore away from the edge of its ground.
+fn rim(p: DVec2) -> f64 {
+    1.2 * step(0.72, 1.0, p.x.abs().max(p.y.abs()))
+}
+
 impl Land {
     /// How fast the ground rises at a place, with sides from -1 to 1; not above 0 where it is as low
     /// as it gets and all water ends.
@@ -232,7 +237,7 @@ impl Land {
                 step(-0.22, 0.5, high)
             }
             Kind::Island => {
-                let round = 0.80 - p.length() + 0.5 * bend.x + 0.25 * blocks;
+                let round = 0.80 - p.length() + 0.5 * bend.x + 0.25 * blocks - rim(p);
                 let fine = layers(q * 3.6, self.seed + 21, 3);
                 step(0.0, 0.6, round) * (0.6 + 0.6 * blocks + 0.7 * fine).max(0.08)
             }
@@ -370,7 +375,10 @@ impl Land {
                 let out = -self.rise_out(unit(&f, i));
                 // The waterline lies where the land already rises, so it is a clear one.
                 let wet = 0.02 * self.height;
-                f.h[i] = h * 1.02 - wet - 0.33 * self.height * step(0.0, 0.5, out);
+                let y = h * 1.02 - wet - 0.33 * self.height * step(0.0, 0.5, out);
+                // Below the water it gets deeper slowly at first: waves break there.
+                let deep = (-y).max(0.0);
+                f.h[i] = y.max(-deep * (0.35 + 0.65 * deep / (deep + 3.0)));
             }
         } else {
             f.h.iter_mut().for_each(|h| *h -= low);
@@ -400,7 +408,7 @@ impl Land {
             layers(q * 1.4, self.seed + 9, 3),
         );
         let blocks = layers((q + bend * 0.25) * 1.9, self.seed + 20, 4);
-        0.83 - p.length() + 0.5 * bend.x + 0.25 * blocks
+        0.83 - p.length() + 0.5 * bend.x + 0.25 * blocks - rim(p)
     }
 
     fn flatten(&self, f: &mut Field) {

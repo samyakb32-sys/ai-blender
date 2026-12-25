@@ -33,11 +33,13 @@ pub mod sculpt;
 pub mod sea;
 pub mod select;
 pub mod subdivide;
+pub mod surf;
 pub mod sweep;
 pub mod text;
 pub mod tree;
 mod triangulate;
 pub mod unwrap;
+pub mod wake;
 
 pub use triangulate::triangulate_polygon;
 

@@ -6861,7 +6861,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform, and a\ndark blue-green smooth material (`[0.01,0.05,0.07,1]`, roughness 0.12). It has no bottom and no\nshore; land and rocks simply stand in it. `mesh.liquid` is for water in vessels, splashes and surf.",
+          "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform and with\nthe material `ID_mat` that is made for it (ripples on dark blue-green). It has no bottom; rocks\nsimply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels\nand splashes.",
           "properties": {
             "at": {
               "description": "The level of the calm water, and the place where its net is finest: what the camera looks\nat. Default `[0, 0, 0]`.",
@@ -6894,14 +6894,14 @@
               ]
             },
             "floats": {
-              "description": "Nodes that ride on it: they get keyframes that heave, roll and drift with the waves, on top of\nthe way they already go (`node.move`). Place them as they lie in calm water.",
+              "description": "Nodes that ride on it: they get keyframes that heave, roll and drift with the waves, on top of\nthe way they already go (`node.move`). Place them as they lie in calm water. Those that move on\nleave a wake.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "foam": {
-              "description": "White caps, a second mesh `ID_foam` to show with a white material: 1 is as much as such a\nwind makes (nearly none below 6 m/s), up to 20. Default 0.",
+              "description": "White caps, surf and wakes, a second mesh `ID_foam` to show with the material `ID_foam_mat`: 1 is as\nmuch as such a wind makes (nearly no caps below 6 m/s), up to 20. Default 0: none.",
               "format": "double",
               "type": [
                 "number",
@@ -6963,11 +6963,26 @@
                 "null"
               ]
             },
+            "shore": {
+              "description": "Nodes of the land that comes out of the water (`mesh.terrain` of kind `island`, beaches).\nWithin 250 m of `at` waves turn towards it, steepen, break, run up the sand and, with\n`foam`, turn white. The mesh then has its own colours, the ground showing where it is\nshallow, and `ID_mat` is white: so should another material for it be.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "to": {
               "description": "Last frame of the motion. Without `from` and `to` it stands still, for one picture.",
               "format": "int64",
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "wake": {
+              "description": "How high the wakes are: 1 (default) is as their speed and weight make them, 0 none, up to 3.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             },

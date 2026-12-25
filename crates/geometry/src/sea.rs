@@ -2,10 +2,12 @@
 //! at the speed of its length (Pierson and Moskowitz's spectrum of a sea the wind has blown over
 //! for long; Gerstner's motion of its surface).
 
-use crate::noise::random;
+use crate::noise::{layered, random};
+use crate::surf::Surf;
+use crate::wake::{Moment, Wake};
 use crate::{par, Face, Mesh};
-use glam::DVec3;
-use std::f64::consts::{PI, TAU};
+use glam::{DVec2, DVec3};
+use std::f64::consts::TAU;
 
 const G: f64 = 9.81;
 /// Steps of the spectrum, and directions in each.
@@ -67,6 +69,8 @@ impl Wave {
 pub struct Sea {
     waves: Vec<Wave>,
     choppy: f64,
+    /// What they do near land.
+    pub surf: Option<Surf>,
 }
 
 impl Sea {
@@ -109,6 +113,7 @@ impl Sea {
         Sea {
             waves,
             choppy: w.choppy,
+            surf: None,
         }
     }
 
@@ -121,8 +126,12 @@ impl Sea {
     /// cells of this size cannot show are left out.
     pub fn moved(&self, x: f64, z: f64, t: f64, cell: f64) -> DVec3 {
         let mut by = DVec3::ZERO;
+        let surf = self.surf.as_ref().map(|s| (s, s.spot(DVec2::new(x, z))));
         for w in &self.waves {
-            let high = w.high * w.share(cell);
+            let left = surf
+                .as_ref()
+                .map_or(1.0, |(s, spot)| s.left(spot, w.length));
+            let high = w.high * w.share(cell) * left;
             if high == 0.0 {
                 continue;
             }
@@ -131,6 +140,9 @@ impl Sea {
             by.y += high * c;
             by.x -= high * self.choppy * way[0] * s;
             by.z -= high * self.choppy * way[1] * s;
+        }
+        if let Some((s, spot)) = &surf {
+            by += s.at(spot, t).by;
         }
         by
     }
@@ -230,19 +242,17 @@ impl Rings {
             ..Default::default()
         }
     }
+}
 
-    /// Where a point of a frame is, between those of the net: `ring` and `k` in parts of a cell.
-    fn between(&self, frame: &[[f32; 3]], ring: f64, k: f64) -> DVec3 {
-        let ring = ring.clamp(0.0, (self.far.len() - 1) as f64);
-        let k = k.rem_euclid(self.around as f64);
-        let (r, a) = ((ring as usize).min(self.far.len() - 2), k as usize);
-        let (u, v) = (ring - r as f64, k - a as f64);
-        let get = |r: usize, a: usize| {
-            glam::Vec3::from_array(frame[1 + r * self.around + a % self.around]).as_dvec3()
-        };
-        let near = get(r, a).lerp(get(r, a + 1), v);
-        near.lerp(get(r + 1, a).lerp(get(r + 1, a + 1), v), u)
-    }
+/// Water that is clear near the top: the ground shows where it is shallow, less and less of its
+/// red first. `ground`: its colour.
+pub fn tint(depth: f64, ground: DVec3) -> [f32; 3] {
+    const DEEP: DVec3 = DVec3::new(0.008, 0.055, 0.075);
+    let through = |lost: f64| (-lost * depth.max(0.0)).exp();
+    let left = DVec3::new(through(1.3), through(0.33), through(0.45));
+    // Wet ground is darker.
+    let c = ground * 0.6 * left + DEEP * (DVec3::ONE - left);
+    c.as_vec3().to_array()
 }
 
 /// The net at each of some times.
@@ -251,16 +261,37 @@ pub struct Film {
     pub points: Vec<Vec<[f32; 3]>>,
     /// How much room each point of the surface has left, 1 in a calm; below 0 it folds over.
     room: Vec<Vec<f32>>,
+    /// How white the surf and the wakes make each point, 0 to 1.
+    white: Vec<Vec<f32>>,
 }
 
-/// `room` as well, for foam.
-pub fn film(sea: &Sea, net: &Rings, times: &[f64], room: bool) -> Film {
+/// `room` and `white` as well, for foam. The frames of the wakes are those of the times from the
+/// `lead`th on.
+pub fn film(
+    sea: &Sea,
+    net: &Rings,
+    times: &[f64],
+    foam: bool,
+    wakes: &[Wake],
+    lead: usize,
+) -> Film {
+    let room = foam;
+    let boats: Vec<Vec<Moment>> = par::map(times.len(), |f| {
+        wakes
+            .iter()
+            .map(|w| w.moment(f.saturating_sub(lead)))
+            .collect()
+    });
+    let white = foam && (sea.surf.is_some() || !wakes.is_empty());
     let n = net.around;
     let chop = sea.choppy;
-    type Ring = Vec<(Vec<[f32; 3]>, Vec<f32>)>;
+    type Ring = Vec<(Vec<[f32; 3]>, Vec<f32>, Vec<f32>)>;
     let rings: Vec<Ring> = par::map(net.far.len(), |r| {
         let places: Vec<[f64; 2]> = (0..n).map(|k| net.at(r, k)).collect();
         let cell = net.cell(r);
+        let spots: Vec<_> = (sea.surf.iter())
+            .flat_map(|s| places.iter().map(|p| s.spot(DVec2::from_array(*p))))
+            .collect();
         // Every wave at the start; turned on from there for each time.
         let waves: Vec<(&Wave, f32, Vec<[f32; 2]>)> = sea
             .waves
@@ -268,16 +299,23 @@ pub fn film(sea: &Sea, net: &Rings, times: &[f64], room: bool) -> Film {
             .map(|w| (w, w.high * w.share(cell)))
             .filter(|w| w.1 > 0.0)
             .map(|(w, high)| {
-                let turn = |p: &[f64; 2]| {
+                let turn = |(i, p): (usize, &[f64; 2])| {
                     let (s, c) = (w.k[0] * p[0] + w.k[1] * p[1] + w.phase).sin_cos();
-                    [s as f32, c as f32]
+                    let surf = sea.surf.as_ref();
+                    let left = surf.map_or(1.0, |s| s.left(&spots[i], w.length));
+                    [(s * left) as f32, (c * left) as f32]
                 };
-                (w, high as f32, places.iter().map(turn).collect())
+                (
+                    w,
+                    high as f32,
+                    places.iter().enumerate().map(turn).collect(),
+                )
             })
             .collect();
         times
             .iter()
-            .map(|t| {
+            .enumerate()
+            .map(|(f, t)| {
                 let mut by = vec![[0.0f32; 3]; n];
                 let mut squeeze = vec![[0.0f32; 3]; if room { n } else { 0 }];
                 for (w, high, at) in &waves {
@@ -300,6 +338,32 @@ pub fn film(sea: &Sea, net: &Rings, times: &[f64], room: bool) -> Film {
                         b[2] += zz * cos;
                     }
                 }
+                let mut whites = vec![0.0f32; if white { n } else { 0 }];
+                if let Some(s) = &sea.surf {
+                    for (i, spot) in spots.iter().enumerate() {
+                        let here = s.at(spot, *t);
+                        let add = here.by.as_vec3();
+                        by[i] = [by[i][0] + add.x, by[i][1] + add.y, by[i][2] + add.z];
+                        if let Some(w) = whites.get_mut(i) {
+                            *w = here.white as f32;
+                        }
+                    }
+                }
+                for boat in &boats[f] {
+                    for (i, p) in places.iter().enumerate() {
+                        let p = DVec2::from_array(*p);
+                        if !boat.reaches(p) {
+                            continue;
+                        }
+                        let calm = spots
+                            .get(i)
+                            .map_or(1.0, |s| (s.depth / 1.5).clamp(0.0, 1.0));
+                        by[i][1] += (boat.up(p, cell) * calm) as f32;
+                        if let Some(w) = whites.get_mut(i) {
+                            *w = w.max((boat.white(p) * calm) as f32);
+                        }
+                    }
+                }
                 let on = |(b, p): (&[f32; 3], &[f64; 2])| {
                     [
                         (p[0] + f64::from(b[0])) as f32,
@@ -309,7 +373,7 @@ pub fn film(sea: &Sea, net: &Rings, times: &[f64], room: bool) -> Film {
                 };
                 let points = by.iter().zip(&places).map(on).collect();
                 let left = |s: &[f32; 3]| (1.0 - s[0]) * (1.0 - s[2]) - s[1] * s[1];
-                (points, squeeze.iter().map(left).collect())
+                (points, squeeze.iter().map(left).collect(), whites)
             })
             .collect()
     });
@@ -323,159 +387,120 @@ pub fn film(sea: &Sea, net: &Rings, times: &[f64], room: bool) -> Film {
         out.points.push(points);
         out.room
             .push(rings.iter().flat_map(|r| &r[f].1).copied().collect());
+        if white {
+            let mut all = vec![0.0];
+            all.extend(rings.iter().flat_map(|r| &r[f].2));
+            out.white.push(all);
+        }
     }
     out
 }
 
-/// White caps: flat patches that lie on the water where it broke, go with it and wear off.
-pub struct Caps {
-    /// Four corners for each patch at every frame; those that are not there are points.
-    pub points: Vec<Vec<[f32; 3]>>,
-}
-
-/// Seconds that the longest lasting patch is there.
-pub const LONGEST: f64 = 2.7;
-
-/// Patches that start as one.
-const CLUSTER: i64 = 14;
-
-struct Patch {
-    ring: f64,
-    k: f64,
-    born: usize,
-    lasts: f64,
-    corners: [[f64; 2]; 4],
-}
-
-impl Caps {
-    /// `much` is 1 for as much as such a wind makes. `lead` frames are only for what is there at
-    /// the start; `most` patches at once.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        film: &Film,
-        net: &Rings,
-        wind: f64,
-        much: f64,
-        per_second: f64,
-        lead: usize,
-        period: Option<usize>,
-        most: usize,
-        seed: u64,
-    ) -> Caps {
-        // Monahan and O'Muircheartaigh: the share of the sea that is white at a wind.
-        let share = (3.84e-6 * wind.powf(3.41) * much).min(0.25);
-        // Rings where a patch is worth it: neither under the feet nor at the horizon.
-        let (near, last) = (2.0, 260.0f64.min(net.far[net.far.len() - 1] * 0.8));
-        let ring = |r: f64| ((r / net.far[0]).ln() / net.grow.ln()).max(0.0) as usize;
-        let rings = ring(near)..ring(last).clamp(ring(near) + 1, net.far.len() - 1);
-        let n = net.around;
-        // What counts as breaking: the tightest of all places at all times.
-        let mut all: Vec<f32> = film
-            .room
+/// A sheet of foam on the surf and the wakes: the water's own net a hair above it where it is
+/// white, and below it everywhere else, so that the water itself cuts its ragged edge.
+pub fn sheet(film: &Film, net: &Rings, water: &Mesh, seed: u64) -> Option<(Mesh, Film)> {
+    if film.white.is_empty() {
+        return None;
+    }
+    // How white it has to be at a place to show.
+    let needs: Vec<f32> = par::map(water.positions.len(), |i| {
+        let p = DVec3::from_array(water.positions[i]);
+        let q = DVec3::new(p.x, 0.0, p.z);
+        let n = 0.6 * layered(q / 1.9, seed ^ 0xf0, 2, false, None)
+            + 0.7 * layered(q / 0.55, seed ^ 0xf1, 2, false, None);
+        (0.42 + 0.5 * n).clamp(0.06, 0.95) as f32
+    });
+    let shows = |i: &u32| {
+        film.white
             .iter()
-            .step_by((film.room.len() / 8).max(1))
-            .flat_map(|f| &f[rings.start * n..rings.end * n])
-            .copied()
-            .collect();
-        let rank = ((all.len() as f64 * share) as usize).min(all.len().saturating_sub(1));
-        let limit = if all.is_empty() {
-            f32::MIN
-        } else {
-            *all.select_nth_unstable_by(rank, f32::total_cmp).1
+            .any(|w| w[*i as usize] > needs[*i as usize])
+    };
+    let shown: Vec<bool> = par::map(needs.len(), |i| shows(&(i as u32)));
+    let mut place = vec![u32::MAX; needs.len()];
+    let mut kept: Vec<usize> = Vec::new();
+    let mut faces = Vec::new();
+    for f in &water.faces {
+        if !f.indices.iter().any(|i| shown[*i as usize]) {
+            continue;
+        }
+        let mut f = f.clone();
+        for i in &mut f.indices {
+            let at = *i as usize;
+            if place[at] == u32::MAX {
+                place[at] = kept.len() as u32;
+                kept.push(at);
+            }
+            *i = place[at];
+        }
+        faces.push(f);
+    }
+    if faces.is_empty() {
+        return None;
+    }
+    let points: Vec<Vec<[f32; 3]>> = par::map(film.points.len(), |f| {
+        let on = |i: &usize| {
+            let [x, y, z] = film.points[f][*i];
+            let more = film.white[f][*i] - needs[*i];
+            // Far cells are large: what lies on them has to clear them.
+            let ring = i.saturating_sub(1) / net.around;
+            let thick = 0.03 + 0.02 * net.cell(ring) as f32;
+            [x, y + (more * 0.25).clamp(-0.25, thick), z]
         };
-        let mut slots: Vec<Option<Patch>> = Vec::new();
-        let mut points = Vec::new();
-        for (f, (frame, room)) in film.points.iter().zip(&film.room).enumerate() {
-            let mut free = 0;
-            for s in &mut slots {
-                if s.as_ref()
-                    .is_some_and(|p| (f - p.born) as f64 >= p.lasts * per_second)
-                {
-                    *s = None;
-                }
-            }
-            let when = period.map_or(f, |p| f % p) as i64;
-            for r in rings.clone() {
-                for a in 0..n {
-                    if room[r * n + a] > limit {
-                        continue;
-                    }
-                    let id = (r * n + a) as i64;
-                    // So many a second in every cell that breaks, large and small.
-                    for one in 0..CLUSTER {
-                        let roll =
-                            |what: i64| random([id * CLUSTER + one, when, what], seed ^ 0xf0a3);
-                        if roll(0) * per_second > 9.0 {
-                            continue;
-                        }
-                        let size = 0.05 + 0.36 * roll(1).powi(3);
-                        let turn = TAU * roll(2);
-                        let corner = |c: i64| {
-                            let a = turn + (c as f64 + 0.7 * roll(3 + c)) * PI / 2.0;
-                            let long = size * (0.4 + 0.6 * roll(7 + c));
-                            [long * a.cos(), long * a.sin()]
-                        };
-                        let patch = Patch {
-                            ring: r as f64 + 1.6 * roll(11) - 0.3,
-                            k: a as f64 + 1.6 * roll(12) - 0.3,
-                            born: f,
-                            lasts: 0.5 + (LONGEST - 0.5) * roll(13) * roll(14),
-                            corners: [0, 1, 2, 3].map(corner),
-                        };
-                        while free < slots.len() && slots[free].is_some() {
-                            free += 1;
-                        }
-                        if free < slots.len() {
-                            slots[free] = Some(patch);
-                        } else if slots.len() < most {
-                            slots.push(Some(patch));
-                        }
-                    }
-                }
-            }
-            if f < lead {
-                continue;
-            }
-            let nowhere = net.center.as_vec3() - glam::Vec3::Y * 5.0;
-            let mut shown = Vec::with_capacity(slots.len() * 4);
-            for s in &slots {
-                let Some(p) = s else {
-                    shown.extend([nowhere.to_array(); 4]);
-                    continue;
-                };
-                let age = (f - p.born) as f64 / per_second;
-                let whole = (age / 0.15).min(1.0) * ((p.lasts - age) / p.lasts).max(0.0).sqrt();
-                let lift = 0.02 * net.cell(p.ring as usize).min(1.0);
-                shown.extend(p.corners.iter().map(|c| {
-                    let on = net.between(frame, p.ring + c[0] * whole, p.k + c[1] * whole);
-                    (on + DVec3::Y * lift).as_vec3().to_array()
-                }));
-            }
-            points.push(shown);
-        }
-        let full = slots.len().max(1) * 4;
-        for p in &mut points {
-            let nowhere = net.center.as_vec3() - glam::Vec3::Y * 5.0;
-            p.resize(full, nowhere.to_array());
-        }
-        Caps { points }
-    }
+        kept.iter().map(on).collect()
+    });
+    let mesh = Mesh {
+        positions: points[0].iter().map(|p| p.map(f64::from)).collect(),
+        faces,
+        smooth_deg: Some(180.0),
+        ..Mesh::default()
+    };
+    let film = Film {
+        points,
+        ..Film::default()
+    };
+    Some((mesh, film))
+}
 
-    /// The faces, with the corners of the first frame.
-    pub fn mesh(&self) -> Mesh {
-        let first = self.points.first().map_or(&[][..], |p| p);
-        Mesh {
-            positions: first.iter().map(|p| p.map(f64::from)).collect(),
-            faces: (0..first.len() as u32 / 4)
-                .map(|i| Face {
-                    indices: vec![i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3],
-                    uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                    tag: None,
-                })
-                .collect(),
-            ..Default::default()
+/// Seconds after which foam that a crest left behind is gone.
+pub const LONGEST: f64 = 3.0;
+
+/// White caps: where crests are about to fold over they turn white, and the foam stays on the
+/// water and wears off. `much` is 1 for as much as such a wind makes. True if there is any.
+pub fn caps(film: &mut Film, net: &Rings, wind: f64, much: f64, per_second: f64) -> bool {
+    // Monahan and O'Muircheartaigh: the share of the sea that is white at a wind.
+    let share = (3.84e-6 * wind.powf(3.41) * much).min(0.25);
+    let n = net.around;
+    // Rings whose cells are small enough for it.
+    let rings = net.far.len();
+    let last = (0..rings).find(|r| net.cell(*r) > 4.0).unwrap_or(rings);
+    let mut all: Vec<f32> = (film.room.iter())
+        .step_by((film.room.len() / 8).max(1))
+        .flat_map(|f| &f[n..(last * n).max(n)])
+        .copied()
+        .collect();
+    if all.is_empty() || (all.len() as f64 * share) < 1.0 {
+        return false;
+    }
+    // What counts as breaking: the tightest of all places at all times.
+    let mut rank = |share: f64| {
+        let at = ((all.len() as f64 * share) as usize).min(all.len() - 1);
+        *all.select_nth_unstable_by(at, f32::total_cmp).1
+    };
+    let (full, none) = (rank(share * 0.3), rank((share * 1.6).min(0.5)));
+    let wide = (none - full).max(1e-6);
+    let stays = (-3.0 / (LONGEST * per_second)).exp() as f32;
+    if film.white.is_empty() {
+        film.white = vec![vec![0.0; net.count()]; film.points.len()];
+    }
+    let mut foam = vec![0.0f32; net.count()];
+    for (room, white) in film.room.iter().zip(&mut film.white) {
+        for i in 0..last * n {
+            let now = ((none - room[i]) / wide).clamp(0.0, 1.0);
+            foam[1 + i] = (foam[1 + i] * stays).max(now);
+            white[1 + i] = white[1 + i].max(foam[1 + i]);
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -511,7 +536,7 @@ mod tests {
     fn the_net_is_where_the_water_is() {
         let sea = Sea::new(&weather(7.0));
         let net = Rings::new(DVec3::new(3.0, 1.0, -2.0), 64, 200.0);
-        let film = film(&sea, &net, &[0.0, 1.3], true);
+        let film = film(&sea, &net, &[0.0, 1.3], true, &[], 0);
         assert_eq!(film.points[1].len(), net.count());
         assert_eq!(net.mesh().positions.len(), net.count());
         for (r, k) in [(0, 5), (20, 40), (net.far.len() - 1, 9)] {
@@ -539,7 +564,7 @@ mod tests {
         let sea = Sea::new(&w);
         let net = Rings::new(DVec3::ZERO, 96, 100.0);
         let times: Vec<f64> = (0..=330).map(|f| (f - 90) as f64 / 30.0).collect();
-        let film = film(&sea, &net, &times, true);
+        let film = film(&sea, &net, &times, true, &[], 0);
         let near = |a: &[[f32; 3]], b: &[[f32; 3]]| {
             a.iter()
                 .flatten()
@@ -548,13 +573,19 @@ mod tests {
         };
         assert!(near(&film.points[90], &film.points[330]));
         assert!(!near(&film.points[90], &film.points[130]));
-        let caps = Caps::new(&film, &net, 12.0, 1.0, 30.0, 90, Some(240), 5000, 1);
-        assert_eq!(caps.points.len(), 241);
-        let sum = |f: usize| {
-            let there = caps.points[f].iter().filter(|p| p[1] > -4.0);
-            there.map(|p| f64::from(p[0] + p[2])).sum::<f64>()
+        let mut film = film;
+        assert!(caps(&mut film, &net, 12.0, 1.0, 30.0));
+        let (mesh, foam) = sheet(&film, &net, &net.mesh(), 1).unwrap();
+        assert!(mesh.faces.len() > 20 && mesh.faces.len() < net.mesh().faces.len());
+        // White patches lie on the water, and one lasts for a while where it is.
+        let high = |f: usize| {
+            let up = foam.points[f].iter().zip(&foam.points[f + 1]);
+            up.filter(|(a, b)| a[1] > b[1]).count()
         };
-        assert!(sum(0) != 0.0 && (sum(0) - sum(240)).abs() < 0.1 * sum(0).abs().max(1.0));
+        assert!(high(100) > 0);
+        for (a, b) in foam.points[90].iter().zip(&foam.points[330]) {
+            assert!((a[1] - b[1]).abs() < 0.05, "it starts again: {a:?} {b:?}");
+        }
     }
 
     #[test]

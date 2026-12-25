@@ -770,7 +770,7 @@ impl Scene {
     fn alpha(&self, o: &Object, tri: u32, u: f32, v: f32) -> f32 {
         let own = o.source.instance.base_color[3];
         match (&o.source.maps.base, &o.source.base_texture) {
-            (Some(t), _) => own * t.at(self.uv(tri, u, v), true)[3],
+            (Some(t), _) => own * t.at(self.uv(tri, u, v), true, 0.0)[3],
             (None, Some(t)) => own * t.at(self.uv(tri, u, v))[3],
             _ => own,
         }

@@ -33,6 +33,7 @@ is printed per request.
 | `landscape.jsonl` | Under drifting clouds that shade the land, and in haze: a mountain valley with a road, a driving car, a house and 1500 trees that keep off them, and an island in the sea; two pictures, one GIF, one refused place |
 | `lake.jsonl` | A mountain lake that mirrors woods, clouds and a sailing boat, with a river running into it, a road that crosses the river, a house and a meadow with grass; one picture, one refused lake |
 | `meadow.jsonl` | A meadow with flowers in the wind, thick before the camera and thin far away, that keeps off a path and a barn, with a cow and trees; one picture, one GIF, one refused number of blades |
+| `beach.jsonl` | Waves break on the beach of an island with palms and run up the sand, a sailing boat goes past with its wake; one GIF, one picture, one land that is named by its mesh |
 | `ocean.jsonl` | Two sailing boats and a buoy ride the waves of a fresh wind, with white caps; a clip that starts again without a jump, one picture, one refused height |
 | `low_poly.jsonl` | A low-poly landscape whose every facet shows, and one ball shaded three ways; one picture, one refused angle |
 | `faces.jsonl` | `materials` by face tag: a bowl with gold inside, a bottle with label and cap, a beach ball, letters with red sides, a pencil, each one node; a tag that no face has is rejected |

@@ -2713,9 +2713,10 @@ pub struct MeshRope {
 }
 
 /// Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The
-/// result is a mesh in world coordinates: show it with a `node.create` without a transform, and a
-/// dark blue-green smooth material (`[0.01,0.05,0.07,1]`, roughness 0.12). It has no bottom and no
-/// shore; land and rocks simply stand in it. `mesh.liquid` is for water in vessels, splashes and surf.
+/// result is a mesh in world coordinates: show it with a `node.create` without a transform and with
+/// the material `ID_mat` that is made for it (ripples on dark blue-green). It has no bottom; rocks
+/// simply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels
+/// and splashes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshOcean {
@@ -2754,14 +2755,24 @@ pub struct MeshOcean {
     /// Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<bool>,
-    /// White caps, a second mesh `ID_foam` to show with a white material: 1 is as much as such a
-    /// wind makes (nearly none below 6 m/s), up to 20. Default 0.
+    /// White caps, surf and wakes, a second mesh `ID_foam` to show with the material `ID_foam_mat`: 1 is as
+    /// much as such a wind makes (nearly no caps below 6 m/s), up to 20. Default 0: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foam: Option<f64>,
     /// Nodes that ride on it: they get keyframes that heave, roll and drift with the waves, on top of
-    /// the way they already go (`node.move`). Place them as they lie in calm water.
+    /// the way they already go (`node.move`). Place them as they lie in calm water. Those that move on
+    /// leave a wake.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floats: Vec<String>,
+    /// How high the wakes are: 1 (default) is as their speed and weight make them, 0 none, up to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<f64>,
+    /// Nodes of the land that comes out of the water (`mesh.terrain` of kind `island`, beaches).
+    /// Within 250 m of `at` waves turn towards it, steepen, break, run up the sand and, with
+    /// `foam`, turn white. The mesh then has its own colours, the ground showing where it is
+    /// shallow, and `ID_mat` is white: so should another material for it be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shore: Vec<String>,
     /// Another number, another sea. Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
@@ -6792,7 +6803,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
         }
         "mesh.ocean" => {
-            r#"{"op":"mesh.ocean","id":"sea","wind":8,"heading_deg":60,"foam":1,"to":240,"repeat":true,"floats":["boat"]}"#
+            r#"{"op":"mesh.ocean","id":"sea","wind":8,"heading_deg":60,"foam":1,"to":240,"repeat":true,"floats":["boat"],"shore":["island"]}"#
         }
         "mesh.rope" => {
             r#"{"op":"mesh.rope","id":"cable","a":[-2,3,0],"b":{"node":"lamp"},"length":4.5,"radius":0.01,"to":90}"#
@@ -6904,7 +6915,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         }
         "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
         | "fade.in" | "fade.out" => "node.fade",
-        "mesh.sea" | "mesh.waves" | "mesh.lake" | "ocean.create" | "water.create" => "mesh.ocean",
+        "mesh.sea" | "mesh.waves" | "mesh.surf" | "mesh.beach" | "mesh.wake" | "mesh.lake"
+        | "ocean.create" | "water.create" => "mesh.ocean",
         "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"
         | "mesh.wire" | "rope.create" => "mesh.rope",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",

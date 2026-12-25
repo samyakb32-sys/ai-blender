@@ -404,6 +404,8 @@ pub struct Tracer<'a> {
     bare_floor: bool,
     /// Where the picture is taken from, and 1; the way to the viewer and 0 without perspective.
     eye: glam::Vec4,
+    /// Width of a pixel a metre away, and what it is wider everywhere.
+    pixel: (f32, f32),
 }
 
 impl<'a> Tracer<'a> {
@@ -414,7 +416,7 @@ impl<'a> Tracer<'a> {
         tonemap: Tonemap,
         background: Option<[f64; 3]>,
         bare_floor: bool,
-        eye: glam::Vec4,
+        (eye, pixel): (glam::Vec4, (f32, f32)),
     ) -> Tracer<'a> {
         Tracer {
             scene,
@@ -423,6 +425,7 @@ impl<'a> Tracer<'a> {
             tonemap,
             bare_floor,
             eye,
+            pixel,
             background: background.map(|b| {
                 Vec3::from_array(b.map(|c| {
                     // Just short of white, which stands for any amount of light: tinted glass
@@ -1066,6 +1069,18 @@ impl<'a> Tracer<'a> {
         let geo = geo * side;
         let even = self.scene.smooth(h.tri, h.u, h.v) * side;
         let mut n = even;
+        // How much of a picture a pixel covers here: of smaller things it sees the mean.
+        let share = {
+            let wide = self.pixel.0 * h.t + self.pixel.1;
+            let t = &self.scene.tris[h.tri as usize];
+            let [a, b, c] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+                .map(|(u, v)| glam::Vec2::from_array(self.scene.uv(h.tri, u, v)));
+            let dense = (b - a).perp_dot(c - a).abs() / t.e1.cross(t.e2).length().max(1e-20);
+            // Longer than wide where it is seen from the side.
+            let long = 1.0 / geo.dot(dir).abs().max(0.06);
+            wide * (dense * long).sqrt()
+        };
+        let mut bumps = 0.0;
         if let Some(map) = &maps.normal {
             // The frame of `surface` in shader.wgsl, from the triangle's edges.
             let t = &self.scene.tris[h.tri as usize];
@@ -1080,7 +1095,11 @@ impl<'a> Tracer<'a> {
             );
             let long = tu.length_squared().max(tv.length_squared());
             if long > 1e-20 {
-                let m = map.at(uv, false).map(|v| v * 2.0 - 1.0);
+                let level = map.level(share);
+                let m = map.at(uv, false, level).map(|v| v * 2.0 - 1.0);
+                // Ways up that differ within the pixel mirror like a rougher surface (Toksvig).
+                let mean = Vec3::new(m[0], m[1], m[2]).length().clamp(0.3, 1.0);
+                bumps = 2.0 * (1.0 - mean) / mean * level.min(1.0);
                 n = ((tu * m[0] + tv * m[1]) / long.sqrt() + n * m[2]).normalize_or(n);
             }
         }
@@ -1096,7 +1115,8 @@ impl<'a> Tracer<'a> {
         let (n, even) = (toward(n), toward(even));
         let [coat, coat_rough, sheen_rough] = i.coat();
         let read = |t: &Option<std::sync::Arc<crate::textures::FullTexture>>, srgb| {
-            t.as_ref().map_or([1.0; 4], |t| t.at(uv, srgb))
+            t.as_ref()
+                .map_or([1.0; 4], |t| t.at(uv, srgb, t.level(share)))
         };
         let mr = read(&maps.metallic_roughness, false);
         Surface {
@@ -1109,7 +1129,10 @@ impl<'a> Tracer<'a> {
                 * self.scene.tint(h.tri, h.u, h.v)
                 * Vec3::from_slice(&read(&maps.base, true)),
             metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
-            rough: (i.params[1] * mr[1] * read(&maps.roughness, false)[0]).clamp(0.03, 1.0),
+            rough: {
+                let r = i.params[1] * mr[1] * read(&maps.roughness, false)[0];
+                (r.powi(4) + bumps).sqrt().sqrt().clamp(0.03, 1.0)
+            },
             emission: Vec3::from_slice(&i.shines()) * Vec3::from_slice(&read(&maps.emissive, true)),
             cover: self.scene.cover(h.tri, h.u, h.v),
             solid: if o.blends {

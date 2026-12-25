@@ -106,6 +106,11 @@ impl SmallTexture {
 
 /// A texture for traced reflections: 8-bit RGBA, at most 1024 texels a side.
 pub struct FullTexture {
+    /// Each half as large as the one before.
+    levels: Vec<Level>,
+}
+
+struct Level {
     w: usize,
     h: usize,
     texels: Vec<u8>,
@@ -114,19 +119,39 @@ pub struct FullTexture {
 impl FullTexture {
     /// From a full mip chain.
     pub fn new(chain: &[(u32, u32, Vec<u8>)]) -> FullTexture {
-        let (w, h, texels) = chain
+        let levels = chain
             .iter()
-            .find(|(w, h, _)| *w <= 1024 && *h <= 1024)
-            .expect("a mip chain ends with one texel");
-        FullTexture {
-            w: *w as usize,
-            h: *h as usize,
-            texels: texels.clone(),
-        }
+            .filter(|(w, h, _)| *w <= 1024 && *h <= 1024)
+            .map(|(w, h, texels)| Level {
+                w: *w as usize,
+                h: *h as usize,
+                texels: texels.clone(),
+            })
+            .collect();
+        FullTexture { levels }
+    }
+
+    /// The level whose texels are as large as this share of the picture, in parts.
+    pub fn level(&self, share: f32) -> f32 {
+        let texels = share * self.levels[0].w.max(self.levels[0].h) as f32;
+        let last = (self.levels.len() - 1) as f32;
+        texels.max(1.0).log2().clamp(0.0, last)
     }
 
     /// Values as stored, 0 to 1, or decoded from sRGB (alpha is linear), at a repeating UV.
-    pub fn at(&self, uv: [f32; 2], srgb: bool) -> [f32; 4] {
+    pub fn at(&self, uv: [f32; 2], srgb: bool, level: f32) -> [f32; 4] {
+        let (low, part) = (level as usize, level.fract());
+        let a = self.levels[low].at(uv, srgb);
+        if part < 1e-3 {
+            return a;
+        }
+        let b = self.levels[low + 1].at(uv, srgb);
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part)
+    }
+}
+
+impl Level {
+    fn at(&self, uv: [f32; 2], srgb: bool) -> [f32; 4] {
         static LUT: std::sync::LazyLock<Vec<f32>> =
             std::sync::LazyLock::new(crate::output::srgb_lut);
         let axis = |v: f32, n: usize| {

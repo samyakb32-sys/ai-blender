@@ -1479,19 +1479,27 @@ another give the inside a mesh of its own. `pull` needs points where it pulls: u
 
 - `wind` (m/s) makes the waves, as long and high as in nature: 2 is a calm lake, 5 half a metre, 8 1.4 m with the
   first white caps, 12 three metres, 18 a storm. `height` changes only how high they are.
-- It goes to the horizon (`reach`, 2000 m) and its net is finest at `at`: put that where the camera looks. No bottom
-  and no shore; rocks and land stand in it.
+- It goes to the horizon (`reach`, 2000 m) and its net is finest at `at`: put that where the camera looks. It has no
+  bottom; rocks stand in it.
+- `"shore":["land"]` names the land that comes out of it. Within 250 m of `at` waves then turn towards the beach,
+  steepen, break and run up the sand, and the ground shows through where it is shallow.
 - `floats` ride on it: they heave, roll and drift, on top of the way they go with `node.move`. Place them as they lie in
-  calm water. A boat without a deck shows water inside.
-- `foam` makes a second mesh, `ID_foam`, for a white material. `repeat` makes a clip without a jump.
-- Its look is up to the material: dark, smooth, and small ripples as bumps (a picture covers 10 m):
-  `{"op":"material.nodes","id":"water","base_color":[0.01,0.05,0.07],"roughness":0.1,"tile":10,"height":"0.05*noise(uv*vec3(9,14,1)) + 0.03*noise(uv*vec3(26,34,1) + 3)"}`.
-  `quality: "high"` mirrors what stands on it.
+  calm water. Those that move on leave a wake, as high as their speed and weight make it (`wake` changes that).
+  A boat without a deck shows water inside.
+- `foam` makes a second mesh, `ID_foam`: white caps, surf and the water that boats churn. `repeat` makes a clip without a jump.
+- Its materials are made too: `ID_mat` for the water, with ripples, and `ID_foam_mat`, a net of bubbles. `quality: "high"`
+  mirrors what stands on it.
 - In files it is heavy: with `detail` 64, `reach` 200 and without foam a GLB of six seconds has 9 MB instead of hundreds. Render with `"ground":false`.
 
 The waves are a sum of 132, each at the speed of its length (spectrum of Pierson and Moskowitz, Gerstner's motion). Checked:
-heights as the wind makes them within 12 %, things float where the water is. They do not break onto a beach, and ships
-make no wake; `mesh.liquid` is for splashes and surf.
+heights as the wind makes them within 12 %, things float where the water is. A wake adds up what every moment of the boat's
+way starts in deep water (Kelvin's wedge of 19.5 degrees; checked: the wedge, and the length of its waves). Surf follows
+the depth: its speed, where it breaks and how far it runs up (Hunt's rule) are as on real beaches, its shape is drawn, so
+crests do not curl over, spray does not fly and people do not splash in it; `mesh.liquid` is for that.
+
+![A beach with palms, surf and a sailing boat](docs/images/beach.jpg)
+![Waves break and run up the sand](docs/images/beach.gif)
+*`examples/beach.jsonl`: an island, palms, and `{"op":"mesh.ocean","id":"sea","wind":8,"foam":1,"to":180,"shore":["land_n"],"floats":["boat"]}`*
 
 ### Landscapes
 
@@ -1526,7 +1534,7 @@ make no wake; `mesh.liquid` is for splashes and surf.
 - `"closed":true` puts mountains at the far end (-z) of a valley as well.
 - `node.scatter` puts trees between two heights (`between_y`), in woods with clearings (`groves`, metres wide), and off
   roads and houses (`avoid`, `clear`). A camera in `avoid` keeps its view: nothing stands between it and what it looks at.
-- An `island` has its beach at y = 0, where `mesh.ocean` lies, and the sea floor beyond.
+- An `island` has its beach at y = 0, where `mesh.ocean` lies (name it in its `shore`), and the sea floor beyond.
 - `"lines":true` on a road paints white lines on its edges and dashes in the middle; `ID_road` then has its own colours and
   gets a white material too.
 
