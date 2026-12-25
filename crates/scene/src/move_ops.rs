@@ -67,6 +67,8 @@ fn side(words: &[String]) -> Option<usize> {
 
 struct Rig<'a> {
     scene: &'a Scene,
+    /// The character's ID, which its joints' names may begin with: no hint of what they are.
+    name: &'a str,
     joints: BTreeSet<String>,
     rest: &'a Pose,
 }
@@ -74,6 +76,11 @@ struct Rig<'a> {
 impl Rig<'_> {
     fn at(&self, id: &str) -> DVec3 {
         self.rest.world[id].w_axis.truncate()
+    }
+
+    fn words(&self, id: &str) -> Vec<String> {
+        let own = id.strip_prefix(self.name);
+        words(own.filter(|o| !o.is_empty()).unwrap_or(id))
     }
 
     fn up(&self, id: &str) -> Option<&String> {
@@ -93,7 +100,7 @@ impl Rig<'_> {
     /// Joints with one of these words in their names, the topmost of each chain.
     fn named(&self, yes: &[&str], no: &[&str]) -> Vec<&String> {
         let is = |id: &String| {
-            let w = words(id);
+            let w = self.words(id);
             let any = |all: &[&str]| w.iter().any(|w| all.iter().any(|a| w.contains(a)));
             any(yes) && !any(no)
         };
@@ -106,7 +113,7 @@ impl Rig<'_> {
     fn pair(&self, found: &[&String]) -> [Option<String>; 2] {
         let mut out = [None, None];
         for id in found {
-            if let Some(s) = side(&words(id)) {
+            if let Some(s) = side(&self.words(id)) {
                 out[s].get_or_insert_with(|| (*id).clone());
             }
         }
@@ -268,7 +275,7 @@ fn skeleton(cx: &Ctx, o: &p::CharacterMove, rig: &Rig) -> Result<Skeleton, Error
         let mut below = below.filter(|c| rig.joints.contains(*c));
         below
             .find(|c| {
-                words(c)
+                rig.words(c)
                     .iter()
                     .any(|w| w.contains("toe") || w.contains("ball"))
             })
@@ -612,6 +619,7 @@ pub fn character_move(
     let rest = Pose::evaluate_unconstrained(scene, None, &all);
     let rig = Rig {
         scene,
+        name: &o.character,
         joints,
         rest: &rest,
     };

@@ -148,6 +148,49 @@ pub(super) fn shape_set(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     require(scene, cx, "node", &o.node, Kind::Node)?;
+    if scene.nodes[&o.node].mesh.is_some() {
+        return set_on(scene, cx, o, ch);
+    }
+    // A group: every mesh below it that has some of these shapes.
+    let names = |id: &String| {
+        let mesh = scene.nodes[id].mesh.as_ref();
+        mesh.and_then(|m| scene.meshes[m].shapes.clone())
+    };
+    let below = super::geo::physics_ops::subtree(scene, &o.node);
+    let found: Vec<_> = below
+        .iter()
+        .filter_map(|id| Some((id, names(id)?)))
+        .collect();
+    let asked = |name: &String| found.iter().any(|(_, s)| s.contains_key(name));
+    let known = |id: &str, name: &String| {
+        let own = found.iter().find(|f| f.0 == id);
+        own.is_some_and(|f| f.1.contains_key(name))
+    };
+    let Some(first) = found.first() else {
+        return set_on(scene, cx, o, ch);
+    };
+    let mut each = Vec::new();
+    for (id, _) in &found {
+        // A name that none has is an error; the first one says so.
+        let keep = |name: &String| known(id, name) || !asked(name) && *id == first.0;
+        let part = |id: &str| p::ShapeSet {
+            node: id.to_owned(),
+            weights: o.weights.as_ref().map(|w| {
+                let w = w.iter().filter(|w| keep(w.0));
+                w.map(|(n, w)| (n.clone(), *w)).collect()
+            }),
+            keys: o.keys.as_ref().map(|k| {
+                let k = k.iter().filter(|k| keep(k.0));
+                k.map(|(n, k)| (n.clone(), k.clone())).collect()
+            }),
+            interpolation: o.interpolation,
+        };
+        each.push(part(id));
+    }
+    each.iter().try_for_each(|o| set_on(scene, cx, o, ch))
+}
+
+fn set_on(scene: &mut Scene, cx: &Ctx, o: &p::ShapeSet, ch: &mut Changes) -> Result<(), ErrorInfo> {
     let mut node = Node::clone(&scene.nodes[&o.node]);
     let shapes = node
         .mesh

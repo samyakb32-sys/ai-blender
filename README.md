@@ -585,6 +585,38 @@ keyframes:
 - GLB holds them as morph targets with their names, and `scene.import` reads them back, also from
   Blender's own files. Blender 4.0.2 plays the character above to within 0.01 mm of engine3d.
 
+### Ready-made people
+
+![Four people: a woman in a red dress, a bearded man, a waving boy and an old lady on a bench](docs/images/people.jpg)
+*`examples/people.jsonl`: each person is one operation, each movement another.*
+
+```json
+{"op":"character.create","id":"mia"}
+{"op":"character.create","id":"tom","at":[1,0,0],"sex":"male","age":44,"hair":"short","beard":"full",
+ "top":"shirt","top_color":[0.45,0.6,0.75],"face":{"smile":0.4}}
+{"op":"character.move","character":"tom","steps":[{"kind":"walk","to":[1,0,4]}]}
+{"op":"shape.set","node":"mia","keys":{"blink_l":[[30,0],[33,1],[36,0]],"blink_r":[[30,0],[33,1],[36,0]]}}
+```
+
+- Only `id` is needed. Whatever is left out is made up from the ID (or `seed`), so two people differ
+  and the same request gives the same person again.
+- Body: `sex` (a name, or 0 female to 1 male), `age` 3 to 95, `height` in metres, `weight` and
+  `muscle` -1 to 1, `features` (`african`, `asian`, `european`, `mixed`), `skin` (0 light to 1 dark,
+  or a colour), `eye_color`.
+- `hair`: `bald`, `buzz`, `short`, `bob`, `long`, `ponytail`, `bun`, `curly`; `beard`: `none`, `stubble`, `full`.
+- Clothes: `top` (`tshirt`, `shirt`, `sweater`, `jacket`, `dress`), `bottom` (`trousers`, `shorts`,
+  `skirt`, `long_skirt`), `shoes` (`sneakers`, `boots`, `barefoot`), each with a colour. People are
+  always dressed, and the body under the clothes is not in the scene.
+- `face` sets face shapes, `shape.set` on the person's ID changes or keys them for skin, brows and
+  teeth at once: `blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`, `smile`,
+  `frown`, `open`, `oo`, `press`, `sneer`.
+- The result is ordinary scene content under the group `id`: 52 joints (`mia_hips`, `mia_hand_l`,
+  fingers), and nodes `mia_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`,
+  `_shoes`, each with its own material `mia_top_mat` and so on. Change them like any other.
+- They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
+- Not covered: likeness to a certain person, clothes and hair that swing, fingers that grip, glasses
+  and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
+
 ### Characters that move by themselves
 
 ![A character gets up from a bench, runs, jumps over a crate, climbs a podium, cheers and waves](docs/images/walk.gif)
@@ -1354,6 +1386,7 @@ kept) and says so in `warnings`.
 | `crates/protocol` | Request/response types, error codes, JSON Schema |
 | `crates/geometry` | Editable f64 meshes, primitives, triangulation, edge selectors, bevel, boolean kernels with face provenance |
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
+| `crates/people` | Ready-made people: body data, clothes, hair, face shapes (no scene types) |
 | `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
 | `crates/import` | OBJ, STL, glTF/GLB, FBX and USD readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
@@ -1477,6 +1510,8 @@ Caveats:
 - A C++17 compiler, cmake and network access for the default build (Manifold; ufbx needs a C
   compiler); none of them for the pure-Rust build, which writes FBX and USD but reads neither.
   No GPL code: Sculta is only run as an external process by the benchmark harness.
+- The bodies of `character.create` come from data of the MakeHuman community under CC0 1.0 (public
+  domain); none of its program code is used. See [the data's note](crates/people/data/README.md).
 - engine3d is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
   [MIT](LICENSE-MIT), at your option (decision A1 in REVIEW.md). Unless you state otherwise,
   any contribution you submit for inclusion is dual-licensed the same way, with no added

@@ -9,6 +9,14 @@
       ],
       "type": "string"
     },
+    "BeardKind": {
+      "enum": [
+        "none",
+        "stubble",
+        "full"
+      ],
+      "type": "string"
+    },
     "BodySettings": {
       "additionalProperties": false,
       "description": "A node that falls, with settings of its own.",
@@ -159,6 +167,15 @@
         "union",
         "difference",
         "intersection"
+      ],
+      "type": "string"
+    },
+    "BottomKind": {
+      "enum": [
+        "trousers",
+        "shorts",
+        "skirt",
+        "long_skirt"
       ],
       "type": "string"
     },
@@ -450,6 +467,15 @@
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
     },
+    "Features": {
+      "enum": [
+        "african",
+        "asian",
+        "european",
+        "mixed"
+      ],
+      "type": "string"
+    },
     "FilmTitle": {
       "additionalProperties": false,
       "description": "Words over a shot, with a soft shadow so that they can be read on anything.",
@@ -609,6 +635,35 @@
         "to"
       ],
       "type": "object"
+    },
+    "HairKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "bald",
+            "short",
+            "ponytail",
+            "bun",
+            "curly"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "buzz",
+          "description": "Very short all over.",
+          "type": "string"
+        },
+        {
+          "const": "bob",
+          "description": "To the chin.",
+          "type": "string"
+        },
+        {
+          "const": "long",
+          "description": "To the chest.",
+          "type": "string"
+        }
+      ]
     },
     "Hdri": {
       "additionalProperties": false,
@@ -1460,6 +1515,13 @@
         "kind"
       ],
       "type": "object"
+    },
+    "NamedSex": {
+      "enum": [
+        "female",
+        "male"
+      ],
+      "type": "string"
     },
     "NoiseKind": {
       "description": "Shape of the noise in `mesh.displace`.",
@@ -5381,6 +5443,250 @@
         },
         {
           "additionalProperties": false,
+          "description": "A person, dressed and ready to move: `character.move` walks them, `shape.set` moves the face.\nEverything but `id` may be left out and then differs from person to person. Makes a group\n`id`, a skeleton of 52 joints (`{id}_hips`, `{id}_head`, `{id}_hand_l` ...) and skinned meshes\n`{id}_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`, `_shoes`, each\nwith a material of that name and `_mat`. Things to wear or hold: give them a joint as parent.",
+          "properties": {
+            "age": {
+              "description": "Years, 3 to 95.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "arms_out": {
+              "description": "Arms held away from the body, as made, rather than hanging.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "at": {
+              "description": "Where the feet stand, default the origin.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "beard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BeardKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bottom": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BottomKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A `dress` brings its own."
+            },
+            "bottom_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "eye_color": {
+              "description": "Linear colour of the iris.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "face": {
+              "additionalProperties": {
+                "format": "double",
+                "type": "number"
+              },
+              "description": "Face shapes to start with, 0 to 1: `smile`, `open`, `oo`, `press`, `frown`, `sneer`,\n`blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`. Later: `shape.set`\nwith this character as the node.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way they face, in degrees about Y: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "features": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Features"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Shape of the face and body."
+            },
+            "hair": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HairKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hair_color": {
+              "description": "Linear colour.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Metres, 0.7 to 2.4. Default: what fits the rest.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "muscle": {
+              "description": "-1 to 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "character.create",
+              "type": "string"
+            },
+            "seed": {
+              "description": "Another number, another person. Default: from the ID.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "sex": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sex"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`female`, `male`, or a number between 0 (female) and 1 (male)."
+            },
+            "shoe_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "shoes": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ShoeKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "skin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkinTone"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "From 0 (very light) to 1 (very dark), or a linear colour."
+            },
+            "top": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TopKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "top_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "weight": {
+              "description": "-1 (thin) to 1 (heavy).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Make a two-legged character walk, run, jump, sit, stand and wave: whole-body keyframes from\na list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow\nfrom its legs. It goes on from where the character is at `from`. The response `notes` tell\nthe frames of each step.",
           "properties": {
             "character": {
@@ -5628,7 +5934,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.",
+          "description": "Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.\nFor a group (a `character.create`), those of every mesh below it that has them.",
           "properties": {
             "interpolation": {
               "anyOf": [
@@ -7725,6 +8031,17 @@
       ],
       "type": "object"
     },
+    "Sex": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedSex"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        }
+      ]
+    },
     "ShapeDef": {
       "anyOf": [
         {
@@ -7818,6 +8135,14 @@
         "inside",
         "outside",
         "middle"
+      ],
+      "type": "string"
+    },
+    "ShoeKind": {
+      "enum": [
+        "sneakers",
+        "boots",
+        "barefoot"
       ],
       "type": "string"
     },
@@ -8052,6 +8377,23 @@
         "id"
       ],
       "type": "object"
+    },
+    "SkinTone": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ]
     },
     "SkinWeights": {
       "anyOf": [
@@ -8435,6 +8777,24 @@
         "kind"
       ],
       "type": "object"
+    },
+    "TopKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "tshirt",
+            "sweater",
+            "jacket",
+            "dress"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "shirt",
+          "description": "Long sleeves and a collar.",
+          "type": "string"
+        }
+      ]
     },
     "TrackPath": {
       "description": "Animated node property.",

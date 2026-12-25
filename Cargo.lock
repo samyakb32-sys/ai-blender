@@ -501,6 +501,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine3d-people"
+version = "0.1.0"
+dependencies = [
+ "engine3d-geometry",
+ "glam 0.30.10",
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "engine3d-physics"
 version = "0.1.0"
 dependencies = [
@@ -577,6 +588,7 @@ dependencies = [
  "blake3",
  "engine3d-geometry",
  "engine3d-import",
+ "engine3d-people",
  "engine3d-physics",
  "engine3d-protocol",
  "glam 0.30.10",

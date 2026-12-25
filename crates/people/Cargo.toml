@@ -1,0 +1,18 @@
+[package]
+name = "engine3d-people"
+description = "Clothed people with skeletons, faces and hair, made from numbers. Knows nothing of scenes, files or GPUs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine3d-geometry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+miniz_oxide = "0.9"
+
+[lints]
+workspace = true

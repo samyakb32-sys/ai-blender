@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/geometry",
     "crates/import",
+    "crates/people",
     "crates/physics",
     "crates/sound",
     "crates/scene",
@@ -28,6 +29,7 @@ engine3d-protocol = { path = "crates/protocol" }
 # No default features: the binary (crates/cli) picks the boolean kernels.
 engine3d-geometry = { path = "crates/geometry", default-features = false }
 engine3d-import = { path = "crates/import" }
+engine3d-people = { path = "crates/people" }
 engine3d-physics = { path = "crates/physics" }
 engine3d-sound = { path = "crates/sound" }
 engine3d-scene = { path = "crates/scene" }
@@ -60,6 +62,8 @@ opt-level = 3
 
 # So do liquids and videos.
 [profile.dev.package.engine3d-physics]
+opt-level = 2
+[profile.dev.package.engine3d-people]
 opt-level = 2
 [profile.dev.package.engine3d-geometry]
 opt-level = 2

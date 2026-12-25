@@ -35,6 +35,8 @@ pub(super) mod move_ops;
 pub(super) mod node_ops;
 #[path = "particle_ops.rs"]
 pub(super) mod particle_ops;
+#[path = "person_ops.rs"]
+pub(super) mod person_ops;
 #[path = "physics_ops.rs"]
 pub(super) mod physics_ops;
 #[path = "shape_ops.rs"]

@@ -1,0 +1,197 @@
+//! People of every kind: whole meshes, the height asked for, always dressed.
+
+use engine3d_people::{person, Beard, Bottom, HairStyle, Look, Person, Shoes, Top, FACE};
+
+fn look() -> Look {
+    Look {
+        sex: 0.0,
+        age: 30.0,
+        weight: 0.0,
+        muscle: 0.0,
+        features: [1.0; 3],
+        height: None,
+        skin: [0.5, 0.3, 0.2],
+        eyes: [0.1, 0.05, 0.02],
+        hair: HairStyle::Bob,
+        hair_color: [0.02; 3],
+        beard: Beard::None,
+        top: Top::Tshirt,
+        top_color: [0.5; 3],
+        bottom: Bottom::Trousers,
+        bottom_color: [0.1; 3],
+        shoes: Shoes::Sneakers,
+        shoe_color: [0.6; 3],
+        seed: 5,
+    }
+}
+
+fn check(who: &Person, what: &str) {
+    let names: Vec<&str> = who.parts.iter().map(|p| p.name).collect();
+    for must in ["face", "eyes", "mouth", "brows", "top", "bottom"] {
+        assert!(names.contains(&must), "{what}: no {must}");
+    }
+    for p in &who.parts {
+        let n = p.mesh.positions.len();
+        assert!(n > 0 && p.weights.len() == n, "{what} {}", p.name);
+        assert!(p.mesh.colors.is_empty() || p.mesh.colors.len() == n);
+        let far = p.mesh.positions.iter().flatten().all(|v| v.abs() < 3.0);
+        assert!(far, "{what} {}: a point is lost", p.name);
+        for f in &p.mesh.faces {
+            assert!(f.indices.len() > 2 && f.uvs.len() == f.indices.len());
+            assert!(f.indices.iter().all(|i| (*i as usize) < n));
+        }
+        for w in &p.weights {
+            let sum: f64 = w.iter().map(|w| w.1).sum();
+            assert!(
+                (sum - 1.0).abs() < 0.01 && w.len() <= 4,
+                "{what} {}: {w:?}",
+                p.name
+            );
+            assert!(w.iter().all(|w| usize::from(w.0) < who.joints.len()));
+        }
+        for (_, by) in &p.shapes {
+            assert_eq!(by.len(), n);
+        }
+    }
+    let low = who
+        .parts
+        .iter()
+        .flat_map(|p| &p.mesh.positions)
+        .map(|p| p[1]);
+    let low = low.fold(f64::MAX, f64::min);
+    assert!(low.abs() < 0.004, "{what}: the feet are at {low}");
+}
+
+fn top_of(who: &Person) -> f64 {
+    let face = who.parts.iter().find(|p| p.name == "face").unwrap();
+    face.mesh
+        .positions
+        .iter()
+        .map(|p| p[1])
+        .fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn every_kind_of_person_is_whole() {
+    use HairStyle as H;
+    let hair = [
+        H::Bald,
+        H::Buzz,
+        H::Short,
+        H::Bob,
+        H::Long,
+        H::Ponytail,
+        H::Bun,
+        H::Curly,
+    ];
+    let tops = [
+        Top::Tshirt,
+        Top::Shirt,
+        Top::Sweater,
+        Top::Jacket,
+        Top::Dress,
+    ];
+    let bottoms = [
+        Bottom::Trousers,
+        Bottom::Shorts,
+        Bottom::Skirt,
+        Bottom::LongSkirt,
+    ];
+    let shoes = [Shoes::Sneakers, Shoes::Boots, Shoes::Barefoot];
+    let ages = [3.0, 8.0, 14.0, 30.0, 60.0, 95.0];
+    for k in 0..24 {
+        let l = Look {
+            sex: [0.0, 1.0, 0.5][k % 3],
+            age: ages[k % 6],
+            weight: [0.0, 1.0, -1.0, 0.4][k % 4],
+            muscle: [0.0, -1.0, 1.0][(k / 2) % 3],
+            features: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]][(k / 3) % 3],
+            hair: hair[k % 8],
+            beard: [Beard::None, Beard::Full, Beard::Stubble][(k / 4) % 3],
+            top: tops[k % 5],
+            bottom: bottoms[(k / 2) % 4],
+            shoes: shoes[(k / 3) % 3],
+            seed: k as u64,
+            ..look()
+        };
+        let who = person(&l);
+        check(&who, &format!("{l:?}"));
+        assert!((0.7..2.2).contains(&who.height), "{l:?}: {}", who.height);
+        assert!((top_of(&who) - who.height).abs() < 0.004);
+        // The upper body is always under clothes, whatever they are.
+        let at = |n: &str| who.joints.iter().find(|j| j.name == n).unwrap().at;
+        let (low, high) = (at("hip_l").y - 0.03, at("upper_chest").y + 0.03);
+        let bare = who
+            .parts
+            .iter()
+            .filter(|p| ["face", "skin"].contains(&p.name));
+        for q in bare.flat_map(|p| &p.mesh.positions) {
+            let trunk = q[1] > low && q[1] < high && q[0].abs() < 0.8 * at("arm_l").x;
+            assert!(!trunk, "{l:?}: bare at {q:?}");
+        }
+    }
+}
+
+#[test]
+fn height_and_build_are_as_asked() {
+    for h in [0.9, 1.6, 2.2] {
+        let who = person(&Look {
+            height: Some(h),
+            ..look()
+        });
+        assert!((who.height - h).abs() < 1e-9 && (top_of(&who) - h).abs() < 0.004);
+    }
+    let wide = |w: f64| {
+        let who = person(&Look {
+            weight: w,
+            height: Some(1.7),
+            ..look()
+        });
+        let top = who.parts.iter().find(|p| p.name == "bottom").unwrap();
+        let hips = who.joints[0].at.y;
+        let waist = top.mesh.positions.iter().filter(|p| p[1] > hips - 0.05);
+        waist.map(|p| p[0]).fold(f64::MIN, f64::max)
+    };
+    assert!(wide(1.0) > wide(0.0) + 0.008 && wide(0.0) > wide(-1.0) + 0.008);
+    let tall = |sex, age| person(&Look { sex, age, ..look() }).height;
+    assert!(tall(1.0, 30.0) > tall(0.0, 30.0) + 0.05);
+    assert!(tall(0.0, 6.0) < tall(0.0, 12.0) && tall(0.0, 12.0) < tall(0.0, 25.0));
+}
+
+#[test]
+fn the_same_numbers_give_the_same_person() {
+    let (a, b) = (person(&look()), person(&look()));
+    for (a, b) in a.parts.iter().zip(&b.parts) {
+        assert_eq!(a.mesh, b.mesh);
+        assert_eq!(a.weights, b.weights);
+    }
+}
+
+#[test]
+fn face_shapes_move_what_they_should() {
+    let who = person(&look());
+    let face = who.parts.iter().find(|p| p.name == "face").unwrap();
+    let names: Vec<&str> = face.shapes.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names, FACE);
+    let at = |n: &str| who.joints.iter().find(|j| j.name == n).unwrap().at;
+    let moved = |name: &str| {
+        let by = &face.shapes.iter().find(|s| s.0 == name).unwrap().1;
+        let far = |k: &usize| glam::Vec3::from_array(by[*k]).length();
+        let most = (0..by.len())
+            .max_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap();
+        (face.mesh.positions[most], by[most])
+    };
+    let (p, by) = moved("blink_l");
+    assert!(
+        p[0] > 0.01 && by[1] < -0.002,
+        "the left lid comes down: {p:?} {by:?}"
+    );
+    let (p, by) = moved("open");
+    assert!(
+        p[1] < at("head").y + 0.02 && by[1] < -0.005,
+        "the jaw drops: {p:?} {by:?}"
+    );
+    let (_, by) = moved("brows_up");
+    assert!(by[1] > 0.002);
+}

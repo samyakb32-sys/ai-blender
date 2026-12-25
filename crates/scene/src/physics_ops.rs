@@ -48,7 +48,7 @@ pub(super) fn vector(cx: &Ctx, field: &str, v: [f64; 3], most: f64) -> Result<DV
 }
 
 /// The node and all below it.
-pub(super) fn subtree(scene: &Scene, id: &str) -> Vec<String> {
+pub(in crate::ops) fn subtree(scene: &Scene, id: &str) -> Vec<String> {
     let mut all = vec![id.to_owned()];
     let mut k = 0;
     while k < all.len() {

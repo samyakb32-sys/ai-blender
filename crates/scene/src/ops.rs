@@ -44,9 +44,16 @@ pub struct Changes {
     pub warnings: Vec<String>,
     /// What the caller may want to know, though nothing is wrong.
     pub notes: Vec<String>,
+    /// Created, but too many to list: the operation's note tells of them.
+    quiet: BTreeSet<String>,
 }
 
 impl Changes {
+    /// Like `create`, left out of the final list.
+    fn create_quietly(&mut self, id: &str) {
+        self.create(id);
+        self.quiet.insert(id.to_owned());
+    }
     fn create(&mut self, id: &str) {
         // Deleted earlier in this batch: the ID was there before and is there after.
         if let Some(i) = self.deleted.iter().position(|d| d == id) {
@@ -81,7 +88,9 @@ impl Changes {
             .filter(|u| !other.contains(u))
             .cloned()
             .collect();
-        (self.created, updated, self.deleted, self.warnings)
+        let mut created = self.created;
+        created.retain(|c| !self.quiet.contains(c));
+        (created, updated, self.deleted, self.warnings)
     }
 }
 
@@ -792,6 +801,7 @@ pub fn apply_op_with(
                 ch.create(&o.id)
             }
         }
+        Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
         Op::CharacterMove(o) => geo::move_ops::character_move(scene, &cx, o, ch)?,
         Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {

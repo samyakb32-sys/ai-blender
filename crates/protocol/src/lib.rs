@@ -148,6 +148,8 @@ pub enum Op {
     LightArea(LightArea),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "character.create")]
+    CharacterCreate(CharacterCreate),
     #[serde(rename = "character.move")]
     CharacterMove(CharacterMove),
     #[serde(rename = "camera.move")]
@@ -253,6 +255,7 @@ impl Op {
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
             Op::CameraMove(_) => "camera.move",
             Op::CameraFrame(_) => "camera.frame",
@@ -2801,6 +2804,160 @@ pub struct CameraMove {
     pub linear: Option<bool>,
 }
 
+/// A person, dressed and ready to move: `character.move` walks them, `shape.set` moves the face.
+/// Everything but `id` may be left out and then differs from person to person. Makes a group
+/// `id`, a skeleton of 52 joints (`{id}_hips`, `{id}_head`, `{id}_hand_l` ...) and skinned meshes
+/// `{id}_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`, `_shoes`, each
+/// with a material of that name and `_mat`. Things to wear or hold: give them a joint as parent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterCreate {
+    pub id: String,
+    /// Where the feet stand, default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way they face, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// `female`, `male`, or a number between 0 (female) and 1 (male).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sex: Option<Sex>,
+    /// Years, 3 to 95.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<f64>,
+    /// Metres, 0.7 to 2.4. Default: what fits the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// -1 (thin) to 1 (heavy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// -1 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muscle: Option<f64>,
+    /// Shape of the face and body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Features>,
+    /// From 0 (very light) to 1 (very dark), or a linear colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<SkinTone>,
+    /// Linear colour of the iris.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair: Option<HairKind>,
+    /// Linear colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beard: Option<BeardKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<TopKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_color: Option<[f64; 3]>,
+    /// A `dress` brings its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<BottomKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoes: Option<ShoeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoe_color: Option<[f64; 3]>,
+    /// Face shapes to start with, 0 to 1: `smile`, `open`, `oo`, `press`, `frown`, `sneer`,
+    /// `blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`. Later: `shape.set`
+    /// with this character as the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<std::collections::BTreeMap<String, f64>>,
+    /// Arms held away from the body, as made, rather than hanging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arms_out: Option<bool>,
+    /// Another number, another person. Default: from the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Sex {
+    Named(NamedSex),
+    Between(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NamedSex {
+    Female,
+    Male,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Features {
+    African,
+    Asian,
+    European,
+    Mixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SkinTone {
+    Tone(f64),
+    Color([f64; 3]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HairKind {
+    Bald,
+    /// Very short all over.
+    Buzz,
+    Short,
+    /// To the chin.
+    Bob,
+    /// To the chest.
+    Long,
+    Ponytail,
+    Bun,
+    Curly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BeardKind {
+    None,
+    Stubble,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TopKind {
+    Tshirt,
+    /// Long sleeves and a collar.
+    Shirt,
+    Sweater,
+    Jacket,
+    Dress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BottomKind {
+    Trousers,
+    Shorts,
+    Skirt,
+    LongSkirt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShoeKind {
+    Sneakers,
+    Boots,
+    Barefoot,
+}
+
 /// Make a two-legged character walk, run, jump, sit, stand and wave: whole-body keyframes from
 /// a list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow
 /// from its legs. It goes on from where the character is at `from`. The response `notes` tell
@@ -3028,6 +3185,7 @@ pub struct ShapePull {
 }
 
 /// Turn shapes of a node's mesh (`mesh.shapes`) on: 0 is off, 1 fully on; -2 to 2 allowed.
+/// For a group (a `character.create`), those of every mesh below it that has them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShapeSet {
@@ -4433,6 +4591,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.particles" => {
             r#"{"op":"mesh.particles","id":"snow","kind":"snow","source":{"at":[0,3,0],"size":[6,0.2,6]},"to":120}"#
         }
+        "character.create" => {
+            r#"{"op":"character.create","id":"mia","sex":"female","age":30,"hair":"bob","top":"sweater","bottom":"trousers","face":{"smile":0.5}}"#
+        }
         "character.move" => {
             r#"{"op":"character.move","character":"body","steps":[{"kind":"walk","to":[0,0,3]},{"kind":"stand","seconds":2,"arms":"wave"}]}"#
         }
@@ -4504,6 +4665,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"
         | "mesh.snow" | "physics.particles" | "node.particles" | "particles.simulate"
         | "weather.rain" | "weather.snow" | "mesh.confetti" => "mesh.particles",
+        "character" | "human.create" | "person.create" | "mesh.human" | "mesh.person"
+        | "mesh.character" | "character.add" | "human" | "person" | "avatar.create"
+        | "character.human" | "mesh.humanoid" => "character.create",
         "character.walk" | "character.run" | "character.jump" | "character.sit"
         | "character.animate" | "motion.walk" | "motion.play" | "motion.create"
         | "animation.walk" | "animation.play" | "node.walk" | "skin.animate"

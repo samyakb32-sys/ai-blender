@@ -11,6 +11,7 @@ publish.workspace = true
 engine3d-protocol.workspace = true
 engine3d-geometry.workspace = true
 engine3d-import.workspace = true
+engine3d-people.workspace = true
 engine3d-physics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
