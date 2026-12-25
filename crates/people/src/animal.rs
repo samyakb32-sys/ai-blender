@@ -404,6 +404,7 @@ impl Solid {
                 positions: self.points.iter().map(DVec3::to_array).collect(),
                 faces: faces.collect(),
                 colors: self.colors,
+                smooth_deg: None,
             },
             weights: self.weights,
             shapes: Vec::new(),
@@ -495,6 +496,7 @@ fn empty() -> Mesh {
         positions: Vec::new(),
         faces: Vec::new(),
         colors: Vec::new(),
+        smooth_deg: None,
     }
 }
 

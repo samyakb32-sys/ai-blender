@@ -161,6 +161,7 @@ fn round(m: &Mesh, sharp: &BTreeSet<Edge>) -> Result<(Mesh, BTreeSet<Edge>), Not
             positions,
             faces,
             colors,
+            smooth_deg: m.smooth_deg,
         },
         next_sharp,
     ))

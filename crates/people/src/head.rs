@@ -248,6 +248,7 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             positions: skin.points.iter().map(|p| p.to_array()).collect(),
             faces: faces.collect(),
             colors: colors(body, look, from, &skin.points),
+            smooth_deg: None,
         };
         let mut p = part(name, (mesh, skin.weights.clone()), 0.5);
         if name == "face" {
@@ -334,6 +335,7 @@ fn keep(s: &Sheet, tag: &str) -> (Mesh, Vec<crate::Weights>) {
             positions,
             faces,
             colors,
+            smooth_deg: None,
         },
         s.weights.clone(),
     )

@@ -440,6 +440,7 @@ pub fn extrude(regions: &[Region], depth: f64, round: Option<Rounding>) -> Resul
         positions,
         faces,
         colors: Vec::new(),
+        smooth_deg: None,
     })
 }
 

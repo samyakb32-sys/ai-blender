@@ -271,3 +271,48 @@ fn files_from_elsewhere_come_in_as_one_object() {
         );
     }
 }
+
+/// How smooth a mesh is shaded goes through every file.
+#[test]
+fn facets_and_smooth_edges_come_back() {
+    let rt = new();
+    // The faces of the ball meet at less than the usual 40 degrees, those of the coarse one at more.
+    let ball = |id: &str, source: &str, deg: f64| {
+        let step = json!({"kind":"shade","smooth_deg":deg});
+        json!({"op":"mesh.modify","id":id,"source":source,"steps":[step]})
+    };
+    let mut all = vec![
+        json!({"op":"mesh.sphere","id":"ball","radius":0.5,"segments":12,"rings":8}),
+        json!({"op":"mesh.sphere","id":"coarse","radius":0.5,"segments":6,"rings":4}),
+        ball("facets", "ball", 0.0),
+        ball("round", "coarse", 180.0),
+    ];
+    for m in ["ball", "facets", "round"] {
+        all.push(json!({"op":"node.create","id":format!("n_{m}"),"mesh":m}));
+    }
+    good(&rt, "s", json!(all), json!([]));
+    let degs = |scene: &str| -> Vec<Option<f32>> {
+        let s = rt.session(scene).lock().unwrap().snapshot();
+        let of = |n: &str| {
+            let node = &s.nodes[&format!("n_{n}")];
+            s.meshes[node.mesh.as_ref().unwrap()].mesh.smooth_deg
+        };
+        ["ball", "facets", "round"].map(of).to_vec()
+    };
+    assert_eq!(degs("s"), [None, Some(0.0), Some(180.0)]);
+    for (name, kind) in [("glb", "glb"), ("fbx", "fbx"), ("usda", "usd")] {
+        let data = base64::engine::general_purpose::STANDARD.encode(file(&rt, "s", name));
+        let op = json!({"op":"scene.import","format":kind,"data_base64":data});
+        good(&rt, name, json!([op]), json!([]));
+        assert_eq!(degs(name), degs("s"), "{name}");
+    }
+    let more = json!([
+        {"op":"mesh.subdivide","id":"fine","source":"facets"},
+        {"op":"mesh.modify","id":"half","source":"facets","steps":[{"kind":"cut","keep":"+y"}]}
+    ]);
+    good(&rt, "s", more, json!([]));
+    let s = rt.session("s").lock().unwrap().snapshot();
+    for m in ["fine", "half"] {
+        assert_eq!(s.meshes[m].mesh.smooth_deg, Some(0.0), "{m}");
+    }
+}

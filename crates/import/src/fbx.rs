@@ -10,6 +10,7 @@
 use crate::document::*;
 use crate::gltf::Loader;
 use crate::image;
+use crate::shade::Corners;
 use engine3d_geometry::{Face, Mesh};
 use glam::{DMat4, DQuat, DVec3};
 use std::collections::HashMap;
@@ -246,7 +247,7 @@ impl Meshes {
         };
         for (material, faces) in parts {
             let weld = skin.is_none() && channels.is_empty();
-            let (points, made) = polygons(mesh, faces, weld);
+            let (points, made, normals) = polygons(mesh, faces, weld);
             if made.faces.is_empty() {
                 continue;
             }
@@ -277,6 +278,7 @@ impl Meshes {
                 material,
                 by_tag: Vec::new(),
                 skin_weights: weights,
+                normals,
                 shapes: shapes.collect(),
                 moves: Vec::new(),
             });
@@ -308,11 +310,13 @@ impl Meshes {
 
 /// Some faces of a mesh with the points they use, and which points of the file those are.
 /// Points at one place become one, if asked.
-fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
+fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh, Vec<Corners>) {
+    let mut normals: Vec<Corners> = Vec::new();
     let mut out = Mesh {
         positions: Vec::new(),
         faces: Vec::new(),
         colors: Vec::new(),
+        smooth_deg: None,
     };
     let mut points: Vec<u32> = Vec::new();
     let mut index: HashMap<u32, u32> = HashMap::new();
@@ -323,6 +327,7 @@ fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
             continue;
         };
         let (mut indices, mut uvs) = (Vec::new(), Vec::new());
+        let mut ways: Corners = Vec::new();
         for i in face.index_begin..face.index_begin + face.num_indices {
             let i = i as usize;
             let v = mesh.vertex_indices[i];
@@ -353,6 +358,10 @@ fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
                 continue;
             }
             indices.push(k);
+            if mesh.vertex_normal.exists {
+                let n = mesh.vertex_normal.values[mesh.vertex_normal.indices[i] as usize];
+                ways.push((k, v3(n).map(|x| x as f32)));
+            }
             if mesh.vertex_uv.exists {
                 let uv = mesh.vertex_uv.values[mesh.vertex_uv.indices[i] as usize];
                 uvs.push([uv.x as f32, 1.0 - uv.y as f32]);
@@ -368,6 +377,7 @@ fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
                 uvs,
                 tag: None,
             });
+            normals.push(ways);
         }
     }
     if !color.is_empty() {
@@ -378,7 +388,7 @@ fn polygons(mesh: &ufbx::Mesh, faces: &[u32], weld: bool) -> (Vec<u32>, Mesh) {
             out.colors.clear();
         }
     }
-    (points, out)
+    (points, out, normals)
 }
 
 /// Where a picture lies, as Blender and most other programs take it: first moved back, then

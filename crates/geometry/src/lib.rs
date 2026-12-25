@@ -60,6 +60,10 @@ pub struct Mesh {
     /// Linear RGB per position, multiplied with the material's base colour. Empty: white.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<[f32; 3]>,
+    /// Faces that meet at less than this many degrees are shaded as one surface; `None` for
+    /// [`AUTO_SMOOTH_DEG`]. 0 shows every facet, 180 none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_deg: Option<f32>,
 }
 
 /// Axis-aligned bounds.
@@ -162,6 +166,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -220,6 +225,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -270,6 +276,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -341,6 +348,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -393,6 +401,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -428,6 +437,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -461,6 +471,7 @@ impl Mesh {
             positions,
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
@@ -483,6 +494,7 @@ impl Mesh {
             positions,
             faces,
             colors: self.colors.clone(),
+            smooth_deg: None,
         }
     }
 
@@ -623,7 +635,12 @@ impl Mesh {
                 }
             }
         }
-        let cos_limit = AUTO_SMOOTH_DEG.to_radians().cos();
+        let cos_limit = match self.smooth_deg {
+            None => AUTO_SMOOTH_DEG.to_radians().cos(),
+            Some(d) if d >= 180.0 => -2.0,
+            // Halves of one flat face are never quite level.
+            Some(d) => f64::from(d).to_radians().cos().min(1.0 - 1e-7),
+        };
         let tag = |f: usize| {
             let t = self.faces[f].tag.as_deref()?;
             Some(t.strip_prefix(APART).unwrap_or(t))

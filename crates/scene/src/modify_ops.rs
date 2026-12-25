@@ -124,7 +124,9 @@ impl Stack<'_> {
         let mut m = source.clone();
         for (i, s) in steps.iter().enumerate() {
             let place = format!("steps/{i}");
+            let shade = m.smooth_deg;
             m = self.step(&m, s, &place)?;
+            m.smooth_deg = m.smooth_deg.or(shade);
             if m.faces.is_empty() {
                 return Err(self.bad(&place, "nothing is left of the mesh after this step"));
             }
@@ -392,6 +394,16 @@ impl Stack<'_> {
                 cut::follow(m, axis.index(), &way, stretch.unwrap_or(true))
             }
             S::Delete { faces } => modify::without(m, &self.faces(m, faces, &field("faces"))?),
+            S::Shade { smooth_deg } => {
+                let deg = finite(self.cx, &field("smooth_deg"), *smooth_deg)?;
+                if !(0.0..=180.0).contains(&deg) {
+                    let text = format!("must be 0 (every facet shows) to 180 (none), got {deg}");
+                    return Err(self.bad(&field("smooth_deg"), text));
+                }
+                let mut out = m.clone();
+                out.smooth_deg = Some(deg as f32);
+                out
+            }
             S::Tag { faces, name } => {
                 let word = !name.is_empty() && name.len() <= 128;
                 if !word || name == "all" || name.chars().any(char::is_control) {

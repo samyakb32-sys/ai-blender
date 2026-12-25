@@ -1395,6 +1395,7 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 | `decimate` | Fewer triangles where they are missed least; tags, borders and textures stay |
 | `remesh` | A new skin of even squares; parts that overlap become one |
 | `weld` | Joins points that lie together |
+| `shade` | `smooth_deg`: faces that meet at less are shaded as one round surface (0 every facet shows, 180 none) |
 | `wrap` | Lays points onto another mesh |
 
 `faces` is a tag (`"top"`), `"all"`, `{"facing":"+y"}`, `{"where":"p.y > 0.5"}` or a list. If the
@@ -1414,6 +1415,21 @@ check whether the result runs into itself.
 
 A lid is tagged `cut` or `fill`: `{"kind":"delete","faces":"cut"}` in one copy and the rest in
 another give the inside a mesh of its own. `pull` needs points where it pulls: use a fine ball.
+
+### Facets or smooth
+
+![Low-poly hills and trees, and one ball with facets, with some edges and all smooth](docs/images/low_poly.jpg)
+*`examples/low_poly.jsonl`: the three balls have the same 60 faces, with `smooth_deg` 0, 40 (not set) and 180*
+
+```json
+{"op":"mesh.modify","id":"hills","source":"land","steps":[{"kind":"shade","smooth_deg":0}]}
+```
+
+- Faces that meet at less than 40 degrees are shaded as one round surface unless a mesh says
+  otherwise. The angle stays when the mesh is subdivided, cut, bevelled, broken or baked.
+- `scene.import` and `mesh.import` find the angle from the normals in GLB, FBX, USD and OBJ, so a model that is
+  smooth in Blender is smooth here. A mesh has one angle: where a file marks single edges sharp against it, the angle
+  that fits most of them is taken.
 
 ### Several materials on one object
 

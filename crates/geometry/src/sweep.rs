@@ -448,6 +448,7 @@ impl Rows {
                 positions: Vec::new(),
                 faces: Vec::new(),
                 colors: Vec::new(),
+                smooth_deg: None,
             },
             rows: Vec::new(),
             n,

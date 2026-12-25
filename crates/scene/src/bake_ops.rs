@@ -165,6 +165,7 @@ fn by_material(free: &Scene, id: &str, part: Part) -> Vec<Part> {
                 positions: part.mesh.positions.clone(),
                 faces,
                 colors: part.mesh.colors.clone(),
+                smooth_deg: part.mesh.smooth_deg,
             },
             material: material.map(|m| Material::clone(m)).unwrap_or_default(),
             joints: part.joints.clone(),
@@ -315,6 +316,7 @@ fn plain(mesh: &Mesh, show: &[bool], number: usize) -> Mesh {
             })
             .collect(),
         colors: Vec::new(),
+        smooth_deg: None,
     }
 }
 

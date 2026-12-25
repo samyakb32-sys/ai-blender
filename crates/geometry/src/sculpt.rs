@@ -589,6 +589,7 @@ fn finish(points: Vec<DVec3>, quads: Vec<[u32; 4]>) -> Mesh {
         positions: points.iter().map(DVec3::to_array).collect(),
         faces,
         colors: Vec::new(),
+        smooth_deg: None,
     }
 }
 

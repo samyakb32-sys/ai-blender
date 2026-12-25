@@ -367,6 +367,8 @@ pub(super) fn mesh_bevel(
         ch.warnings.push(lost_colors(&o.id, "bevel"));
     }
     physics_ops::warn_still(scene, &o.id, &o.source, ch);
+    let mut out = out;
+    out.smooth_deg = src.mesh.smooth_deg;
     scene.meshes.insert(o.id.clone(), MeshAsset::new(out));
     ch.create(&o.id);
     Ok(())
@@ -703,6 +705,8 @@ pub(super) fn mesh_boolean(
             .err(ErrorCode::UnsupportedGeometry, "", e.to_string())
             .with_id(&o.id),
     })?;
+    let mut result = result;
+    result.smooth_deg = first.mesh.smooth_deg;
     let asset = MeshAsset::new(result);
     if let Some(mut c) = cache_enabled().then(|| cache().lock().ok()).flatten() {
         if c.0.len() >= CACHE_ENTRIES {

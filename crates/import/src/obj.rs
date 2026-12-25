@@ -2,6 +2,7 @@
 //! names becoming face tags. Normals are recomputed; materials, lines and points are
 //! dropped with a warning.
 
+use crate::shade::Corners;
 use crate::{check_solid, Imported, Welder};
 use engine3d_geometry::Mesh;
 use glam::{DMat4, DVec3};
@@ -14,7 +15,8 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
     let mut weld = Welder::default();
     let mut faces = Vec::new();
     let mut tag: Option<String> = None;
-    let (mut materials, mut normals, mut lines, mut bad) = (false, false, 0usize, 0usize);
+    let (mut materials, mut lines, mut bad) = (false, 0usize, 0usize);
+    let (mut vn, mut normals): (Vec<[f32; 3]>, Vec<Corners>) = Default::default();
     let mut warnings = Vec::new();
     let flip = m.determinant() < 0.0;
     for (ln, raw) in text.lines().enumerate() {
@@ -48,9 +50,13 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
                 }
                 vt.push([u, 1.0 - w]); // OBJ v points up; glTF/engine v points down
             }
-            "vn" => normals = true,
+            "vn" => {
+                let n = nums(it)?;
+                vn.push([0, 1, 2].map(|k| n.get(k).copied().unwrap_or(0.0) as f32));
+            }
             "f" => {
                 let mut corners = Vec::new();
+                let mut own = Vec::new();
                 for tok in it {
                     let mut parts = tok.split('/');
                     let resolve = |s: Option<&str>, len: usize| -> Result<Option<usize>, String> {
@@ -71,12 +77,18 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
                     let pi = resolve(parts.next(), v.len())?
                         .ok_or_else(|| format!("line {}: face corner without a vertex", ln + 1))?;
                     let ti = resolve(parts.next(), vt.len())?;
+                    if let Some(n) = resolve(parts.next(), vn.len())? {
+                        own.push((v[pi], vn[n]));
+                    }
                     corners.push((v[pi], ti.map(|t| vt[t]).unwrap_or([0.0, 0.0])));
                 }
                 if flip {
                     corners.reverse();
                 }
-                if !weld.face(&mut faces, &corners, tag.as_deref()) {
+                if weld.face(&mut faces, &corners, tag.as_deref()) {
+                    let at = |(p, n): &([f64; 3], [f32; 3])| (weld.index(*p), *n);
+                    normals.push(own.iter().map(at).collect());
+                } else {
                     bad += 1;
                 }
             }
@@ -94,9 +106,6 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
             "OBJ materials (usemtl/mtllib) are not imported; assign a material to the node".into(),
         );
     }
-    if normals {
-        warnings.push("OBJ normals are ignored; normals are recomputed (auto-smooth)".into());
-    }
     if lines > 0 {
         warnings.push(format!("{lines} line/point elements dropped"));
     }
@@ -109,7 +118,9 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
         positions: weld.positions,
         faces,
         colors: Vec::new(),
+        smooth_deg: None,
     };
+    mesh.smooth_deg = crate::shade::smooth_deg(&mesh, &normals);
     check_solid(&mut mesh, &mut warnings);
     Ok(Imported { mesh, warnings })
 }
@@ -135,7 +146,7 @@ mod tests {
         assert!((r.mesh.volume() - 1.0).abs() < 1e-12);
         assert_eq!(r.mesh.tags(), vec!["sides"]);
         assert_eq!(r.mesh.faces[2].uvs[0], [0.0, 1.0]);
-        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     }
 
     #[test]

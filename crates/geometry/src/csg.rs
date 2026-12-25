@@ -298,6 +298,7 @@ impl Sources {
             positions: out.positions.clone(),
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 

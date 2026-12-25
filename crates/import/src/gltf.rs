@@ -7,6 +7,7 @@
 //! Cubic-spline animation keys are read as linear (their in/out tangents are dropped).
 //! Face tags written by engine3d's own exporter (primitive `extras`) are restored.
 
+use crate::shade::Corners;
 use crate::{image, Welder};
 use base64::Engine as _;
 use engine3d_geometry::Mesh;
@@ -303,12 +304,13 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
                     "mesh {mi}: more than 4 joint influences per vertex; only JOINTS_0/WEIGHTS_0 imported"
                 ));
             }
-            let (mesh, skin_weights, shapes) = mesh;
+            let (mesh, skin_weights, shapes, normals) = mesh;
             out.primitives.push(GPrim {
                 mesh,
                 material: p["material"].as_u64().map(|v| v as usize),
                 by_tag,
                 skin_weights,
+                normals,
                 shapes,
                 moves: Vec::new(),
             });
@@ -1008,7 +1010,15 @@ impl Reader<'_> {
     fn primitive(
         &self,
         all: &[&Value],
-    ) -> Result<(Mesh, Option<Vec<Vec<(u32, f64)>>>, Vec<Vec<[f32; 3]>>), String> {
+    ) -> Result<
+        (
+            Mesh,
+            Option<Vec<Vec<(u32, f64)>>>,
+            Vec<Vec<[f32; 3]>>,
+            Vec<Corners>,
+        ),
+        String,
+    > {
         let p = all[0];
         let pos_i = p["attributes"]["POSITION"]
             .as_u64()
@@ -1025,6 +1035,14 @@ impl Reader<'_> {
             }
             None => None,
         };
+        let normal = match p["attributes"]["NORMAL"].as_u64() {
+            Some(a) => {
+                let (n, c) = self.accessor(a as usize)?;
+                (c == 3 && n.len() == 3 * nv).then_some(n)
+            }
+            None => None,
+        };
+        let mut normals: Vec<Corners> = Vec::new();
         let color = match p["attributes"]["COLOR_0"].as_u64() {
             Some(a) => {
                 let (c, n) = self.accessor(a as usize)?;
@@ -1090,7 +1108,15 @@ impl Reader<'_> {
                 })
                 .collect();
             let tag = tags.as_ref().and_then(|t| t.get(ti).cloned().flatten());
-            weld.face(&mut faces, &corners, tag.as_deref());
+            if !weld.face(&mut faces, &corners, tag.as_deref()) {
+                continue;
+            }
+            if let Some(n) = &normal {
+                let of = |(&v, c): (&usize, &([f64; 3], [f32; 2]))| {
+                    (weld.index(c.0), [0, 1, 2].map(|k| n[3 * v + k] as f32))
+                };
+                normals.push(t.iter().zip(&corners).map(of).collect());
+            }
         }
         // As the influences below: that of the first source vertex at each position.
         let mut colors = Vec::new();
@@ -1141,9 +1167,11 @@ impl Reader<'_> {
                 positions: weld.positions,
                 faces,
                 colors,
+                smooth_deg: None,
             },
             skin_weights,
             shapes,
+            normals,
         ))
     }
 }

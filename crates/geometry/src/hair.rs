@@ -335,6 +335,7 @@ impl Strands {
             positions: self.skin(&self.points),
             faces,
             colors: self.colors.iter().flatten().flat_map(|c| [*c; 3]).collect(),
+            smooth_deg: None,
         }
     }
 }
@@ -365,6 +366,7 @@ pub fn sparse(mesh: &Mesh, most: usize) -> Option<Mesh> {
         positions: Vec::new(),
         faces: Vec::new(),
         colors: Vec::new(),
+        smooth_deg: None,
     };
     for i in (0..count).step_by(every) {
         let shift = (i * points) as u32 - out.positions.len() as u32;

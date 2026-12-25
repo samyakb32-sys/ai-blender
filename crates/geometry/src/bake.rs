@@ -787,6 +787,7 @@ mod tests {
                 })
                 .collect(),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         let a = atlas(&ramp);
         let mut taken = HashSet::new();

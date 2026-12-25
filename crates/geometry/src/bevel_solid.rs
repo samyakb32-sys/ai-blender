@@ -339,6 +339,7 @@ impl<'a> Solid<'a> {
                 positions: Vec::new(),
                 faces: Vec::new(),
                 colors: Vec::new(),
+                smooth_deg: None,
             },
             kept: HashMap::new(),
             original: HashSet::new(),

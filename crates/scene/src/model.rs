@@ -55,6 +55,7 @@ pub fn liquid_mesh(points: &[[f32; 3]], quads: &[[u32; 4]]) -> Mesh {
         positions: points.iter().map(|p| p.map(f64::from)).collect(),
         faces: quads.iter().map(face).collect(),
         colors: Vec::new(),
+        smooth_deg: None,
     }
 }
 

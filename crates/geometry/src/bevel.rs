@@ -558,6 +558,7 @@ fn weld(polys: &[Poly], eps: f64) -> Mesh {
         positions,
         faces,
         colors: Vec::new(),
+        smooth_deg: None,
     }
 }
 

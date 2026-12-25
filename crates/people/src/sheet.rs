@@ -377,6 +377,7 @@ impl Sheet {
             positions: Vec::new(),
             faces: Vec::with_capacity(self.faces.len()),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         let mut weights = Vec::new();
         for (k, f) in self.faces.iter().enumerate() {

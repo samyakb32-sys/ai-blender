@@ -82,6 +82,7 @@ impl Part {
                         .iter()
                         .filter_map(|i| colors.get(*i).copied())
                         .collect(),
+                    smooth_deg: self.mesh.smooth_deg,
                 },
             }
         };
@@ -127,6 +128,7 @@ pub fn export(
             positions: Vec::new(),
             faces: Vec::new(),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         for p in &parts {
             let first = all.positions.len() as u32;

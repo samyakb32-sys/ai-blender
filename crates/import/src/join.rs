@@ -85,10 +85,12 @@ fn join(m: &mut GMesh, materials: &[GMaterial]) {
             positions: Vec::new(),
             faces: Vec::new(),
             colors: Vec::new(),
+            smooth_deg: None,
         },
         material: base,
         by_tag: Vec::new(),
         skin_weights: pieces[0].skin_weights.is_some().then(Vec::new),
+        normals: Vec::new(),
         shapes: vec![Vec::new(); pieces[0].shapes.len()],
         moves: pieces[0].moves.iter().map(|m| (m.0, Vec::new())).collect(),
     };
@@ -129,7 +131,10 @@ fn join(m: &mut GMesh, materials: &[GMaterial]) {
                 })
             })
             .collect();
-        for f in &p.mesh.faces {
+        for (fi, f) in p.mesh.faces.iter().enumerate() {
+            let own = p.normals.get(fi).into_iter().flatten();
+            let own = own.map(|(i, n)| (number[*i as usize], *n));
+            out.normals.push(own.collect());
             let tag = names.get(&p.material).or(f.tag.as_ref()).cloned();
             let own = p.by_tag.iter().find(|x| f.tag.as_ref() == Some(&x.0));
             let own = own.map(|x| x.1).or(p.material);
@@ -161,6 +166,7 @@ mod tests {
             material,
             by_tag: Vec::new(),
             skin_weights: None,
+            normals: Vec::new(),
             shapes: Vec::new(),
             moves: Vec::new(),
         }

@@ -20,6 +20,7 @@ pub mod image;
 mod join;
 pub mod obj;
 pub mod ply;
+pub mod shade;
 pub mod stl;
 pub mod svg;
 pub mod threemf;
@@ -143,6 +144,7 @@ pub fn read_scene(
         doc.name_meshes();
     }
     doc.join_pieces();
+    doc.shade();
     Ok(doc)
 }
 

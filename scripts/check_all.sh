@@ -110,6 +110,7 @@ run example_night example examples/night.jsonl INVALID_VALUE
 run example_screens example examples/screens.jsonl INVALID_VALUE
 run example_flat example examples/flat.jsonl INVALID_VALUE
 run example_unwrap example examples/unwrap.jsonl INVALID_VALUE
+run example_low_poly example examples/low_poly.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""

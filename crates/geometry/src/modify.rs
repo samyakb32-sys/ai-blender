@@ -416,6 +416,7 @@ pub fn wire(m: &Mesh, thick: f64) -> Mesh {
         positions: Vec::new(),
         faces: Vec::new(),
         colors: Vec::new(),
+        smooth_deg: None,
     };
     let mut put = |i: u32, p: DVec3| {
         out.positions.push(p.to_array());
@@ -964,6 +965,7 @@ pub fn remesh(m: &Mesh, detail: u32) -> Option<Mesh> {
                 })
                 .collect(),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         if out.topology().closed_manifold {
             return Some(out);
@@ -1153,6 +1155,7 @@ pub fn envelope(m: &Mesh, detail: u32) -> Option<Mesh> {
             })
             .collect(),
         colors: Vec::new(),
+        smooth_deg: None,
     })
 }
 
@@ -1505,6 +1508,7 @@ mod tests {
                 })
                 .collect(),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         assert!(!split.topology().closed_manifold);
         closed(&weld(&split, 1e-6), 1.0, 1e-9);

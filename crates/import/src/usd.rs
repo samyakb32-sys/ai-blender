@@ -10,6 +10,7 @@
 
 use crate::document::*;
 use crate::gltf::Loader;
+use crate::shade::Corners;
 use crate::{image, unit_matrix};
 use engine3d_geometry::{Face, Mesh};
 use glam::{DMat4, DQuat, DVec3};
@@ -567,6 +568,7 @@ impl<'a> Reader<'a> {
                         mesh: made,
                         material,
                         by_tag: Vec::new(),
+                        normals: Vec::new(),
                         skin_weights: None,
                         shapes: Vec::new(),
                         moves: Vec::new(),
@@ -967,6 +969,11 @@ impl<'a> Reader<'a> {
             });
         let uv = uv.map(|a| self.primvar(prim, &a, 2));
         let paint = self.primvar(prim, &prim.attribute("primvars:displayColor"), 3);
+        let ways = ["primvars:normals", "normals"]
+            .iter()
+            .map(|n| prim.attribute(*n))
+            .find(|a| self.rest(a).is_some());
+        let ways = ways.map(|a| self.primvar(prim, &a, 3));
 
         // Which material each face has.
         let own = material.and_then(|m| self.material(m));
@@ -1085,7 +1092,9 @@ impl<'a> Reader<'a> {
                 positions: Vec::new(),
                 faces: Vec::new(),
                 colors: Vec::new(),
+                smooth_deg: None,
             };
+            let mut normals: Vec<Corners> = Vec::new();
             let mut kept: Vec<usize> = Vec::new();
             let mut index: HashMap<usize, u32> = HashMap::new();
             let mut seen: HashMap<[u64; 3], u32> = HashMap::new();
@@ -1098,6 +1107,7 @@ impl<'a> Reader<'a> {
                     continue;
                 }
                 let (mut ids, mut uvs) = (Vec::new(), Vec::new());
+                let mut own: Corners = Vec::new();
                 for c in first..corner {
                     let c = if left { corner - 1 - (c - first) } else { c };
                     let v = indices[c];
@@ -1125,6 +1135,9 @@ impl<'a> Reader<'a> {
                         continue;
                     }
                     ids.push(k);
+                    if let Some(n) = ways.as_ref().and_then(|w| w.at(v, f, c)) {
+                        own.push((k, [0, 1, 2].map(|i| n[i] as f32)));
+                    }
                     if let Some(uv) = uv.as_ref().and_then(|u| u.at(v, f, c)) {
                         uvs.push([uv[0] as f32, 1.0 - uv[1] as f32]);
                     }
@@ -1142,6 +1155,7 @@ impl<'a> Reader<'a> {
                         uvs,
                         tag: None,
                     });
+                    normals.push(own);
                 }
             }
             if !color.is_empty() {
@@ -1167,6 +1181,7 @@ impl<'a> Reader<'a> {
                 mesh: made,
                 material: coat,
                 by_tag: Vec::new(),
+                normals,
                 skin_weights,
                 shapes: shapes
                     .iter()

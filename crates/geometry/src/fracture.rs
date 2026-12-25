@@ -229,6 +229,7 @@ impl Cell {
             positions: self.points.iter().map(|p| p.to_array()).collect(),
             faces: Vec::with_capacity(self.faces.len()),
             colors: Vec::new(),
+            smooth_deg: None,
         };
         for f in &self.faces {
             mesh.faces.push(Face {
@@ -318,6 +319,7 @@ pub fn some_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
         positions: Vec::new(),
         faces: Vec::with_capacity(faces.len()),
         colors: Vec::new(),
+        smooth_deg: mesh.smooth_deg,
     };
     for &i in faces {
         let mut f = mesh.faces[i].clone();

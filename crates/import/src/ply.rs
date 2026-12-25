@@ -301,6 +301,7 @@ pub fn parse(bytes: &[u8], m: &DMat4) -> Result<Imported, String> {
         positions: weld.positions,
         faces,
         colors,
+        smooth_deg: None,
     };
     check_solid(&mut mesh, &mut warnings);
     Ok(Imported { mesh, warnings })

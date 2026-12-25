@@ -1208,6 +1208,10 @@ pub enum ModifyStep {
     Delete { faces: FaceSelector },
     /// Names faces, in place of the tag they had: for `materials` of a node, or later steps.
     Tag { faces: FaceSelector, name: String },
+    /// Faces that meet at less than `smooth_deg` are shaded as one round surface, others show
+    /// their edge. 0: every facet shows (low-poly look), 180: none does; 40 if never given.
+    #[serde(alias = "smooth_shading", alias = "shading")]
+    Shade { smooth_deg: f64 },
     /// Cuts with a plane at `at` and leaves out what is not on the `keep` side; the opening is
     /// closed by a lid tagged `cut`. `keep: "both"` only adds edges there, to pull or bend at.
     #[serde(alias = "bisect", alias = "slice")]

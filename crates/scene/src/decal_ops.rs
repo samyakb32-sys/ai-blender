@@ -92,6 +92,7 @@ fn on(faces: &[Face], positions: Vec<[f64; 3]>, spots: &[Spot], lift: f64) -> Ve
         positions,
         faces: faces.to_vec(),
         colors: Vec::new(),
+        smooth_deg: None,
     };
     let up = normals(&m);
     spots
@@ -387,6 +388,7 @@ pub(in crate::ops) fn node_decal(
         positions: positions.iter().map(|p| p.to_array()).collect(),
         faces,
         colors: Vec::new(),
+        smooth_deg: None,
     };
     let sheet = match &asset.moves {
         None => MeshAsset::new(mesh),

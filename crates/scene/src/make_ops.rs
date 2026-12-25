@@ -262,6 +262,7 @@ pub fn mesh_polygons(
         positions: o.vertices.clone(),
         faces,
         colors,
+        smooth_deg: None,
     };
     store(scene, cx, &o.id, noise::unwrap(&m, 1.0), ch)?;
     let made = &scene.meshes[&o.id];

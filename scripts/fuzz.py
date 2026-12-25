@@ -100,7 +100,7 @@ START = [
     {"op": "volume.smoke", "id": "vs", "sources": [{"at": [0, 0, -4], "radius": 0.2, "fire": 1}], "to": 3, "detail": 16, "lead_in": 0.1},
     {"op": "material.nodes", "id": "mn", "mesh": "m_c", "size": 64, "let": {"a": "noise(p * 3)"}, "base_color": "mix(#102030, #ffeedd, a)", "height": "a * 0.01"},
     {"op": "mesh.modify", "id": "m_cut", "source": "m_b", "steps": [{"kind": "cut", "keep": [1, 2, 0], "at": 0.1}, {"kind": "delete", "faces": "cut"}, {"kind": "fill"}, {"kind": "cut", "keep": "both", "at": [0, 0.1, 0]}, {"kind": "pull", "at": [0.5, 0, 0], "by": [0.1, 0, 0], "scale": 1.2, "reach": 2}, {"kind": "follow", "axis": "x", "path": [[0, 0, 0], [1, 1, 0], [2, 0, 1]]}]},
-    {"op": "mesh.modify", "id": "m_tag", "source": "m_b", "steps": [{"kind": "cut", "keep": "both", "at": 0.1}, {"kind": "tag", "faces": {"where": "p.y - 0.1"}, "name": "cap"}]},
+    {"op": "mesh.modify", "id": "m_tag", "source": "m_b", "steps": [{"kind": "cut", "keep": "both", "at": 0.1}, {"kind": "tag", "faces": {"where": "p.y - 0.1"}, "name": "cap"}, {"kind": "shade", "smooth_deg": 20}]},
     {"op": "mesh.modify", "id": "m_mod", "source": "m_b", "steps": [{"kind": "twist", "axis": "y", "deg": 40}, {"kind": "shell", "thickness": 0.05}, {"kind": "decimate", "ratio": 0.5}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.unwrap", "id": "m_i", "source": "m_b", "islands": True, "seams": {"parallel": "y"}, "angle_deg": 50, "stretch": 1.2},

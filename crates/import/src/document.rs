@@ -40,6 +40,8 @@ pub struct GPrim {
     pub skin_weights: Option<Vec<Vec<(u32, f64)>>>,
     /// Offsets of the welded vertices, for each morph target.
     pub shapes: Vec<Vec<[f32; 3]>>,
+    /// The normals the file has at the corners of each face, or none.
+    pub normals: Vec<crate::shade::Corners>,
     /// The points at some times, for a mesh whose points the file moves one by one.
     pub moves: Vec<(f64, Vec<[f32; 3]>)>,
 }
@@ -513,6 +515,14 @@ impl Document {
         }
     }
 
+    /// Gives each mesh the angle up to which its normals show it smooth.
+    pub fn shade(&mut self) {
+        for p in self.meshes.iter_mut().flat_map(|m| &mut m.primitives) {
+            p.mesh.smooth_deg = crate::shade::smooth_deg(&p.mesh, &p.normals);
+            p.normals = Vec::new();
+        }
+    }
+
     /// Is every index in range, and does every node hang from one place at most?
     pub fn check(&self) -> Result<(), String> {
         let mut seen = vec![false; self.nodes.len()];
@@ -677,7 +687,12 @@ pub fn flatten(doc: &Document, m: &DMat4) -> Imported {
         positions: weld.positions,
         faces,
         colors,
+        smooth_deg: None,
     };
+    let mut degs = doc.meshes.iter().flat_map(|m| &m.primitives);
+    if let Some(d) = degs.next().map(|p| p.mesh.smooth_deg) {
+        mesh.smooth_deg = d.filter(|_| degs.all(|p| p.mesh.smooth_deg == d));
+    }
     let mut warnings = doc.warnings.clone();
     if doc.materials.len() > 1 {
         warnings.push("mesh.import merges all primitives into one mesh and drops materials; use scene.import to keep them".into());

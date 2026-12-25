@@ -346,6 +346,7 @@ pub fn parse(bytes: &[u8], scale: Option<f64>, z_up: bool) -> Result<Imported, S
         positions: weld.positions,
         faces,
         colors,
+        smooth_deg: None,
     };
     check_solid(&mut mesh, &mut warnings);
     Ok(Imported { mesh, warnings })

@@ -414,6 +414,7 @@ impl Look {
             positions: vec![[0.0; 3]; n * count],
             faces,
             colors: Vec::new(),
+            smooth_deg: None,
         }
     }
 
