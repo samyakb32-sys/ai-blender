@@ -1007,6 +1007,9 @@ keyframes take them. They are not pushed back.
 
 ## Camera blur and camera moves
 
+![A camera follows a man between columns](docs/images/follow.gif)
+*`examples/follow.jsonl`: one `character.move`, one `camera.move` with `follow`*
+
 ![The same cups, with the focus on the middle one and on the front one](docs/images/focus.jpg)
 ![A fan turns and a ball flies by](docs/images/motion_blur.jpg)
 *`examples/camera.jsonl`*
@@ -1023,6 +1026,10 @@ keyframes take them. They are not pushed back.
 - `camera.move` gives a camera keys (`frame`, `eye`, `target`, `vertical_fov_deg`) which it passes
   smoothly, or an `orbit` round its target: `{"orbit":{"to":90}}` is a turntable. It goes into GLB
   files, and `constraint.look_at` can still aim it.
+- `"follow":{"node":"ida","to":200}` takes the camera along with a node or a person: point it
+  with `camera.look_at` at where they are at frame `from` (default 0), and it keeps that view.
+  `turn` stays behind their back as they turn; `smooth` (default 0.5 s) evens out steps and jolts,
+  without lagging behind. Send it after the motion. It does not avoid walls.
 - Both work on the finished picture and its depths, and never change the `object_id`
   and `depth` passes. A 1920 x 1080 picture took 7.5 s with `focus` and 5.6 s without (one run each). Hidden things that a real lens would see round an edge are
   guessed from their surroundings, glass is blurred as its front surface, and mirrors as the mirror.

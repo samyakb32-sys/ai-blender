@@ -136,7 +136,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 56 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 57 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

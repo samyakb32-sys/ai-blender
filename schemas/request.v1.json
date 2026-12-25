@@ -187,6 +187,48 @@
       ],
       "type": "string"
     },
+    "CameraFollow": {
+      "additionalProperties": false,
+      "description": "A camera that goes along with something that moves. First point it with `camera.look_at` at\nwhere the node is at frame `from`: it keeps that view.",
+      "properties": {
+        "from": {
+          "description": "Default 0.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Any node, or a person (`mia`), whose motion is there already.",
+          "type": "string"
+        },
+        "smooth": {
+          "description": "Seconds over which it evens out jolts and steps, 0 to 5. Default 0.5; 0 is fixed to it.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "turn": {
+          "description": "Goes round with it as it turns, so that it stays behind a runner or a car. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "to"
+      ],
+      "type": "object"
+    },
     "CameraKey": {
       "additionalProperties": false,
       "description": "One place on a camera's way. What is left out stays as at the key before (at the first: as\nthe camera was made).",
@@ -6105,10 +6147,20 @@
         },
         {
           "additionalProperties": false,
-          "description": "Lets a camera move: past `keys`, or in an `orbit`. Replaces its earlier way; no keys: it\nstands still again, as after another `camera.look_at` or `camera.frame`. To follow a moving\nnode, use `constraint.look_at` or `constraint.frame` with it.",
+          "description": "Lets a camera move: past `keys`, in an `orbit`, or along with a node (`follow`). Replaces its\nearlier way; none of them: it stands still again, as after another `camera.look_at` or\n`camera.frame`. To stay where it is and only turn after a node: `constraint.look_at`.",
           "properties": {
             "camera": {
               "type": "string"
+            },
+            "follow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CameraFollow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "keys": {
               "items": {

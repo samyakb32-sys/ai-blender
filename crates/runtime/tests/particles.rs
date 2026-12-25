@@ -209,6 +209,88 @@ fn a_camera_way_that_makes_no_sense_is_told() {
         v,
         "/ops/1/orbit/to",
     );
+    let follow = |more: Value| {
+        let mut op = json!({"op":"camera.move","camera":"c","follow":{"node":"n","to":9}});
+        for (k, v) in more.as_object().unwrap() {
+            op["follow"][k] = v.clone();
+        }
+        op
+    };
+    bad(follow(json!({})), "UNKNOWN_NODE", "/ops/1/follow/node");
+}
+
+/// Eye and target of camera `c` at a frame.
+fn view(rt: &Runtime, frame: i64) -> [[f64; 3]; 2] {
+    let r = ask(rt, json!([]), json!([{"kind":"inspect","frame":frame}]));
+    let c = &r["outputs"][0]["inspect"]["cameras"][0];
+    ["eye", "target"]
+        .map(|k| serde_json::from_value(c[k].clone()).unwrap_or_else(|e| panic!("{e}: {r}")))
+}
+
+#[test]
+fn a_camera_follows_a_node_and_turns_with_it() {
+    let rt = Runtime::new(Config::default());
+    // Three metres along X with a jolt upwards on the way, then a quarter turn to the left.
+    let r = ask(
+        &rt,
+        json!([
+            {"op":"node.create","id":"car"},
+            {"op":"track.set","node":"car","path":"translation",
+                "keys":[[0,[0,0,0]],[29,[2.9,0,0]],[30,[3,1,0]],[31,[3,0,0]]]},
+            {"op":"track.set","node":"car","path":"rotation_axis_angle_deg","keys":[[60,[0,1,0,0]],[90,[0,1,0,90]]]},
+            {"op":"camera.look_at","id":"c","eye":[0,1,-4],"target":[0,1,0]},
+            {"op":"camera.move","camera":"c","follow":{"node":"car","to":150,"smooth":0}}
+        ]),
+        json!([]),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    near(view(&rt, 30)[0], [3.0, 2.0, -4.0]);
+    near(view(&rt, 150)[0], [3.0, 1.0, -4.0]);
+    let follow = |turn: bool| {
+        let r = ask(
+            &rt,
+            json!([
+                {"op":"camera.look_at","id":"c","eye":[0,1,-4],"target":[0,1,0]},
+                {"op":"camera.move","camera":"c","follow":{"node":"car","to":150,"turn":turn}}
+            ]),
+            json!([]),
+        );
+        assert_eq!(r["warnings"], json!([]), "{r}");
+    };
+    follow(true);
+    let high = view(&rt, 30)[0][1];
+    assert!((1.0..1.2).contains(&high), "the jolt is evened out: {high}");
+    let [eye, target] = view(&rt, 150);
+    let off = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+    assert!(
+        off(eye, [-1.0, 1.0, 0.0]),
+        "behind it after the turn: {eye:?}"
+    );
+    assert!(off(target, [3.0, 1.0, 0.0]), "{target:?}");
+}
+
+#[test]
+fn a_camera_follows_a_person_by_name() {
+    let rt = Runtime::new(Config::default());
+    let r = ask(
+        &rt,
+        json!([
+            {"op":"character.create","id":"ida","hair":"bald"},
+            {"op":"camera.look_at","id":"c","eye":[4,1,0],"target":[0,1,0]},
+            {"op":"camera.move","camera":"c","follow":{"node":"ida","to":30}},
+            {"op":"character.move","character":"ida","steps":[{"kind":"walk","to":[0,0,3]},{"kind":"stand","seconds":2}]},
+            {"op":"camera.move","camera":"c","follow":{"node":"ida","to":120}}
+        ]),
+        json!([]),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let told = r["warnings"].as_array().unwrap();
+    assert!(
+        told.len() == 1 && told[0].as_str().unwrap().contains("stands still"),
+        "{r}"
+    );
+    let z = view(&rt, 120)[1][2];
+    assert!((z - 3.0).abs() < 0.08, "{z}");
 }
 
 /// Found by scripts/fuzz.py: the first ran over in a debug build, the second took half a minute.

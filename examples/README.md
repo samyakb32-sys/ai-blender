@@ -34,6 +34,7 @@ is printed per request.
 | `fire.jsonl` | A campfire at night, still and GIF (`volume.smoke`), sun shafts in a hazy hall and a cloud (`volume.create`); one rejected request |
 | `particles.jsonl` | Sparks from a grinder, a cabin in the snow, a burst of confetti (`mesh.particles`); one rejected request |
 | `camera.jsonl` | Depth of field, motion blur and a camera that flies along keys (`camera.move`); one rejected render |
+| `follow.jsonl` | A camera that goes along behind a man who walks between columns (`camera.move` with `follow`), as a GIF; `follow` together with `orbit` is rejected |
 | `photo.jsonl` | Three objects by the sea and in a street, lit by a real photo (HDRI); a missing photo is rejected. Run with `--assets examples` |
 | `cloth.jsonl` | Cloth in motion: a flag in the wind, a ball through a curtain |
 | `hero.jsonl` | People push things: a woman in a cape runs through a wall of boxes, as a GIF; a blanket falls over someone who sits; a skinned mesh that should fall is rejected |

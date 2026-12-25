@@ -2807,9 +2807,28 @@ pub struct CameraOrbit {
     pub degrees: Option<f64>,
 }
 
-/// Lets a camera move: past `keys`, or in an `orbit`. Replaces its earlier way; no keys: it
-/// stands still again, as after another `camera.look_at` or `camera.frame`. To follow a moving
-/// node, use `constraint.look_at` or `constraint.frame` with it.
+/// A camera that goes along with something that moves. First point it with `camera.look_at` at
+/// where the node is at frame `from`: it keeps that view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraFollow {
+    /// Any node, or a person (`mia`), whose motion is there already.
+    pub node: String,
+    /// Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    pub to: i64,
+    /// Goes round with it as it turns, so that it stays behind a runner or a car. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<bool>,
+    /// Seconds over which it evens out jolts and steps, 0 to 5. Default 0.5; 0 is fixed to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<f64>,
+}
+
+/// Lets a camera move: past `keys`, in an `orbit`, or along with a node (`follow`). Replaces its
+/// earlier way; none of them: it stands still again, as after another `camera.look_at` or
+/// `camera.frame`. To stay where it is and only turn after a node: `constraint.look_at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraMove {
@@ -2818,6 +2837,8 @@ pub struct CameraMove {
     pub keys: Vec<CameraKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbit: Option<CameraOrbit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<CameraFollow>,
     /// Straight and even between the keys. Default false: smooth, starting and ending gently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<bool>,

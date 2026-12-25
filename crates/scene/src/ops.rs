@@ -1020,6 +1020,10 @@ fn move_camera(
     if o.orbit.is_some() && !o.keys.is_empty() {
         return Err(bad("orbit", "send keys or an orbit, not both".into()));
     }
+    if o.follow.is_some() && (o.orbit.is_some() || !o.keys.is_empty()) {
+        let m = "send follow alone, without keys or an orbit";
+        return Err(bad("follow", m.into()));
+    }
     if o.keys.len() > 1000 {
         return Err(bad("keys", "at most 1000 keys".into()));
     }
@@ -1051,6 +1055,9 @@ fn move_camera(
                 vertical_fov_deg: cam.vertical_fov_deg,
             });
         }
+    }
+    if let Some(f) = &o.follow {
+        keys = geo::follow_ops::keys(scene, cx, &cam, o, f, ch)?;
     }
     let mut now = (cam.eye, cam.target, cam.vertical_fov_deg);
     for (i, k) in o.keys.iter().enumerate() {
@@ -1096,7 +1103,7 @@ fn move_camera(
     cam.moves = keys;
     // A turn runs evenly, so that it can go round and round.
     cam.even = o.linear == Some(true) && !cam.moves.is_empty();
-    cam.gentle = o.orbit.is_none() && !cam.even && !cam.moves.is_empty();
+    cam.gentle = !o.keys.is_empty() && !cam.even && !cam.moves.is_empty();
     scene.cameras.insert(o.camera.clone(), Arc::new(cam));
     ch.update(&o.camera);
     Ok(())
