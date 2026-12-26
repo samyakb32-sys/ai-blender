@@ -1051,6 +1051,10 @@ pub fn character_move(
         shift.as_deref(),
         ch,
     )?;
+    if o.steps.iter().any(|s| s.kind == p::MoveKind::Sit) && o.in_place != Some(true) {
+        let to = from + moved.frames.len() as i64 - 1;
+        super::hold_ops::hands_on_tables(scene, cx, id, &found, (from, to), ch)?;
+    }
 
     let list: Vec<String> = o
         .steps

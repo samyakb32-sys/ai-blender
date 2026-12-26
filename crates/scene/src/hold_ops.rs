@@ -17,12 +17,14 @@ use engine3d_geometry::bvh::{Bvh, Tri};
 use engine3d_physics::Place;
 use engine3d_protocol::{self as p, ErrorInfo, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Seconds to reach out, to lift, to put down, and to let go.
 const REACH: f64 = 0.8;
 const LIFT: f64 = 0.7;
 const AWAY: f64 = 0.6;
+/// Seconds to the mouth and back again.
+const TRAVEL: f64 = 0.7;
 
 fn smooth(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
@@ -158,6 +160,12 @@ struct Thing {
     foot: DVec3,
     /// Half its size.
     half: DVec3,
+    /// The middle of its top, and the points round it.
+    top: DVec3,
+    rim: Vec<DVec3>,
+    /// Its size along its own axes, and its middle.
+    size: DVec3,
+    middle: DVec3,
     /// How wide it is at the grip, the thinnest way.
     thick: f64,
 }
@@ -230,7 +238,15 @@ fn thing_of(
         }
     };
     let middle = lo.midpoint(hi);
+    let high = hi.y - 0.12 * (hi.y - lo.y);
+    let rim = tris.iter().flatten().filter(|v| v.y >= high);
+    let rim: Vec<DVec3> = rim.copied().collect();
+    let (a, b) = bounds(own, None);
     Some(Thing {
+        top: DVec3::new(middle.x, hi.y, middle.z),
+        rim,
+        size: b - a,
+        middle: place.turn * a.midpoint(b),
         place,
         tree: Bvh::new(&tris.iter().map(tri).collect::<Vec<_>>()),
         grip,
@@ -492,7 +508,12 @@ fn stoop(doll: &mut Doll, found: &Found, s: &Stoop, share: f64) {
 
     // The hips go back as the chest goes forward.
     let hips = was(&sk.hips);
-    let down = DVec3::NEG_Y * sink - s.toward * (0.15 * leg * lean.sin() + 0.12 * sink);
+    let back = if stands(found, doll.pose) {
+        0.15 * leg * lean.sin() + 0.12 * sink
+    } else {
+        0.0
+    };
+    let down = DVec3::NEG_Y * sink - s.toward * back;
     let at = doll
         .above(&sk.hips)
         .inverse()
@@ -553,6 +574,14 @@ fn facing(found: &Found, pose: &Pose, j: &str) -> f64 {
     }
 }
 
+/// On the feet, not on a chair or the floor.
+fn stands(found: &Found, pose: &Pose) -> bool {
+    let sk = &found.sk;
+    let ankle = |k: usize| pose.world[&sk.legs[k][2]].w_axis.y;
+    let hip = pose.world[&sk.legs[0][0]].w_axis.y - ankle(0).min(ankle(1));
+    hip > 0.8 * found.body.leg()
+}
+
 /// The least stoop with which these wrists are within reach of these arms.
 fn least(
     scene: &Scene,
@@ -562,12 +591,9 @@ fn least(
     toward: DVec3,
     wrist: &dyn Fn(usize, DVec3) -> DVec3,
 ) -> Option<Stoop> {
-    let sk = &found.sk;
     let leg = found.body.leg();
-    let ankle = |k: usize| pose.world[&sk.legs[k][2]].w_axis.y;
-    let hip = pose.world[&sk.legs[0][0]].w_axis.y - ankle(0).min(ankle(1));
     // Somebody who sits only leans.
-    let sinks = if hip > 0.8 * leg { 13 } else { 0 };
+    let sinks = if stands(found, pose) { 13 } else { 0 };
     let mut all: Vec<(f64, Stoop)> = Vec::new();
     for a in 0..=30 {
         for b in 0..=sinks {
@@ -596,16 +622,373 @@ fn arm_long(found: &Found, h: &Hand) -> f64 {
     l.map_or(0.0, |l| l.top.distance(l.middle) + l.middle.distance(l.end))
 }
 
+/// Which way the elbow points: down, out and back, and by `swing` further out and up.
+fn elbow_way(top: DVec3, end: DVec3, left: bool, face: f64, swing: f64) -> DVec3 {
+    let side = turned(face) * DVec3::X * if left { 1.0 } else { -1.0 };
+    let way = DVec3::NEG_Y + side * 0.45 - turned(face) * DVec3::Z * 0.35;
+    if swing == 0.0 {
+        return way;
+    }
+    let along = (end - top).normalize_or(DVec3::NEG_Y);
+    let more = along.cross(way).dot(side + DVec3::Y * 0.5) > 0.0;
+    DQuat::from_axis_angle(along, if more { swing } else { -swing }) * way
+}
+
+/// Where the elbow is then.
+fn elbow_at(found: &Found, h: &Hand, top: DVec3, end: DVec3, way: DVec3) -> DVec3 {
+    let Some(l) = found.body.arms[usize::from(!h.left)].as_ref() else {
+        return top;
+    };
+    let (a, b) = (l.top.distance(l.middle), l.middle.distance(l.end));
+    let far = top.distance(end).clamp((a - b).abs() + 1e-6, a + b);
+    let to = (end - top).normalize_or(DVec3::NEG_Y);
+    let out = (way - to * to.dot(way)).normalize_or(to.any_orthonormal_vector());
+    let c = ((a * a + far * far - b * b) / (2.0 * a * far)).clamp(-1.0, 1.0);
+    top + (to * c + out * (1.0 - c * c).max(0.0).sqrt()) * a
+}
+
+/// Furniture and walls within reach, which arms and things keep clear of.
+struct Around {
+    tree: Bvh,
+    origin: DVec3,
+}
+
+impl Around {
+    /// What stands near `at`, as it is at frame `from`. `not` are the nodes that hold and are held.
+    fn new(scene: &Scene, from: i64, at: DVec3, far: f64, not: &BTreeSet<String>) -> Option<Self> {
+        const MOST: usize = 400_000;
+        let ids: Vec<&str> = (scene.nodes.iter())
+            .filter(|(id, n)| {
+                n.mesh.is_some()
+                    && n.skin.is_none()
+                    && !not.contains(*id)
+                    && scene.effectively_visible(id)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let pose = Pose::try_evaluate_nodes(scene, Some(from as f64), &ids).ok()?;
+        let mut tris = Vec::new();
+        for id in ids {
+            let mesh = scene.nodes[id]
+                .mesh
+                .as_ref()
+                .and_then(|m| scene.meshes.get(m));
+            let Some(mesh) = mesh.filter(|m| m.moves.is_none()) else {
+                continue;
+            };
+            let near = pose.node_bounds(scene, id).is_some_and(|b| {
+                let q = at.clamp(b.min, b.max);
+                q.distance(at) < far
+            });
+            if !near || tris.len() > MOST || mesh.mesh.faces.len() > MOST {
+                continue;
+            }
+            let world = pose.world.get(id)?;
+            let points: Vec<DVec3> = (mesh.mesh.positions.iter())
+                .map(|q| world.transform_point3(DVec3::from_array(*q)) - at)
+                .collect();
+            for t in triangles(&mesh.mesh) {
+                let [a, b, c] = t.map(|i| points[i as usize]);
+                let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+                if DVec3::ZERO.clamp(lo, hi).length() < far {
+                    let [a, b, c] = [a, b, c].map(|v| v.as_vec3());
+                    tris.push(Tri {
+                        v0: a,
+                        e1: b - a,
+                        e2: c - a,
+                    });
+                }
+            }
+        }
+        (!tris.is_empty()).then(|| Around {
+            tree: Bvh::new(&tris),
+            origin: at,
+        })
+    }
+
+    fn hit(&self, a: DVec3, b: DVec3) -> Option<f64> {
+        let far = a.distance(b);
+        if far < 1e-9 {
+            return None;
+        }
+        let from = (a - self.origin).as_vec3();
+        let hit = (self.tree).trace(from, ((b - a) / far).as_vec3(), far as f32, false, |_| true);
+        hit.map(|h| f64::from(h.t))
+    }
+
+    /// How much of a round bar from a to b is in the way: 0 none, 5 all.
+    fn meets(&self, a: DVec3, b: DVec3, thick: f64) -> usize {
+        let along = (b - a).normalize_or(DVec3::Y);
+        let (u, v) = along.any_orthonormal_pair();
+        let ways = [DVec3::ZERO, u, -u, v, -v];
+        let off = ways.iter().map(|w| *w * thick);
+        off.filter(|o| self.hit(a + *o, b + *o).is_some()).count()
+    }
+
+    /// How far something with this point lowest has to go up to stand on what is there.
+    fn sunk(&self, q: DVec3, most: f64) -> f64 {
+        let from = q + DVec3::Y * most;
+        self.hit(from, q).map_or(0.0, |t| (most - t).max(0.0))
+    }
+}
+
+/// Raised early and lowered late, in soft curves: nowhere less than was asked for.
+fn eased(list: &[f64], by: usize) -> Vec<f64> {
+    if list.iter().all(|v| *v == 0.0) {
+        return list.to_vec();
+    }
+    let n = list.len();
+    let span = |i: usize, r: usize| i.saturating_sub(r)..(i + r + 1).min(n);
+    let most = |i: usize| {
+        list[span(i, 2 * by)]
+            .iter()
+            .fold(0.0, |a: f64, b| a.max(*b))
+    };
+    let mut out: Vec<f64> = (0..n).map(most).collect();
+    for _ in 0..2 {
+        let old = out.clone();
+        let mean = |i: usize| {
+            let s = &old[span(i, by)];
+            s.iter().sum::<f64>() / s.len() as f64
+        };
+        out = (0..n).map(mean).collect();
+    }
+    out
+}
+
+/// Lips and ears, in the frame of the joint of the head.
+struct Head {
+    joint: String,
+    lips: DVec3,
+    ears: [DVec3; 2],
+    /// From chin to crown.
+    high: f64,
+}
+
+fn head_of(scene: &Scene, found: &Found) -> Option<Head> {
+    let joint = found.sk.neck.last()?.clone();
+    let (side, ahead) = (DVec3::Y.cross(found.ahead), found.ahead);
+    let own = |q: DVec3| DVec3::new(q.dot(side), q.y, q.dot(ahead));
+    // Points that go along with the head, of each mesh.
+    let mut face: Vec<DVec3> = Vec::new();
+    let mut mouth: Option<DVec3> = None;
+    for (id, n) in &scene.nodes {
+        let skin = n.skin.as_ref().and_then(|s| scene.skins.get(s));
+        let mesh = n.mesh.as_ref().and_then(|m| scene.meshes.get(m));
+        let Some((skin, mesh)) = skin.zip(mesh) else {
+            continue;
+        };
+        let Some(k) = skin.joints.iter().position(|j| *j == joint) else {
+            continue;
+        };
+        let to = found.rest.world[&joint] * skin.inverse_bind(k);
+        let heavy = |i: usize| {
+            let pairs = skin.joint_indices[i].iter().zip(&skin.weights[i]);
+            pairs
+                .filter(|(j, _)| usize::from(**j) == k)
+                .map(|p| *p.1)
+                .sum::<f32>()
+                > 0.6
+        };
+        let points = mesh.mesh.positions.iter().enumerate();
+        let points: Vec<DVec3> = (points.filter(|(i, _)| heavy(*i)))
+            .map(|(_, q)| own(to.transform_point3(DVec3::from_array(*q))))
+            .collect();
+        let name = super::move_ops::words(id);
+        let called = |w: &str| name.iter().any(|n| n == w);
+        if called("mouth") && !points.is_empty() {
+            mouth = Some(points.iter().sum::<DVec3>() / points.len() as f64);
+            continue;
+        }
+        let worn = [
+            "hair", "hat", "cap", "beard", "brows", "eyes", "glasses", "lashes", "helmet",
+        ];
+        if !worn.iter().any(|w| called(w)) && points.len() > face.len() {
+            face = points;
+        }
+    }
+    let lo = face.iter().fold(DVec3::INFINITY, |m, q| m.min(*q));
+    let hi = face.iter().fold(DVec3::NEG_INFINITY, |m, q| m.max(*q));
+    let high = hi.y - lo.y;
+    if face.len() < 20 || high < 1e-6 {
+        return None;
+    }
+    let middle = 0.5 * (lo.x + hi.x);
+    let front = |y: f64| {
+        let near = |q: &&DVec3| (q.y - y).abs() < 0.03 * high && (q.x - middle).abs() < 0.06 * high;
+        face.iter()
+            .filter(near)
+            .map(|q| q.z)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let y = mouth.map_or(lo.y + 0.24 * high, |m| m.y);
+    let z = front(y);
+    let z = if z.is_finite() { z } else { hi.z };
+    let ear = |s: f64| {
+        let level = lo.y + 0.47 * high;
+        let near = face.iter().filter(|q| (q.y - level).abs() < 0.12 * high);
+        near.copied().max_by(|a, b| (a.x * s).total_cmp(&(b.x * s)))
+    };
+    let back = found.rest.world[&joint].inverse();
+    let world = |q: DVec3| back.transform_point3(side * q.x + DVec3::Y * q.y + ahead * q.z);
+    Some(Head {
+        lips: world(DVec3::new(middle, y, z)),
+        ears: [world(ear(1.0)?), world(ear(-1.0)?)],
+        joint,
+        high,
+    })
+}
+
+/// A thing at the mouth or ear, while the head is where it is in `doll`.
+struct Raised<'a> {
+    found: &'a Found,
+    head: &'a Head,
+    thing: &'a Thing,
+    left: bool,
+    both: bool,
+    /// From where it is held to the wrist, as it was taken.
+    wrist: DVec3,
+    /// Where the palm looked then.
+    palm: Palm,
+}
+
+impl Raised<'_> {
+    /// Where the head looks, and its left side.
+    fn axes(&self, doll: &Doll) -> (DMat4, DVec3, DVec3) {
+        let m = doll.world(&self.head.joint);
+        let q = turn_of(&m) * turn_of(&self.found.rest.world[&self.head.joint]).inverse();
+        let f = q * self.found.ahead;
+        let f = DVec3::new(f.x, 0.0, f.z).normalize_or(self.found.ahead);
+        (m, f, DVec3::Y.cross(f))
+    }
+
+    fn mouth(&self, doll: &Doll, look: f64, tilt: f64) -> Place {
+        let (m, f, left) = self.axes(doll);
+        let lips = m.transform_point3(self.head.lips);
+        let side = left * if self.left { 1.0 } else { -1.0 };
+        // Turned so that the hand is on its own side.
+        let azimuth = |v: DVec3| v.x.atan2(v.z);
+        let flat = DVec3::new(self.wrist.x, 0.0, self.wrist.z);
+        let yaw = if self.both || flat.length() < 0.25 * self.wrist.length() {
+            azimuth(f) - look
+        } else {
+            azimuth(side * 0.9 - f * 0.45) - azimuth(flat)
+        };
+        // Food taken from above is pushed to the mouth from behind.
+        let s = self.thing.size;
+        let slab = s.max_element() > 1.7 * s.min_element();
+        let level = if tilt == 0.0 && !self.both && self.palm.out.y < -0.5 {
+            // What is flat keeps its top up; an apple does not mind.
+            let up = if slab { -1.6 } else { 0.3 };
+            let out = (DVec3::Y * up - f * 0.8).normalize();
+            let fingers = DVec3::Y * 0.6 - side;
+            let fingers = (fingers - out * out.dot(fingers)).normalize_or(-side);
+            let across = if self.left {
+                out.cross(fingers)
+            } else {
+                fingers.cross(out)
+            };
+            let palm = Palm::new(self.left, fingers, across);
+            DQuat::from_mat3(&(palm.frame() * self.palm.frame().transpose())).normalize()
+        } else {
+            turned(yaw)
+        };
+        let own = |q: DVec3| level * (q - self.thing.place.at);
+        let near = |list: &[DVec3], middle: DVec3| {
+            let far = |q: &DVec3| (own(*q) - own(middle)).dot(-f);
+            list.iter().map(far).fold(0.0, f64::max)
+        };
+        let (rim, tip) = if tilt > 0.0 {
+            let t = self.thing.top;
+            let tip = DQuat::from_axis_angle(DVec3::Y.cross(-f), tilt);
+            (own(t) - f * near(&self.thing.rim, t), tip)
+        } else {
+            let c = self.thing.middle;
+            // The edge that is nearest to the face.
+            let h = level * self.thing.place.turn;
+            let edge = |k: usize| {
+                let a = h * DVec3::AXES[k];
+                let near = a.dot(-f);
+                let much = if slab {
+                    (near * 4.0).clamp(-1.0, 1.0) * a
+                } else {
+                    near.abs() * -f
+                };
+                much * 0.5 * s[k]
+            };
+            let edge = edge(0) + edge(1) + edge(2);
+            (own(c) + edge * 0.92, DQuat::IDENTITY)
+        };
+        let low = if tilt > 0.0 { 0.02 } else { 0.0 };
+        let to = lips - DVec3::Y * low * self.head.high;
+        Place {
+            at: to - tip * rim,
+            turn: (tip * level * self.thing.place.turn).normalize(),
+        }
+    }
+
+    /// The thinnest and the longest way through it, as it was taken: towards the head, and up.
+    fn flat(&self, palm: &Palm) -> (DVec3, DVec3, f64, f64) {
+        let s = self.thing.size;
+        let mut order = [0, 1, 2];
+        order.sort_by(|a, b| s[*a].total_cmp(&s[*b]));
+        let axis = |k: usize| self.thing.place.turn * DVec3::AXES[k];
+        let (mut t, mut l) = (axis(order[0]), axis(order[2]));
+        if t.dot(palm.out) < 0.0 {
+            t = -t;
+        }
+        if l.dot(palm.fingers) < -0.1 {
+            l = -l;
+        }
+        (t, l, s[order[0]], s[order[2]])
+    }
+
+    fn ear(&self, doll: &Doll, palm: &Palm) -> Place {
+        let (m, f, left) = self.axes(doll);
+        let ear = m.transform_point3(self.head.ears[usize::from(!self.left)]);
+        let out = left * if self.left { 1.0 } else { -1.0 };
+        let (t, l, thick, long) = self.flat(palm);
+        let up = (DVec3::Y * 0.85 - f * 0.45).normalize();
+        let now = DMat3::from_cols(-out, up, (-out).cross(up));
+        let was = DMat3::from_cols(t, l, t.cross(l));
+        let turn = DQuat::from_mat3(&(now * was.transpose())).normalize();
+        let middle = ear + out * (0.5 * thick + 0.02 * self.head.high) - up * 0.25 * long;
+        Place {
+            at: middle - turn * (self.thing.middle - self.thing.place.at),
+            turn: (turn * self.thing.place.turn).normalize(),
+        }
+    }
+
+    /// How a hand lies on the back of it there, as it was taken: fingers up, palm to the head.
+    fn flat_hand(&self, hand: &Hand, palm: &Palm) -> (Palm, Place) {
+        let (t, l, thick, long) = self.flat(palm);
+        let across = if hand.left { t.cross(l) } else { l.cross(t) };
+        let palm = Palm::new(hand.left, l, across);
+        let back = self.thing.middle - t * 0.5 * thick - l * 0.12 * long;
+        let at = back
+            - palm.out * 0.17 * hand.long
+            - palm.fingers * 0.85 * hand.long
+            - palm.across * hand.askew;
+        let turn = DQuat::from_mat3(&(palm.frame() * hand.palm.frame().transpose())).normalize();
+        (palm, Place { at, turn })
+    }
+}
+
 /// Puts the hand there: arm, and half its twist on the forearm.
-fn arm_to(doll: &mut Doll, found: &Found, h: &Hand, to: &Place, share: f64, face: f64) {
+fn arm_to(
+    doll: &mut Doll,
+    found: &Found,
+    h: &Hand,
+    to: &Place,
+    share: f64,
+    (face, swing): (f64, f64),
+) {
     let Some(limb) = found.body.arms[usize::from(!h.left)].as_ref() else {
         return;
     };
     let (home, back) = (turned(found.built), turned(-found.built));
     let top = doll.spot(&h.arm[0]);
-    let side = turned(face) * DVec3::X * if h.left { 1.0 } else { -1.0 };
-    let ahead = turned(face) * DVec3::Z;
-    let elbow = DVec3::NEG_Y + side * 0.45 - ahead * 0.35;
+    let elbow = elbow_way(top, to.at, h.left, face, swing);
     let [upper, lower] = bend_arm(limb, top, to.at, elbow);
     let hand = to.turn * home;
     let bone = (limb.end - limb.middle).normalize_or(DVec3::NEG_Y);
@@ -617,6 +1000,149 @@ fn arm_to(doll: &mut Doll, found: &Found, h: &Hand, to: &Place, share: f64, face
         let q = q * back * turn_of(&found.rest.world[j]);
         doll.turn(j, old.slerp(q, share));
     }
+}
+
+/// Somebody who sits at a table has the hands on it, not in it. Frames `from` to `to` have just
+/// been written; what a hand does that nothing is in the way of stays.
+pub(super) fn hands_on_tables(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    found: &Found,
+    (from, to): (i64, i64),
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let hands: Vec<Hand> = (0..2).filter_map(|k| hand_of(scene, found, k)).collect();
+    let hips = &found.sk.hips;
+    if hands.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<String> = found.joints.iter().cloned().collect();
+    ids.extend(scene.nodes[hips].parent.clone());
+    let names: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let film = poses(scene, cx, Some((from, to)), &names)?;
+    let count = (to - from) as usize + 1;
+    let leg = found.body.leg();
+    // How far it has sat down.
+    let low = |k: usize| {
+        let p = film.at(k);
+        let ankle = |i: usize| p.world[&found.sk.legs[i][2]].w_axis.y;
+        let hip = p.world[&found.sk.legs[0][0]].w_axis.y - ankle(0).min(ankle(1));
+        0.93 - hip / leg
+    };
+    let low: Vec<f64> = (0..count).map(low).collect();
+    // The hands are up before the lap is under the table.
+    let up = |k: usize| smooth(low[k] / 0.15);
+    let mut not: BTreeSet<String> = subtree(scene, id).into_iter().collect();
+    not.extend(found.joints.iter().flat_map(|j| subtree(scene, j)));
+    let mut first = 0;
+    while first < count {
+        if low[first] <= 0.0 {
+            first += 1;
+            continue;
+        }
+        let last = (first..count).find(|k| low[*k] <= 0.0).unwrap_or(count) - 1;
+        let start = first;
+        let sits: Vec<usize> = (first..=last).filter(|k| low[*k] > 0.27).collect();
+        first = last + 1;
+        // How it sits once it is still.
+        let Some(sat) = sits.get(sits.len() / 2).copied() else {
+            continue;
+        };
+        let pose = film.at(sat);
+        let reach = arm_long(found, &hands[0]);
+        let stand = pose.world[hips].w_axis.truncate();
+        let Some(around) = Around::new(scene, from + sat as i64, stand, 2.5 * reach, &not) else {
+            continue;
+        };
+        let face = facing(found, pose, hips);
+        let ahead = turned(face) * DVec3::Z;
+        let mut rests: Vec<(&Hand, Place, f64)> = Vec::new();
+        for h in &hands {
+            let [top, elbow, wrist] = [0, 1, 2].map(|i| pose.world[&h.arm[i]].w_axis.truncate());
+            let tip = wrist + (wrist - elbow).normalize_or(ahead) * 0.7 * h.long;
+            if around.meets(elbow, tip, 0.03 * reach) == 0 {
+                continue;
+            }
+            let inward = turned(face) * DVec3::X * if h.left { -1.0 } else { 1.0 };
+            let fingers = (ahead + inward * 0.55).normalize();
+            let across = DVec3::NEG_Y.cross(fingers) * if h.left { 1.0 } else { -1.0 };
+            let palm = Palm::new(h.left, fingers, across);
+            let turn = DQuat::from_mat3(&(palm.frame() * h.palm.frame().transpose())).normalize();
+            // Near the body with the elbow in, if it can be; else further off or elbow out.
+            let ways = (0..8).flat_map(|w| (0..12).map(move |k| (w, k)));
+            let place = ways.into_iter().find_map(|(w, k)| {
+                let swing = 0.16 * f64::from(w);
+                let far = (0.42 + 0.045 * f64::from(k)) * reach;
+                let q = DVec3::new(top.x, stand.y, top.z) + ahead * far + inward * 0.12 * reach;
+                let level = |q: DVec3| {
+                    let up = top.y - q.y - 0.2 * reach;
+                    let t = around.hit(q + DVec3::Y * up, q)?;
+                    Some(q.y + up - t)
+                };
+                let (a, b) = (level(q)?, level(q + fingers * 0.9 * h.long)?);
+                let at = DVec3::new(q.x, a.max(b) + 0.075 * reach, q.z);
+                let elbow = elbow_at(found, h, top, at, elbow_way(top, at, h.left, face, swing));
+                let clear = around.meets(elbow, at, 0.05 * reach) == 0
+                    && top.distance(at) < 0.97 * arm_long(found, h);
+                let good = (a - b).abs() < 0.02 * reach && clear;
+                good.then_some((Place { at, turn }, swing))
+            });
+            rests.extend(place.map(|(p, swing)| (h, p, swing)));
+        }
+        if rests.is_empty() {
+            continue;
+        }
+        // What the person rides on carries the place along.
+        let under = |k: usize| {
+            let q = scene.nodes[hips].parent.as_ref();
+            q.map_or(DMat4::IDENTITY, |q| film.at(k).world[q])
+        };
+        let mut turns: BTreeMap<String, Vec<Vec<f64>>> = BTreeMap::new();
+        for k in start..=last {
+            let pose = film.at(k);
+            let moved = under(k) * under(sat).inverse();
+            let mut doll = Doll {
+                scene,
+                pose,
+                local: BTreeMap::new(),
+            };
+            for (h, rest, swing) in &rests {
+                let to = Place {
+                    at: moved.transform_point3(rest.at),
+                    turn: (turn_of(&moved) * rest.turn).normalize(),
+                };
+                let face = facing(found, pose, hips);
+                arm_to(&mut doll, found, h, &to, up(k), (face, *swing));
+            }
+            for (h, ..) in &rests {
+                for j in &h.arm {
+                    let m = doll.local.get(j).map(turn_of);
+                    let q = m.unwrap_or(DQuat::from_array(pose.local[j].rotation));
+                    let list = turns.entry(j.clone()).or_default();
+                    let last = list.last().map(|l| DQuat::from_slice(l));
+                    let q = if last.is_some_and(|l| l.dot(q) < 0.0) {
+                        -q
+                    } else {
+                        q
+                    };
+                    list.push(q.to_array().to_vec());
+                }
+            }
+        }
+        for (j, list) in &turns {
+            write_track(
+                scene,
+                j,
+                TrackPath::Rotation,
+                from + start as i64,
+                list,
+                1e-5,
+            );
+            ch.update(j);
+        }
+    }
+    Ok(())
 }
 
 pub fn character_hold(
@@ -692,6 +1218,11 @@ pub fn character_hold(
     let last = last.filter_map(|(_, t)| t.keys.last()).map(|k| k.0).max();
     if let Some(k) = last.filter(|_| o.to.is_none()) {
         end = end.max(k.div_euclid(TICKS_PER_FRAME));
+    }
+    // And until it is back from the mouth or ear.
+    if o.to.is_none() {
+        let back = o.bring.iter().flatten().map(|b| b.to.min(20_000_000));
+        end = back.fold(end, |e, b| e.max(b + frames(TRAVEL)));
     }
     if end - begin > MAX_FRAMES as i64 {
         let m = format!(
@@ -776,8 +1307,89 @@ pub fn character_hold(
         .map(|(h, g)| close(scene, &found, h, *g, &thing))
         .collect();
 
-    // Where it is carried.
-    let how = o.carry.unwrap_or(p::HoldCarry::Front);
+    // Where it is carried, and where it goes on the way.
+    let asked = o.carry.unwrap_or(p::HoldCarry::Front);
+    let always = match asked {
+        p::HoldCarry::Mouth => Some(p::HoldAt::Mouth),
+        p::HoldCarry::Ear => Some(p::HoldAt::Ear),
+        _ => None,
+    };
+    let how = if always.is_some() {
+        p::HoldCarry::Front
+    } else {
+        asked
+    };
+    let first = if snap { from } else { from + frames(LIFT) };
+    let latest = o.to.map_or(i64::MAX, |t| t - frames(REACH));
+    let mut brings: Vec<p::HoldBring> = o.bring.clone().unwrap_or_default();
+    let mut free = first;
+    for (i, b) in brings.iter().enumerate() {
+        let path = |k: &str| format!("bring/{i}/{k}");
+        if b.from < free || b.from > 10_000_000 {
+            let m = format!("from must be {free} or later: the thing is lifted, or comes back from the time before, until then; got {}", b.from);
+            return Err(invalid(cx, &path("from"), id, m));
+        }
+        if b.to < b.from || b.to > latest {
+            let m = format!(
+                "to must be from {} to {}, before it is put down; got {}",
+                b.from,
+                latest.min(b.from + MAX_FRAMES as i64),
+                b.to
+            );
+            return Err(invalid(cx, &path("to"), id, m));
+        }
+        if b.tilt_deg.is_some_and(|t| !(0.0..=120.0).contains(&t)) {
+            return Err(invalid(
+                cx,
+                &path("tilt_deg"),
+                id,
+                "tilt_deg must be 0 to 120",
+            ));
+        }
+        free = b.to + frames(TRAVEL);
+    }
+    if always.is_some() && !brings.is_empty() {
+        let m = "`carry` keeps it at the mouth or ear all the time: leave out `carry` or `bring`";
+        return Err(invalid(cx, "bring", id, m));
+    }
+    if let Some(at) = always {
+        let (from, to) = (first, latest.max(first));
+        brings.push(p::HoldBring {
+            at,
+            from,
+            to,
+            tilt_deg: Some(0.0),
+        });
+    }
+    if both && brings.iter().any(|b| b.at == p::HoldAt::Ear) {
+        return Err(invalid(cx, "hand", id, "at the ear it is held in one hand"));
+    }
+    let head = if brings.is_empty() {
+        None
+    } else {
+        let Some(head) = head_of(scene, &found) else {
+            let m = format!("no head with a face found on '{id}'");
+            return Err(invalid(cx, "bring", id, m));
+        };
+        Some(head)
+    };
+    let raised = head.as_ref().map(|head| Raised {
+        found: &found,
+        head,
+        thing: &thing,
+        left: hands[0].left,
+        both,
+        wrist: grips[0].1.at - thing.grip,
+        palm: grips[0].0,
+    });
+    // At the ear the hand lies flat on the back of it.
+    let at_ear = (raised.as_ref())
+        .filter(|_| brings.iter().any(|b| b.at == p::HoldAt::Ear))
+        .map(|r| {
+            let g = r.flat_hand(&hands[0], &grips[0].0);
+            let fist = close(scene, &found, &hands[0], g, &thing);
+            (within(&undone(&thing.place), &g.1), fist)
+        });
     let reach = arm_long(&found, &hands[0]);
     let carried = |pose: &Pose| -> Place {
         let yaw = face(pose);
@@ -837,6 +1449,31 @@ pub fn character_hold(
                     pose.world[&hands[0].arm[0]].w_axis.y - q.y
                 );
                 let near = q - way * 0.45 * found.body.leg();
+                if !stands(&found, pose) {
+                    // The nearest place that somebody who sits there gets to.
+                    let before = hips + way * 0.4 * found.body.leg();
+                    let before = DVec3::new(before.x, q.y, before.z);
+                    let mut some = (1..=20).map(|k| q.lerp(before, f64::from(k) / 20.0));
+                    let some = some.find(|s| {
+                        let place = Place {
+                            at: place.at + (*s - q),
+                            turn: place.turn,
+                        };
+                        let wrist = |i: usize, _: DVec3| within(&place, &rel[i]).at;
+                        let way = toward(pose, place.at);
+                        least(scene, &found, pose, &list, way, &wrist).is_some()
+                    });
+                    let hint = match some {
+                        Some(s) => format!(
+                            "Sitting there it gets as far as about [{:.2}, {:.2}, {:.2}].",
+                            s.x, s.y, s.z
+                        ),
+                        None => {
+                            "It sits: put the thing right before it, not below the seat.".into()
+                        }
+                    };
+                    return Err(invalid(cx, "put", id, m).with_hint(hint));
+                }
                 return Err(invalid(cx, "put", id, m).with_hint(format!(
                     "Have it walk to about [{:.2}, y, {:.2}] first, looking at the place.",
                     near.x, near.z
@@ -853,6 +1490,27 @@ pub fn character_hold(
     let mut hips: Vec<Vec<f64>> = Vec::new();
     let start = taken_apart(&taken.world[node]).map_or(thing.place, |q| q.0);
     let gone = |f: i64| put.as_ref().filter(|(to, ..)| f >= *to);
+    let around = {
+        let mut not: BTreeSet<String> = below.iter().cloned().collect();
+        not.extend(subtree(scene, id));
+        not.extend(found.joints.iter().flat_map(|j| subtree(scene, j)));
+        let far = 1.3 * (reach + found.body.leg());
+        Around::new(scene, from, stand, far, &not)
+    };
+    let other = (!both && !stands(&found, taken))
+        .then(|| hand_of(scene, &found, usize::from(hands[0].left)))
+        .flatten();
+    /// A frame before the arms are put in.
+    struct Step<'a> {
+        doll: Doll<'a>,
+        at: Place,
+        rel: Vec<Place>,
+        /// How much it is at the ear, and how much the hands belong to the thing.
+        ear: f64,
+        share: f64,
+        bent: f64,
+    }
+    let mut steps: Vec<Step> = Vec::with_capacity(index(end) + 1);
     for f in begin..=end {
         let pose = film.at(index(f));
         let up = |s: f64| DVec3::Y * 0.07 * reach * (std::f64::consts::PI * s).sin();
@@ -874,8 +1532,6 @@ pub fn character_hold(
             }
             at
         };
-        path.push(at);
-
         let mut doll = Doll {
             scene,
             pose,
@@ -897,6 +1553,41 @@ pub fn character_hold(
             Some((_, _, b)) if late > near => stoop(&mut doll, &found, b, late),
             _ => stoop(&mut doll, &found, &now, near),
         }
+        let (mut at, mut rel, mut ear) = (at, rel.clone(), 0.0);
+        for b in &brings {
+            let Some(r) = raised.as_ref() else { break };
+            let w = if snap && f < from {
+                0.0
+            } else if snap && always.is_some() || f >= b.from {
+                1.0 - time(f, b.to, TRAVEL)
+            } else {
+                ease(b.from, TRAVEL, TRAVEL)
+            };
+            if w <= 0.0 {
+                continue;
+            }
+            let tilt = b.tilt_deg.unwrap_or(30.0).to_radians();
+            let neck = &r.head.joint;
+            let (_, ahead, left) = r.axes(&doll);
+            let nod = match b.at {
+                p::HoldAt::Mouth => DQuat::from_axis_angle(left, -(0.3 * tilt).min(0.25) * w),
+                p::HoldAt::Ear => {
+                    let s = if r.left { -1.0 } else { 1.0 };
+                    DQuat::from_axis_angle(ahead, 0.1 * s * w)
+                }
+            };
+            let was = turn_of(&doll.world(neck));
+            doll.turn(neck, (nod * was).normalize());
+            let there = match b.at {
+                p::HoldAt::Mouth => r.mouth(&doll, look, tilt),
+                p::HoldAt::Ear => r.ear(&doll, &grips[0].0),
+            };
+            at = between(&at, &there, w);
+            if let (p::HoldAt::Ear, Some((there, _))) = (b.at, &at_ear) {
+                rel[0] = between(&rel[0], there, w);
+                ear = w;
+            }
+        }
         // How much the hands belong to the thing.
         let share = if f < from {
             if snap {
@@ -907,29 +1598,163 @@ pub fn character_hold(
         } else {
             gone(f).map_or(1.0, |(to, ..)| 1.0 - time(f, *to, AWAY))
         };
-        let side = how == p::HoldCarry::Side && !both;
+        steps.push(Step {
+            doll,
+            at,
+            rel,
+            ear,
+            share,
+            bent: near.max(late),
+        });
+    }
+
+    // Over the edge of the table, not through it.
+    let small = 0.35 * reach;
+    if let Some(around) = &around {
+        let held = |f: i64| f > from && gone(f).is_none();
+        let sunk = |(k, s): (usize, &Step)| {
+            let f = begin + k as i64;
+            if !held(f) || how == p::HoldCarry::Side {
+                return 0.0;
+            }
+            let own = s.at.turn * thing.place.turn.inverse();
+            let corners = [
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (1.0, -1.0),
+                (-1.0, 1.0),
+                (-1.0, -1.0),
+            ];
+            let base = corners.map(|(x, z)| {
+                let q = thing.foot + DVec3::new(x * thing.half.x, 0.0, z * thing.half.z) * 0.8;
+                s.at.at + own * (q - thing.place.at)
+            });
+            let wrists = s.rel.iter().map(|r| {
+                let palm = hands[0].long;
+                within(&s.at, r).at - DVec3::Y * 0.3 * palm
+            });
+            let all = base.into_iter().chain(wrists);
+            all.map(|q| around.sunk(q, small)).fold(0.0, f64::max)
+        };
+        let lift: Vec<f64> = steps.iter().enumerate().map(sunk).collect();
+        let lift: Vec<f64> = (lift.iter())
+            .map(|l| if *l > 1e-3 { l + 0.02 * reach } else { 0.0 })
+            .collect();
+        for (k, up) in eased(&lift, frames(0.12) as usize).into_iter().enumerate() {
+            let f = begin + k as i64;
+            if held(f) {
+                let since = smooth((f - from) as f64 / (0.25 * fps));
+                let until = put
+                    .as_ref()
+                    .map_or(1.0, |(to, ..)| smooth((to - f) as f64 / (0.25 * fps)));
+                steps[k].at.at.y += up * since.min(until);
+            }
+        }
+    }
+
+    let side = how == p::HoldCarry::Side && !both;
+    // Where each hand goes, frame by frame, and how far its elbow has to swing out.
+    let goals: Vec<Vec<Place>> = (steps.iter())
+        .map(|s| {
+            let goal = |(h, r): (&Hand, &Place)| {
+                let mut to = within(&s.at, r);
+                // Coming and going it keeps clear of the thing.
+                let off = (1.0 - s.share) * h.long;
+                let frame = DMat3::from_quat(to.turn) * h.palm.frame();
+                to.at -= (frame.z_axis * 0.9 + frame.x_axis * 0.5) * off;
+                to
+            };
+            hands.iter().zip(&s.rel).map(goal).collect()
+        })
+        .collect();
+    let swings: Vec<Vec<f64>> = (hands.iter().enumerate())
+        .map(|(i, h)| {
+            let thick = 0.05 * reach;
+            let need = |(s, goal): (&Step, &Vec<Place>)| {
+                let Some(around) = around.as_ref().filter(|_| s.share > 0.2 && !side) else {
+                    return 0.0;
+                };
+                let (top, end) = (s.doll.spot(&h.arm[0]), goal[i].at);
+                let face = face(s.doll.pose);
+                let blocked = |swing: f64| {
+                    let elbow = elbow_at(
+                        &found,
+                        h,
+                        top,
+                        end,
+                        elbow_way(top, end, h.left, face, swing),
+                    );
+                    let near = elbow.lerp(end, 0.85);
+                    around.meets(top.lerp(elbow, 0.3), elbow, thick)
+                        + around.meets(elbow, near, thick)
+                };
+                let mut best = (usize::MAX, 0.0);
+                for k in 0..=11 {
+                    let swing = f64::from(k) * 0.16;
+                    let n = blocked(swing);
+                    if n < best.0 {
+                        best = (n, swing);
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                best.1
+            };
+            let list: Vec<f64> = steps.iter().zip(&goals).map(need).collect();
+            eased(&list, frames(0.15) as usize)
+        })
+        .collect();
+
+    for (k, step) in steps.into_iter().enumerate() {
+        let Step {
+            mut doll,
+            at,
+            ear,
+            share,
+            bent,
+            ..
+        } = step;
+        let pose = doll.pose;
+        path.push(at);
+        // Somebody who sits leaves the other hand where it lies.
+        if let Some(h) = other.as_ref().filter(|_| bent > 0.0) {
+            let was = pose.world[&h.arm[2]];
+            let to = Place {
+                at: was.w_axis.truncate(),
+                turn: turn_of(&was) * turn_of(&found.rest.world[&h.arm[2]]).inverse(),
+            };
+            if doll.spot(&h.arm[0]).distance(to.at) < 0.99 * arm_long(&found, h) {
+                arm_to(
+                    &mut doll,
+                    &found,
+                    h,
+                    &to,
+                    smooth(4.0 * bent),
+                    (face(pose), 0.0),
+                );
+            }
+        }
         for (i, h) in hands.iter().enumerate() {
-            let mut to = within(&at, &rel[i]);
-            // Coming and going it keeps clear of the thing.
-            let off = (1.0 - share) * h.long;
-            let frame = DMat3::from_quat(to.turn) * h.palm.frame();
-            to.at -= (frame.z_axis * 0.9 + frame.x_axis * 0.5) * off;
+            let to = goals[k][i];
             // Hanging it is where it was: nothing to solve.
             let quiet = side && share == 1.0 && {
                 let was = pose.world[&h.arm[2]].w_axis.truncate();
                 was.distance(to.at) < 1e-6 && doll.local.is_empty()
             };
             if share > 0.0 && !quiet {
-                arm_to(&mut doll, &found, h, &to, share, face(pose));
+                let how = (face(pose), swings[i][k]);
+                arm_to(&mut doll, &found, h, &to, share, how);
             }
             let fist = smooth((share - 0.55) / 0.45);
-            for (j, q) in &fists[i] {
+            for (n, (j, q)) in fists[i].iter().enumerate() {
                 let was = DQuat::from_array(pose.local[j].rotation);
-                doll.set(j, was.slerp(*q, fist), None);
+                let flat = at_ear.as_ref().filter(|_| ear > 0.0);
+                let q = flat.map_or(*q, |(_, f)| q.slerp(f[n].1, ear));
+                doll.set(j, was.slerp(q, fist), None);
             }
         }
         // What was not touched stays as it was.
-        let k = index(f);
         for j in doll.local.keys() {
             turns.entry(j.clone()).or_insert_with(|| {
                 let was = |k: usize| film.at(k).local[j].rotation.to_vec();
@@ -1003,10 +1828,22 @@ pub fn character_hold(
         |(to, ..)| format!("put down at frame {to}, the hand is back at {end}"),
     );
     if snap {
-        let near = thing.grip - to_it * 0.45 * leg;
+        let far = flat(thing.grip - stand).length();
+        let how = if stands(&found, taken) {
+            let near = thing.grip - to_it * 0.45 * leg;
+            format!(
+                "let the character walk to about [{:.2}, y, {:.2}] first, looking at it",
+                near.x, near.z
+            )
+        } else {
+            let near = stand + ahead * 0.5 * leg;
+            format!(
+                "put it nearer to where the character sits, at about [{:.2}, y, {:.2}]",
+                near.x, near.z
+            )
+        };
         ch.warnings.push(format!(
-            "character.hold '{id}': '{node}' was out of reach at frame {from} ({:.2} m away), so it is in {hand} from then on. To have it picked up, let the character walk to about [{:.2}, y, {:.2}] first, looking at it",
-            flat(thing.grip - stand).length(), near.x, near.z
+            "character.hold '{id}': '{node}' was out of reach at frame {from} ({far:.2} m away), so it is in {hand} from then on. To have it picked up, {how}"
         ));
     }
     if !both && thing.thick > 1.4 * long && how != p::HoldCarry::Side {

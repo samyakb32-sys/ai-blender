@@ -1160,9 +1160,34 @@ triangles to one mesh of 5,000, a person from 9 parts and 151,226 to one of 8,00
   (the arm swings as before: a bag, a stick) or `up`. With `to` and `put` it is put down again.
 - If the thing is out of reach at `from`, it is in the hand from then on, and a warning says where to
   walk to have it picked up instead. So one operation is enough to give somebody a prop.
+- `bring` takes it to the mouth or ear on the way: sips, bites, phone calls (below).
 - Call it after the `character.move` and `character.play` that cover these frames: those would write
   over the arms. A second hold can take over from the first, also in another character's hand.
-- Not covered: things that bend, and arms that avoid tables and the body on their way.
+- The thing goes over the edge of a table, not through it, and elbows move out to clear what stands
+  there. This looks at the furniture as it is at `from`, so create it first.
+- Not covered: things that bend, arms that avoid the own body, and ways around tall things.
+
+### Drinking, eating, phoning
+
+![A woman at a table reaches for her cup, sips twice and puts it back; a man walks in on the phone](docs/images/cafe.gif)
+*`examples/cafe.jsonl`: one `character.move` and one `character.hold` each.*
+
+```json
+{"op":"character.hold","character":"eva","node":"cup","from":50,"to":190,"put":[-0.68,0.75,0],
+ "bring":[{"at":"mouth","from":90,"to":105},{"at":"mouth","from":140,"to":150,"tilt_deg":45}]}
+{"op":"character.hold","character":"ben","node":"phone","bring":[{"at":"ear","from":0,"to":170}]}
+{"op":"character.hold","character":"kid","node":"apple","from":10,"bring":[{"at":"mouth","from":50,"to":60,"tilt_deg":0}]}
+```
+
+- From `from` to `to` the thing is at the lips or the ear; it gets there in the 0.7 s before and leaves
+  in the 0.7 s after. The first can begin 0.7 s after it is taken.
+- Cups and bottles tip by `tilt_deg` (default 30) with the rim at the lips, and the head goes back a
+  little. With 0 it is something to bite: the hand brings it from below, its edge to the mouth.
+- A phone lies flat at the ear, the hand on its back. `"carry":"mouth"` and `"carry":"ear"` keep a
+  thing there all the time: a flute, a long call.
+- Who sits down at a table (`character.move`, `sit`) has the hands on it instead of in it.
+- Not covered: the drink does not get less, food keeps its shape, and the mouth opens only with
+  `character.speak` or a shape of the face.
 
 ### Hair, skirts, tails and chains that swing
 

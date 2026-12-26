@@ -254,3 +254,166 @@ fn mistakes_are_named() {
         assert_eq!(v["error"]["path"], path, "{v}");
     }
 }
+
+fn table(top: f64) -> [Value; 2] {
+    [
+        json!({"op":"mesh.box","id":"table_m","size":[1.2,0.04,0.8]}),
+        json!({"op":"node.create","id":"table","mesh":"table_m","translation":[0,top-0.02,0.62]}),
+    ]
+}
+
+fn sits(seconds: f64) -> Value {
+    json!({"op":"character.move","character":"mia","steps":[
+        {"kind":"sit","seat":[0,0.45,-0.05],"seconds":seconds}]})
+}
+
+#[test]
+fn who_sits_at_a_table_has_the_hands_on_it() {
+    let hands = ["mia_hand_l", "mia_hand_r", "mia_elbow_l", "mia_elbow_r"];
+    let rt = Runtime::new(Config::default());
+    good(&rt, json!([person("mia", 1.7), sits(3.0)]));
+    let lap = film(&rt, &hands, 80..=80);
+    assert!(lap[0][0].0.y < 0.74, "{:?}", lap[0]);
+    let rt = Runtime::new(Config::default());
+    let [m, n] = table(0.74);
+    good(&rt, json!([person("mia", 1.7), m, n, sits(3.0)]));
+    let f = film(&rt, &hands, 0..=80);
+    for spot in &f[80] {
+        let over = spot.0.z > 0.22;
+        assert!(!over || (0.75..0.9).contains(&spot.0.y), "{:?}", f[80]);
+    }
+    assert!(f[80][..2].iter().all(|h| h.0.z > 0.22), "{:?}", f[80]);
+    for w in f.windows(2) {
+        let most = (0..4)
+            .map(|k| w[0][k].0.distance(w[1][k].0))
+            .fold(0.0, f64::max);
+        assert!(most < 0.09, "{most}");
+    }
+}
+
+#[test]
+fn sips_at_a_table_and_puts_the_cup_back() {
+    let rt = Runtime::new(Config::default());
+    let [m, n] = table(0.74);
+    let [cm, cn] = cup([-0.15, 0.8, 0.42]);
+    let v = good(
+        &rt,
+        json!([person("mia", 1.7), m, n, cm, cn, sits(8.0),
+            {"op":"character.hold","character":"mia","node":"cup","from":60,"to":200,"put":[-0.15,0.74,0.42],
+             "bring":[{"at":"mouth","from":100,"to":115},{"at":"mouth","from":150,"to":155,"tilt_deg":60}]}]),
+    );
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    let ids = ["cup", "mia_head", "mia_hand_r", "mia_hand_l", "mia_elbow_r"];
+    let f = film(&rt, &ids, 60..=230);
+    let at = |k: usize| &f[k - 60];
+    let up = |k: usize| (at(k)[0].1 * DVec3::Y).y;
+    let far = |k: usize| at(k)[0].0.distance(at(k)[1].0);
+    for k in [100, 108, 115, 150, 155] {
+        assert!(far(k) < 0.24, "{k}: {}", far(k));
+        // In front of the face.
+        assert!(at(k)[0].0.z > at(k)[1].0.z + 0.08, "{k}");
+    }
+    assert!((up(108) - 30f64.to_radians().cos()).abs() < 1e-3);
+    assert!((up(152) - 60f64.to_radians().cos()).abs() < 1e-3);
+    for k in [80, 180, 230] {
+        assert!(up(k) > 0.999, "{k}: {}", up(k));
+        assert!(far(k) > 0.3, "{k}: {}", far(k));
+    }
+    assert!(at(230)[0].0.distance(DVec3::new(-0.15, 0.8, 0.42)) < 1e-3);
+    for (k, now) in f.iter().enumerate() {
+        // Neither the cup nor the arms go into the table.
+        assert!(now[0].0.y > 0.799, "{k}: {}", now[0].0);
+        for spot in &now[2..] {
+            assert!(spot.0.z < 0.22 || spot.0.y > 0.75, "{k}: {:?}", now);
+        }
+    }
+    for w in f.windows(2) {
+        assert!(w[0][0].0.distance(w[1][0].0) < 0.06);
+    }
+}
+
+#[test]
+fn a_phone_stays_at_the_ear_on_the_way() {
+    for (hand, side) in [("right", -1.0), ("left", 1.0)] {
+        let rt = Runtime::new(Config::default());
+        good(
+            &rt,
+            json!([person("mia", 1.7),
+                {"op":"mesh.box","id":"phone_m","size":[0.07,0.008,0.15]},
+                {"op":"node.create","id":"phone","mesh":"phone_m","translation":[0,1,5]},
+                {"op":"character.move","character":"mia","steps":[{"kind":"walk","to":[0,0,3]}]},
+                {"op":"character.hold","character":"mia","node":"phone","hand":hand,"carry":"ear"}]),
+        );
+        let f = film(
+            &rt,
+            &["phone", "mia_head", &format!("mia_hand_{}", &hand[..1])],
+            0..=60,
+        );
+        for (k, now) in f.iter().enumerate() {
+            let own = seen(&now[1], &now[0]).0;
+            let off = now[0].0 - now[1].0;
+            assert!((0.06..0.16).contains(&(off.x * side)), "{hand} {k}: {off}");
+            assert!(own.length() < 0.2, "{hand} {k}: {own}");
+            assert!(now[2].0.distance(now[0].0) < 0.17, "{hand} {k}");
+            // Upright, its flat side to the head.
+            assert!((now[0].1 * DVec3::Y).x.abs() > 0.9, "{hand} {k}");
+        }
+    }
+}
+
+#[test]
+fn a_bite_in_a_scene_without_other_motion_is_seen_to_its_end() {
+    let rt = Runtime::new(Config::default());
+    good(
+        &rt,
+        json!([person("mia", 1.7),
+            {"op":"mesh.sphere","id":"apple_m","radius":0.038},
+            {"op":"node.create","id":"apple","mesh":"apple_m","translation":[-0.12,1.0,0.35]},
+            {"op":"character.hold","character":"mia","node":"apple","from":10,
+             "bring":[{"at":"mouth","from":50,"to":60,"tilt_deg":0}]}]),
+    );
+    let f = film(&rt, &["apple", "mia_head", "mia_hand_r"], 40..=100);
+    let far = |k: usize| f[k - 40][0].0.distance(f[k - 40][1].0);
+    assert!(far(55) < 0.2, "{}", far(55));
+    assert!(far(100) > 0.3, "{}", far(100));
+    // The hand comes from below.
+    assert!(f[15][2].0.y < f[15][0].0.y - 0.02, "{:?}", f[15]);
+}
+
+#[test]
+fn wrong_sips_are_named() {
+    let rt = Runtime::new(Config::default());
+    let [m, n] = cup([0.0, 1.0, 0.4]);
+    good(&rt, json!([person("mia", 1.7), m, n]));
+    let at = |at: &str, from: i64, to: i64| json!({"at":at,"from":from,"to":to});
+    for (op, path) in [
+        (json!({"bring":[at("mouth", 5, 40)]}), "bring/0/from"),
+        (json!({"bring":[at("mouth", 40, 30)]}), "bring/0/to"),
+        (json!({"bring":[at("mouth", 40, i64::MAX)]}), "from"),
+        (
+            json!({"bring":[at("mouth", 40, 50), at("mouth", 60, 70)]}),
+            "bring/1/from",
+        ),
+        (
+            json!({"bring":[at("mouth", 40, 90)],"to":100,"put":[0,1,0.4]}),
+            "bring/0/to",
+        ),
+        (json!({"bring":[at("ear", 40, 50)],"hand":"both"}), "hand"),
+        (
+            json!({"bring":[at("ear", 40, 50)],"carry":"mouth"}),
+            "bring",
+        ),
+        (
+            json!({"bring":[{"at":"mouth","from":40,"to":50,"tilt_deg":200}]}),
+            "bring/0/tilt_deg",
+        ),
+    ] {
+        let mut o = json!({"op":"character.hold","character":"mia","node":"cup"});
+        o.as_object_mut()
+            .unwrap()
+            .extend(op.as_object().unwrap().clone());
+        let v = run(&rt, json!([o]), json!([]));
+        assert_eq!(v["ok"], false, "{op}");
+        assert_eq!(v["error"]["path"], format!("/ops/0/{path}"), "{op}: {v}");
+    }
+}

@@ -76,6 +76,7 @@ is printed per request.
 | `portrait.jsonl` | Four people from close by at `quality: "high"`, each with two soft lamps: single hairs, a beard, drawn irises, skin that light goes into; sneakers, boots, formal shoes and sandals from close by |
 | `swing.jsonl` | Two women run and jump, their hair, dress and long skirt fly and settle by themselves; a lantern on a chain in the wind; a character without hair is rejected. GIF, animated GLB |
 | `carry.jsonl` | A woman takes a cup from one table to another; a man lifts a box off the floor with both hands and sets it down further on; a place out of reach is rejected. GIF, animated GLB |
+| `cafe.jsonl` | A woman sits at a table with her hands on it, sips coffee twice and puts the cup back; a man walks in on the phone; a sip before the cup is lifted is rejected. PNG, GIF |
 | `dance.jsonl` | One motion recording (`assets/dance.bvh`) danced by a woman, a tall man and a boy; a part of it that is not there is rejected. GIF |
 | `film.jsonl` | The walk as a film of six shots: title, dissolve, slow-motion jump with motion blur, close-up of the feet on the stairs, subtitle and end card, with music from notes, birds, a whoosh and a step sound at every footfall. One `film` output; a dissolve in the first shot is rejected. MP4, WAV and a sheet of the shots; takes about a minute without a graphics card |
 | `printing.jsonl` | A waving person as files for 3D printers and plain shapes: STL as one closed body 120 mm high, 3MF with colours, OBJ and PLY; a size of 0 is rejected |

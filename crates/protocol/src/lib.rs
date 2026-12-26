@@ -4672,7 +4672,8 @@ pub struct CharacterHold {
     /// Frame the hand closes around it, default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<i64>,
-    /// Frame it is put down at, with `put`. Default: it is held to the end.
+    /// Frame it is put down at, with `put`: 45 or more after `from`, as lifting and putting down
+    /// take time. Default: it is held to the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<i64>,
     /// Where it then stands: the point under its middle.
@@ -4681,6 +4682,9 @@ pub struct CharacterHold {
     /// Where it is carried, default `front`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<HoldCarry>,
+    /// On the way it goes to the mouth or ear and back: sips from a cup, bites, a phone call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bring: Option<Vec<HoldBring>>,
     /// The point to hold it at, in the node's own coordinates: the hilt of a sword. Default: its
     /// middle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4707,6 +4711,31 @@ pub enum HoldCarry {
     Side,
     /// Overhead: a torch, a trophy.
     Up,
+    /// All the time at the mouth: a flute, a whistle. For sips see `bring`.
+    Mouth,
+    /// All the time at the ear: a phone.
+    Ear,
+}
+
+/// The thing is at the mouth or ear from one frame to another; it gets there in the 0.7 s before
+/// and leaves in the 0.7 s after.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldBring {
+    pub at: HoldAt,
+    pub from: i64,
+    pub to: i64,
+    /// How far a cup or bottle is tipped, 0 to 120, default 30; the head goes back with it. 0 for
+    /// something to bite: it is level then, its side at the lips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_deg: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldAt {
+    Mouth,
+    Ear,
 }
 
 /// The ends of the limbs. The two joints above each are its knee and hip, or elbow and shoulder.
@@ -7271,7 +7300,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"joints.swing","nodes":["tail_1"],"stiffness":0.3,"wind":[2,0,0]}"#
         }
         "character.hold" => {
-            r#"{"op":"character.hold","character":"mia","node":"cup","hand":"right","from":60,"to":200,"put":[1,0.75,3]}"#
+            r#"{"op":"character.hold","character":"mia","node":"cup","hand":"right","from":60,"to":200,"put":[1,0.75,3],"bring":[{"at":"mouth","from":110,"to":125}]}"#
         }
         "camera.move" => {
             r#"{"op":"camera.move","camera":"cam","keys":[{"frame":0},{"frame":60,"eye":[2,1,3],"target":[0,0.5,0]}]}"#
@@ -7440,7 +7469,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "constraint.spring" | "joints.spring" | "rope.simulate" => "joints.swing",
         "character.grab" | "character.grip" | "character.pick_up" | "character.pickup"
         | "character.carry" | "character.take" | "character.give" | "character.attach"
-        | "character.reach" | "hand.grip" | "hand.hold" | "node.hold" => "character.hold",
+        | "character.reach" | "character.drink" | "character.eat" | "character.sip"
+        | "character.phone" | "hand.grip" | "hand.hold" | "node.hold" => "character.hold",
         "character.talk" | "character.say" | "character.lipsync" | "character.lip_sync"
         | "character.speech" | "character.voice" | "speech.create" | "speak" | "say" | "talk"
         | "animal.speak" | "animal.talk" | "face.speak" | "lipsync" => "character.speak",

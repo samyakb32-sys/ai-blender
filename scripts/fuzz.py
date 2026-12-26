@@ -168,6 +168,8 @@ START = [
     {"op": "mesh.drape", "id": "cape_m", "node": "cape", "pin_side": "+y", "over": ["eve"], "to": 6},
     {"op": "joints.swing", "nodes": ["n_1"], "wind": [3, 0, 1], "gravity": 0.5, "to": 40},
     {"op": "character.hold", "character": "eve", "node": "pot", "hand": "both", "from": 5, "carry": "up"},
+    {"op": "character.hold", "character": "eve", "node": "pot", "from": 5, "bring": [{"at": "mouth", "from": 30, "to": 40, "tilt_deg": 45}]},
+    {"op": "character.hold", "character": "eve", "node": "pot", "hand": "left", "from": 5, "carry": "ear"},
     {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
     {"op": "camera.frame", "id": "cp", "view": "top", "cut": 0.5, "aspect": 2, "margin": 0.1, "ortho": True},
