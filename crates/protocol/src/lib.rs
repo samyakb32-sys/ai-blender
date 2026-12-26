@@ -5364,6 +5364,65 @@ pub enum Floor {
     Is(bool),
 }
 
+/// Labels on a picture: a list, or an object with their look.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Labels {
+    List(Vec<Label>),
+    Sheet(LabelSheet),
+}
+
+/// Words on a card beside the things, with a line to what they name. In moving pictures the
+/// words stand still and the line follows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Label {
+    /// `\n` starts a new line; long lines are broken by themselves.
+    pub text: String,
+    /// The node it points at: at the middle of what the camera sees of it and what is below it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The exact place: in the node's own axes, or in the world without `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 3]>,
+    /// `left`, `right`, `top` or `bottom` of the things; default `auto`: the nearer of left and
+    /// right, or above and below things that stand in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    /// First and last frame at which it is seen; it fades in and out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LabelSheet {
+    pub items: Vec<Label>,
+    /// Height of a capital letter as a share of the picture's height, default 0.026, more in
+    /// small pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Of the words, linear RGB 0..1; default black on a light card, else white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Colour of the lines, default that of the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<[f64; 3]>,
+    /// Colour of the cards, default white; `false` for words without a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Card>,
+}
+
+/// A colour, or `false` for none.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Card {
+    Color([f64; 3]),
+    Is(bool),
+}
+
 /// What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm
 /// lens too, a cup half a metre away blurs its background, a house does not.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
@@ -5724,6 +5783,9 @@ pub struct RenderSettings {
     /// `film`, `noir`, `vintage`, ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
+    /// Words that point at things: `[{"text": "Piston", "node": "piston"}]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Labels>,
 }
 
 impl RenderSettings {
@@ -5770,6 +5832,9 @@ impl RenderSettings {
             .drawn
             .or_else(|| self.drawn.clone().filter(|_| !r.panorama));
         r.grade = r.grade.or_else(|| self.grade.clone());
+        r.labels = r
+            .labels
+            .or_else(|| self.labels.clone().filter(|_| !r.panorama));
         r
     }
 }
@@ -5990,6 +6055,7 @@ impl RenderRequest {
                 ),
                 (self.focus.is_some(), "focus", "does not go with panorama"),
                 (self.drawn.is_some(), "drawn", "does not go with panorama"),
+                (self.labels.is_some(), "labels", "do not go with panorama"),
             ] {
                 if wrong {
                     return Err(bad(&format!("/{name}"), format!("{name} {why}")));
@@ -6198,6 +6264,12 @@ pub struct RenderRequest {
     /// and `fringe`. Changes only the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
+    /// Words on cards that point at things, for diagrams and lessons:
+    /// `[{"text": "Piston", "node": "piston"}, {"text": "Spark plug", "node": "head", "at": [0, 0.2, 0]}]`,
+    /// or `{"items": [...], "size": 0.03, "card": [0.02, 0.05, 0.1]}`. They find their own places
+    /// beside the things. Only on the colour pass, and in no exported file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Labels>,
     /// `color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,
     /// `normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red
     /// occlusion, green roughness, blue metalness). Default `["color"]`.

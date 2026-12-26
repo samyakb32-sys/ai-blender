@@ -336,6 +336,23 @@
       ],
       "type": "string"
     },
+    "Card": {
+      "anyOf": [
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "A colour, or `false` for none."
+    },
     "CharacterJoints": {
       "additionalProperties": false,
       "description": "The ends of the limbs. The two joints above each are its knee and hip, or elbow and shoulder.",
@@ -1760,6 +1777,136 @@
         }
       ],
       "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
+    "Label": {
+      "additionalProperties": false,
+      "description": "Words on a card beside the things, with a line to what they name. In moving pictures the\nwords stand still and the line follows.",
+      "properties": {
+        "at": {
+          "description": "The exact place: in the node's own axes, or in the world without `node`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "First and last frame at which it is seen; it fades in and out.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "The node it points at: at the middle of what the camera sees of it and what is below it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "description": "`left`, `right`, `top` or `bottom` of the things; default `auto`: the nearer of left and\nright, or above and below things that stand in a line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "`\\n` starts a new line; long lines are broken by themselves.",
+          "type": "string"
+        },
+        "to": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "LabelSheet": {
+      "additionalProperties": false,
+      "properties": {
+        "card": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Card"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Colour of the cards, default white; `false` for words without a card."
+        },
+        "color": {
+          "description": "Of the words, linear RGB 0..1; default black on a light card, else white.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Label"
+          },
+          "type": "array"
+        },
+        "line": {
+          "description": "Colour of the lines, default that of the words.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Height of a capital letter as a share of the picture's height, default 0.026, more in\nsmall pictures.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "Labels": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/Label"
+          },
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/LabelSheet"
+        }
+      ],
+      "description": "Labels on a picture: a list, or an object with their look."
     },
     "Level": {
       "anyOf": [
@@ -4594,6 +4741,17 @@
                 }
               ],
               "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+            },
+            "labels": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Labels"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Words that point at things: `[{\"text\": \"Piston\", \"node\": \"piston\"}]`."
             },
             "motion_blur": {
               "description": "0 to 4; 0.5 is a film camera's.",
@@ -11476,6 +11634,17 @@
               "const": "render",
               "type": "string"
             },
+            "labels": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Labels"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Words on cards that point at things, for diagrams and lessons:\n`[{\"text\": \"Piston\", \"node\": \"piston\"}, {\"text\": \"Spark plug\", \"node\": \"head\", \"at\": [0, 0.2, 0]}]`,\nor `{\"items\": [...], \"size\": 0.03, \"card\": [0.02, 0.05, 0.1]}`. They find their own places\nbeside the things. Only on the colour pass, and in no exported file."
+            },
             "motion_blur": {
               "description": "Motion blur: what moves smears over this share of a frame, as on film: 0.5 is a film\ncamera's, 1 twice as much, at most 4. Default 0, none. Changes only the colour pass.",
               "format": "double",
@@ -12663,6 +12832,17 @@
             }
           ],
           "description": "A photo of real surroundings (HDRI): lights the scene, shows behind it and in\nreflections. Replaces `preset`."
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Labels"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Words that point at things: `[{\"text\": \"Piston\", \"node\": \"piston\"}]`."
         },
         "motion_blur": {
           "description": "0 to 4; 0.5 is a film camera's.",

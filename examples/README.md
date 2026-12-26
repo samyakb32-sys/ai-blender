@@ -60,6 +60,7 @@ is printed per request.
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `drawings.jsonl` | `drawing.create`: a lesson that draws itself on a blackboard with a piece of chalk at its tip, as GIF and GLB; a pencil sketch, a marker face from an SVG, a brush drawing and a neon sign; a line of one point is rejected |
+| `labels.jsonl` | `labels`: a torch comes apart and every piece gets its name on a card with a line to it, as picture and GIF; a label for a node that is not there is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
 | `bake.jsonl` | `node.bake`: a car and a walking, talking person, each beside its double baked into one light mesh with one set of pictures; the person as GLB; pictures too large are rejected |
 | `scans.jsonl` | `mesh.import` of a coloured PLY scan and of a 3MF print file in inches with parts made of parts; a cloud of points without faces is rejected (needs `--assets examples/assets`) |

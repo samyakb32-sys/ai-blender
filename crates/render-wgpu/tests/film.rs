@@ -154,6 +154,28 @@ fn the_sheet_shows_every_shot_through_its_own_camera() {
 }
 
 #[test]
+fn a_shot_shows_its_labels() {
+    let Some(rt) = stage() else { return };
+    let whites = |labels: Value| {
+        let look = json!({"preset":"flat","background":[0,0,0],"labels":labels});
+        let r = film(
+            &rt,
+            json!({"size":[192,96],"shots":[{"camera":"near","from":40,"to":45,"look":look}]}),
+        );
+        assert!(r.ok, "{:?}", r.error);
+        let png = bytes(&rt, &r, "image/png");
+        let mut p = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut rgb = vec![0; p.output_buffer_size().unwrap()];
+        p.next_frame(&mut rgb).unwrap();
+        rgb.chunks(3).filter(|p| p.iter().all(|c| *c > 240)).count()
+    };
+    assert_eq!(whites(json!([])), 0);
+    assert!(whites(json!([{"text":"A box","node":"box"}])) > 100);
+}
+
+#[test]
 fn frames_through_a_moving_camera_are_the_same_alone_and_together() {
     let Some(rt) = stage() else { return };
     let shot = |frames: Value| {

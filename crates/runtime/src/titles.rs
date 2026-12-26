@@ -160,7 +160,12 @@ impl Title {
 }
 
 /// The outlines of `words`, broken into lines so that they fit, and the height of a capital.
-fn laid_out(words: &str, size: f64, wide: f64, high: f64) -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
+pub fn laid_out(
+    words: &str,
+    size: f64,
+    wide: f64,
+    high: f64,
+) -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
     let made = |words: &str, size: f64| -> Result<Vec<Vec<DVec2>>, Fault> {
         let r = text(words, FONT, size, Align::Center, 1.0, 6).map_err(|e| {
             let m = match e {
@@ -219,7 +224,7 @@ fn laid_out(words: &str, size: f64, wide: f64, high: f64) -> Result<(Vec<Vec<DVe
 
 /// Add an edge to a picture of changes: summed up from the left, each pixel holds how much of
 /// it lies inside the outlines.
-fn draw(sum: &mut [f32], w: usize, h: usize, a: [f64; 2], b: [f64; 2]) {
+pub fn draw(sum: &mut [f32], w: usize, h: usize, a: [f64; 2], b: [f64; 2]) {
     if a[1] == b[1] {
         return;
     }
@@ -266,7 +271,7 @@ fn draw(sum: &mut [f32], w: usize, h: usize, a: [f64; 2], b: [f64; 2]) {
 }
 
 /// Each pixel becomes the mean of those up to `r` away, along rows and then columns.
-fn blur(a: &mut [f32], w: usize, h: usize, r: usize) {
+pub fn blur(a: &mut [f32], w: usize, h: usize, r: usize) {
     let mut run = |start: usize, step: usize, n: usize| {
         let was: Vec<f32> = (0..n).map(|i| a[start + i * step]).collect();
         let mut sum: f32 = was[..r.min(n)].iter().sum();

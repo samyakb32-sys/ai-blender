@@ -22,6 +22,7 @@ use std::time::Instant;
 mod around;
 pub mod artifacts;
 mod film;
+mod labels;
 mod moving;
 mod titles;
 mod video;
@@ -1298,7 +1299,7 @@ impl Runtime {
         if drifts {
             views.resize_with(job.frames.len(), Default::default);
         }
-        let out = if views.iter().all(|v| v.lights.is_empty()) && !drifts {
+        let mut out = if views.iter().all(|v| v.lights.is_empty()) && !drifts {
             let moved = views.into_iter().map(|v| v.cameras).collect();
             renderer.render(scene, &RenderJob { moved, ..job })?
         } else {
@@ -1343,7 +1344,40 @@ impl Runtime {
             all.images = tagged.into_iter().map(|(_, i)| i).collect();
             all
         };
+        if let Some(l) = &req.labels {
+            let times: Vec<f64> = (0..frames.len()).map(time).collect();
+            Self::label(scene, l, &times, &mut out, result)?;
+        }
         Ok(out)
+    }
+
+    /// Write `labels` on the colour pictures of `out`, those of each camera in the order of `times`.
+    fn label(
+        scene: &Scene,
+        labels: &p::Labels,
+        times: &[f64],
+        out: &mut RenderOutput,
+        result: &mut OutputResult,
+    ) -> Result<(), ErrorInfo> {
+        let internal = |m: String| ErrorInfo::new(ErrorCode::Internal, m);
+        let mut plan: Option<(String, labels::Plan)> = None;
+        let mut nth = 0;
+        for i in out.images.iter_mut().filter(|i| i.pass == "color") {
+            if plan.as_ref().is_none_or(|p| p.0 != i.camera) {
+                let size = moving::size(&i.png).map_err(internal)?;
+                let notes = &mut result.warnings;
+                let new = labels::Plan::new(scene, labels, &i.camera, times, size, notes)?;
+                plan = Some((i.camera.clone(), new));
+                nth = 0;
+            }
+            if let (Some((_, plan)), Some(t)) = (&plan, times.get(nth)) {
+                let mut pixels = moving::pixels(&i.png).map_err(internal)?;
+                plan.write(scene, &i.camera, *t, &mut pixels)?;
+                i.png = moving::still(&pixels, plan.size()).map_err(internal)?;
+            }
+            nth += 1;
+        }
+        Ok(())
     }
 
     /// `pictures` of everything around `cameras`.

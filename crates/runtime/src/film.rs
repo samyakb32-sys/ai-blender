@@ -1,5 +1,6 @@
 //! Several shots as one video with sound.
 
+use crate::labels::Plan;
 use crate::titles::{stored, Title};
 use crate::{moving, video, RootLoader, Runtime};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
@@ -51,6 +52,8 @@ struct Cut {
     look: Option<p::RenderRequest>,
     color: [f32; 3],
     titles: Vec<Title>,
+    /// For the whole shot, so that the words stand still.
+    labels: Option<Plan>,
 }
 
 impl Cut {
@@ -104,7 +107,7 @@ impl Runtime {
                 format!("a film is 16 to {most} pixels wide and high"),
             ));
         }
-        let cuts = self.cuts(scene, req, &look, size, fps)?;
+        let cuts = self.cuts(scene, req, &look, size, fps, &mut result.warnings)?;
         let pictures = cuts.last().map_or(0, Cut::end);
         let seconds = pictures as f64 / fps;
         let mut report = p::FilmReport {
@@ -201,6 +204,7 @@ impl Runtime {
         look: &p::RenderSettings,
         size: [u32; 2],
         fps: f64,
+        warnings: &mut Vec<String>,
     ) -> Result<Vec<Cut>, ErrorInfo> {
         if req.shots.is_empty() || req.shots.len() > MOST_SHOTS {
             return Err(bad("/shots", format!("a film has 1 to {MOST_SHOTS} shots")));
@@ -297,6 +301,19 @@ impl Runtime {
                 Title::new(t, size, n as f64 / fps)
                     .map_err(|(field, m)| bad(at(&format!("/titles/{i}{field}")), m))
             });
+            let mut request = request;
+            let labels = request.as_mut().and_then(|r| r.labels.take());
+            let labels = match (labels, request.as_ref().and_then(|r| r.camera.as_deref())) {
+                (Some(l), Some(camera)) => {
+                    let times = [0.0, 0.25, 0.5, 0.75, 1.0].map(|u| {
+                        let long = (to - shot.from) as f64;
+                        shot.from as f64 + long * u
+                    });
+                    let plan = Plan::new(scene, &l, camera, &times, size, warnings);
+                    Some(plan.map_err(|e| self.in_look(e, k))?)
+                }
+                _ => None,
+            };
             cuts.push(Cut {
                 start: start - melt,
                 n,
@@ -309,6 +326,7 @@ impl Runtime {
                 look: request,
                 color: stored(shot.color.unwrap_or([0.0; 3])),
                 titles: titles.collect::<Result<_, _>>()?,
+                labels,
             });
         }
         Ok(cuts)
@@ -382,6 +400,11 @@ impl Runtime {
         for rgb in read {
             let rgb = rgb.unwrap_or_else(|_| Err("reading a picture failed".into()));
             made.push(rgb.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?);
+        }
+        if let (Some(plan), Some(camera)) = (&cut.labels, &look.camera) {
+            for (rgb, t) in made.iter_mut().zip(&times) {
+                plan.write(scene, camera, *t, rgb)?;
+            }
         }
         if made.len() == shown.len() {
             return Ok(made);

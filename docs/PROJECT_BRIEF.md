@@ -73,7 +73,7 @@ constraints design, with the owner-approved changes in
 
 Outputs: `inspect` (nodes, world bounds, topology, cameras, lights), `check` (scene problems with
 ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`, `pixels_through_glass`,
-`projected_bounds`, `clipped`), `film` (shots joined to one .mp4 with dissolves, titles, slow
+`projected_bounds`, `clipped`), `labels` on pictures and films (cards that name things, with lines that follow them), `film` (shots joined to one .mp4 with dissolves, titles, slow
 motion, music, noises and footsteps timed by the motion), `export` (GLB/FBX/USDZ/USDA/STL/3MF/OBJ/PLY, optional Blender sidecar).
 
 Conventions: metres, Y up, 30 fps, linear RGBA colours, primitives centred on their origin.
@@ -138,7 +138,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 95 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 96 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

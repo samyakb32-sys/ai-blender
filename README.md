@@ -1043,6 +1043,28 @@ keyframes:
   come in the built-in font, wiped in from the left. A drawing that draws itself is large in a GLB: the lesson
   takes 12 MB.
 
+### Labels that point at things
+
+![An orange torch comes apart into ten pieces; then every piece gets its name on a card with a line to it](docs/images/labels.gif)
+*`examples/labels.jsonl`: an exploded view, named with `labels`*
+
+```json
+{"kind":"render","camera":"cam","labels":[{"text":"Spring","node":"coil"},{"text":"Lens","node":"lens"}]}
+{"kind":"render","camera":"cam","gif":{"from":0,"to":84,"step":4},"labels":{"size":0.032,"items":[
+ {"text":"Two batteries,\n1.5 volts each","node":"cell_1","from":50}]}}
+```
+
+- `labels` goes with pictures, GIFs, videos, `render.settings` and the `look` of a film or shot. No camera
+  work, no text objects: the cards stand clear of the things and of each other, beside them or, for things in
+  a line, above and below; `side` puts one `left`, `right`, `top` or `bottom`.
+- A label points at the middle of what the camera sees of `node`, or exactly `at` a place (in the node's own
+  axes, or in the world without `node`). In moving pictures the words stand still and the line follows.
+- `from` and `to` are the frames at which it is seen; it fades in and out.
+- The look: `{"items":[...],"size":0.03,"card":[0.01,0.03,0.08],"color":[1,1,1],"line":[1,0.5,0]}`, or
+  `"card":false` for words alone. All scripts of the built-in fonts work, Hindi too.
+- They are drawn on the finished picture: always sharp and readable, but also over a thing that stands in
+  front, and not part of exported files. When the camera goes all round something the lines may cross it.
+
 ### Pictures that stick to things
 
 ![A racing car with stripes and a number, a flag and a T-shirt with the same emblem, a stencilled crate and a labelled bottle](docs/images/decals.jpg)

@@ -15,6 +15,28 @@ pub fn pixels(png: &[u8]) -> Result<Vec<u8>, String> {
     Ok(rgb)
 }
 
+/// Width and height of a PNG.
+pub fn size(png: &[u8]) -> Result<[u32; 2], String> {
+    let reader = png::Decoder::new(std::io::Cursor::new(png));
+    let reader = reader.read_info().map_err(|e| e.to_string())?;
+    Ok([reader.info().width, reader.info().height])
+}
+
+/// A PNG of RGB or RGBA pixels.
+pub fn still(pixels: &[u8], [w, h]: [u32; 2]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(match pixels.len() / (w as usize * h as usize).max(1) {
+        4 => png::ColorType::Rgba,
+        _ => png::ColorType::Rgb,
+    });
+    enc.set_depth(png::BitDepth::Eight);
+    let mut to = enc.write_header().map_err(|e| e.to_string())?;
+    to.write_image_data(pixels).map_err(|e| e.to_string())?;
+    to.finish().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// Order in which the dots of an 8 x 8 square fill up.
 fn bayer(x: usize, y: usize) -> usize {
     (0..3).fold(0, |v, b| {

@@ -726,6 +726,14 @@ def fuzz_films(server, rng, end):
             clip = {"from": rng.randint(0, 3), "to": rng.randint(3, 9), "step": rng.randint(1, 4)}
             cut |= {rng.choice(["gif", "apng", "video"]): clip, "size": [64, 64]}
             del cut["passes"]
+        if rng.random() < 0.4:
+            size = rng.choice([[32, 32], [96, 48], [40, 120]])
+            good = {"text": "Hi", "at": [0, 0, 0], "side": "top", "from": 2, "to": 6}
+            items = [bent({**good, "text": rng.choice(["A", "a\nb", "long words " * 9])}, "Label") for _ in range(rng.randint(1, 9))]
+            for l in items:
+                l.setdefault("at", [rng.uniform(-3, 3) for _ in "xyz"])
+            look = {"size": 0.05, "card": rng.choice([False, [0, 0, 0]]), "color": [1, 0, 0]}
+            cut |= {"size": size, "labels": rng.choice([items, {"items": items, **look}])}
         film = {"kind": "film", "size": [32, 32], "inline": True, "wav": True, "shots": shots, "sound": sounds}
         try:
             r = server.apply("film", [], [film, cut])
