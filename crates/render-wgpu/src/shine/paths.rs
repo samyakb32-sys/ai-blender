@@ -363,7 +363,7 @@ impl Bright {
     fn of(&self, d: Vec3) -> f32 {
         let [w, h] = TABLE;
         let y = ((1.0 - d.y) * 0.5 * h as f32) as usize;
-        let x = (d.z.atan2(d.x) / std::f32::consts::TAU).rem_euclid(1.0) * w as f32;
+        let x = (crate::sky::angle(d.z, d.x) / std::f32::consts::TAU).rem_euclid(1.0) * w as f32;
         self.chance(y.min(h - 1) * w + (x as usize).min(w - 1))
     }
 
@@ -984,6 +984,16 @@ impl Tracer<'_> {
                 add(&mut w, t * s.emission * k);
             }
             met += 1;
+            // From afar what a matt surface sends out is known well enough.
+            let plain = s.glass == 0.0 && s.sheen == Vec3::ZERO && s.emission == Vec3::ZERO;
+            let dull = s.metallic < 0.5 && s.rough > 0.3 && s.coat == 0.0;
+            if matt_so_far > 0 && plain && dull && !barred && x.caustics.is_none() {
+                let far = h.t > 2.5 * Around::patch_size(self.scene, h.tri);
+                if let Some(c) = self.around.sent(s.patch, h.t).filter(|_| far) {
+                    add(&mut w, t * c);
+                    break;
+                }
+            }
             let b = self.lobes(&s, -dir, &p);
             // Light travels below the skin, which matters only where it is looked at.
             let below = s.under != Vec3::ZERO && matt_so_far == 0;

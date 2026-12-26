@@ -258,6 +258,35 @@ impl Readback {
             return self;
         }
         let (w, h) = (self.w / f, self.h / f);
+        // A few rows at a time, by all threads.
+        const ROWS: u32 = 16;
+        let mut parts: Vec<(u32, Option<Readback>)> =
+            (0..h).step_by(ROWS as usize).map(|y| (y, None)).collect();
+        engine3d_geometry::par::for_each(&mut parts, |(y, part)| {
+            *part = Some(self.smaller_rows(f, *y..(*y + ROWS).min(h)));
+        });
+        let mut out = Readback {
+            w,
+            h,
+            color: Vec::with_capacity((w * h * 4) as usize),
+            ids: Vec::with_capacity((w * h) as usize),
+            depth: Vec::with_capacity((w * h) as usize),
+            layers: vec![Vec::with_capacity((w * h * 4) as usize); self.layers.len()],
+        };
+        for part in parts.into_iter().filter_map(|p| p.1) {
+            out.color.extend(part.color);
+            out.ids.extend(part.ids);
+            out.depth.extend(part.depth);
+            for (all, some) in out.layers.iter_mut().zip(part.layers) {
+                all.extend(some);
+            }
+        }
+        out
+    }
+
+    /// Some of the rows of [`Self::downsample`].
+    fn smaller_rows(&self, f: u32, ys: std::ops::Range<u32>) -> Readback {
+        let (w, h) = (self.w / f, ys.end - ys.start);
         let lut = srgb_lut();
         let n = (f * f) as f32;
         let mut color = Vec::with_capacity((w * h * 4) as usize);
@@ -266,7 +295,7 @@ impl Readback {
         let mut layers: Vec<Vec<u8>> =
             vec![Vec::with_capacity(color.capacity()); self.layers.len()];
         let mut samples: Vec<(u32, f32)> = Vec::with_capacity((f * f) as usize);
-        for y in 0..h {
+        for y in ys {
             for x in 0..w {
                 let mut sum = [0f32; 4];
                 samples.clear();
@@ -307,6 +336,9 @@ impl Readback {
                             .find(|&v| near(v) == d)
                             .unwrap_or(0.0);
                         best = (count, d, id, raw);
+                    }
+                    if count == samples.len() {
+                        break;
                     }
                 }
                 ids.push(best.2);
@@ -361,17 +393,22 @@ impl Readback {
         tonemap: engine3d_runtime::Tonemap,
         veil: Option<&crate::volume::Seen>,
     ) {
-        let w = self.w as usize;
-        for (i, c) in light.iter().enumerate() {
-            let Some(mut c) = *c else { continue };
-            if let Some(v) = veil {
-                let part = |k: usize, n: u32| (k as f32 + 0.5) / n as f32;
-                let s = v.at(part(i % w, self.w), part(i / w, self.h), self.depth[i]);
-                c = c * s[3] + glam::Vec3::from_slice(&s);
+        let (w, h, depth) = (self.w, self.h, &self.depth);
+        let row = w as usize;
+        let mut rows: Vec<_> = self.color.chunks_mut(row * 4).enumerate().collect();
+        engine3d_geometry::par::for_each(&mut rows, |(y, colors)| {
+            let light = light[*y * row..].iter();
+            for (x, (c, out)) in light.zip(colors.chunks_exact_mut(4)).enumerate() {
+                let Some(mut c) = *c else { continue };
+                if let Some(v) = veil {
+                    let part = |k: usize, n: u32| (k as f32 + 0.5) / n as f32;
+                    let s = v.at(part(x, w), part(*y, h), depth[*y * row + x]);
+                    c = c * s[3] + glam::Vec3::from_slice(&s);
+                }
+                let c = crate::glow::displayed(tonemap, c).to_array().map(to_srgb);
+                out[..3].copy_from_slice(&c);
             }
-            let c = crate::glow::displayed(tonemap, c).to_array().map(to_srgb);
-            self.color[i * 4..i * 4 + 3].copy_from_slice(&c);
-        }
+        });
     }
 
     /// Fill in visible pixel counts from the ID plane.

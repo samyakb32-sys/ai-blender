@@ -213,13 +213,16 @@ pub fn apply(r: &mut Readback, src: Source) {
         }
     }
     let lut = srgb_lut();
-    for y in 0..r.h as usize {
+    let width = r.w as usize;
+    let mut rows: Vec<_> = r.color.chunks_mut(width * 4).enumerate().collect();
+    engine3d_geometry::par::for_each(&mut rows, |(y, color)| {
+        let y = *y;
         let (y0, y1, ty) = grid(y, h);
-        for x in 0..r.w as usize {
+        for x in 0..width {
             let (x0, x1, tx) = grid(x, w);
             let (a, b) = (&sum[y0 * w + x0], &sum[y0 * w + x1]);
             let (c, d) = (&sum[y1 * w + x0], &sum[y1 * w + x1]);
-            let i = (y * r.w as usize + x) * 4;
+            let i = x * 4;
             // Fixed noise of half a level hides the steps of a faint, wide gradient.
             let noise = 52.982_918 * (0.067_110_56 * x as f32 + 0.005_837_15 * y as f32).fract();
             let noise = noise.fract();
@@ -228,15 +231,15 @@ pub fn apply(r: &mut Readback, src: Source) {
                 let bottom = c[k] + (d[k] - c[k]) * tx;
                 let g = top + (bottom - top) * ty;
                 if g > 1e-5 {
-                    let base = lut[r.color[i + k] as usize];
+                    let base = lut[color[i + k] as usize];
                     let v = 1.0 - (1.0 - base) * (-g).exp();
                     // Never darker than it was.
                     let level = (srgb_level(v) + noise) as u8;
-                    r.color[i + k] = level.max(r.color[i + k]);
+                    color[i + k] = level.max(color[i + k]);
                 }
             }
         }
-    }
+    });
 }
 
 /// The two half-resolution cells around output pixel `x`, and the weight of the second.

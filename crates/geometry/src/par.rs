@@ -8,20 +8,22 @@ fn threads() -> usize {
         .clamp(1, 16)
 }
 
-/// Run `f` on every element; threads take the next element when they finish one.
+/// Run `f` on every element; threads take the next few when they are done with theirs.
 pub fn for_each<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
     let n = threads().min(items.len());
     if n <= 1 {
         items.iter_mut().for_each(f);
         return;
     }
-    let next = Mutex::new(items.iter_mut());
+    // One at a time unless there are very many, which would have the threads wait for each other.
+    let few = (items.len() / (n * 128)).max(1);
+    let next = Mutex::new(items.chunks_mut(few));
     std::thread::scope(|sc| {
         for _ in 0..n {
             sc.spawn(|| loop {
                 let item = next.lock().unwrap_or_else(|e| e.into_inner()).next();
                 match item {
-                    Some(i) => f(i),
+                    Some(few) => few.iter_mut().for_each(&f),
                     None => break,
                 }
             });

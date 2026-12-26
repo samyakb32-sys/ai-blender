@@ -121,6 +121,33 @@ fn studio(d: Vec3, rough: f32) -> Vec3 {
     c
 }
 
+/// `y.atan2(x)` to a hundred-thousandth, asked for every ray that meets nothing.
+pub(crate) fn angle(y: f32, x: f32) -> f32 {
+    let (a, b) = (x.abs(), y.abs());
+    let t = a.min(b) / a.max(b).max(f32::MIN_POSITIVE);
+    let q = t * t;
+    // Abramowitz and Stegun, 4.4.49.
+    let c = [
+        0.002_866_225_7,
+        -0.016_165_737,
+        0.042_909_61,
+        -0.075_289_64,
+        0.106_562_64,
+        -0.142_089,
+        0.199_935_51,
+        -0.333_331_45,
+        1.0,
+    ];
+    let r = t * c.iter().fold(0.0, |sum, k| sum * q + k);
+    let r = if b > a {
+        std::f32::consts::FRAC_PI_2 - r
+    } else {
+        r
+    };
+    let r = if x < 0.0 { std::f32::consts::PI - r } else { r };
+    r.copysign(y)
+}
+
 /// Row (0 to 1 from the zenith down) of a height in radians, and back.
 fn row(height: f32) -> f32 {
     0.5 - 0.5
@@ -436,16 +463,23 @@ impl SkyMap {
             n => (BLURRED, (n - 1) * BLURRED[0], self.sharp[1]),
         };
         let flat = (d.x * d.x + d.z * d.z).sqrt();
-        let u = d.z.atan2(d.x) / std::f32::consts::TAU + 0.5;
+        let u = angle(d.z, d.x) / std::f32::consts::TAU + 0.5;
         let x = u * size[0] as f32 - 0.5;
-        let y = (row(d.y.atan2(flat)) * size[1] as f32 - 0.5).clamp(0.0, size[1] as f32 - 1.0);
-        let (fx, fy) = (x - x.floor(), y - y.floor());
-        let at = |i: usize, j: usize| {
-            let i = (x.floor() as i64 + i as i64).rem_euclid(size[0] as i64) as usize;
-            let j = (y as usize + j).min(size[1] - 1);
-            glam::Vec4::from_array(self.data[(y0 + j) * self.sharp[0] + x0 + i])
+        let y = (row(angle(d.y, flat)) * size[1] as f32 - 0.5).clamp(0.0, size[1] as f32 - 1.0);
+        // The places on both sides, which are neighbours across the seam too.
+        let left = x as i32 - i32::from(x < 0.0);
+        let (fx, fy) = (x - left as f32, y - y as usize as f32);
+        let round = |i: i32| match i {
+            i if i < 0 => size[0] - 1,
+            i if i as usize >= size[0] => 0,
+            i => i as usize,
         };
-        let across = |j| at(0, j).lerp(at(1, j), fx);
+        let (left, right) = (round(left), round(left + 1));
+        let across = |j: usize| {
+            let row = (y0 + (y as usize + j).min(size[1] - 1)) * self.sharp[0] + x0;
+            let at = |i| glam::Vec4::from_array(self.data[row + i]);
+            at(left).lerp(at(right), fx)
+        };
         across(0).lerp(across(1), fy)
     }
 
@@ -459,6 +493,19 @@ impl SkyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angles_are_as_the_library_has_them() {
+        for i in 0..100_000 {
+            let t = i as f32 * std::f32::consts::TAU / 1e5;
+            let r = 10f32.powi(i % 9 - 4);
+            let (y, x) = (t.sin() * r, t.cos() * r);
+            let off = (angle(y, x) - y.atan2(x)).abs();
+            assert!(off < 2e-6, "{y} {x}: {off}");
+        }
+        assert_eq!(angle(0.0, 0.0), 0.0);
+        assert_eq!(angle(1.0, 0.0), std::f32::consts::FRAC_PI_2);
+    }
 
     fn map(lux: f64) -> SkyMap {
         let sun = RenderLight {

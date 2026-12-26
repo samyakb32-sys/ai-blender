@@ -903,12 +903,6 @@ fn render(
                         }
                     })
                     .collect();
-                let sun_shadows = match &instances {
-                    Some(inst) => {
-                        sun_shadow_pass(gpu, &sun_maps, &draw, inst, palettes.as_ref(), &mut stats)
-                    }
-                    None => Vec::new(),
-                };
                 let r = ((draw.bounds.max - draw.bounds.min).length() * 0.5).max(1e-3);
                 // Everything traced: bounced light, reflections and glass.
                 let paths = job.samples.filter(|_| job.drawn.is_none());
@@ -948,6 +942,16 @@ fn render(
                 } else {
                     None
                 };
+                // Traced as a whole, a picture only needs the sky from the one drawn here, and what
+                // is where. Halos are made from its colours, cut-outs have the finer edge.
+                let bare = paths.is_some() && world.is_some() && halo.is_none() && !job.transparent;
+                let casters = instances.as_ref().filter(|_| !bare);
+                let sun_shadows = match casters {
+                    Some(inst) => {
+                        sun_shadow_pass(gpu, &sun_maps, &draw, inst, palettes.as_ref(), &mut stats)
+                    }
+                    None => Vec::new(),
+                };
                 // Lamp shadow maps cover the scene and the floor near it.
                 // The traced light has the shadows of area lights in it.
                 let traced_panels = job.bounce && world.is_some();
@@ -964,11 +968,16 @@ fn render(
                         (i, at, own)
                     })
                     .collect();
-                let lamp_shadows = match &instances {
+                let mut near = vec![1e-3; lights.len()];
+                let planes = lamp_planes(&mapped, &shadow_fit);
+                for (lamp, plane) in mapped.iter().zip(&planes) {
+                    near[lamp.0] = plane.0 as f32;
+                }
+                let lamp_shadows = match casters {
                     Some(inst) => lamp_shadow_pass(
                         gpu,
                         &mapped,
-                        &shadow_fit,
+                        &planes,
                         &draw,
                         inst,
                         palettes.as_ref(),
@@ -976,10 +985,6 @@ fn render(
                     ),
                     None => Vec::new(),
                 };
-                let mut near = vec![1e-3; lights.len()];
-                for s in &lamp_shadows {
-                    near[s.light] = s.near as f32;
-                }
                 let panels: Vec<_> = lights
                     .iter()
                     .map(|l| area::Panel::new(l, exposure))
@@ -1108,7 +1113,7 @@ fn render(
                     });
                     let mut sun_shadows = sun_shadows.clone();
                     let main = sun_maps.iter().find(|m| Some(m.light) == brightest);
-                    if let (Some(main), Some(inst)) = (main, &instances) {
+                    if let (Some(main), Some(inst)) = (main, casters) {
                         let fine = prep::fine_maps(cam, aspect, main, &shadow_fit);
                         if !fine.is_empty() {
                             let maps = [&sun_maps[..], &fine].concat();
@@ -1172,6 +1177,7 @@ fn render(
                         ground,
                         background,
                         medium.is_some(),
+                        bare,
                         &thin::Eye {
                             clip: view_proj,
                             pixels: f64::from(h * ss),
@@ -1193,7 +1199,7 @@ fn render(
                         objects[wholes[nodes + i] as usize - 1].pixels_through_glass +=
                             o.pixels_through_glass;
                     }
-                    let ao = (job.ao && !draw.bounds.is_empty()).then(|| ao::AoParams {
+                    let ao = (job.ao && !bare && !draw.bounds.is_empty()).then(|| ao::AoParams {
                         tan_v: half(cam) as f32,
                         flat: cam.ortho_height.is_some(),
                         aspect: aspect as f32,
@@ -1683,36 +1689,36 @@ fn draw_shadow(
     }
 }
 
+/// The nearest and farthest that throws a shadow, for each lamp.
+fn lamp_planes(lamps: &[(usize, DVec3, f64)], fit: &engine3d_geometry::Aabb) -> Vec<(f64, f64)> {
+    let planes = |(_, pos, own): &(usize, DVec3, f64)| {
+        let (near, far) = prep::point_shadow_planes(*pos, fit);
+        (near.max(*own).min(far * 0.5), far)
+    };
+    lamps.iter().map(planes).collect()
+}
+
 /// Draw the cube shadow map (six faces of depth seen from the light) of each lamp, given as
 /// (light, position, distance up to which nothing is in its way), unless a cube already holds it.
 fn lamp_shadow_pass(
     gpu: &Gpu,
     lamps: &[(usize, DVec3, f64)],
-    fit: &engine3d_geometry::Aabb,
+    planes: &[(f64, f64)],
     draw: &FrameDraw,
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
     stats: &mut RenderStats,
 ) -> Vec<prep::LampShadow> {
-    let planes: Vec<(f64, f64)> = lamps
-        .iter()
-        .map(|(_, pos, own)| {
-            let (near, far) = prep::point_shadow_planes(*pos, fit);
-            (near.max(*own).min(far * 0.5), far)
-        })
-        .collect();
     let keys: Vec<blake3::Hash> = lamps
         .iter()
-        .zip(&planes)
+        .zip(planes)
         .map(|((_, pos, _), (near, far))| {
             prep::shadow_key(*pos, &prep::cube_face(*pos, 0, *near, *far).0, draw)
         })
         .collect();
     let mut out = Vec::with_capacity(lamps.len());
-    for ((&(light, pos, _), &(near, far)), (cube, stale)) in lamps
-        .iter()
-        .zip(&planes)
-        .zip(gpu.lamp_shadows.assign(&keys))
+    for ((&(light, pos, _), &(near, far)), (cube, stale)) in
+        lamps.iter().zip(planes).zip(gpu.lamp_shadows.assign(&keys))
     {
         let s = prep::LampShadow {
             light,
@@ -1844,6 +1850,8 @@ fn draw_view(
     background: Option<[f64; 3]>,
     // Smoke shows where there is nothing behind it.
     smoke: bool,
+    // No things in the colours.
+    bare: bool,
     eye: &thin::Eye,
 ) {
     let clear = |view, resolve, value| {
@@ -1915,7 +1923,8 @@ fn draw_view(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some(inst) = instances {
+        let colors = std::ptr::eq(pipeline, &gpu.color_pipeline);
+        if let Some(inst) = instances.filter(|_| !(bare && colors)) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_vertex_buffer(1, inst.slice(..));
@@ -1936,7 +1945,7 @@ fn draw_view(
                 pass.draw_indexed(0..gpu.ground.index_count, 0, g..g + 1);
             }
         }
-        if (smoke || background.is_none()) && std::ptr::eq(pipeline, &gpu.color_pipeline) {
+        if (smoke || background.is_none()) && colors {
             pass.set_pipeline(&gpu.sky_pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.draw(0..3, 0..1);

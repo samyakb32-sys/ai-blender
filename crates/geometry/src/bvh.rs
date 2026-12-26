@@ -1,7 +1,7 @@
 //! Bounding volume hierarchy over world-space triangles, for light rays on the CPU.
 //!
 //! Binned surface-area heuristic, built as a binary tree on several threads and then
-//! flattened to four children per node, so that a ray tests four boxes or triangles at
+//! flattened to eight children per node, so that a ray tests eight boxes or four triangles at
 //! once. Rays are single precision, like the vertices the GPU draws.
 
 use std::sync::Arc;
@@ -50,12 +50,16 @@ pub struct Hit {
     pub v: f32,
 }
 
-/// Four boxes, one coordinate per vector. Unused ones are inside out: no ray meets them.
+/// Children of a node.
+const WIDE: usize = 8;
+
+/// Eight boxes, one coordinate per row. Unused ones are inside out: no ray meets them.
+#[repr(align(64))]
 struct Wide {
     /// Least and greatest.
-    sides: [[Vec4; 3]; 2],
+    sides: [[[f32; WIDE]; 3]; 2],
     /// Index of a node, or of a leaf with [`IS_LEAF`] set.
-    child: [u32; 4],
+    child: [u32; WIDE],
 }
 
 const IS_LEAF: u32 = 1 << 31;
@@ -63,8 +67,8 @@ const IS_LEAF: u32 = 1 << 31;
 impl Default for Wide {
     fn default() -> Wide {
         Wide {
-            sides: [[Vec4::INFINITY; 3], [Vec4::NEG_INFINITY; 3]],
-            child: [IS_LEAF; 4],
+            sides: [[[f32::INFINITY; WIDE]; 3], [[f32::NEG_INFINITY; WIDE]; 3]],
+            child: [IS_LEAF; WIDE],
         }
     }
 }
@@ -102,6 +106,10 @@ impl Leaf {
 /// Four vectors, one coordinate each per result.
 fn turned(v: [Vec3; 4]) -> [Vec4; 3] {
     [0, 1, 2].map(|k| Vec4::from_array(v.map(|v| v[k])))
+}
+
+fn rows(v: [Vec3; WIDE]) -> [[f32; WIDE]; 3] {
+    [0, 1, 2].map(|k| v.map(|v| v[k]))
 }
 
 fn cross(a: [Vec4; 3], b: [Vec4; 3]) -> [Vec4; 3] {
@@ -248,18 +256,18 @@ fn build(
     }
 }
 
-/// The binary tree with four children per node, and the surface of all its boxes; `leaf` puts
+/// The binary tree with eight children per node, and the surface of all its boxes; `leaf` puts
 /// what a leaf holds away and tells where.
 fn widen(binary: &[Node], mut leaf: impl FnMut(&Node) -> u32) -> (Vec<Wide>, f32) {
-    let mut nodes = Vec::with_capacity(binary.len() / 4 + 1);
+    let mut nodes = Vec::with_capacity(binary.len() / 8 + 1);
     let mut sum = 0.0;
     // A place in `nodes` and the binary node it stands for.
     let mut stack = vec![(0, 0u32)];
     nodes.push(Wide::default());
     while let Some((at, root)) = stack.pop() {
         let mut kids = vec![root];
-        // Open the biggest until there are four.
-        while kids.len() < 4 {
+        // Open the biggest until there are enough.
+        while kids.len() < WIDE {
             let inner = kids.iter().enumerate();
             let inner = inner.filter(|(_, k)| binary[**k as usize].count == 0);
             let size = |k: u32| area(binary[k as usize].min, binary[k as usize].max);
@@ -270,7 +278,7 @@ fn widen(binary: &[Node], mut leaf: impl FnMut(&Node) -> u32) -> (Vec<Wide>, f32
             kids[i] = first;
             kids.push(first + 1);
         }
-        let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
+        let (mut min, mut max) = ([Vec3::INFINITY; WIDE], [Vec3::NEG_INFINITY; WIDE]);
         for (i, &k) in kids.iter().enumerate() {
             let n = &binary[k as usize];
             (min[i], max[i]) = (n.min, n.max);
@@ -284,15 +292,15 @@ fn widen(binary: &[Node], mut leaf: impl FnMut(&Node) -> u32) -> (Vec<Wide>, f32
                 IS_LEAF | leaf(n)
             };
         }
-        nodes[at].sides = [turned(min), turned(max)];
+        nodes[at].sides = [rows(min), rows(max)];
     }
     (nodes, sum)
 }
 
 /// A ray as boxes want it.
 struct Way {
-    from: [Vec4; 3],
-    inv: [Vec4; 3],
+    from: [f32; 3],
+    inv: [f32; 3],
     /// Per axis: 1 when it runs backwards, so that it meets the far side of a box first.
     back: [usize; 3],
 }
@@ -308,8 +316,8 @@ impl Way {
             }
         };
         Way {
-            from: [0, 1, 2].map(|k| Vec4::splat(org[k])),
-            inv: [0, 1, 2].map(|k| Vec4::splat(1.0 / safe(dir[k]))),
+            from: org.to_array(),
+            inv: [0, 1, 2].map(|k| 1.0 / safe(dir[k])),
             back: [0, 1, 2].map(|k| usize::from(safe(dir[k]).is_sign_negative())),
         }
     }
@@ -318,17 +326,13 @@ impl Way {
 /// Room for what is still to be looked at: a node or leaf, and where the ray meets its box.
 type Stack = [(u32, f32); 192];
 
+/// Which of eight boxes the ray meets before `limit`, one bit each, and where.
+type Met = (u32, [f32; WIDE]);
+
 impl Wide {
     /// Puts the children the ray meets on the stack, the nearest on top.
     #[inline(always)]
-    fn open(&self, way: &Way, limit: f32, stack: &mut Stack, top: &mut usize) {
-        let side = |k: usize, far: usize| {
-            (self.sides[(way.back[k] ^ far) & 1][k] - way.from[k]) * way.inv[k]
-        };
-        let near = side(0, 0).max(side(1, 0)).max(side(2, 0)).max(Vec4::ZERO);
-        let far = side(0, 1).min(side(1, 1)).min(side(2, 1)) * 1.000_001;
-        let mut lanes = near.cmple(far.min(Vec4::splat(limit))).bitmask();
-        let near = near.to_array();
+    fn open(&self, (mut lanes, near): Met, stack: &mut Stack, top: &mut usize) {
         let first = *top;
         while lanes != 0 {
             let i = lanes.trailing_zeros() as usize;
@@ -337,14 +341,73 @@ impl Wide {
                 break;
             }
             let mut j = *top;
-            while j > first && stack[j - 1].1 < near[i] {
+            while j > first && stack[j - 1].1 < near[i & (WIDE - 1)] {
                 stack[j] = stack[j - 1];
                 j -= 1;
             }
-            stack[j] = (self.child[i], near[i]);
+            stack[j] = (self.child[i & (WIDE - 1)], near[i & (WIDE - 1)]);
             *top += 1;
         }
     }
+
+    /// On any processor.
+    #[inline(always)]
+    fn met(&self, way: &Way, limit: f32) -> Met {
+        let mut near = [0.0f32; WIDE];
+        let mut far = [limit; WIDE];
+        for k in 0..3 {
+            let (a, b) = (
+                &self.sides[way.back[k] & 1][k],
+                &self.sides[(way.back[k] ^ 1) & 1][k],
+            );
+            for i in 0..WIDE {
+                let t = (a[i] - way.from[k]) * way.inv[k];
+                near[i] = if near[i] > t { near[i] } else { t };
+                let t = (b[i] - way.from[k]) * way.inv[k] * 1.000_001;
+                far[i] = if far[i] < t { far[i] } else { t };
+            }
+        }
+        let bit = |i: usize| u32::from(near[i] <= far[i]) << i;
+        ((0..WIDE).map(bit).sum(), near)
+    }
+
+    /// The same where there is AVX2.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    fn met_at_once(&self, way: &Way, limit: f32) -> Met {
+        use std::arch::x86_64::*;
+        let row = |v: &[f32; WIDE]| {
+            let [a, b, c, d, e, f, g, h] = *v;
+            _mm256_setr_ps(a, b, c, d, e, f, g, h)
+        };
+        let side = |k: usize, far: usize| {
+            let from = _mm256_set1_ps(way.from[k]);
+            let to = row(&self.sides[(way.back[k] ^ far) & 1][k]);
+            _mm256_mul_ps(_mm256_sub_ps(to, from), _mm256_set1_ps(way.inv[k]))
+        };
+        let near = _mm256_max_ps(
+            _mm256_max_ps(side(0, 0), side(1, 0)),
+            _mm256_max_ps(side(2, 0), _mm256_setzero_ps()),
+        );
+        let far = _mm256_min_ps(_mm256_min_ps(side(0, 1), side(1, 1)), side(2, 1));
+        let far = _mm256_mul_ps(far, _mm256_set1_ps(1.000_001));
+        let far = _mm256_min_ps(far, _mm256_set1_ps(limit));
+        let met = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LE_OQ>(near, far));
+        let (a, b) = (
+            _mm256_castps256_ps128(near),
+            _mm256_extractf128_ps::<1>(near),
+        );
+        let [a, b] = [a, b].map(|v| Vec4::from(v).to_array());
+        let near = [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]];
+        (met as u32, near)
+    }
+}
+
+/// Whether eight numbers can be worked on at once.
+#[cfg(target_arch = "x86_64")]
+fn at_once() -> bool {
+    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
 }
 
 /// One mesh in one place: the tree of the mesh, how to get into its space, and the number of
@@ -404,13 +467,48 @@ impl Grove {
         any: bool,
         accept: impl Fn(&Hit) -> bool,
     ) -> Option<Hit> {
-        let mut best = self.loose.trace(org, dir, max, any, &accept);
+        #[cfg(target_arch = "x86_64")]
+        if at_once() {
+            // SAFETY: it needs what was just looked for.
+            #[allow(unsafe_code)]
+            return unsafe { self.trace_at_once(org, dir, max, any, accept) };
+        }
+        self.trace_with(org, dir, max, any, accept, Wide::met)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn trace_at_once(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        any: bool,
+        accept: impl Fn(&Hit) -> bool,
+    ) -> Option<Hit> {
+        self.trace_with(org, dir, max, any, accept, |n, w, l| n.met_at_once(w, l))
+    }
+
+    #[inline(always)]
+    fn trace_with(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        any: bool,
+        accept: impl Fn(&Hit) -> bool,
+        boxes: impl Fn(&Wide, &Way, f32) -> Met,
+    ) -> Option<Hit> {
+        let mut stack: Stack = [(0, 0.0); 192];
+        let mut best = self
+            .loose
+            .trace_with(&mut stack, 0, org, dir, max, any, &accept, &boxes);
         if self.top.is_empty() || any && best.is_some() {
             return best;
         }
         let mut limit = best.map_or(max, |h| h.t);
         let way = Way::new(org, dir);
-        let mut stack: Stack = [(0, 0.0); 192];
+        stack[0] = (0, 0.0);
         let mut top = 1;
         while top > 0 {
             top -= 1;
@@ -419,7 +517,8 @@ impl Grove {
                 continue;
             }
             if at & IS_LEAF == 0 {
-                self.top[at as usize].open(&way, limit, &mut stack, &mut top);
+                let n = &self.top[at as usize];
+                n.open(boxes(n, &way, limit), &mut stack, &mut top);
                 continue;
             }
             let c = &self.copies[(at & !IS_LEAF) as usize];
@@ -428,7 +527,12 @@ impl Grove {
                 tri: h.tri + c.first,
                 ..*h
             };
-            let Some(h) = c.tree.trace(o, d, limit, any, |h| accept(&own(h))) else {
+            // The rest of the list is free for the tree in there.
+            let own_hits = |h: &Hit| accept(&own(h));
+            let met = c
+                .tree
+                .trace_with(&mut stack, top, o, d, limit, any, own_hits, &boxes);
+            let Some(h) = met else {
                 continue;
             };
             let h = own(&h);
@@ -539,8 +643,8 @@ impl Bvh {
         // Every node comes after the one above it.
         for at in (0..self.nodes.len()).rev() {
             let n = &mut self.nodes[at];
-            let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
-            for i in 0..4 {
+            let (mut min, mut max) = ([Vec3::INFINITY; WIDE], [Vec3::NEG_INFINITY; WIDE]);
+            for i in 0..WIDE {
                 // Those of no use have no box.
                 if n.sides[0][0][i] > n.sides[1][0][i] {
                     continue;
@@ -560,7 +664,7 @@ impl Bvh {
                 sum += area(lo, hi);
                 boxes[at] = (boxes[at].0.min(lo), boxes[at].1.max(hi));
             }
-            n.sides = [turned(min), turned(max)];
+            n.sides = [rows(min), rows(max)];
         }
         (sum <= self.built * GROWN).then_some(self)
     }
@@ -575,18 +679,36 @@ impl Bvh {
         any: bool,
         accept: impl Fn(&Hit) -> bool,
     ) -> Option<Hit> {
-        if self.nodes.is_empty() {
+        let mut stack = [(0, 0.0); 192];
+        self.trace_with(&mut stack, 0, org, dir, max, any, accept, Wide::met)
+    }
+
+    /// The same with a list that is there already, of which the first `kept` stay.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn trace_with(
+        &self,
+        stack: &mut Stack,
+        kept: usize,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        any: bool,
+        accept: impl Fn(&Hit) -> bool,
+        boxes: impl Fn(&Wide, &Way, f32) -> Met,
+    ) -> Option<Hit> {
+        if self.nodes.is_empty() || kept == stack.len() {
             return None;
         }
         let way = Way::new(org, dir);
-        let from = way.from;
+        let from = way.from.map(Vec4::splat);
         let along = [0, 1, 2].map(|k| Vec4::splat(dir[k]));
         let (zero, one) = (Vec4::ZERO, Vec4::ONE);
         let mut best: Option<Hit> = None;
         let mut limit = max;
-        let mut stack: Stack = [(0, 0.0); 192];
-        let mut top = 1;
-        while top > 0 {
+        stack[kept] = (0, 0.0);
+        let mut top = kept + 1;
+        while top > kept {
             top -= 1;
             let (at, near) = stack[top];
             if near > limit {
@@ -633,7 +755,8 @@ impl Bvh {
                 }
                 continue;
             }
-            self.nodes[at as usize].open(&way, limit, &mut stack, &mut top);
+            let n = &self.nodes[at as usize];
+            n.open(boxes(n, &way, limit), stack, &mut top);
         }
         best
     }
@@ -681,6 +804,45 @@ mod tests {
             hits += slow.is_some() as u32;
         }
         assert!(hits > 20, "{hits}");
+    }
+
+    #[test]
+    fn eight_boxes_at_once_give_what_one_by_one_gives() {
+        let mut s = 11;
+        let mut v = |k: f32| Vec3::new(rng(&mut s), rng(&mut s), rng(&mut s)) * k - k * 0.5;
+        let tris: Vec<Tri> = (0..5000)
+            .map(|_| Tri {
+                v0: v(10.0),
+                e1: v(0.8),
+                e2: v(0.8),
+            })
+            .collect();
+        let tree = Bvh::new(&tris);
+        let mut met = 0;
+        for i in 0..2000 {
+            // Some along an axis, and some that start inside boxes.
+            let mut dir = v(2.0);
+            if i % 5 == 0 {
+                dir = Vec3::ZERO.with_y(dir.y);
+            }
+            let way = Way::new(v(if i % 2 == 0 { 14.0 } else { 6.0 }), dir.normalize());
+            for n in &tree.nodes {
+                let limit = if i % 3 == 0 { 2.0 } else { 100.0 };
+                let plain = n.met(&way, limit);
+                met += plain.0.count_ones();
+                #[cfg(target_arch = "x86_64")]
+                if at_once() {
+                    // SAFETY: it needs what was just looked for.
+                    #[allow(unsafe_code)]
+                    let quick = unsafe { n.met_at_once(&way, limit) };
+                    assert_eq!(plain.0, quick.0);
+                    for k in (0..WIDE).filter(|k| plain.0 >> k & 1 == 1) {
+                        assert_eq!(plain.1[k], quick.1[k]);
+                    }
+                }
+            }
+        }
+        assert!(met > 1000, "{met}");
     }
 
     #[test]
