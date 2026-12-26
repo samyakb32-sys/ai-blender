@@ -19,6 +19,7 @@ and prints the request behind each distinct finding. Same seed, same requests.
 import argparse
 import base64
 import copy
+import gzip
 import io
 import json
 import os
@@ -626,6 +627,7 @@ def fuzz_files(server, rng, end):
     if "usdz" in others:
         package = zipfile.ZipFile(io.BytesIO(others["usdz"]))
         others["usdc"] = package.read(package.namelist()[0])
+    others["blend"] = gzip.decompress((ROOT / "crates/import/tests/data/plain4.blend").read_bytes())
     text = others.get("usda", b"").decode()
     # A second of the recording is enough to break.
     lines = (ROOT / "examples/assets/dance.bvh").read_text().replace("Frames: 241", "Frames: 30").split("\n")

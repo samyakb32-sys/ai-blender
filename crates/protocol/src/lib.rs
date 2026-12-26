@@ -872,7 +872,7 @@ pub struct MeshBoolean {
     pub tools: Vec<Operand>,
 }
 
-/// Import one mesh from a file: OBJ, STL, PLY (scans), 3MF, or glTF/GLB, FBX or USD (all of the
+/// Import one mesh from a file: OBJ, STL, PLY (scans), 3MF, or glTF/GLB, FBX, USD or .blend (all of the
 /// file's meshes merged with node transforms applied). Give exactly one of `path` (under the asset root) or `data_base64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -882,7 +882,7 @@ pub struct MeshImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx` or `usd`. Default: from the path's extension.
+    /// `obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx`, `usd` or `blend`. Default: from the path's extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);
@@ -894,7 +894,7 @@ pub struct MeshImport {
     pub up: Option<Axis>,
 }
 
-/// Import a glTF/GLB, FBX, USD or OBJ (with its .mtl) scene: meshes, materials, textures, the node
+/// Import a glTF/GLB, FBX, USD, Blender (`.blend`, read directly) or OBJ (with its .mtl) scene: meshes, materials, textures, the node
 /// hierarchy, skins, shapes and the first animation. STL, PLY and 3MF come in as one node. Units and the up axis are turned to metres and Y
 /// up. New IDs are `prefix` + the name in the file (or `mesh3`, `node7`, ...), made unique.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -904,7 +904,7 @@ pub struct SceneImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD), `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded
+    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD), `blend`, `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded
     /// movement: joints without a mesh). Default: from the path's extension, else `glb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
@@ -4975,7 +4975,7 @@ pub struct CharacterMove {
 }
 
 /// Put a recorded movement (motion capture) on a character of any size: from a BVH file, or a
-/// GLB, FBX or USD file with a moving skeleton, or from another skeleton in the scene. Both
+/// GLB, FBX, USD or .blend file with a moving skeleton, or from another skeleton in the scene. Both
 /// skeletons are found by themselves, whatever their joints are called and however they were
 /// built. It begins where the character is at `from`, looking the way it looks there; steps are
 /// as long as its legs make them, and feet do not slide. Give one of `path`, `data_base64` or
@@ -4991,7 +4991,7 @@ pub struct CharacterPlay {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `bvh`, `glb`, `gltf`, `fbx` or `usd`. Default: from the path's extension, else `bvh`.
+    /// `bvh`, `glb`, `gltf`, `fbx`, `usd` or `blend`. Default: from the path's extension, else `bvh`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// A node of the scene that holds another, moving skeleton.
@@ -6378,8 +6378,8 @@ impl RenderRequest {
             (
                 "tonemap",
                 &self.tonemap,
-                &["aces", "neutral", "agx"],
-                "Tone mappers are aces, neutral and agx.",
+                &["aces", "neutral", "agx", "standard"],
+                "Tone mappers are aces, neutral, agx and standard.",
             ),
         ];
         for (field, value, known, hint) in choices {
@@ -6516,6 +6516,17 @@ impl RenderRequest {
                 let m = "hdri and preset both say what surrounds the scene; send one".to_owned();
                 return Err(bad("/hdri", m));
             }
+            if h.path.is_empty() == h.color.is_none() {
+                let m = "surroundings are a photo or one colour: give either path or color";
+                return Err(bad("/hdri", m.to_owned()));
+            }
+            if let Some(c) = h.color {
+                if c.iter().any(|c| !(0.0..=1000.0).contains(c)) || c == [0.0; 3] {
+                    let m = "color must be 0 to 1000 for each part, and not black".to_owned();
+                    let hint = "For no light from around use preset \"none\".";
+                    return Err(bad("/hdri/color", m).with_hint(hint));
+                }
+            }
             if h.turn_deg.is_some_and(|v| !(-3600.0..=3600.0).contains(&v)) {
                 let m = "turn_deg must be between -3600 and 3600".to_owned();
                 return Err(bad("/hdri/turn_deg", m));
@@ -6587,19 +6598,25 @@ impl RenderRequest {
     }
 }
 
-/// A photo of real surroundings, all around (HDRI).
+/// A photo of real surroundings, all around (HDRI), or one even colour. Give `path` or `color`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Hdri {
     /// Panorama (.hdr or .exr, twice as wide as high) under the asset root. Free ones (CC0):
     /// polyhaven.com/hdris; 1k or 2k is enough.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// Instead of a photo: even light of this colour from everywhere, also seen behind everything
+    /// and in reflections. Linear RGB, may be above 1; the same as colour times strength of the
+    /// world in Blender (with `exposure_ev100` 9.15 it is as bright as there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
     /// Turns the photo: 0 (default) has its middle straight ahead of a camera that looks along
     /// -Z, 90 to the right of it (+X).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_deg: Option<f64>,
     /// Light on level ground from all of the photo, in lux. Default 50000 if there is a sun in
-    /// it, else 1000. Exposure follows, so it only matters next to lamps.
+    /// it, else 1000; for a `color` what it is in Blender. Exposure follows, so it only matters next to lamps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lux: Option<f64>,
     /// Default true: a sun (or one strong lamp) in the photo casts sharp shadows, as a
@@ -6699,6 +6716,7 @@ pub struct RenderRequest {
     /// `aces` (default): filmic, rolls off and desaturates bright colours. `neutral`
     /// (Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.
     /// `agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.
+    /// `standard`: no curve; colours exactly as they are, cut off at white (Blender's Standard).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tonemap: Option<String>,
     /// Colour behind everything, linear RGB 0..1, shown as set whatever the exposure and tone

@@ -11,6 +11,7 @@ use engine3d_geometry::{Face, Mesh};
 use glam::{DMat4, DVec3};
 use std::collections::HashMap;
 
+pub mod blend;
 pub mod bvh;
 pub mod document;
 #[cfg(feature = "fbx")]
@@ -46,6 +47,7 @@ pub enum Format {
     Bvh,
     Ply,
     ThreeMf,
+    Blend,
 }
 
 impl Format {
@@ -60,6 +62,7 @@ impl Format {
             "bvh" => Some(Format::Bvh),
             "ply" => Some(Format::Ply),
             "3mf" => Some(Format::ThreeMf),
+            "blend" => Some(Format::Blend),
             _ => None,
         }
     }
@@ -87,6 +90,7 @@ impl Format {
             Format::Bvh => "bvh",
             Format::Ply => "ply",
             Format::ThreeMf => "3mf",
+            Format::Blend => "blend",
         }
     }
 }
@@ -128,6 +132,7 @@ pub fn read_scene(
     let mut doc = match format {
         Format::Gltf | Format::Glb => gltf::parse(bytes, format == Format::Glb, load)?,
         Format::Bvh => bvh::parse(bytes)?,
+        Format::Blend => blend::parse(bytes, load)?,
         #[cfg(feature = "fbx")]
         Format::Fbx => fbx::parse(bytes, load)?,
         #[cfg(feature = "usd")]

@@ -103,6 +103,37 @@ fn an_even_photo_lights_a_white_ball_like_itself() {
     }
 }
 
+/// Light of one colour from everywhere, as bright as the same world is in Blender: what is 0.1
+/// there is 0.1 in the picture, behind the ball, in a mirror and on white.
+#[test]
+fn an_even_colour_is_a_photo_too() {
+    let Some(rt) = runtime("colour") else { return };
+    let world = json!({"hdri":{"color":[0.1,0.2,0.4]},"exposure_ev100":9.15,"tonemap":"standard"});
+    let shown = [89, 124, 170];
+    let made = rt.apply_value(json!({"version":1,"scene":"s","ops":[
+        {"op":"material.create","id":"mirror","base_color":[1,1,1,1],"roughness":0,"metallic":1}],
+        "outputs":[]}));
+    assert!(made.ok, "{made:?}");
+    for (material, quality) in [
+        ("white", "standard"),
+        ("mirror", "high"),
+        ("white", "final"),
+    ] {
+        let set = rt.apply_value(json!({"version":1,"scene":"s","ops":[
+            {"op":"node.update","id":"ball","material":material}],"outputs":[]}));
+        assert!(set.ok, "{set:?}");
+        let mut ask = world.clone();
+        ask["quality"] = json!(quality);
+        let p = render(&rt, ask).unwrap();
+        let (ball, sky) = (at(&p, 48, 24), at(&p, 5, 3));
+        for k in 0..3 {
+            let far = (ball[k] - shown[k]).abs();
+            assert!((sky[k] - shown[k]).abs() < 3, "{quality} {sky:?}");
+            assert!(far < 12, "{quality} {material} {ball:?}");
+        }
+    }
+}
+
 #[test]
 fn the_sun_of_a_photo_throws_a_shadow_on_its_ground() {
     let Some(rt) = runtime("sun") else { return };
@@ -142,6 +173,16 @@ fn a_photo_that_cannot_be_used_says_why() {
             json!({"hdri":{"path":"even.hdr","lux":0}}),
             "INVALID_VALUE",
             "/outputs/0/hdri/lux",
+        ),
+        (
+            json!({"hdri":{"path":"even.hdr","color":[1,1,1]}}),
+            "INVALID_VALUE",
+            "/outputs/0/hdri",
+        ),
+        (
+            json!({"hdri":{"color":[0,0,0]}}),
+            "INVALID_VALUE",
+            "/outputs/0/hdri/color",
         ),
     ] {
         let e = render(&rt, ask).unwrap_err();

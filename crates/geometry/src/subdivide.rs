@@ -32,6 +32,66 @@ pub fn subdivide(mesh: &Mesh, levels: u32, sharp: &BTreeSet<Edge>) -> Result<Mes
     Ok(m)
 }
 
+/// The same, its points on the smooth surface that endless rounds would lead to.
+pub fn subdivide_fully(
+    mesh: &Mesh,
+    levels: u32,
+    sharp: &BTreeSet<Edge>,
+) -> Result<Mesh, NotManifold> {
+    let mut m = mesh.clone();
+    let mut sharp = sharp.clone();
+    for _ in 0..levels {
+        (m, sharp) = round(&m, &sharp)?;
+    }
+    if levels > 0 {
+        settle(&mut m, &sharp);
+    }
+    Ok(m)
+}
+
+/// Moves the points of a mesh of four-sided faces to where endless rounds would take them.
+fn settle(m: &mut Mesh, sharp: &BTreeSet<Edge>) {
+    let at = |i: u32| DVec3::from_array(m.positions[i as usize]);
+    // Per point: faces, neighbours along edges (each edge counted once per face), the points
+    // across, and those along creases.
+    let mut sum = vec![(0u32, DVec3::ZERO, DVec3::ZERO); m.positions.len()];
+    let mut ends: HashMap<Edge, u32> = HashMap::new();
+    for f in &m.faces {
+        let [a, b, c, d] = f.indices[..] else { return };
+        for [p, q, r, s] in [[a, b, c, d], [b, c, d, a], [c, d, a, b], [d, a, b, c]] {
+            let one = &mut sum[p as usize];
+            one.0 += 1;
+            one.1 += (at(q) + at(s)) * 0.5;
+            one.2 += at(r);
+            *ends.entry(key(p, q)).or_default() += 1;
+        }
+    }
+    let mut along = vec![(0u32, DVec3::ZERO); m.positions.len()];
+    for (e, n) in &ends {
+        if *n == 1 || sharp.contains(e) {
+            for (p, q) in [(e.0, e.1), (e.1, e.0)] {
+                along[p as usize].0 += 1;
+                along[p as usize].1 += at(q);
+            }
+        }
+    }
+    let settled: Vec<[f64; 3]> = (0..m.positions.len())
+        .map(|i| {
+            let p = at(i as u32);
+            let (n, edges, across) = sum[i];
+            let n = f64::from(n);
+            let to = match along[i] {
+                _ if n == 0.0 => p,
+                (0 | 1, _) => (p * n * n + edges * 4.0 + across) / (n * (n + 5.0)),
+                (2, far) => (p * 4.0 + far) / 6.0,
+                _ => p,
+            };
+            to.to_array()
+        })
+        .collect();
+    m.positions = settled;
+}
+
 struct EdgeInfo {
     ends: Edge,
     faces: u32,

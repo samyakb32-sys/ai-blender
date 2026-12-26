@@ -53,7 +53,12 @@ pub fn smooth_deg(mesh: &Mesh, normals: &[Corners]) -> Option<f32> {
             list[deg as usize] += place(a).distance(place(b));
         }
     }
-    let all: f64 = smooth.iter().chain(&sharp).sum();
+    best(&smooth, &sharp)
+}
+
+/// The same from the length of the edges by whole degrees: smooth ones and sharp ones.
+pub(crate) fn best(smooth: &[f64; 181], sharp: &[f64; 181]) -> Option<f32> {
+    let all: f64 = smooth.iter().chain(sharp).sum();
     if all.is_nan() || all <= 0.0 {
         return None;
     }

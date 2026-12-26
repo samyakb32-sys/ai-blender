@@ -131,7 +131,8 @@ pub fn read(
     last: &mut Last,
 ) -> Result<Option<Vec<f64>>, ErrorInfo> {
     let n = eyes.len();
-    let day = job.hdri.is_some() || {
+    let photo = |h: &(engine3d_protocol::Hdri, _)| h.0.color.is_none();
+    let day = job.hdri.as_ref().is_some_and(photo) || {
         let s = scene(0);
         s.lights
             .values()

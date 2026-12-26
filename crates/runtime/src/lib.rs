@@ -229,6 +229,8 @@ pub enum Tonemap {
     /// AgX, Blender's default view transform since 4.0: photographic, desaturates
     /// highlights smoothly.
     Agx,
+    /// No curve: colours as they are, cut off at white. Blender's `Standard`.
+    Standard,
 }
 
 /// What the renderer produced for one render output.
@@ -1251,6 +1253,7 @@ impl Runtime {
         let tonemap = match req.tonemap.as_deref() {
             Some("neutral") => Tonemap::Neutral,
             Some("agx") => Tonemap::Agx,
+            Some("standard") => Tonemap::Standard,
             _ => Tonemap::Aces,
         };
         // Checked before solving, so an oversized request is refused without solving
@@ -1330,6 +1333,7 @@ impl Runtime {
         };
         let hdri = match &req.hdri {
             None => None,
+            Some(h) if h.color.is_some() => Some((h.clone(), Arc::new(Vec::new()))),
             Some(h) => {
                 let at = |e: ErrorInfo| e.with_path("/hdri/path");
                 let Some(root) = &self.config.asset_root else {

@@ -396,9 +396,12 @@ impl SkyMap {
         let sun = photo.sun.map(|(d, c)| (turned(d, turn), c));
         let sunlight = |c: Vec3| f64::from(c.dot(weigh));
         let on_ground = sun.map_or(0.0, |(d, c)| sunlight(c) * f64::from(d.y.max(0.0)));
-        let lux = h
-            .lux
-            .unwrap_or(if sun.is_some() { 50_000.0 } else { 1000.0 });
+        let lux = h.lux.unwrap_or(match (h.color, sun) {
+            // A watt has 683 lumens.
+            (Some(_), _) => sky * 683.0,
+            (_, Some(_)) => 50_000.0,
+            _ => 1000.0,
+        });
         let scale = lux / (sky + on_ground).max(1e-9);
         let mut data = vec![[0.0; 4]; sharp[0] * (sharp[1] + BLURRED[1])];
         for (to, c) in data.iter_mut().zip(rows.iter().flatten()) {

@@ -240,7 +240,7 @@ quality for final pictures without slowing the defaults:
 | Option | Default | Alternative |
 |---|---|---|
 | `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away); `final`: whole light paths, for the last picture, see [below](#final-quality-light-followed-path-by-path) |
-| `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic |
+| `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic; `standard`: no curve, exactly the colours as they are, what is brighter than white is cut off |
 | `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
 | `transparent` | `false` | `true`: a PNG (also `apng`, `gif`) with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
@@ -768,8 +768,9 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
   required. PLY is what 3D scanners write: text or binary, the colours of its points are kept, and a
   cloud of points without faces is refused. 3MF is what printing programs write: it says itself how
   large it is, is turned to Y up, and parts made of parts are put together, with their colours. A
-  closed OBJ, STL, PLY or 3MF that is inside out is turned, with a warning. FBX and USD files work too, flattened to one mesh. `scene.import` brings in a whole
-  scene from glTF, FBX, USD or OBJ: see [Files for other programs](#files-for-other-programs-fbx-and-usd).
+  closed OBJ, STL, PLY or 3MF that is inside out is turned, with a warning. FBX, USD and Blender files work too, flattened to one mesh. `scene.import` brings in a whole
+  scene from glTF, FBX, USD, OBJ or Blender: see [Files for other programs](#files-for-other-programs-fbx-and-usd)
+  and [Blender files](#blender-files-blend).
   Anything not imported is listed in `warnings`. Open meshes import with a warning, and a
   boolean then refuses them.
 
@@ -2206,6 +2207,8 @@ for all pictures that show it, but with `wind` for every picture.
   sharp and fall the right way. `"sun":false` leaves it in.
 - With `ground: true` the floor takes on the colours of the photo and catches shadows.
 - `lux` is the light on level ground; it only matters next to lamps, as exposure follows it.
+- `"hdri":{"color":[0.1,0.12,0.16]}` instead of a photo: the same light from everywhere, as the plain world
+  colour in Blender.
 - The photo belongs to the picture, not to the scene: GLB files do not carry it.
 
 ## Constraints
@@ -2502,6 +2505,35 @@ and the MCP preview.
 - FBX is read with ufbx (C code, compiled in) and USD with openusd (Rust). Both can be left out:
   see [Requirements and licences](#requirements-and-licences).
 
+### Blender files (.blend)
+
+![The same desk rendered by Blender and here, and then changed here](docs/images/blend_file.jpg)
+*`examples/blend_file.jsonl`: `desk.blend` made with Blender 4.0; rendered there with Cycles (96 samples), here with `quality: "final"`, and after five changes here*
+
+```json
+{"op":"scene.import","path":"desk.blend","lights_and_cameras":true}
+{"op":"material.update","id":"Red","base_color":[0.85,0.42,0.03,1]}
+{"kind":"render","camera":"Camera","hdri":{"color":[0.105,0.126,0.1575]},"exposure_ev100":9.15,"tonemap":"agx"}
+```
+
+- Opens the file itself; Blender need not be installed. Packed or not packed. Names stay as they are in Blender, as IDs. `mesh.import` takes one as one mesh.
+- What comes along: meshes with materials for each face, UVs, corner and vertex colours, sharp edges; curves, pipes and text;
+  shapes; rigs with weights; parents, copies of collections; lights, cameras and packed pictures or
+  those beside the file.
+- Modifiers are worked out here: Mirror, Array, Solidify, Bevel, Subdivision, Boolean, Screw,
+  Wireframe, Decimate (collapse), Smooth, Triangulate, Weld, Armature, twist, taper and stretch. One that is not known is left out
+  and named in `warnings`.
+- Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
+  Follow Path constraints, at the speed of the file. Only what the objects play now is read.
+- `notes` has the settings for a picture as Blender would show it: light from all around, exposure
+  and tone mapping. In a picture they belong to the render here, not to the scene.
+- Not read, with a warning: node patterns of materials (one colour instead) and of geometry, hair and particles, NURBS
+  surfaces, metaballs, grease pencil, drivers, inverse kinematics (bake it in Blender first; a still pose is right), linked files, physics.
+- Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
+  frames are where Blender's own evaluation has them. Letters have another font, in the same place
+  and size. Under parents stretched unevenly things can stand slightly differently; a warning says so.
+- The reader is written from what the files say of themselves and from experiments; it has no code of Blender.
+
 ### Files for 3D printers, and plain shapes
 
 ![A person and a house, joined into one body each and read back from their STL files](docs/images/printing.jpg)
@@ -2618,7 +2650,7 @@ kept) and says so in `warnings`.
 | `crates/physics` | Rigid bodies, joints and cloth on Rapier; plain types in and out (no scene types) |
 | `crates/people` | Ready-made people: body data, clothes, hair, face shapes (no scene types) |
 | `crates/sound` | Made noises, tunes, WAV/MP3/Ogg reading, mixing and Opus for films (no scene types) |
-| `crates/import` | OBJ, STL, PLY, 3MF, glTF/GLB, FBX, USD and BVH readers (no scene types) |
+| `crates/import` | OBJ, STL, PLY, 3MF, glTF/GLB, FBX, USD, .blend and BVH readers (no scene types) |
 | `crates/scene` | Hierarchy + resources, op validation, tracks, evaluation, state hash (no GPU/Python/MCP deps) |
 | `crates/formats` | GLB export (hierarchy, PBR factors, camera, `KHR_lights_punctual`, animation, skins, face tags in `extras`), FBX and USD writers |
 | `crates/runtime` | Sessions, transactions, history, request IDs, outputs, artifacts, render backend trait |

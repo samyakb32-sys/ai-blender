@@ -1089,6 +1089,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             engine3d_runtime::Tonemap::Aces => 0.0,
             engine3d_runtime::Tonemap::Neutral => 1.0,
             engine3d_runtime::Tonemap::Agx => 2.0,
+            engine3d_runtime::Tonemap::Standard => 3.0,
         },
         0.0,
     ];

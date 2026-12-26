@@ -19,6 +19,8 @@ pub struct Document {
     pub nodes: Vec<GNode>,
     pub roots: Vec<usize>,
     pub warnings: Vec<String>,
+    /// How the file's own program would show it: settings that are no part of a scene here.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -28,6 +28,7 @@ fn exposed_lut(tonemap: Tonemap) -> Vec<f32> {
 /// What a tone mapper shows (linear) for a grey of brightness `x`.
 pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
     match tonemap {
+        Tonemap::Standard => x.min(1.0),
         Tonemap::Aces => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
         Tonemap::Neutral => {
             if x < 0.08 {
@@ -60,7 +61,7 @@ pub fn displayed(tonemap: Tonemap, c: Vec3) -> Vec3 {
     let c = c.max(Vec3::ZERO);
     let each = |c: Vec3| Vec3::from_array(c.to_array().map(|x| shown(tonemap, x)));
     let out = match tonemap {
-        Tonemap::Aces => each(c),
+        Tonemap::Standard | Tonemap::Aces => each(c),
         Tonemap::Neutral => {
             let (start, desat) = (0.76, 0.15);
             let x = c.min_element();
@@ -90,7 +91,7 @@ pub fn displayed(tonemap: Tonemap, c: Vec3) -> Vec3 {
     out.clamp(Vec3::ZERO, Vec3::ONE)
 }
 
-/// The inverse of [`shown`]. All three curves rise; the top stands for everything above.
+/// The inverse of [`shown`]. The curves rise; the top stands for everything above.
 pub fn exposed(tonemap: Tonemap, level: f32) -> f32 {
     let (mut lo, mut hi) = (0.0, MAX_EMISSION);
     for _ in 0..20 {
@@ -115,7 +116,7 @@ pub struct Source {
 fn white(tonemap: Tonemap) -> f32 {
     match tonemap {
         Tonemap::Aces => 2.0,
-        Tonemap::Neutral => 1.0,
+        Tonemap::Neutral | Tonemap::Standard => 1.0,
         Tonemap::Agx => 4.0,
     }
 }

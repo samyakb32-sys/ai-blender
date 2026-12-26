@@ -911,7 +911,7 @@ fn import_format(
             .with_hint(if f.eq_ignore_ascii_case("svg") {
                 "A drawing becomes solids with model.svg."
             } else {
-                "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz) or bvh."
+                "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz), blend or bvh."
             })
         });
     }
@@ -924,7 +924,9 @@ fn import_format(
                 "format",
                 "cannot tell the format; set `format`",
             )
-            .with_hint("obj, stl, ply, 3mf, gltf, glb, fbx, usd or bvh; for an SVG use model.svg.")
+            .with_hint(
+                "obj, stl, ply, 3mf, gltf, glb, fbx, usd, blend or bvh; for an SVG use model.svg.",
+            )
         })
 }
 
@@ -1349,6 +1351,10 @@ pub(super) fn scene_import(
     // (scene node, glTF skin, mesh id) for every skinned primitive.
     let mut skinned: Vec<(String, usize, String)> = Vec::new();
     let views = o.lights_and_cameras == Some(true);
+    if views {
+        ch.notes
+            .extend(doc.notes.iter().map(|n| format!("scene.import: {n}")));
+    }
     let apart = if views {
         view_import::only_views(&doc)
     } else {

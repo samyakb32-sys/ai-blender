@@ -426,8 +426,11 @@ fn render(
         Some((h, bytes)) => {
             let key = blake3::hash(format!("{h:?} {}", blake3::hash(bytes)).as_bytes());
             Some(gpu.sky(key, |max| {
-                let photo = photo::Photo::read(bytes, h.sun.unwrap_or(true))
-                    .map_err(|e| e.with_path("/hdri/path"))?;
+                let photo = match h.color {
+                    Some(c) => photo::Photo::even(c),
+                    None => photo::Photo::read(bytes, h.sun.unwrap_or(true))
+                        .map_err(|e| e.with_path("/hdri/path"))?,
+                };
                 Ok(sky::SkyMap::of_photo(&photo, h, max))
             })?)
         }

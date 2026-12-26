@@ -100,6 +100,16 @@ impl Photo {
         Ok(photo)
     }
 
+    /// The same colour everywhere.
+    pub fn even(color: [f64; 3]) -> Photo {
+        let c = Vec3::from_array(color.map(|c| c as f32));
+        Photo {
+            size: [16, 8],
+            data: vec![c; 16 * 8],
+            sun: None,
+        }
+    }
+
     fn center(&self, x: usize, y: usize) -> Vec3 {
         let [w, h] = self.size;
         direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)

@@ -611,6 +611,7 @@ pub fn parse(bytes: &[u8], glb: bool, load: Loader) -> Result<Document, String> 
         nodes,
         roots,
         warnings,
+        notes: Vec::new(),
     })
 }
 

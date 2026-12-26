@@ -1201,7 +1201,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
 }
 
 fn tone_mapped(hdr: vec3<f32>) -> vec3<f32> {
-    if (frame.env.z > 1.5) {
+    if (frame.env.z > 2.5) {
+        return clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (frame.env.z > 1.5) {
         return agx(hdr);
     } else if (frame.env.z > 0.5) {
         return pbr_neutral(hdr);

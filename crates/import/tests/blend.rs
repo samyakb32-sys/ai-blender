@@ -1,0 +1,363 @@
+//! Blender files against what Blender itself says of them: where everything is, how large
+//! and at what frame. `BLEND_FILES` may name a folder of more files, each with a `.json`
+//! beside it, made as `tests/data/plain.py` does.
+
+use engine3d_import::document::{Document, GLightKind, GPath};
+use engine3d_import::{read_scene, Format};
+use glam::{DMat4, DQuat, DVec3};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Everything with a mesh at a moment: how many faces, area, and the points.
+struct Seen {
+    faces: usize,
+    area: f64,
+    points: Vec<DVec3>,
+}
+
+fn at_time(doc: &Document, t: f64) -> Vec<DMat4> {
+    let mut nodes = doc.nodes.clone();
+    for c in doc.animations.iter().flat_map(|a| &a.channels) {
+        let i = c.times.partition_point(|k| *k <= t + 1e-6);
+        let v = if i == 0 {
+            c.values[0].clone()
+        } else if i == c.times.len() || c.step {
+            c.values[i - 1].clone()
+        } else {
+            let x = (t - c.times[i - 1]) / (c.times[i] - c.times[i - 1]);
+            let (a, b) = (&c.values[i - 1], &c.values[i]);
+            a.iter().zip(b).map(|(a, b)| a + (b - a) * x).collect()
+        };
+        let n = &mut nodes[c.node];
+        match c.path {
+            GPath::Translation => n.translation = [v[0], v[1], v[2]],
+            GPath::Scale => n.scale = [v[0], v[1], v[2]],
+            GPath::Rotation => {
+                n.rotation = DQuat::from_xyzw(v[0], v[1], v[2], v[3])
+                    .normalize()
+                    .to_array()
+            }
+            GPath::Weights => n.weights = Some(v),
+        }
+    }
+    let mut out = vec![DMat4::IDENTITY; nodes.len()];
+    let mut open: Vec<(usize, DMat4)> = doc.roots.iter().map(|r| (*r, DMat4::IDENTITY)).collect();
+    while let Some((i, m)) = open.pop() {
+        out[i] = m * nodes[i].matrix();
+        open.extend(nodes[i].children.iter().map(|c| (*c, out[i])));
+    }
+    // The weights travel with the last row of matrices nobody needs.
+    WEIGHTS.with(|w| *w.borrow_mut() = nodes.iter().map(|n| n.weights.clone()).collect());
+    out
+}
+
+thread_local!(static WEIGHTS: std::cell::RefCell<Vec<Option<Vec<f64>>>> = const { std::cell::RefCell::new(Vec::new()) });
+
+fn seen(doc: &Document, t: f64) -> BTreeMap<String, (DMat4, Option<Seen>)> {
+    let world = at_time(doc, t);
+    let weights = WEIGHTS.with(|w| w.borrow().clone());
+    let mut above = vec![None; doc.nodes.len()];
+    for (i, n) in doc.nodes.iter().enumerate() {
+        n.children.iter().for_each(|c| above[*c] = Some(i));
+    }
+    let mut out = BTreeMap::new();
+    for (i, n) in doc.nodes.iter().enumerate() {
+        let mesh = n.mesh.map(|m| {
+            let mut s = Seen {
+                faces: 0,
+                area: 0.0,
+                points: Vec::new(),
+            };
+            for p in &doc.meshes[m].primitives {
+                let mut at: Vec<DVec3> = p
+                    .mesh
+                    .positions
+                    .iter()
+                    .map(|p| DVec3::from_array(*p))
+                    .collect();
+                for (shape, w) in p.shapes.iter().zip(weights[i].iter().flatten()) {
+                    for (a, d) in at.iter_mut().zip(shape) {
+                        *a += DVec3::from_array(d.map(f64::from)) * *w;
+                    }
+                }
+                let skin = n.skin.map(|s| &doc.skins[s]);
+                for (k, a) in at.iter_mut().enumerate() {
+                    *a = match (skin, &p.skin_weights) {
+                        (Some(s), Some(w)) => w[k]
+                            .iter()
+                            .map(|(j, w)| {
+                                let j = *j as usize;
+                                let ib = DMat4::from_cols_array(&s.inverse_bind[j]);
+                                (world[s.joints[j]] * ib).transform_point3(*a) * *w
+                            })
+                            .sum(),
+                        _ => world[i].transform_point3(*a),
+                    };
+                }
+                s.faces += p.mesh.faces.len();
+                for f in &p.mesh.faces {
+                    let c = |k: usize| at[f.indices[k] as usize] - at[f.indices[0] as usize];
+                    let sum: DVec3 = (1..f.indices.len() - 1).map(|k| c(k).cross(c(k + 1))).sum();
+                    s.area += sum.length() / 2.0;
+                }
+                s.points.extend(at);
+            }
+            s
+        });
+        let mut name = n.name.clone().unwrap_or_default();
+        // Copies are named by the thing furthest up that shows their collection.
+        let mut up = above[i];
+        let mut shows = None;
+        while let Some(p) = up {
+            let n = doc.nodes[p].name.clone().unwrap_or_default();
+            shows = if n.contains("_here") { Some(n) } else { shows };
+            up = above[p];
+        }
+        if let Some(p) = shows {
+            name = format!("{p}/{name}");
+        }
+        out.insert(name, (world[i], mesh));
+    }
+    out
+}
+
+fn turned(v: &Value) -> DVec3 {
+    let n = |i: usize| v[i].as_f64().unwrap();
+    DVec3::new(n(0), n(2), -n(1))
+}
+
+/// What is not as in Blender, one line each.
+fn compare(path: &str) -> (Document, Vec<String>) {
+    let bytes = std::fs::read(path).unwrap();
+    let doc = read_scene(Format::Blend, &bytes, path, &|p| Err(format!("no {p}"))).unwrap();
+    let truth: Value =
+        serde_json::from_slice(&std::fs::read(format!("{path}.json")).unwrap()).unwrap();
+    let fps = truth["fps"].as_f64().unwrap_or(25.0);
+    let first = truth["first"].as_f64().unwrap_or(1.0);
+    let frames = truth.get("frames").unwrap_or(&truth);
+    let mut off = Vec::new();
+    for (f, all) in frames.as_object().unwrap() {
+        let ours = seen(&doc, (f.parse::<f64>().unwrap() - first) / fps);
+        for (name, t) in all.as_object().unwrap() {
+            let mut say = |what: String| off.push(format!("frame {f} {name}: {what}"));
+            let Some((m, mesh)) = ours.get(name) else {
+                say("is missing".into());
+                continue;
+            };
+            let m4: Vec<f64> = (0..16)
+                .map(|i| t["m"][i / 4][i % 4].as_f64().unwrap())
+                .collect();
+            let place = DVec3::new(m4[3], m4[11], -m4[7]);
+            let skinned = t["min"].is_array() && name == "tube";
+            if !skinned && m.w_axis.truncate().distance(place) > 2e-3 {
+                say(format!("is at {} not {place}", m.w_axis.truncate()));
+            }
+            if matches!(t["type"].as_str(), Some("LIGHT" | "CAMERA")) {
+                // Its own -Z is where it looks.
+                let look = -DVec3::new(m4[2], m4[10], -m4[6]).normalize();
+                let ours = -m.z_axis.truncate().normalize();
+                if look.distance(ours) > 2e-3 {
+                    say(format!("looks along {ours} not {look}"));
+                }
+            }
+            if !t["min"].is_array() {
+                continue;
+            }
+            let Some(s) = mesh else {
+                say("has no mesh".into());
+                continue;
+            };
+            let (a, b) = (turned(&t["min"]), turned(&t["max"]));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let mine = s
+                .points
+                .iter()
+                .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| {
+                    (l.min(*p), h.max(*p))
+                });
+            let near = 0.005 + 0.012 * lo.distance(hi);
+            if mine.0.distance(lo) > near || mine.1.distance(hi) > near {
+                say(format!(
+                    "reaches from {:.3} to {:.3} not from {lo:.3} to {hi:.3}",
+                    mine.0, mine.1
+                ));
+            }
+            let area = t["area"].as_f64().unwrap();
+            // Faces that are not flat are cut the other way, letters are of another font, and a
+            // wall that nobody sees is taken out.
+            let other = name.starts_with("m_twist") || matches!(&name[..], "words" | "mirrored");
+            if !other && (s.area - area).abs() > area * 0.02 {
+                say(format!(
+                    "has {:.4} of surface not {area:.4} ({} faces, not {})",
+                    s.area, s.faces, t["faces"]
+                ));
+            }
+        }
+    }
+    (doc, off)
+}
+
+#[test]
+fn more_files() {
+    let Ok(dir) = std::env::var("BLEND_FILES") else {
+        return;
+    };
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    paths.sort();
+    let mut bad = 0;
+    for p in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "blend"))
+    {
+        let p = p.to_str().unwrap();
+        if !std::path::Path::new(&format!("{p}.json")).exists() {
+            continue;
+        }
+        let (doc, off) = compare(p);
+        println!(
+            "== {p}: {} nodes, {} meshes, {} materials, {} warnings",
+            doc.nodes.len(),
+            doc.meshes.len(),
+            doc.materials.len(),
+            doc.warnings.len()
+        );
+        doc.warnings.iter().for_each(|w| println!("   ! {w}"));
+        off.iter().for_each(|w| println!("   {w}"));
+        bad += off.len();
+    }
+    assert_eq!(bad, 0);
+}
+
+fn data(name: &str) -> String {
+    format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn open(name: &str) -> Document {
+    read(&std::fs::read(data(name)).unwrap()).unwrap()
+}
+
+fn read(bytes: &[u8]) -> Result<Document, String> {
+    read_scene(Format::Blend, bytes, "test", &|_| Err("not there".into()))
+        .map_err(|e| e.to_string())
+}
+
+/// Everything stands where Blender has it at three moments, as large, with as much surface.
+#[test]
+fn all_is_where_blender_has_it() {
+    for name in ["plain4", "plain5"] {
+        let (doc, off) = compare(&data(&format!("{name}.blend")));
+        assert!(off.is_empty(), "{name}: {off:#?}");
+        assert!(doc.warnings.is_empty(), "{name}: {:?}", doc.warnings);
+    }
+}
+
+#[test]
+fn what_is_easily_read_wrongly_is_right() {
+    for name in ["hard4", "hard5"] {
+        let (doc, off) = compare(&data(&format!("{name}.blend")));
+        // One thing leans over, which no node can: said, and at the right place.
+        assert!(off.is_empty(), "{name}: {off:#?}");
+        let said = |w: &str| doc.warnings.iter().any(|x| x.contains(w));
+        assert!(
+            said("'on_norot' leans over") && said("'rail' has no faces"),
+            "{:?}",
+            doc.warnings
+        );
+        assert_eq!(doc.warnings.len(), 2, "{:?}", doc.warnings);
+    }
+}
+
+/// Damaged files are refused or read in part, but never bring anything down.
+#[test]
+fn damaged_files_do_no_harm() {
+    let whole = std::fs::read(data("plain4.blend")).unwrap();
+    assert!(read(b"BLENDER-v400").is_err());
+    assert!(read(b"no blend file at all").is_err());
+    for part in [13, 100, whole.len() / 3, whole.len() / 2] {
+        assert!(read(&whole[..part]).is_err(), "{part}");
+    }
+    // What is packed is guarded by its own sums, so damage it unpacked.
+    let mut plain = Vec::new();
+    let mut unpacked = flate2::read::MultiGzDecoder::new(&whole[..]);
+    std::io::Read::read_to_end(&mut unpacked, &mut plain).unwrap();
+    let good = read(&plain).unwrap();
+    assert_eq!(good.nodes.len(), 28);
+    let mut n = 7u64;
+    for _ in 0..150 {
+        let mut bad = plain.clone();
+        for _ in 0..12 {
+            n = n
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let at = (n >> 20) as usize % bad.len();
+            bad[at] = [0, 255, 127, (n >> 8) as u8][(n >> 60) as usize % 4];
+        }
+        let _ = read(&bad);
+    }
+}
+
+/// Colours, lights and cameras have the numbers that were typed into Blender.
+#[test]
+fn materials_lights_and_cameras() {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3 * b.abs().max(1.0);
+    for name in ["plain4.blend", "plain5.blend"] {
+        let d = open(name);
+        let m = |n: &str| {
+            d.materials
+                .iter()
+                .find(|m| m.name.as_deref() == Some(n))
+                .unwrap()
+        };
+        let red = m("red");
+        assert!(
+            near(red.base_color[0], 0.8)
+                && near(red.base_color[2], 0.03)
+                && near(red.roughness, 0.3)
+        );
+        assert!(near(m("steel").metallic, 1.0) && near(m("steel").roughness, 0.2));
+        assert!(
+            near(m("glow").emissive[0], 4.0) && near(m("glow").emissive[2], 0.4),
+            "{:?}",
+            m("glow").emissive
+        );
+        // The picture, repeated 2 by 3 times.
+        let checker = m("checker");
+        assert_eq!(checker.textures.len(), 1);
+        assert!(near(checker.place.scale[0], 2.0) && near(checker.place.scale[1], 3.0));
+        assert!(d.images[checker.textures[0].1]
+            .png
+            .as_ref()
+            .unwrap()
+            .starts_with(b"\x89PNG"));
+
+        let l = |n: &str| {
+            d.lights
+                .iter()
+                .find(|l| l.name.as_deref() == Some(n))
+                .unwrap()
+        };
+        assert!(near(l("lamp").color[1], 0.9) && near(l("lamp").radius.unwrap(), 0.2));
+        // 683 lumens for each watt.
+        assert!(matches!(l("lamp").kind, GLightKind::Point { lumens } if near(lumens, 68300.0)));
+        assert!(matches!(l("sun").kind, GLightKind::Directional { lux } if near(lux, 2049.0)));
+        assert!(
+            matches!(l("spot").kind, GLightKind::Spot { angle_deg, blend, .. } if near(angle_deg, 57.296) && near(blend, 0.1218))
+        );
+        assert!(
+            matches!(l("panel").kind, GLightKind::Area { size, .. } if near(size[0], 2.0) && near(size[1], 0.5))
+        );
+
+        let c = |n: &str| {
+            d.cameras
+                .iter()
+                .find(|c| c.name.as_deref() == Some(n))
+                .unwrap()
+        };
+        // 35 mm on a sensor 36 mm wide, 16 by 9.
+        assert!(near(c("cam").fov_y_deg, 32.2688) && near(c("cam").far, 250.0));
+        assert!(near(c("plan").ortho_height.unwrap(), 4.5));
+    }
+}

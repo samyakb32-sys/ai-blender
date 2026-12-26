@@ -259,6 +259,21 @@ fn inset(line: &[DVec2], by: f64) -> Option<(Vec<DVec2>, Vec<usize>)> {
     Some((at, owner))
 }
 
+/// Shapes made larger all round by `by`; holes that close are gone. `None` if one vanishes.
+pub fn grown(regions: &[Region], by: f64) -> Option<Vec<Region>> {
+    let moved = |line: &Vec<DVec2>, ccw: bool| {
+        let line = inset(&wound(tidy(line.clone()), ccw), by)?;
+        Some(kept(&line).iter().map(|i| line.0[*i]).collect::<Vec<_>>())
+    };
+    let one = |r: &Region| {
+        Some(Region {
+            outer: wound(moved(&r.outer, false)?, true),
+            holes: r.holes.iter().filter_map(|h| moved(h, true)).collect(),
+        })
+    };
+    regions.iter().map(one).collect()
+}
+
 /// The points of a moved outline that are left, in order.
 fn kept(line: &(Vec<DVec2>, Vec<usize>)) -> Vec<usize> {
     let mut out: Vec<usize> = line.1.clone();

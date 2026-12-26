@@ -7,5 +7,8 @@ CC0 (public domain), scaled down to 1024 x 512.
 
 `logo.svg`: a made-up mountain badge, drawn for this project, free to use.
 
+`desk.blend`: a desk with modifiers, node materials, a rig and moving things, made by `desk.py` in
+Blender 4.0, free to use.
+
 `shell.ply` (as from a 3D scanner) and `gears.3mf` (as from a printing program): made by
 `scripts/scan_files.py`, free to use.

@@ -1,0 +1,1314 @@
+//! Blender's own files, read without Blender.
+//!
+//! A `.blend` file describes the structures it holds itself, so files of all versions can be
+//! read by the names of their fields. What it does not hold is what comes of modifiers,
+//! constraints and curves: those are worked out here with this engine's tools.
+
+mod curve;
+mod file;
+mod material;
+mod mesh;
+mod modify;
+mod motion;
+mod pose;
+
+use crate::document::*;
+use crate::gltf::Loader;
+use file::{At, File};
+use glam::{DMat4, DQuat, DVec3};
+use material::Materials;
+use mesh::Body;
+use motion::Curves;
+use pose::{Rig, Stage};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const EMPTY: i64 = 0;
+const MESH: i64 = 1;
+const CURVE: i64 = 2;
+const SURFACE: i64 = 3;
+const TEXT: i64 = 4;
+const BLOBS: i64 = 5;
+const LAMP: i64 = 10;
+const CAMERA: i64 = 11;
+const ARMATURE: i64 = 25;
+
+/// Deepest nesting of collections shown by other things.
+const DEEP: usize = 8;
+/// Most things that copies of collections may come to.
+const MOST_COPIES: usize = 20_000;
+/// Watts of a lamp as lumens, as in the bridge to Blender.
+const LUMENS_PER_WATT: f64 = 683.0;
+
+/// Which file it is, by its first letters: a plain one, or one packed by Blender.
+pub fn is_blend(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"BLENDER")
+}
+
+/// How a node stands to the thing in the file: cameras, lamps and bones keep their own axes.
+#[derive(Clone, Copy, PartialEq)]
+enum Axes {
+    Ours,
+    Theirs,
+}
+
+struct Reader<'a, 'l> {
+    file: &'a File,
+    stage: Stage<'a>,
+    doc: Document,
+    materials: Materials<'a, 'l>,
+    /// Metres of one unit.
+    unit: f64,
+    /// Finished meshes by what they are made of.
+    meshes: HashMap<(usize, Vec<usize>), Option<Made>>,
+    bodies: HashMap<usize, Option<Body>>,
+    working: Vec<usize>,
+    lights: HashMap<usize, usize>,
+    cameras: HashMap<usize, usize>,
+    channels: Vec<GChannel>,
+    notes: BTreeSet<String>,
+    copies: usize,
+    /// Width of the picture by its height.
+    aspect: f64,
+}
+
+#[derive(Clone)]
+struct Made {
+    mesh: usize,
+    groups: Vec<String>,
+    shapes: Vec<(String, f64)>,
+}
+
+/// The nodes made of a set of things.
+struct Set {
+    nodes: HashMap<usize, usize>,
+    bones: HashMap<usize, Vec<usize>>,
+    /// Bones that lean over, which their nodes cannot say, so nothing may hang on them.
+    leaning: HashSet<(usize, usize)>,
+}
+
+pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
+    let file = File::open(bytes)?;
+    let scene = file.open_scene().ok_or("the file has no scene")?;
+    let r = scene.sub("r").ok_or("the scene has no settings")?;
+    let fps = r.f("frs_sec").max(1.0)
+        / Some(r.f("frs_sec_base"))
+            .filter(|b| *b > 0.0)
+            .unwrap_or(1.0);
+    let (first, last) = (r.f("sfra"), r.f("efra"));
+    let unit = scene.sub("unit").map_or(1.0, |u| u.f("scale_length"));
+    let unit = if unit.is_finite() && unit > 1e-9 && unit < 1e9 {
+        unit
+    } else {
+        1.0
+    };
+    let (w, h) = (
+        r.f("xsch") * r.f("xasp").max(1e-6),
+        r.f("ysch") * r.f("yasp").max(1e-6),
+    );
+    let mut me = Reader {
+        file: &file,
+        stage: Stage::new(first, last.max(first), fps),
+        doc: Document::default(),
+        materials: Materials::new(load),
+        unit,
+        meshes: HashMap::new(),
+        bodies: HashMap::new(),
+        working: Vec::new(),
+        lights: HashMap::new(),
+        cameras: HashMap::new(),
+        channels: Vec::new(),
+        notes: BTreeSet::new(),
+        copies: 0,
+        aspect: if w > 0.0 && h > 0.0 {
+            w / h
+        } else {
+            16.0 / 9.0
+        },
+    };
+    let shown = shown(&scene);
+    if shown.is_empty() {
+        me.notes
+            .insert("nothing in the open scene is shown in pictures".into());
+    }
+    let set = me.set(&shown, None, 0);
+    me.doc.roots = {
+        let below: HashSet<usize> = me
+            .doc
+            .nodes
+            .iter()
+            .flat_map(|n| n.children.clone())
+            .collect();
+        (0..me.doc.nodes.len())
+            .filter(|i| !below.contains(i))
+            .collect()
+    };
+    let changes = me.changes();
+    if !me.channels.is_empty() || !changes.is_empty() {
+        me.doc.animations.push(GAnimation {
+            name: Some(scene.name()),
+            channels: std::mem::take(&mut me.channels),
+            changes,
+        });
+    }
+    me.others(&scene, &set);
+    let mut doc = me.doc;
+    doc.warnings.extend(me.stage.notes.into_inner());
+    doc.warnings.extend(me.notes);
+    Ok(doc)
+}
+
+/// How much of a spot's half angle its soft edge takes. In Blender it is a share of the cosines
+/// and goes over evenly from both sides; here it is a share of the angle and comes up as a
+/// square. With three quarters of the width as much light comes through.
+fn soft_edge(size: f64, blend: f64) -> f64 {
+    let half = (size / 2.0).clamp(0.009, 1.562);
+    let all = half.cos() + (1.0 - half.cos()) * blend.clamp(0.0, 1.0) * 0.75;
+    1.0 - all.min(1.0).acos() / half
+}
+
+/// The things of a scene that are in its pictures, in the order they are kept.
+fn shown<'a>(scene: &At<'a>) -> Vec<At<'a>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(top) = scene.go("master_collection") else {
+        // Before 2.8 a scene had a plain list.
+        for b in scene.list("base") {
+            out.extend(b.go("object").filter(|o| seen.insert(o.id())));
+        }
+        out.retain(|o| o.n("restrictflag") & 4 == 0);
+        return out;
+    };
+    let layer = scene
+        .list("view_layers")
+        .first()
+        .map(|v| v.list("layer_collections"));
+    // Those left out of the layer, by the collection they stand for.
+    let mut out_of = HashSet::new();
+    let mut open = layer.unwrap_or_default();
+    while let Some(l) = open.pop() {
+        if l.n("flag") & 16 != 0 {
+            out_of.extend(l.go("collection").map(|c| c.id()));
+        } else {
+            open.extend(l.list("layer_collections"));
+        }
+    }
+    gather(&top, &out_of, &mut seen, &mut HashSet::new(), &mut out);
+    out
+}
+
+fn gather<'a>(
+    c: &At<'a>,
+    without: &HashSet<usize>,
+    seen: &mut HashSet<usize>,
+    done: &mut HashSet<usize>,
+    out: &mut Vec<At<'a>>,
+) {
+    // Hidden in pictures, or left out.
+    if c.n("flag") & 8 != 0 || without.contains(&c.id()) || !done.insert(c.id()) {
+        return;
+    }
+    for o in c.list("gobject").iter().filter_map(|l| l.go("ob")) {
+        if o.n("restrictflag") & 4 == 0 && seen.insert(o.id()) {
+            out.push(o);
+        }
+    }
+    for child in c.list("children").iter().filter_map(|l| l.go("collection")) {
+        gather(&child, without, seen, done, out);
+    }
+}
+
+/// The axes of this engine from those of Blender: up is Y, not Z.
+fn turned() -> DMat4 {
+    DMat4::from_cols_array(&[
+        1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
+    ])
+}
+
+pub(crate) fn turn(p: [f64; 3]) -> [f64; 3] {
+    [p[0], p[2], -p[1]]
+}
+
+fn parts(m: &DMat4) -> ([f64; 3], [f64; 4], [f64; 3]) {
+    let (s, r, t) = m.to_scale_rotation_translation();
+    let r = if r.is_finite() {
+        r.normalize()
+    } else {
+        DQuat::IDENTITY
+    };
+    let ok = |v: DVec3, d: f64| v.to_array().map(|v| if v.is_finite() { v } else { d });
+    (ok(t, 0.0), r.to_array(), ok(s, 1.0))
+}
+
+/// Whether a place cannot be said as a shift, a turn and a stretch along its own axes.
+fn skewed(m: &DMat4) -> bool {
+    let (t, r, s) = parts(m);
+    let made = DMat4::from_scale_rotation_translation(s.into(), DQuat::from_array(r), t.into());
+    let size = DVec3::from_array(s).abs().max_element().max(1e-9);
+    !made.abs_diff_eq(*m, 1e-3 * size)
+}
+
+impl<'a> Reader<'a, '_> {
+    /// A way from one place to another in the axes and metres of this engine.
+    fn ours(&self, m: DMat4) -> DMat4 {
+        let c = turned();
+        let mut out = c * m * c.transpose();
+        out.w_axis = (out.w_axis.truncate() * self.unit).extend(1.0);
+        out
+    }
+
+    fn local(&self, m: DMat4, above: Axes, own: Axes) -> DMat4 {
+        let c = turned();
+        let mut out = self.ours(m);
+        if above == Axes::Theirs {
+            out = c.transpose() * out;
+        }
+        if own == Axes::Theirs {
+            out *= c;
+        }
+        out
+    }
+
+    fn axes(o: &At) -> Axes {
+        match o.n("type") {
+            LAMP | CAMERA => Axes::Theirs,
+            _ => Axes::Ours,
+        }
+    }
+
+    fn node(&mut self, name: String, above: Option<usize>, at: DMat4) -> usize {
+        let (translation, rotation, scale) = parts(&at);
+        self.doc.nodes.push(GNode {
+            name: Some(name),
+            translation,
+            rotation,
+            scale,
+            ..Default::default()
+        });
+        let i = self.doc.nodes.len() - 1;
+        if let Some(a) = above {
+            self.doc.nodes[a].children.push(i);
+        }
+        i
+    }
+
+    /// Nodes for a set of things: under `below`, seen from which they are moved by its matrix.
+    fn set(&mut self, objects: &[At<'a>], below: Option<(usize, DMat4)>, deep: usize) -> Set {
+        // Those above them come first, also if they are not shown themselves.
+        let mut order: Vec<(At<'a>, bool)> = Vec::new();
+        let mut placed = HashSet::new();
+        let ids: HashSet<usize> = objects.iter().map(|o| o.id()).collect();
+        for o in objects {
+            let mut line = vec![(*o, true)];
+            let mut up = o.go("parent");
+            while let Some(p) = up {
+                if placed.contains(&p.id()) || line.iter().any(|l| l.0.id() == p.id()) {
+                    break;
+                }
+                line.push((p, ids.contains(&p.id())));
+                up = p.go("parent");
+            }
+            for l in line.into_iter().rev() {
+                if placed.insert(l.0.id()) {
+                    order.push(l);
+                }
+            }
+        }
+        let mut set = Set {
+            nodes: HashMap::new(),
+            bones: HashMap::new(),
+            leaning: HashSet::new(),
+        };
+        for (o, _) in &order {
+            self.place(o, below, &mut set);
+        }
+        for (o, seen) in &order {
+            if *seen {
+                self.fill(o, &set, deep);
+            }
+        }
+        set
+    }
+
+    /// The node of a thing, with the bones of a rig.
+    fn place(&mut self, o: &At<'a>, below: Option<(usize, DMat4)>, set: &mut Set) {
+        let first = self.stage.first;
+        let parent = o
+            .go("parent")
+            .and_then(|p| Some((p, *set.nodes.get(&p.id())?)));
+        let bone = parent.and_then(|(p, _)| {
+            let b = self.stage.held_by(o)?;
+            Some(set.bones.get(&p.id())?[b])
+        });
+        let (above, from) = match (bone, parent, below) {
+            (Some(b), ..) => (Some(b), Axes::Theirs),
+            (_, Some((p, n)), _) => (Some(n), Self::axes(&p)),
+            (_, _, Some((n, _))) => (Some(n), Axes::Ours),
+            _ => (None, Axes::Ours),
+        };
+        let shift = match (parent, below) {
+            (None, Some((_, m))) => m,
+            _ => DMat4::IDENTITY,
+        };
+        let own = Self::axes(o);
+        let mut above = above;
+        let mut times = self.stage.times(o, false);
+        let at = |me: &Self, f: f64| me.local(shift * me.stage.beside(o, f), from, own);
+        let mut now = at(self, first);
+        let mut row: Vec<DMat4> = times
+            .iter()
+            .flat_map(|t| &t.0)
+            .map(|f| at(self, *f))
+            .collect();
+        let leans = |p: &(At<'a>, usize)| {
+            self.stage
+                .held_by(o)
+                .is_some_and(|b| set.leaning.contains(&(p.0.id(), b)))
+        };
+        let slanted = parent.as_ref().is_some_and(leans);
+        if slanted || skewed(&now) || row.iter().any(skewed) {
+            // Under a parent that is stretched one way and turned another it leans over, which
+            // a node cannot say. It may stand straight as seen from further up.
+            let mut up = parent.and_then(|p| {
+                if bone.is_some() {
+                    Some(p.0)
+                } else {
+                    p.0.go("parent")
+                }
+            });
+            let whole = self.stage.times(o, true);
+            loop {
+                let (n, from, shift) =
+                    match (up.and_then(|p| Some((p, *set.nodes.get(&p.id())?))), below) {
+                        (Some((p, n)), _) => (Some(n), Self::axes(&p), DMat4::IDENTITY),
+                        (None, Some((n, m))) => (Some(n), Axes::Ours, m),
+                        (None, None) => (None, Axes::Ours, DMat4::IDENTITY),
+                    };
+                let at = |me: &Self, f: f64| {
+                    let from_there =
+                        up.map_or(DMat4::IDENTITY, |p| me.stage.world(&p, f).inverse());
+                    me.local(shift * from_there * me.stage.world(o, f), from, own)
+                };
+                let (one, all) = (
+                    at(self, first),
+                    whole
+                        .iter()
+                        .flat_map(|t| &t.0)
+                        .map(|f| at(self, *f))
+                        .collect::<Vec<_>>(),
+                );
+                if !skewed(&one) && !all.iter().any(skewed) {
+                    (above, now, row, times) = (n, one, all, whole);
+                    break;
+                }
+                let Some(p) = up else {
+                    // As near as it comes, and at the right place.
+                    self.note(&o.name(), "leans over because what it hangs on is stretched; it stands a little differently here");
+                    (above, now, row, times) = (n, one, all, whole);
+                    break;
+                };
+                up = p.go("parent");
+            }
+        }
+        let node = self.node(o.name(), above, now);
+        set.nodes.insert(o.id(), node);
+        if let Some((times, step)) = times {
+            self.moves(node, &times, step, &row);
+        }
+        if o.n("type") != ARMATURE {
+            return;
+        }
+        let Some(rig) = self.stage.rig(o) else { return };
+        let pose = self.stage.pose(o, &rig, first);
+        let mut nodes: Vec<usize> = Vec::new();
+        let near = |me: &Self, pose: &[DMat4], b: usize, up: Option<usize>| match up {
+            Some(p) => me.local(pose[p].inverse() * pose[b], Axes::Theirs, Axes::Theirs),
+            None => me.local(pose[b], Axes::Ours, Axes::Theirs),
+        };
+        let moving = self.stage.pose_times(o, &rig);
+        let times = moving.iter().flat_map(|t| &t.0);
+        let poses: Vec<Vec<DMat4>> = times.map(|f| self.stage.pose(o, &rig, *f)).collect();
+        for (i, b) in rig.bones.iter().enumerate() {
+            // Leaning over under a stretched one: it hangs further up, as things do.
+            let mut up = b.parent;
+            while let Some(p) = up.filter(|p| set.leaning.contains(&(o.id(), *p))) {
+                up = rig.bones[p].parent;
+            }
+            let (now, row) = loop {
+                let now = near(self, &pose, i, up);
+                let row: Vec<DMat4> = poses.iter().map(|p| near(self, p, i, up)).collect();
+                let Some(p) = up.filter(|_| skewed(&now) || row.iter().any(skewed)) else {
+                    break (now, row);
+                };
+                up = rig.bones[p].parent;
+            };
+            if skewed(&now) || row.iter().any(skewed) {
+                set.leaning.insert((o.id(), i));
+            }
+            let n = self.node(b.name.clone(), Some(up.map_or(node, |p| nodes[p])), now);
+            nodes.push(n);
+            if let Some((times, step)) = &moving {
+                self.moves(n, times, *step, &row);
+            }
+        }
+        set.bones.insert(o.id(), nodes);
+    }
+
+    /// Keys for a node that stands like this at these frames.
+    fn moves(&mut self, node: usize, frames: &[f64], step: bool, row: &[DMat4]) {
+        let mut all: Vec<_> = row.iter().map(parts).collect();
+        for i in 1..all.len() {
+            // The short way round.
+            let (a, b) = (all[i - 1].1, all[i].1);
+            if a.iter().zip(&b).map(|(a, b)| a * b).sum::<f64>() < 0.0 {
+                all[i].1 = b.map(|v| -v);
+            }
+        }
+        let far = all
+            .iter()
+            .flat_map(|a| a.0)
+            .fold(0.0f64, |m, v| m.max(v.abs()));
+        let rows: [(GPath, Vec<Vec<f64>>, f64); 3] = [
+            (
+                GPath::Translation,
+                all.iter().map(|a| a.0.to_vec()).collect(),
+                1e-5 * far.max(0.1),
+            ),
+            (
+                GPath::Rotation,
+                all.iter().map(|a| a.1.to_vec()).collect(),
+                2e-5,
+            ),
+            (
+                GPath::Scale,
+                all.iter().map(|a| a.2.to_vec()).collect(),
+                1e-5,
+            ),
+        ];
+        for (path, values, near) in rows {
+            self.channel(node, path, frames, step, values, near);
+        }
+    }
+
+    fn keys(
+        &self,
+        frames: &[f64],
+        step: bool,
+        values: Vec<Vec<f64>>,
+        near: f64,
+    ) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
+        let still = values
+            .iter()
+            .all(|v| v.iter().zip(&values[0]).all(|(a, b)| (a - b).abs() <= near));
+        if still {
+            return None;
+        }
+        let kept = match step {
+            true => (0..frames.len()).collect(),
+            false => motion::thin(frames, &values, near),
+        };
+        let time = |i: &usize| (frames[*i] - self.stage.first) / self.stage.fps;
+        Some((
+            kept.iter().map(time).collect(),
+            kept.iter().map(|i| values[*i].clone()).collect(),
+        ))
+    }
+
+    fn channel(
+        &mut self,
+        node: usize,
+        path: GPath,
+        frames: &[f64],
+        step: bool,
+        values: Vec<Vec<f64>>,
+        near: f64,
+    ) {
+        if let Some((times, values)) = self.keys(frames, step, values, near) {
+            self.channels.push(GChannel {
+                node,
+                path,
+                step,
+                times,
+                values,
+            });
+        }
+    }
+
+    /// What is at the node of a thing.
+    fn fill(&mut self, o: &At<'a>, set: &Set, deep: usize) {
+        let node = set.nodes[&o.id()];
+        let name = o.name();
+        match o.n("type") {
+            MESH | CURVE | TEXT => self.shape(o, node, set),
+            LAMP => self.doc.nodes[node].light = self.light(o),
+            CAMERA => self.doc.nodes[node].camera = self.camera(o),
+            SURFACE => self.note(
+                &name,
+                "is a curved surface (NURBS), which is not read; make it a mesh first",
+            ),
+            BLOBS => self.note(
+                &name,
+                "is made of metaballs, which are not read; make it a mesh first",
+            ),
+            EMPTY | ARMATURE => {}
+            _ => self.note(
+                &name,
+                "is of a kind that is not read (grease pencil, hair, points, volume or sound)",
+            ),
+        }
+        if !o.list("particlesystem").is_empty() {
+            self.note(&name, "has particles or hair, which were left out");
+        }
+        if o.n("transflag") & (16 | 512) != 0 {
+            self.note(
+                &name,
+                "shows its children at its points or faces; that was left out",
+            );
+        }
+        // It stands for a whole collection.
+        let Some(c) = o
+            .go("dup_group")
+            .filter(|_| o.n("type") == EMPTY && o.n("transflag") & 256 != 0)
+        else {
+            return;
+        };
+        let mut objects = Vec::new();
+        gather(
+            &c,
+            &HashSet::new(),
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+            &mut objects,
+        );
+        self.copies += objects.len();
+        if deep >= DEEP || self.copies > MOST_COPIES {
+            self.note(
+                &name,
+                "shows collections in collections too many times; the rest was left out",
+            );
+            return;
+        }
+        let off = DVec3::from_array(c.v("dupli_ofs"));
+        self.set(
+            &objects,
+            Some((node, DMat4::from_translation(-off))),
+            deep + 1,
+        );
+    }
+
+    fn note(&mut self, name: &str, what: &str) {
+        self.notes.insert(format!("'{name}' {what}"));
+    }
+
+    /// The materials of the slots of a thing.
+    fn slots(&self, o: &At<'a>) -> Vec<Option<At<'a>>> {
+        let n = o.n("totcol").clamp(0, 1024) as usize;
+        let own = o.row("mat", n);
+        let data = o.go("data").map(|d| d.row("mat", n)).unwrap_or_default();
+        let bits = o.bytes("matbits").unwrap_or(&[]);
+        let pick = |i: usize| match bits.get(i) {
+            Some(1) => own.get(i).copied().flatten(),
+            _ => data
+                .get(i)
+                .copied()
+                .flatten()
+                .or_else(|| own.get(i).copied().flatten()),
+        };
+        (0..n).map(pick).collect()
+    }
+
+    /// A mesh before its modifiers.
+    fn raw(&mut self, o: &At<'a>) -> Result<Body, String> {
+        let data = o
+            .go("data")
+            .ok_or("it has no data in this file; it may come from another file")?;
+        let mut warn = Vec::new();
+        let made = match o.n("type") {
+            MESH => {
+                let mut doc = std::mem::take(&mut self.doc);
+                let slots = self.slots(o);
+                let used: Vec<usize> = slots
+                    .iter()
+                    .flatten()
+                    .map(|m| self.materials.take(&mut doc, m))
+                    .collect();
+                self.doc = doc;
+                let colors = used.iter().any(|m| self.materials.colored.contains(m));
+                let mut body = mesh::read(&data, colors)?;
+                let names = data.list("vertex_group_names");
+                let names = if names.is_empty() {
+                    o.list("defbase")
+                } else {
+                    names
+                };
+                body.groups = names.iter().map(|g| g.s("name")).collect();
+                Ok(body)
+            }
+            TEXT => curve::words(&data, &mut warn).map(|mesh| Body {
+                mesh,
+                ..Body::default()
+            }),
+            _ => curve::curve(&data, &mut warn).map(|mesh| Body {
+                mesh,
+                ..Body::default()
+            }),
+        };
+        for w in warn {
+            self.note(&o.name(), &format!(": {w}"));
+        }
+        made
+    }
+
+    /// A mesh after its modifiers.
+    fn whole(&mut self, o: &At<'a>) -> Option<Body> {
+        if let Some(b) = self.bodies.get(&o.id()) {
+            return b.clone();
+        }
+        if self.working.contains(&o.id()) {
+            self.note(&o.name(), "needs itself in its modifiers");
+            return None;
+        }
+        self.working.push(o.id());
+        let made = self.raw(o);
+        let made = match made {
+            Ok(mut body) => {
+                let left = modify::apply(
+                    o,
+                    &mut body,
+                    &mut Near {
+                        reader: self,
+                        of: *o,
+                    },
+                );
+                for l in left {
+                    self.note(&o.name(), &format!(": {l}"));
+                }
+                Some(body)
+            }
+            Err(e) => {
+                self.note(&o.name(), &format!("was left out: {e}"));
+                None
+            }
+        };
+        self.working.pop();
+        self.bodies.insert(o.id(), made.clone());
+        made
+    }
+
+    fn shape(&mut self, o: &At<'a>, node: usize, set: &Set) {
+        let Some(data) = o.go("data") else {
+            self.note(&o.name(), "has its shape in another file, which is not read; use File > External Data > Pack Linked Libraries");
+            return;
+        };
+        let slots = self.slots(o);
+        // The same mesh with the same materials is stored once.
+        let mut key: Vec<usize> = slots
+            .iter()
+            .map(|s| s.map_or(usize::MAX, |s| s.id()))
+            .collect();
+        let bends = |m: &At| matches!(m.kind(), "ArmatureModifierData");
+        if o.list("modifiers").iter().any(|m| !bends(m)) || !o.list("defbase").is_empty() {
+            key.push(o.id());
+        }
+        let key = (data.id(), key);
+        if !self.meshes.contains_key(&key) {
+            let made = self.whole(o).and_then(|b| self.finish(o, b, &slots));
+            self.bodies.remove(&o.id());
+            self.meshes.insert(key.clone(), made);
+        }
+        let Some(made) = self.meshes[&key].clone() else {
+            return;
+        };
+        self.doc.nodes[node].mesh = Some(made.mesh);
+        self.shapes(&data, node, &made);
+        self.bend(o, node, &made, set);
+    }
+
+    /// A finished mesh of the document.
+    fn finish(&mut self, o: &At<'a>, mut body: Body, slots: &[Option<At<'a>>]) -> Option<Made> {
+        if body.mesh.faces.is_empty() {
+            self.note(&o.name(), "has no faces, so there is nothing to see of it");
+            return None;
+        }
+        body.shaded();
+        let mut doc = std::mem::take(&mut self.doc);
+        let of: Vec<Option<usize>> = slots
+            .iter()
+            .map(|s| s.as_ref().map(|m| self.materials.take(&mut doc, m)))
+            .collect();
+        self.doc = doc;
+        let mut mesh = body.mesh;
+        let mut areas: BTreeMap<Option<usize>, f64> = BTreeMap::new();
+        for i in 0..mesh.faces.len() {
+            let slot = mesh::read_tag(mesh.faces[i].tag.as_deref()).0;
+            let m = of.get(slot).or(of.last()).copied().flatten();
+            *areas.entry(m).or_default() += area(&mesh, i);
+            mesh.faces[i].tag = m.map(|m| m.to_string());
+        }
+        // What there is most of is the material of the whole.
+        let main = areas
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .and_then(|a| *a.0);
+        let several = areas.len() > 1;
+        let mut by_tag = Vec::new();
+        let mut names: HashMap<usize, String> = HashMap::new();
+        for m in areas.keys().flatten().filter(|_| several) {
+            let name = self.doc.materials[*m].name.clone().unwrap_or_default();
+            names.insert(*m, name.clone());
+            if Some(*m) != main {
+                by_tag.push((name, *m));
+            }
+        }
+        for f in &mut mesh.faces {
+            let m = f.tag.as_ref().and_then(|t| t.parse::<usize>().ok());
+            f.tag = m.and_then(|m| names.get(&m).cloned());
+        }
+        for p in &mut mesh.positions {
+            *p = turn(*p).map(|v| v * self.unit);
+        }
+        let shapes = body.shapes.iter().map(|s| {
+            s.iter()
+                .map(|d| turn(*d).map(|v| (v * self.unit) as f32))
+                .collect::<Vec<_>>()
+        });
+        let weighted = body.weights.iter().any(|w| !w.is_empty());
+        let prim = GPrim {
+            material: main,
+            by_tag,
+            skin_weights: weighted.then_some(body.weights),
+            shapes: shapes.collect(),
+            normals: Vec::new(),
+            moves: Vec::new(),
+            mesh,
+        };
+        self.doc.meshes.push(GMesh {
+            name: o.go("data").map(|d| d.name()),
+            shapes: body.shape_names.clone(),
+            primitives: vec![prim],
+        });
+        Some(Made {
+            mesh: self.doc.meshes.len() - 1,
+            groups: body.groups,
+            shapes: body.shape_names,
+        })
+    }
+
+    /// Shapes that come and go.
+    fn shapes(&mut self, data: &At<'a>, node: usize, made: &Made) {
+        if made.shapes.is_empty() {
+            return;
+        }
+        self.doc.nodes[node].weights = Some(made.shapes.iter().map(|s| s.1).collect());
+        let Some(key) = data.go("key") else { return };
+        let moves = Curves::of(&key);
+        if moves.drivers > 0 {
+            self.notes
+                .insert("shapes moved by drivers stand still".into());
+        }
+        let still: Vec<String> = key
+            .list("block")
+            .iter()
+            .filter(|b| b.n("flag") & 1 != 0)
+            .map(|b| b.name())
+            .collect();
+        let path = |n: &str| {
+            format!(
+                "key_blocks[\"{}\"].value",
+                n.replace('\\', "\\\\").replace('"', "\\\"")
+            )
+        };
+        // Those switched off stay so.
+        let one = |s: &(String, f64)| {
+            if still.contains(&s.0) {
+                String::new()
+            } else {
+                path(&s.0)
+            }
+        };
+        let paths: Vec<String> = made.shapes.iter().map(one).collect();
+        let Some((times, step)) = self.stage.span(&moves, |p| paths.iter().any(|q| q == p)) else {
+            return;
+        };
+        let at = |f: &f64| {
+            let one = |(p, s): (&String, &(String, f64))| moves.at(p, 0, *f).unwrap_or(s.1);
+            paths.iter().zip(&made.shapes).map(one).collect()
+        };
+        let rows = times.iter().map(at).collect();
+        self.channel(node, GPath::Weights, &times, step, rows, 1e-5);
+    }
+
+    /// Bones that bend a mesh.
+    fn bend(&mut self, o: &At<'a>, node: usize, made: &Made, set: &Set) {
+        let by = o.list("modifiers").into_iter().find(|m| {
+            let on = m.sub("modifier").is_some_and(|h| h.n("mode") & 2 != 0);
+            on && m.is("ArmatureModifierData")
+        });
+        let rig = match by {
+            Some(m) => m.go("object"),
+            None => o
+                .go("parent")
+                .filter(|p| p.n("type") == ARMATURE && o.n("partype") & 15 == 4),
+        };
+        let Some(rig) = rig else { return };
+        let Some(prim) = self.doc.meshes[made.mesh].primitives.first() else {
+            return;
+        };
+        let Some(weights) = prim.skin_weights.clone() else {
+            return;
+        };
+        let (Some(bones), Some(arm)) = (set.bones.get(&rig.id()), set.nodes.get(&rig.id())) else {
+            self.note(
+                &o.name(),
+                "is bent by a rig that is not shown; it keeps its shape",
+            );
+            return;
+        };
+        let Some(bent) = self.stage.rig(&rig) else {
+            return;
+        };
+        let which: Vec<Option<usize>> = made
+            .groups
+            .iter()
+            .map(|g| bent.bones.iter().position(|b| &b.name == g && b.bends))
+            .collect();
+        let first = self.stage.first;
+        let back = self.stage.world(&rig, first).inverse() * self.stage.world(o, first);
+        let c = turned().transpose();
+        let mut skin = GSkin {
+            name: Some(rig.name()),
+            ..Default::default()
+        };
+        for (b, n) in bent.bones.iter().zip(bones) {
+            skin.joints.push(*n);
+            skin.inverse_bind
+                .push((c * self.ours(b.rest.inverse() * back)).to_cols_array());
+        }
+        // Points that no bone holds stay with the rig.
+        let rest = skin.joints.len() as u32;
+        let mut loose = false;
+        let new = weights.iter().map(|w| {
+            let mut to: Vec<(u32, f64)> = Vec::new();
+            for (g, w) in w {
+                if let Some(b) = which
+                    .get(*g as usize)
+                    .copied()
+                    .flatten()
+                    .filter(|_| *w > 0.0)
+                {
+                    to.push((b as u32, *w));
+                }
+            }
+            let sum: f64 = to.iter().map(|t| t.1).sum();
+            if sum <= 1e-9 {
+                loose = true;
+                return vec![(rest, 1.0)];
+            }
+            to.iter().map(|t| (t.0, t.1 / sum)).collect()
+        });
+        let new: Vec<Vec<(u32, f64)>> = new.collect();
+        if loose {
+            skin.joints.push(*arm);
+            skin.inverse_bind.push(self.ours(back).to_cols_array());
+        }
+        self.doc.skins.push(skin);
+        self.doc.nodes[node].skin = Some(self.doc.skins.len() - 1);
+        // The weights are by group in the shared mesh and by bone here, so it gets its own if
+        // another already has it.
+        let used = self
+            .doc
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(i, n)| i != node && n.mesh == Some(made.mesh));
+        let at = if used {
+            let copy = self.doc.meshes[made.mesh].clone();
+            self.doc.meshes.push(copy);
+            self.doc.meshes.len() - 1
+        } else {
+            // Later ones find the groups again.
+            let copy = self.doc.meshes[made.mesh].clone();
+            self.doc.meshes.push(copy);
+            self.meshes
+                .values_mut()
+                .flatten()
+                .filter(|m| m.mesh == made.mesh)
+                .for_each(|m| {
+                    m.mesh = self.doc.meshes.len() - 1;
+                });
+            made.mesh
+        };
+        self.doc.nodes[node].mesh = Some(at);
+        self.doc.meshes[at].primitives[0].skin_weights = Some(new);
+    }
+
+    fn light(&mut self, o: &At<'a>) -> Option<usize> {
+        let l = o.go("data")?;
+        // An area is as large as its thing.
+        let scale = self
+            .stage
+            .world(o, self.stage.first)
+            .to_scale_rotation_translation()
+            .0
+            .abs();
+        let area = l.n("type") == 4;
+        if let Some(i) = self.lights.get(&l.id()).filter(|_| !area) {
+            return Some(*i);
+        }
+        let power = self.power(&l, None);
+        let round = || match l.n("area_shape") {
+            // As large as the disk, and as a square.
+            4 | 5 => (std::f64::consts::PI / 4.0).sqrt(),
+            _ => 1.0,
+        };
+        let kind = match l.n("type") {
+            1 => GLightKind::Directional { lux: power },
+            2 => GLightKind::Spot {
+                lumens: power,
+                angle_deg: l.f("spotsize").to_degrees().clamp(1.0, 179.0),
+                blend: soft_edge(l.f("spotsize"), l.f("spotblend")),
+            },
+            4 => {
+                let long = l.f("area_size");
+                let high = if matches!(l.n("area_shape"), 1 | 5) {
+                    l.f("area_sizey")
+                } else {
+                    long
+                };
+                let k = round() * self.unit;
+                GLightKind::Area {
+                    lumens: power,
+                    size: [
+                        (long * scale.x * k).max(1e-4),
+                        (high * scale.y * k).max(1e-4),
+                    ],
+                }
+            }
+            _ => GLightKind::Point { lumens: power },
+        };
+        if l.go("nodetree").is_some_and(|t| t.list("nodes").len() > 2) && l.n("use_nodes") != 0 {
+            self.note(&o.name(), "has nodes of its own, which were not read");
+        }
+        let color = tint(&l);
+        let round =
+            Some(l.f("radius") * self.unit).filter(|r| *r > 0.0 && matches!(l.n("type"), 0 | 2));
+        self.doc.lights.push(GLight {
+            name: Some(l.name()),
+            color,
+            range: None,
+            radius: round,
+            shadows: l.n("mode") & 1 != 0,
+            kind,
+        });
+        let i = self.doc.lights.len() - 1;
+        self.lights.entry(l.id()).or_insert(i);
+        Some(i)
+    }
+
+    /// Lumens of a lamp, or lux of the sun; at some value of its strength if one is given.
+    fn power(&self, l: &At, watts: Option<f64>) -> f64 {
+        let field = if l.has("energy_new") {
+            "energy_new"
+        } else {
+            "energy"
+        };
+        let own = watts.unwrap_or_else(|| l.f(field)).max(0.0);
+        let own = own
+            * if l.has("exposure") {
+                l.f("exposure").clamp(-32.0, 32.0).exp2()
+            } else {
+                1.0
+            };
+        match l.n("type") {
+            1 => own * LUMENS_PER_WATT,
+            // Watts reach farther in larger units.
+            _ => own * LUMENS_PER_WATT * self.unit * self.unit,
+        }
+    }
+
+    fn camera(&mut self, o: &At<'a>) -> Option<usize> {
+        let c = o.go("data")?;
+        if let Some(i) = self.cameras.get(&c.id()) {
+            return Some(*i);
+        }
+        if c.f("shiftx").abs() > 1e-6 || c.f("shifty").abs() > 1e-6 {
+            self.note(
+                &o.name(),
+                "is shifted sideways or up (lens shift), which was left out",
+            );
+        }
+        // The sensor's width or height is what the lens is for.
+        let wide = match c.n("sensor_fit") {
+            0 => self.aspect >= 1.0,
+            fit => fit == 1,
+        };
+        let sensor = if c.n("sensor_fit") == 2 {
+            c.f("sensor_y")
+        } else {
+            c.f("sensor_x")
+        };
+        let across = if wide { 1.0 / self.aspect } else { 1.0 };
+        let fov = 2.0 * (sensor / 2.0 / c.f("lens").max(1e-3) * across).atan();
+        if c.n("type") == 2 {
+            self.note(
+                &o.name(),
+                "takes panoramas; it was read as a common camera (render with panorama:true)",
+            );
+        }
+        self.doc.cameras.push(GCamera {
+            name: Some(c.name()),
+            fov_y_deg: fov.to_degrees().clamp(0.1, 179.0),
+            ortho_height: (c.n("type") == 1)
+                .then(|| (c.f("ortho_scale") * across * self.unit).max(1e-6)),
+            near: (c.f("clipsta") * self.unit).max(1e-4),
+            far: (c.f("clipend") * self.unit).max(1e-3),
+        });
+        let i = self.doc.cameras.len() - 1;
+        self.cameras.insert(c.id(), i);
+        Some(i)
+    }
+
+    /// Lights and materials that change.
+    fn changes(&mut self) -> Vec<GChange> {
+        let mut out = Vec::new();
+        let base = |on, what, (step, (times, values)): (bool, (Vec<f64>, Vec<Vec<f64>>))| GChange {
+            on,
+            what,
+            by: GChannel {
+                node: 0,
+                path: GPath::Translation,
+                step,
+                times,
+                values,
+            },
+        };
+        let lights = self.file.all(b"LA");
+        for l in &lights {
+            let Some(i) = self.lights.get(&l.id()).copied() else {
+                continue;
+            };
+            let moves = Curves::of(l);
+            if let Some((times, step)) = self.stage.span(&moves, |p| p == "energy") {
+                let one = |f: &f64| vec![self.power(l, moves.at("energy", 0, *f))];
+                let rows: Vec<Vec<f64>> = times.iter().map(one).collect();
+                let near = rows.iter().fold(0.0f64, |m, r| m.max(r[0])) * 1e-4;
+                if let Some(k) = self.keys(&times, step, rows, near) {
+                    out.push(base(GTarget::Light(i), "brightness", (step, k)));
+                }
+            }
+            if let Some((times, step)) = self.stage.span(&moves, |p| p == "color") {
+                let own = tint(l);
+                let one = |f: &f64| {
+                    (0..3)
+                        .map(|k| moves.at("color", k, *f).unwrap_or(own[k]).max(0.0))
+                        .collect()
+                };
+                if let Some(k) = self.keys(&times, step, times.iter().map(one).collect(), 1e-4) {
+                    out.push(base(GTarget::Light(i), "color", (step, k)));
+                }
+            }
+        }
+        for (i, m) in self.materials.from.clone().iter().enumerate() {
+            let Some(tree) = m.go("nodetree") else {
+                continue;
+            };
+            let moves = Curves::of(&tree);
+            let paths: BTreeSet<String> = moves.paths().map(str::to_owned).collect();
+            for p in paths {
+                let found = input_of(&p).and_then(|(n, k)| Materials::field(m, &n, k));
+                let Some((what, own)) = found else {
+                    self.notes.insert(format!(
+                        "material '{}': what moves in its nodes was read only in part",
+                        m.name()
+                    ));
+                    continue;
+                };
+                let Some((times, step)) = self.stage.span(&moves, |q| q == p) else {
+                    continue;
+                };
+                let glow = self.doc.materials[i].emissive;
+                let wide = if what == "base_color" { 4 } else { 1 };
+                let rows = times.iter().map(|f| {
+                    let v: Vec<f64> = (0..wide)
+                        .map(|k| moves.at(&p, k, *f).unwrap_or(own[k]))
+                        .collect();
+                    match what {
+                        // Its colour stays, its strength goes along.
+                        "emissive" if own[0] > 0.0 => {
+                            glow.map(|g| g * v[0].max(0.0) / own[0]).to_vec()
+                        }
+                        "emissive" => vec![v[0].max(0.0); 3],
+                        _ => v.iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+                    }
+                });
+                if let Some(k) = self.keys(&times, step, rows.collect(), 1e-4) {
+                    out.push(base(GTarget::Material(i), what, (step, k)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The settings of a picture that shows it as Blender does.
+    fn look(&mut self, scene: &At<'a>) {
+        let mut set = Vec::new();
+        let world = scene.go("world");
+        let nodes = world.and_then(|w| w.go("nodetree"));
+        let nodes = nodes.map(|t| t.list("nodes")).unwrap_or_default();
+        let kind = |k: &str| nodes.iter().find(|n| n.s("idname") == k);
+        let sky = nodes
+            .iter()
+            .any(|n| n.s("idname").starts_with("ShaderNodeTex"));
+        if let Some(n) = kind("ShaderNodeTexEnvironment") {
+            let photo = n.go("id").map(|i| i.s("name")).unwrap_or_default();
+            let name = photo.rsplit(['/', '\\']).next().unwrap_or("");
+            self.notes.insert(format!("the photo around the scene ('{name}') is given with each picture here: \"hdri\":{{\"path\":...}} with a .hdr or .exr file"));
+        } else if sky {
+            let text = "the sky around the scene is given with each picture here: \"preset\":\"sky\" with light.sun, or \"hdri\"";
+            self.notes.insert(text.into());
+        } else {
+            let even = kind("ShaderNodeBackground").and_then(|n| {
+                let sockets = n.list("inputs");
+                let value = |name: &str| {
+                    let s = sockets.iter().find(|s| s.s("name") == name)?;
+                    s.go("default_value")
+                };
+                let strong = value("Strength")?.f("value");
+                let [r, g, b, _] = value("Color")?.v::<4>("value");
+                Some([r, g, b].map(|c| c * strong))
+            });
+            let old = || world.map(|w| ["horr", "horg", "horb"].map(|k| w.f(k)));
+            let c = if nodes.is_empty() { old() } else { even };
+            match c.filter(|c| c.iter().any(|c| *c > 5e-5)) {
+                Some(c) => {
+                    let [r, g, b] = c.map(|c| (c.clamp(0.0, 1000.0) * 1e4).round() / 1e4);
+                    set.push(format!("\"hdri\":{{\"color\":[{r},{g},{b}]}}"));
+                }
+                None => set.push("\"preset\":\"none\"".into()),
+            }
+        }
+        if let Some(v) = scene.sub("view_settings") {
+            // 1 in Blender is 683 cd/m2 here, and white at 1.2 times two to the exposure.
+            let ev = (683.0f64 / 1.2).log2() - v.f("exposure");
+            if ev.is_finite() && ev.abs() < 30.0 {
+                set.push(format!(
+                    "\"exposure_ev100\":{}",
+                    (ev * 100.0).round() / 100.0
+                ));
+            }
+            set.push(format!(
+                "\"tonemap\":\"{}\"",
+                match &v.s("view_transform")[..] {
+                    "AgX" => "agx",
+                    "Filmic" => "aces",
+                    "Khronos PBR Neutral" => "neutral",
+                    _ => "standard",
+                }
+            ));
+        }
+        let last = (self.stage.last - self.stage.first) / self.stage.fps * 30.0;
+        let moves = match self.doc.animations.is_empty() {
+            true => String::new(),
+            false => format!("; it moves from frame 0 to {}", last.round()),
+        };
+        self.doc.notes.push(format!(
+            "to see it as Blender shows it, render with {}{moves}",
+            set.join(",")
+        ));
+    }
+
+    /// What else is in the file and was not read.
+    fn others(&mut self, scene: &At<'a>, set: &Set) {
+        let from: Vec<String> = self.file.all(b"LI").iter().map(|l| l.s("name")).collect();
+        if !from.is_empty() {
+            self.notes.insert(format!(
+                "it uses things out of other files, which are not read: {}",
+                from.join(", ")
+            ));
+        }
+        self.look(scene);
+        // Movements of the rigs that are kept but not played.
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let all = self.file.all(b"AC");
+        let rigs: Vec<At> = self
+            .file
+            .all(b"OB")
+            .into_iter()
+            .filter(|o| set.bones.contains_key(&o.id()))
+            .collect();
+        for r in rigs {
+            let Some(rig) = self.stage.rig(&r) else {
+                continue;
+            };
+            let now = r.go("adt").and_then(|a| a.go("action")).map(|a| a.id());
+            for a in all.iter().filter(|a| Some(a.id()) != now) {
+                let c = Curves::only(a);
+                let fits = c
+                    .paths()
+                    .filter_map(pose::bone_of)
+                    .any(|b| rig.bones.iter().any(|o| o.name == b.0));
+                if fits {
+                    names.insert(a.name());
+                }
+            }
+        }
+        if !names.is_empty() {
+            let some: Vec<String> = names.iter().take(20).cloned().collect();
+            let more = if names.len() > 20 { ", ..." } else { "" };
+            self.notes.insert(format!(
+                "other movements in the file are not played by anything and were left out: {}{more}",
+                some.join(", ")
+            ));
+        }
+    }
+}
+
+fn area(m: &engine3d_geometry::Mesh, face: usize) -> f64 {
+    let at = |i: u32| DVec3::from_array(m.positions[i as usize]);
+    let f = &m.faces[face].indices;
+    let one = |k: usize| (at(f[k]) - at(f[0])).cross(at(f[k + 1]) - at(f[0]));
+    (1..f.len().saturating_sub(1))
+        .map(one)
+        .sum::<DVec3>()
+        .length()
+        / 2.0
+}
+
+/// The node and input that a path of a node tree means.
+fn input_of(path: &str) -> Option<(String, usize)> {
+    let rest = path.strip_prefix("nodes[\"")?;
+    let (name, rest) = rest.split_once("\"].inputs[")?;
+    let (i, field) = rest.split_once(']')?;
+    (field == ".default_value").then_some((name.replace("\\\"", "\""), i.parse().ok()?))
+}
+
+fn tint(l: &At) -> [f64; 3] {
+    let own = [l.f("r"), l.f("g"), l.f("b")].map(|c| c.max(0.0));
+    // By its warmth in degrees, if that is on.
+    if l.has("temperature") && l.n("mode") & (1 << 24) != 0 {
+        let heat = material::heat(l.f("temperature"));
+        return [0, 1, 2].map(|k| own[k] * heat[k]);
+    }
+    own
+}
+
+/// What a modifier sees of other things.
+struct Near<'a, 'l, 'r> {
+    reader: &'r mut Reader<'a, 'l>,
+    of: At<'a>,
+}
+
+impl modify::Others for Near<'_, '_, '_> {
+    fn body(&mut self, of: &At) -> Option<Body> {
+        let of = self.reader.file.again(of);
+        self.reader.whole(&of)
+    }
+
+    fn seen(&self, of: &At) -> DMat4 {
+        let s = &self.reader.stage;
+        let of = self.reader.file.again(of);
+        s.world(&self.of, s.first).inverse() * s.world(&of, s.first)
+    }
+}
+
+/// A rig for those that need only its bones.
+pub(crate) type Bones = std::rc::Rc<Rig>;
