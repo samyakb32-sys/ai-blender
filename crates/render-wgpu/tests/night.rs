@@ -30,6 +30,10 @@ fn sky(rt: &Runtime, scene: &str, lights: Value, look_up: f64) -> Vec<f64> {
     all.extend(lights.as_array().unwrap().clone());
     let r = rt.apply_value(json!({"version":1,"scene":scene,"ops":ops,"outputs":[
         {"kind":"render","camera":"cam","size":[W,W],"preset":"sky"}]}));
+    brightness(rt, r)
+}
+
+fn brightness(rt: &Runtime, r: engine3d_protocol::Response) -> Vec<f64> {
     let v = serde_json::to_value(&r).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     let id = v["outputs"][0]["artifacts"][0]["id"].as_str().unwrap();
@@ -137,4 +141,29 @@ fn the_later_the_darker_and_moonlight_helps() {
     // Below the horizon it gives none.
     let set = floor("e", moon(json!({"elevation_deg":-5})));
     assert!(set < 25.0, "{set}");
+}
+
+#[test]
+fn a_mirror_shows_the_moon_behind_the_camera() {
+    let Some(rt) = runtime() else { return };
+    let seen = |scene: &str, azimuth: f64, size: f64| {
+        let ops = json!([
+            {"op":"mesh.box","id":"b","size":[size,size,0.1]},
+            {"op":"material.create","id":"m","base_color":[1,1,1,1],"metallic":1,"roughness":0},
+            {"op":"node.create","id":"mirror","mesh":"b","material":"m","translation":[0,2,-5]},
+            {"op":"light.moon","id":"moon","elevation_deg":8,"azimuth_deg":azimuth,"size":5},
+            {"op":"camera.look_at","id":"cam","eye":[0,2,5],"target":[0,3.4,-5],
+             "vertical_fov_deg":30}]);
+        let r = rt.apply_value(json!({"version":1,"scene":scene,"ops":ops,"outputs":[
+            {"kind":"render","camera":"cam","size":[W,W],"preset":"sky","quality":"high"}]}));
+        disc(&brightness(&rt, r))
+    };
+    let (at, whole) = seen("a", 180.0, 0.1);
+    let (mirrored, seen) = seen("b", 0.0, 20.0);
+    assert!(whole > 60, "{whole}");
+    assert!((at - mirrored).abs() < 2.0, "{at} {mirrored}");
+    assert!(
+        (seen as f64 / whole as f64 - 1.0).abs() < 0.35,
+        "{seen} {whole}"
+    );
 }

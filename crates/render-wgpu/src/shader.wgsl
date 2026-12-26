@@ -17,7 +17,7 @@ struct Frame {
     light_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
     // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
-    // w = 2: spot light at xyz (cone in light_axis, light_inner);
+    // w = 2: spot light at xyz (cone in light_axis, light_inner; there y: 1 for a fire, 2 for the moon);
     // w = 3: area light with its centre at xyz (sides in light_axis, light_inner)
     light_dir: array<vec4<f32>, 16>,
     // rgb: colour * lux (point: candela, area: cd/m2) * exposure; w: point light range (0:
@@ -1062,7 +1062,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let v_dot_h = max(dot(v, h), 0.0);
         let grazing = pow(1.0 - v_dot_h, 5.0);
         let f = f0 + (1.0 - f0) * grazing;
-        let spec = highlight(a2, n_dot_h, n_dot_l, n_dot_v) * f;
+        // In a mirror the flames themselves are seen, not the lamp in them.
+        let mark = select(0.0, frame.light_inner[i].y, ld.w < 1.5 && (in.object_id >> 16u) > 0u);
+        let flames = mark == 1.0 || (mark == 2.0 && max(f0.r, max(f0.g, f0.b)) > 0.5);
+        let spec = highlight(a2, n_dot_h, n_dot_l, n_dot_v) * f * select(1.0, 0.0, flames && s.rough < 0.08);
         let diff = (1.0 - f) * solid_color / PI;
         var shade = atten;
         if (ld.w < 0.5) {
@@ -1077,7 +1080,8 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             sent = sent + sheen * (sheen_light(coats.z, n_dot_h, n_dot_l, n_dot_v) * (1.0 - coat_f));
         }
         if (coat > 0.0) {
-            let c = highlight(coat_a2, max(dot(side_n, h), 0.0), max(dot(side_n, l), 1e-4), coat_v);
+            var c = highlight(coat_a2, max(dot(side_n, h), 0.0), max(dot(side_n, l), 1e-4), coat_v);
+            c = select(c, 0.0, flames && coat_rough < 0.08);
             sent = sent + coat * (0.04 + 0.96 * grazing) * c;
         }
         let got = sent * n_dot_l * frame.light_color[i].rgb;

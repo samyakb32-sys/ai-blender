@@ -86,6 +86,14 @@ impl<'a> Around<'a> {
         }
     }
 
+    /// How much of the sky no cloud hides.
+    pub fn open(&self, d: Vec3) -> f32 {
+        match self {
+            Around::Sky(map) => map.open(d),
+            _ => 1.0,
+        }
+    }
+
     /// As [`Self::light`] for one of many rays that together see all directions. A little
     /// blurred, so that few rays do for the bright sky next to the sun.
     pub fn sample(&self, d: Vec3) -> Vec3 {
@@ -413,7 +421,16 @@ impl SkyMap {
         [self.sharp[0], self.sharp[1] + BLURRED[1]]
     }
 
+    /// How much of the sky no cloud hides.
+    fn open(&self, d: Vec3) -> f32 {
+        self.whole(d, 0).w
+    }
+
     fn level(&self, d: Vec3, level: usize) -> Vec3 {
+        self.whole(d, level).truncate()
+    }
+
+    fn whole(&self, d: Vec3, level: usize) -> glam::Vec4 {
         let (size, x0, y0) = match level {
             0 => (self.sharp, 0, 0),
             n => (BLURRED, (n - 1) * BLURRED[0], self.sharp[1]),
@@ -426,7 +443,7 @@ impl SkyMap {
         let at = |i: usize, j: usize| {
             let i = (x.floor() as i64 + i as i64).rem_euclid(size[0] as i64) as usize;
             let j = (y as usize + j).min(size[1] - 1);
-            Vec3::from_slice(&self.data[(y0 + j) * self.sharp[0] + x0 + i][..3])
+            glam::Vec4::from_array(self.data[(y0 + j) * self.sharp[0] + x0 + i])
         };
         let across = |j| at(0, j).lerp(at(1, j), fx);
         across(0).lerp(across(1), fy)

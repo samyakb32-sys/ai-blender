@@ -673,8 +673,12 @@ impl Tracer<'_> {
                     let k = sheen_light(b.sheen_rough, s.n.dot(h).clamp(0.0, 1.0), nl, nv);
                     c += b.sheen * (k * nl);
                 }
-                c += glossy(s.n, b.v, l.dir, b.rough, b.f0).0 * b.gloss;
-                if b.lacquer > 0.0 {
+                if !(self.beyond.shows(i, b.f0) && b.rough < ROUGH) {
+                    c += glossy(s.n, b.v, l.dir, b.rough, b.f0).0 * b.gloss;
+                }
+                if b.lacquer > 0.0
+                    && !(self.beyond.shows(i, Vec3::splat(0.04)) && b.lacquer_rough < ROUGH)
+                {
                     let f0 = Vec3::splat(0.04);
                     c += glossy(s.even, b.v, l.dir, b.lacquer_rough, f0).0 * b.lacquer;
                 }
@@ -833,9 +837,23 @@ impl Tracer<'_> {
                 let limit = if matt_so_far > 0 { MOST } else { BRIGHTEST };
                 w.light += c.max(Vec3::ZERO) * (limit / most.max(limit));
             };
-            let (h, mut s) = match self.meet(org, dir, &p) {
+            let found = self.meet(org, dir, &p);
+            // What is before the first surface is put over the picture later.
+            if let Some(m) = self.beyond.smoke.filter(|_| !first) {
+                let far = match &found {
+                    Ok((h, _)) => h.t,
+                    Err(lamp) => lamp.map_or(f32::INFINITY, |l| l.1),
+                };
+                let (light, left) = m.along(org, dir, far, matt_so_far > 0);
+                add(&mut w, t * light);
+                t *= left;
+                if left < 1e-3 {
+                    break;
+                }
+            }
+            let (h, mut s) = match found {
                 Ok(m) => m,
-                Err(Some(c)) => {
+                Err(Some((c, _))) => {
                     add(&mut w, t * c);
                     break;
                 }
@@ -847,7 +865,7 @@ impl Tracer<'_> {
                         w.albedo = t;
                     }
                     if p.straight || last.is_none() {
-                        add(&mut w, t * self.nothing(org, dir, p.straight));
+                        add(&mut w, t * self.nothing(org, dir, &p));
                         break;
                     }
                     let own = last.unwrap_or(0.0);
@@ -868,7 +886,7 @@ impl Tracer<'_> {
                 if !noted {
                     w.albedo = t;
                 }
-                add(&mut w, t * self.nothing(org, dir, true));
+                add(&mut w, t * self.nothing(org, dir, &p));
                 break;
             }
             match p.inside.object() {
@@ -911,10 +929,7 @@ impl Tracer<'_> {
                     t *= land * s.cover / photo.open.max(Vec3::splat(1e-6));
                 }
                 _ if s.cover < 1.0 => {
-                    add(
-                        &mut w,
-                        t * self.nothing(org, dir, p.straight) * (1.0 - s.cover),
-                    );
+                    add(&mut w, t * self.nothing(org, dir, &p) * (1.0 - s.cover));
                     t *= s.cover;
                 }
                 _ => {}

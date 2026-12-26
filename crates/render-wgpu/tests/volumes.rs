@@ -150,3 +150,45 @@ fn smoke_shows_before_an_empty_background() {
     assert!(p.green(0.5, 0.35) > 60.0, "{}", p.green(0.5, 0.35));
     assert!(p.green(0.05, 0.05) < 2.0);
 }
+
+#[test]
+fn flames_show_in_mirrors_and_through_glass() {
+    let Some(rt) = runtime() else { return };
+    let base = json!([
+        {"op": "light.directional", "id": "sun", "direction": [0, -1, 0], "lux": DARK},
+        {"op": "camera.look_at", "id": "cam", "eye": [0, 1, 3], "target": [0, 1, 0],
+            "vertical_fov_deg": 30},
+        {"op": "mesh.box", "id": "b", "size": [6, 6, 0.1]}]);
+    let fire = |z: f64| {
+        json!({"op": "volume.smoke", "id": "v", "detail": 20, "to": 0, "lead_in": 0.5,
+            "sources": [{"at": [0, 0.5, z], "radius": 0.5, "fire": 1, "smoke": 0}]})
+    };
+    let mirror = json!([
+        {"op": "material.create", "id": "m", "base_color": [1, 1, 1, 1], "metallic": 1,
+            "roughness": 0},
+        {"op": "node.create", "id": "wall", "mesh": "b", "material": "m",
+            "translation": [0, 1, -1]}]);
+    let glass = json!([
+        {"op": "material.create", "id": "g", "base_color": [1, 1, 1, 1], "roughness": 0,
+            "transmission": 1},
+        {"op": "node.create", "id": "pane", "mesh": "b", "material": "g",
+            "translation": [0, 1, 1]}]);
+    let red = |more: &Value, fire: Option<Value>, look: Value| {
+        let mut ops = base.as_array().unwrap().clone();
+        ops.extend(more.as_array().unwrap().clone());
+        ops.extend(fire);
+        shot(&rt, ops, look).at(80, 80)[0]
+    };
+    for look in [
+        json!({"quality": "high"}),
+        json!({"quality": "final", "samples": 16}),
+    ] {
+        let free = red(&json!([]), Some(fire(-1.0)), look.clone());
+        let through = red(&glass, Some(fire(-1.0)), look.clone());
+        assert!(free > 100.0 && through > 0.7 * free, "{free} {through}");
+        // The fire is behind the camera.
+        let dark = red(&mirror, None, look.clone());
+        let seen = red(&mirror, Some(fire(5.0)), look.clone());
+        assert!(seen > dark + 80.0, "{look}: {dark} {seen}");
+    }
+}

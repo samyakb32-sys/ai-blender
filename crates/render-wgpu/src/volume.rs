@@ -193,6 +193,75 @@ impl Medium {
         sum
     }
 
+    /// The light smoke and fire send along a ray that goes `max` metres, and the share of the
+    /// light from its end that they let through. `coarse`: with half the steps, and without the flames, whose light
+    /// comes from a lamp in them.
+    pub fn along(&self, org: Vec3, dir: Vec3, max: f32, coarse: bool) -> (Vec3, f32) {
+        let spans: Vec<(&Part, f32, f32)> = self
+            .parts
+            .iter()
+            .filter_map(|p| {
+                let (from, to) = span(p.min, p.max, org, dir);
+                let (from, to) = (from.max(0.0), to.min(max));
+                (from < to).then_some((p, from, to))
+            })
+            .collect();
+        let (mut light, mut left) = (Vec3::ZERO, 1.0f32);
+        let Some(mut t) = spans.iter().map(|s| s.1).reduce(f32::min) else {
+            return (light, left);
+        };
+        let end = spans.iter().map(|s| s.2).fold(0.0, f32::max);
+        let most = (end - t) / 400.0;
+        while t < end && left > 1e-3 {
+            let inside = |s: &&(&Part, f32, f32)| t >= s.1 && t < s.2;
+            let Some(cell) = spans
+                .iter()
+                .filter(inside)
+                .map(|s| s.0.cell)
+                .reduce(f32::min)
+            else {
+                // Between two of them.
+                let next = spans.iter().map(|s| s.1).filter(|from| *from > t);
+                match next.reduce(f32::min) {
+                    Some(from) => t = from,
+                    None => break,
+                }
+                continue;
+            };
+            let step = (cell * if coarse { 2.0 } else { 1.0 })
+                .max(most)
+                .min(end - t)
+                .max(1e-5);
+            let x = org + dir * (t + 0.5 * step);
+            let (mut dense, mut sent) = (0.0, Vec3::ZERO);
+            for (p, ..) in spans.iter().filter(inside) {
+                let q = (x - p.min) / p.cell;
+                let d = if coarse {
+                    p.wide.at(q / 2.0)
+                } else {
+                    p.dense.at(q)
+                };
+                if d > 0.0 {
+                    dense += d;
+                    sent += p.lit.at(q / p.lit_by as f32) * d;
+                }
+                if !(p.fire.v.is_empty() || coarse) {
+                    sent += p.fire.at(q);
+                }
+            }
+            let through = (-dense * step).exp();
+            let sum = if dense * step > 1e-4 {
+                (1.0 - through) / dense
+            } else {
+                step
+            };
+            light += sent * (left * sum);
+            left *= through;
+            t += step;
+        }
+        (light, left)
+    }
+
     /// The fires as lamps, one per burning volume.
     pub fn fire(volume: &Volume, frame: i64) -> Option<Fire> {
         let m = Medium::new(std::iter::once(volume), frame)?;

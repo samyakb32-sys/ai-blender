@@ -290,8 +290,7 @@ at whatever they meet, as Blender's Cycles does, and then takes out the noise th
   levels apart on average with 256 samples, 6.8 at the worst hundredth of the pixels (`high`: 2.1 and 15.4).
 - Limits: light is gathered only by glass and polished metal up to 24 m across, the 48 largest,
   and only from lamps, the sun and glowing things, not from the sky. Thin sheets (window panes)
-  let light straight through. Smoke and fire are laid over the picture and do not show in mirrors or
-  glass, nor do the moon and stars. Leaves of far trees are thinned to what the picture can show. After a
+  let light straight through. Smoke is lit as `high` lights it. Leaves of far trees are thinned to what the picture can show. After a
   few turns a path ends in the bounced light that `high` uses. `samples` needs `final`, and `drawn` looks
   have no paths.
 
@@ -1771,8 +1770,8 @@ keyframes take them. They are not pushed back.
 - Flames and their light come out equally bright at any exposure; `fire` sets how strong they are.
 - A scene without lights keeps its default light even with a fire in it: for a night, add a dim
   one and set `exposure_ev100` to about 7.
-- Not there yet: smoke seen in mirrors, in reflections and through glass, smoke that glass
-  colours, and a volume format to export (glTF has none; the export says so).
+- With `quality: "high"` smoke and flames show in mirrors, on water and through glass.
+- Not there yet: smoke in things too rough to mirror, and a volume format to export (glTF has none; the export says so).
 
 ### Particles: sparks, rain, snow, confetti
 
@@ -1944,8 +1943,11 @@ for all pictures that show it, but with `wind` for every picture.
 - Dim skies stay dim: a picture at dusk or by night comes out up to two stops darker than one by
   day, so that lit windows and lamps stand out. `exposure_ev100` sets it yourself.
 - `value.animate` moves the moon with `elevation_deg` and `azimuth_deg`, as it does the sun.
-- Stars are made up, not a map of the real ones. Stars and the disc are seen behind everything,
-  but not in mirrors, water or through glass.
+- Stars are made up, not a map of the real ones. Stars and the disc are seen behind everything and,
+  with `quality: "high"`, in mirrors, on water and through glass.
+
+![A full moon and a fire on a raft, both mirrored in a lake](docs/images/moonlake.jpg)
+*The same file: moonlight and flames on a lake*
 
 ### Photos of real places (HDRI)
 

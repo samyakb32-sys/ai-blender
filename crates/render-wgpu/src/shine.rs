@@ -406,6 +406,26 @@ struct Bend {
     inside: Inside,
 }
 
+/// What a ray meets: a surface, or the light of a lamp and how far away it is, or nothing.
+type Met = Result<(crate::bvh::Hit, Surface), Option<(Vec3, f32)>>;
+
+/// What stands before and behind the things in the scene.
+#[derive(Clone, Copy, Default)]
+pub struct Beyond<'a> {
+    pub smoke: Option<&'a crate::volume::Medium>,
+    pub heavens: crate::heavens::Heavens,
+    /// Lights that stand for flames: in a mirror the flames themselves are seen.
+    pub burning: &'a [usize],
+}
+
+impl Beyond<'_> {
+    /// Whether a lamp is itself seen in what is smooth, so that it needs no highlight. Water
+    /// and glass glitter in the moon's light, which is brighter than it looks.
+    fn shows(&self, lamp: usize, f0: Vec3) -> bool {
+        self.burning.contains(&lamp) || self.heavens.moon == Some(lamp) && f0.max_element() > 0.5
+    }
+}
+
 /// Everything a ray needs to know.
 pub struct Tracer<'a> {
     scene: &'a Scene,
@@ -420,6 +440,7 @@ pub struct Tracer<'a> {
     eye: glam::Vec4,
     /// Width of a pixel a metre away, and what it is wider everywhere.
     pixel: (f32, f32),
+    beyond: Beyond<'a>,
 }
 
 impl<'a> Tracer<'a> {
@@ -432,9 +453,9 @@ impl<'a> Tracer<'a> {
         light: &'a Lighting<'a>,
         around: &'a Around,
         tonemap: Tonemap,
-        background: Option<[f64; 3]>,
-        bare_floor: bool,
+        (background, bare_floor): (Option<[f64; 3]>, bool),
         (eye, pixel): (glam::Vec4, (f32, f32)),
+        beyond: Beyond<'a>,
     ) -> Tracer<'a> {
         Tracer {
             scene,
@@ -444,6 +465,7 @@ impl<'a> Tracer<'a> {
             bare_floor,
             eye,
             pixel,
+            beyond,
             background: background.map(|b| {
                 Vec3::from_array(b.map(|c| {
                     // Just short of white, which stands for any amount of light: tinted glass
@@ -960,12 +982,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// The surface a ray meets first, or the light of a lamp it runs into, or nothing.
-    fn meet(
-        &self,
-        org: Vec3,
-        dir: Vec3,
-        p: &Path,
-    ) -> Result<(crate::bvh::Hit, Surface), Option<Vec3>> {
+    fn meet(&self, org: Vec3, dir: Vec3, p: &Path) -> Met {
         let hit = self.scene.trace_past(org, dir, |h| {
             if p.gone > 0 && self.scene.object(h.tri).source.fade.0 == p.gone {
                 return true;
@@ -980,13 +997,13 @@ impl<'a> Tracer<'a> {
             let far = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
             let lights = self.light.panels.iter().flatten();
             let met = lights.filter_map(|l| l.hit(org, dir).map(|t| (t, l.light)));
-            if let Some((_, c)) = met
+            if let Some((t, c)) = met
                 .filter(|(t, _)| *t < far)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
             {
                 // Few of the rays from a rough surface would find it.
                 let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
-                return Err(Some(c.min(Vec3::splat(most))));
+                return Err(Some((c.min(Vec3::splat(most)), t)));
             }
         }
         let mut h = hit.ok_or(None)?;
@@ -1013,10 +1030,27 @@ impl<'a> Tracer<'a> {
 
     /// Light a ray brings back.
     fn follow(&self, org: Vec3, dir: Vec3, p: Path) -> Vec3 {
-        let (h, s) = match self.meet(org, dir, &p) {
+        let met = self.meet(org, dir, &p);
+        let Some(m) = self.beyond.smoke else {
+            return self.brought(org, dir, p, met);
+        };
+        let far = match &met {
+            Ok((h, _)) => h.t,
+            Err(lamp) => lamp.map_or(f32::INFINITY, |l| l.1),
+        };
+        let (light, left) = m.along(org, dir, far, p.rough >= ROUGH);
+        if left < 1e-3 {
+            return light;
+        }
+        self.brought(org, dir, p, met) * left + light
+    }
+
+    /// The same without smoke on the way.
+    fn brought(&self, org: Vec3, dir: Vec3, p: Path, met: Met) -> Vec3 {
+        let (h, s) = match met {
             Ok(met) => met,
-            Err(Some(light)) => return light,
-            Err(None) => return self.nothing(org, dir, p.straight),
+            Err(Some((light, _))) => return light,
+            Err(None) => return self.nothing(org, dir, &p),
         };
         let p = Path {
             crossed: p.crossed.and((s.object, s.front), h.t),
@@ -1025,7 +1059,7 @@ impl<'a> Tracer<'a> {
         // Out of the bottom of a glass that stands on it the floor is still seen.
         let bare = self.bare_floor && p.straight && p.inside.object().is_none();
         if bare && self.scene.object(h.tri).ground {
-            return self.nothing(org, dir, true);
+            return self.nothing(org, dir, &p);
         }
         let mut c = self.shade(&s, dir, p);
         if let Some(k) = p.inside.object().and_then(|o| {
@@ -1052,7 +1086,7 @@ impl<'a> Tracer<'a> {
         if s.cover >= 1.0 {
             return c;
         }
-        let behind = self.nothing(org, dir, p.straight);
+        let behind = self.nothing(org, dir, &p);
         if !p.straight {
             return behind.lerp(c, s.cover);
         }
@@ -1065,11 +1099,17 @@ impl<'a> Tracer<'a> {
     }
 
     /// What is seen where there is no surface.
-    fn nothing(&self, org: Vec3, dir: Vec3, straight: bool) -> Vec3 {
-        if let Some(b) = self.background.filter(|_| straight) {
+    fn nothing(&self, org: Vec3, dir: Vec3, p: &Path) -> Vec3 {
+        if let Some(b) = self.background.filter(|_| p.straight) {
             b
         } else {
-            let c = self.light.around.light(dir, 0.0) * self.light.env;
+            let mut c = self.light.around.light(dir, 0.0) * self.light.env;
+            // Rough things show no more than their glow, which the lamps' own light makes.
+            if p.rough < 0.1 {
+                let px = (0.7 * self.pixel.0).max(2e-4) + p.rough * p.rough;
+                let open = self.light.around.open(dir);
+                c = self.beyond.heavens.seen(c, dir, px, open, p.straight);
+            }
             let through = self.light.air.through(org, dir, f32::INFINITY);
             if through < 1.0 {
                 return self.air_light(dir).lerp(c, through);
@@ -1460,7 +1500,14 @@ impl<'a> Tracer<'a> {
             if n_dot_l <= 0.0 || l.light == Vec3::ZERO || s.geo.dot(l.dir) <= 0.0 {
                 continue;
             }
-            let h = (l.dir + v).normalize();
+            // In what is smooth, a bulb shows as one light, not as the place asked for its shadow.
+            let smooth = s.rough.max(p.rough) < ROUGH;
+            let to = if smooth {
+                self.light.arriving(i, s.pos, (0.0, 0.0)).dir
+            } else {
+                l.dir
+            };
+            let h = (to + v).normalize_or(n);
             let dd = n.dot(h).max(0.0).powi(2) * (a2 - 1.0) + 1.0;
             let d = a2 / (std::f32::consts::PI * dd * dd);
             let vis = 0.5
@@ -1468,7 +1515,10 @@ impl<'a> Tracer<'a> {
                     + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
             let f = f0 + (Vec3::ONE - f0) * (1.0 - v.dot(h).max(0.0)).powi(5);
             let k = l.light * n_dot_l;
-            let shine = (f * (d * vis) * k).min(Vec3::splat(most));
+            let mut shine = (f * (d * vis) * k).min(Vec3::splat(most));
+            if smooth && self.beyond.shows(i, f0) {
+                shine = Vec3::ZERO;
+            }
             let k = (Vec3::ONE - f) * diffuse * std::f32::consts::FRAC_1_PI * k + shine;
             c += k * self.scene.lit(s.pos, s.geo, i, &l, self.light);
         }

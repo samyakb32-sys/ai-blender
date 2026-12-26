@@ -36,6 +36,7 @@ mod glow;
 mod gpu;
 mod grade;
 mod haze;
+mod heavens;
 mod output;
 mod photo;
 mod prep;
@@ -978,6 +979,9 @@ fn render(
                 if let Some(m) = &mut medium {
                     m.light(&lighting, world.as_ref());
                 }
+                let medium = medium;
+                let burning: Vec<usize> = fires.iter().map(|f| f.0).collect();
+                let heavens = heavens::Heavens::new(&lights, &around, exposure);
                 let (traced, near_light) = match &world {
                     Some(world) if paths.is_some() => {
                         // What is seen gets its light from paths; they end in what is known here.
@@ -1060,9 +1064,13 @@ fn render(
                             &lighting,
                             &near_light,
                             job.tonemap,
-                            background,
-                            job.transparent,
+                            (background, job.transparent),
                             (eye, pixel),
+                            shine::Beyond {
+                                smoke: medium.as_ref(),
+                                heavens,
+                                burning: &burning,
+                            },
                         )
                     });
                     let shine = tracer.as_ref().filter(|_| paths.is_none()).and_then(|t| {
@@ -1072,7 +1080,6 @@ fn render(
                     let seen = medium.as_ref().and_then(|m| {
                         let seen = m.view(view, cam.projection(aspect), [w, h])?;
                         let shade = world.as_ref().map(|world| {
-                            let burning: Vec<usize> = fires.iter().map(|f| f.0).collect();
                             let camera = (view, cam.projection(aspect));
                             m.shades(camera, [w, h], &lighting, world, &burning)
                         });
@@ -1106,6 +1113,8 @@ fn render(
                         shine_at: shine.as_ref().map(|s| s.at),
                         lamp_shadows: &lamp_shadows,
                         air,
+                        heavens,
+                        burning: &burning,
                         gi_texel: gi.map_or(0, |_| gi::TEXEL * ss),
                         traced_panels,
                         background,
@@ -1203,7 +1212,6 @@ fn render(
                         }
                     });
                     let whole_picture = tracer.as_ref().zip(paths).map(|(t, samples)| {
-                        let burning: Vec<usize> = fires.iter().map(|f| f.0).collect();
                         let smoke = medium.as_ref().map(|m| (m, &burning[..]));
                         let open = lens.map(|l| {
                             let (radius, focus) = l.opening();

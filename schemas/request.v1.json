@@ -8835,6 +8835,14 @@
                 "null"
               ]
             },
+            "stripes": {
+              "description": "How dark the stripes of a tabby are, 0 to 1. Default 0.6 for a cat without a `color` of its\nown, else 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "weight": {
               "description": "-1 (thin) to 1 (heavy).",
               "format": "double",

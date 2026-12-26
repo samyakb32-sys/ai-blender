@@ -941,6 +941,10 @@ pub struct ViewSetup<'a> {
     /// Shadow maps of directional lights in use.
     pub sun_shadows: &'a [SunShadow],
     pub air: crate::haze::Air,
+    /// The lights that stand for flames.
+    pub burning: &'a [usize],
+    /// Sun, moon and stars.
+    pub heavens: crate::heavens::Heavens,
     /// Corner of the image of traced reflections and glass, if there is one.
     pub shine_at: Option<[u32; 2]>,
     /// 16-tap Poisson shadow filter instead of 3x3 (`quality: "high"`).
@@ -983,8 +987,14 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
     u.camera_pos = v.eye.as_vec4().to_array();
     for (i, l) in v.lights.iter().enumerate() {
         u.light_dir[i] = match l.kind {
-            LightKind::Directional(d) => d.as_vec3().extend(0.0).to_array(),
-            LightKind::Point(p) => p.as_vec3().extend(1.0).to_array(),
+            LightKind::Directional(d) => {
+                u.light_inner[i][1] = 2.0 * f32::from(v.heavens.moon == Some(i));
+                d.as_vec3().extend(0.0).to_array()
+            }
+            LightKind::Point(p) => {
+                u.light_inner[i][1] = f32::from(v.burning.contains(&i));
+                p.as_vec3().extend(1.0).to_array()
+            }
             LightKind::Spot {
                 pos,
                 dir,
@@ -1043,42 +1053,13 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
         u.rays = rays.as_mat4().to_cols_array_2d();
         let photo = v.around.photo();
         u.disc_dir[3] = f32::from(photo.is_some());
-        let suns = v.lights.iter().filter(|l| l.is_sun());
-        let suns = suns.filter_map(|l| Some((l, l.sun_dir()?)));
-        // A photo shows only its own.
-        let suns = suns.filter(|(_, d)| {
-            photo.is_none_or(|p| p.to_sun.is_some_and(|s| s.dot(-d.as_vec3()) > 0.999_999))
-        });
-        if let Some((l, d)) = suns.max_by(|a, b| a.0.intensity.total_cmp(&b.0.intensity)) {
-            u.disc_dir = (-d).as_vec3().extend(u.disc_dir[3]).to_array();
-            // Half a degree wide.
-            let bright = l.intensity / 6.8e-5 * v.exposure;
-            u.disc_color = [0, 1, 2, 3]
-                .map(|k| *l.color.get(k).unwrap_or(&0.0) * bright)
-                .map(|c| c.min(1e6) as f32);
+        if let Some((to, light)) = v.heavens.sun {
+            u.disc_dir = to.extend(u.disc_dir[3]).to_array();
+            u.disc_color = light.extend(0.0).to_array();
         }
-    }
-    if v.background.is_none() && v.around.code() > 2.5 && v.around.photo().is_none() {
-        let sun = strongest_sun(v.lights).and_then(RenderLight::sun_dir);
-        let low = sun.map_or(0.0, |d| d.y.clamp(-1.0, 1.0).asin().to_degrees());
-        // The first stars show when the sun is four degrees down.
-        let dark = ((low - 4.0) / 9.0).clamp(0.0, 1.0);
-        let dark = dark * dark * (3.0 - 2.0 * dark);
-        u.night[0] = dark as f32;
-        if let Some((l, m, d)) =
-            brightest_moon(v.lights).and_then(|l| Some((l, l.moon?, l.sun_dir()?)))
-        {
-            // Stars close to a bright moon's light are lost in it.
-            u.night[0] *= 1.0 - 0.5 * m.lit.abs() as f32;
-            u.moon_dir = (-d).as_vec3().extend(m.lit as f32).to_array();
-            // As bright as grey rock in the sun, but by night no brighter than can be shown
-            // with its spots.
-            let shown = (4000.0 * v.exposure).min(0.95);
-            let blue = DVec3::new(0.62, 0.78, 1.0);
-            let color = DVec3::from_array(l.color) / blue;
-            let color = color / color.max_element() * shown;
-            u.moon_color = color.as_vec3().extend(m.size as f32).to_array();
-        }
+        u.night[0] = v.heavens.stars;
+        u.moon_dir = v.heavens.moon_dir.to_array();
+        u.moon_color = v.heavens.moon_color.to_array();
     }
     if let Some([x, y]) = v.shine_at {
         u.gi[1..].copy_from_slice(&[1.0, x as f32, y as f32]);

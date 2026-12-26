@@ -118,7 +118,7 @@ of juice is within 7 levels on average.
 
 Known gaps against Blender: caustics (light focused by glass or mirrors) only at `final` and only from lamps and glowing things, not from the sky, fades only in our own pictures and films, area lights
 are rectangles only (at most 16 lights, all lamps and up to four suns casting shadows). Physics has rigid bodies, joints, cloth and
-liquids that things float in, soft bodies, things that break, smoke and fire, but pieces do not break again, and soft bodies and cloth do not meet liquid. Smoke does not show in mirrors or through glass. Loose hair strands sway in the wind; only the hair of ready-made characters swings. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
+liquids that things float in, soft bodies, things that break, smoke and fire, but pieces do not break again, and soft bodies and cloth do not meet liquid. Loose hair strands sway in the wind; only the hair of ready-made characters swings. Particles do not push each other. Depth of field and motion blur work on the finished picture. Not started:
 hand-made UV seams, and a user interface.
 
 ## Measured performance (software rendering, no hardware GPU on the build machine)
