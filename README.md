@@ -1960,8 +1960,8 @@ the woman was rendered before a green wall, which `key` takes out.*
   when they are seen. With `gif`, `apng` or `video` that is a moving picture.
 - The shots of a `film` take the same `layers`, under their titles: logos, a second view in the corner, a host in front
   of a green screen. There frames count from the start of the shot.
-- What no layer covers is see-through in a PNG. Videos cannot be read as layers yet (GIFs can), and `only` does not know
-  blur: with `focus` or `motion_blur` its edges stay sharp.
+- What no layer covers is see-through in a PNG. `only` does not know blur: with `focus` or `motion_blur` its edges stay
+  sharp.
 
 ## Things in real films and photos
 
@@ -1972,21 +1972,20 @@ it came. Below, a car in a single photo. (The yard was filmed in this engine too
 `camera.track` finds how the camera of a film moved, and its lens, from the pictures alone: what Blender's Movie Clip
 Editor does, in one step. What stands in the scene then stays in its place in the film.
 
-```bash
-ffmpeg -i clip.mp4 clip/%04d.jpg
-```
-
 ```json
-{"op":"texture.create","id":"clip","frames":["clip/*.jpg"],"fps":30},
+{"op":"texture.create","id":"clip","path":"clip.mp4"},
 {"op":"camera.track","id":"shot","texture":"clip","height":1.6,"marks":{"spot":[0.4,0.8]}},
 {"op":"model.create","id":"car","kind":"car","parent":"spot"}
 ```
 
 ```json
 {"kind":"compose","path":"out","size":[1280,720],"video":{"from":0,"to":89},"layers":[
-  {"texture":"clip"},
+  {"picture":"clip.mp4"},
   {"camera":"shot","transparent":true,"look":{"ground":true,"preset":"sky"}}]}
 ```
+
+- Tracking looks at pictures of up to 1024 pixels, which is plenty; the `picture` layer shows the film in full size. A film
+  as single pictures works too: `"frames":["clip/*.jpg"],"fps":30`.
 
 - The floor is found by itself and becomes y = 0. Pictures do not say how large things are, so `height` (of the camera
   at first, default 1.5 m) does, or a `length` that is known.
@@ -2005,6 +2004,28 @@ ffmpeg -i clip.mp4 clip/%04d.jpg
   lens distortion and moving people, and were not available to test with. Lens distortion is not corrected. One shot at
   a time, up to 600 pictures; most of what is seen must stand still.
 - Things stand in front of all that is in the film. For something in front of them cut it out with `mask` or `key`.
+
+## Videos of your own
+
+![A running dog with a name plate; the clip in a frame over its own blurred grey copy; the clip plays on a television in a room](docs/images/videos.jpg)
+*`examples/videos.jsonl`: a clip is cut, titled, framed and shown on a television, with its sound*
+
+A video (.mp4, .mov, .webm, .mkv, .avi) goes wherever a picture or a sound goes:
+
+| Where | How |
+|---|---|
+| on a screen, a wall, a sign | `texture.create` with `path`; `start` and `seconds` take a part, `fps` fewer pictures, `from` the scene's frame at which it begins, `once` stops it at its end |
+| in a picture or film, under words, in a corner | a layer with `"picture":"clip.mp4"`, `"start":4.5` seconds into it; it begins when the layer is first seen. All that layers can do works: `key` for green screens, `crop`, `corners`, `grade`, `keys` |
+| its sound in a `film` | `"sound":[{"file":"clip.mp4","skip":4.5}]` |
+| to put things into it | `camera.track` (section above) |
+
+To cut a video, make a film whose shots are a `color` with the clip as only layer, each with its `start` and `seconds`.
+
+- The program [`ffmpeg`](https://ffmpeg.org) reads the files and has to be installed (`apt-get install ffmpeg`,
+  `brew install ffmpeg`, `winget install ffmpeg`); it runs as a process of its own. Without it everything else works.
+- Videos with more than 30 pictures a second are read with 30. A texture holds at most 600 pictures and 160 million
+  pixels (20 s at 688 x 387, 9 s at 1024 x 576, which is the usual size); a layer 1800 pictures in the size it is seen at.
+- Videos that phones film in HDR come out paler than on the phone: their brightness is not converted.
 
 ## Films: several shots with sound
 
@@ -2040,7 +2061,7 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
   e.g. Chinese. `at:[0.7,0.2]` puts one anywhere (shares of the width and height), with `align`.
 - `"draft":true` makes a quick version to judge cuts and titles by: half the size, every third picture, `standard`. While a
   film is being made, a line about how far it is goes to stderr every five seconds.
-- A sound is one of `make`, `tune` and `file` (.wav, .mp3, .ogg under the asset root).
+- A sound is one of `make`, `tune` and `file` (.wav, .mp3, .ogg or a video under the asset root).
   - `make`, once: step, thud, knock, clang, glass, crash, pop, click, beep, bell, whoosh, splash,
     boom; going on: wind, rain, fire, water, engine, night, birds. They are worked out from
     filtered noise and dying tones: clear enough to tell what happens, but a recording sounds

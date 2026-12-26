@@ -2530,12 +2530,20 @@ pub struct TextureCreate {
     pub pixels: Option<u32>,
     /// Pictures that follow one another (files under the asset root), for a screen, a sign, a
     /// flame: at most 600. `["clip/*.jpg"]` takes all such files in the order of their numbers.
-    /// An animated GIF or PNG in `path` moves by itself.
+    /// An animated GIF or PNG in `path` moves by itself, and so does a video (.mp4, .mov, .webm,
+    /// .mkv, .avi), for which the program `ffmpeg` has to be installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<Vec<String>>,
-    /// Pictures per second. Default: as the file says, 12 for `frames`.
+    /// Pictures per second. Default: as the file says, 12 for `frames`. A video keeps its speed:
+    /// this many pictures of each of its seconds are taken, by default its own, at most 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
+    /// Of a video: the second in it at which to start, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
+    /// Of a video: how much of it to take. Default: to its end, at most 600 pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
     /// The scene's frame at which a moving picture starts, default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<i64>,
@@ -3969,8 +3977,8 @@ pub struct TrackLength {
 /// `compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out
 /// looking along -Z. With one photo it finds the camera from `rect` or `horizon`.
 ///
-/// The film is a moving picture of `texture.create`: `frames: ["clip/*.jpg"]` with its `fps`
-/// (`ffmpeg -i clip.mp4 clip/%04d.jpg` makes them), one shot without cuts, up to 600 pictures.
+/// The film is a moving picture of `texture.create`: `path: "clip.mp4"`, or `frames:
+/// ["clip/*.jpg"]` with its `fps`; one shot without cuts, up to 600 pictures.
 /// To aim a camera at something of the scene use `constraint.look_at`.
 ///
 /// All places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the
@@ -6682,9 +6690,14 @@ pub struct Layer {
     /// With `camera`: always this frame of the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
-    /// A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move.
+    /// A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move, and so
+    /// do videos (.mp4, .mov, .webm, .mkv, .avi; the program `ffmpeg` reads them), which play from
+    /// the layer's `from` on and stay at their last picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
+    /// With a video as `picture`: the second in it at which to start, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
     /// A texture of the scene, by its ID; moving ones move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
@@ -6983,7 +6996,8 @@ pub struct Sound {
     /// For `say`: `man` (default), `woman`, `child`, `deep` or `robot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
-    /// A sound file (.wav, .mp3 or .ogg) under the asset root.
+    /// A sound file (.wav, .mp3 or .ogg) under the asset root, or a video, whose sound it is
+    /// (.mp4, .mov...; the program `ffmpeg` reads it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Seconds of the file to leave out at its start.

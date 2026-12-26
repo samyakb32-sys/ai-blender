@@ -195,7 +195,7 @@ pub fn to_srgb(v: f64) -> f64 {
 
 /// Most pictures of a moving one, and most pixels of all of them together.
 pub const MOST_FRAMES: usize = 600;
-const MOST_PIXELS: f64 = 160e6;
+pub const MOST_PIXELS: f64 = 160e6;
 
 /// A picture that follows others: PNG bytes, and how many seconds it stays.
 pub type Still = (Vec<u8>, f64);
@@ -292,21 +292,26 @@ pub fn sequence(
     most: u32,
     seconds: f64,
 ) -> Result<Vec<Still>, String> {
-    let mut size = None;
-    let mut out = Vec::with_capacity(files.len());
-    for (bytes, name) in files {
-        let img = read(bytes, name).map_err(|e| format!("'{name}': {e}"))?;
-        let img = match size {
-            None => fitting(img, most, files.len()),
-            Some((w, h)) if (img.width(), img.height()) != (w, h) => {
-                img.resize_exact(w, h, image::imageops::FilterType::Triangle)
-            }
-            Some(_) => img,
+    let open =
+        |(bytes, name): &(Vec<u8>, String)| read(bytes, name).map_err(|e| format!("'{name}': {e}"));
+    let Some(first) = files.first() else {
+        return Ok(Vec::new());
+    };
+    let first = fitting(open(first)?, most, files.len());
+    let (w, h) = (first.width(), first.height());
+    // Nothing means that it has not been its turn.
+    let out: Vec<Option<Result<Still, String>>> = engine3d_geometry::par::map(files.len(), |i| {
+        let made = || {
+            let img = open(&files[i])?;
+            let img = match (img.width(), img.height()) == (w, h) {
+                true => img,
+                false => img.resize_exact(w, h, image::imageops::FilterType::Triangle),
+            };
+            Ok((plainest(&img)?, seconds))
         };
-        size = Some((img.width(), img.height()));
-        out.push((plainest(&img)?, seconds));
-    }
-    Ok(out)
+        Some(made())
+    });
+    out.into_iter().flatten().collect()
 }
 
 /// Made smaller if it is too large for one of `count`.

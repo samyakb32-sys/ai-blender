@@ -3,7 +3,7 @@
 use crate::compose::{opaque, Kept, Moment, Stack};
 use crate::labels::Plan;
 use crate::titles::{stored, Title};
-use crate::{moving, video, RootLoader, Runtime};
+use crate::{clips, moving, video, RootLoader, Runtime};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
 use engine3d_scene::{constrain, ops::suggest, AssetLoader, Kind, Pose, Scene};
 use engine3d_sound::{encode, file, level_db, made, mix, samples, speech, tune, Stereo, RATE};
@@ -156,9 +156,11 @@ impl Runtime {
                 let part = first..(first + GO).min(cut.n);
                 let mut made = self.part(scene, cut, part.clone(), k, size, &mut carry, result)?;
                 if let Some(layers) = &cut.layers {
-                    let when = |i: usize| Moment {
-                        at: (i - i % cut.hold) as i64,
-                        time: cut.time(i),
+                    let when = |i: usize| {
+                        let at = (i - i % cut.hold) as i64;
+                        // A plain colour shows no moment of the scene, so textures play too.
+                        let time = cut.look.as_ref().map_or(at as f64, |_| cut.time(i));
+                        Moment { at, time }
                     };
                     let when: Vec<Moment> = part.clone().map(when).collect();
                     let laid = self.lay(scene, layers, &when, Some(&made), &mut plates, result)?;
@@ -645,9 +647,13 @@ impl Runtime {
                     let m = "no asset root is configured, so the file cannot be read";
                     return Err(bad("/file", m));
                 };
-                let bytes = RootLoader(root)
-                    .load(name)
-                    .map_err(|e| e.with_path("/file"))?;
+                let root = RootLoader(root);
+                let bytes = if clips::is_video(name) {
+                    root.place(name).and_then(|full| clips::sound(&full, name))
+                } else {
+                    root.load(name)
+                };
+                let bytes = bytes.map_err(|e| e.with_path("/file"))?;
                 let read = file::read(&bytes).map_err(|m| bad("/file", format!("{name}: {m}")))?;
                 files.insert(name, read);
             }

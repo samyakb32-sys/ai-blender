@@ -2333,7 +2333,7 @@
           "description": "A line around it, following its shape, as on stickers and thumbnails."
         },
         "picture": {
-          "description": "A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move.",
+          "description": "A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move, and so\ndo videos (.mp4, .mov, .webm, .mkv, .avi; the program `ffmpeg` reads them), which play from\nthe layer's `from` on and stay at their last picture.",
           "type": [
             "string",
             "null"
@@ -2357,6 +2357,14 @@
             }
           ],
           "description": "A soft shadow on what is below: `true`, or an object with `by`, `blur`, `color` and\n`opacity`."
+        },
+        "start": {
+          "description": "With a video as `picture`: the second in it at which to start, default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "text": {
           "description": "Words; `\\n` starts a new line, long lines are broken to fit `wide` (default 0.9).",
@@ -5555,7 +5563,7 @@
               ]
             },
             "fps": {
-              "description": "Pictures per second. Default: as the file says, 12 for `frames`.",
+              "description": "Pictures per second. Default: as the file says, 12 for `frames`. A video keeps its speed:\nthis many pictures of each of its seconds are taken, by default its own, at most 30.",
               "format": "double",
               "type": [
                 "number",
@@ -5563,7 +5571,7 @@
               ]
             },
             "frames": {
-              "description": "Pictures that follow one another (files under the asset root), for a screen, a sign, a\nflame: at most 600. `[\"clip/*.jpg\"]` takes all such files in the order of their numbers.\nAn animated GIF or PNG in `path` moves by itself.",
+              "description": "Pictures that follow one another (files under the asset root), for a screen, a sign, a\nflame: at most 600. `[\"clip/*.jpg\"]` takes all such files in the order of their numbers.\nAn animated GIF or PNG in `path` moves by itself, and so does a video (.mp4, .mov, .webm,\n.mkv, .avi), for which the program `ffmpeg` has to be installed.",
               "items": {
                 "type": "string"
               },
@@ -5616,6 +5624,22 @@
               "minimum": 0,
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "seconds": {
+              "description": "Of a video: how much of it to take. Default: to its end, at most 600 pictures.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "start": {
+              "description": "Of a video: the second in it at which to start, default 0.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             },
@@ -11017,7 +11041,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Finds how the camera of a real film moved, from its pictures alone, and makes a camera that\nmoves the same way (motion tracking): what is put into the scene then stays in its place when\n`compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out\nlooking along -Z. With one photo it finds the camera from `rect` or `horizon`.\n\nThe film is a moving picture of `texture.create`: `frames: [\"clip/*.jpg\"]` with its `fps`\n(`ffmpeg -i clip.mp4 clip/%04d.jpg` makes them), one shot without cuts, up to 600 pictures.\nTo aim a camera at something of the scene use `constraint.look_at`.\n\nAll places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the\nmiddle.",
+          "description": "Finds how the camera of a real film moved, from its pictures alone, and makes a camera that\nmoves the same way (motion tracking): what is put into the scene then stays in its place when\n`compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out\nlooking along -Z. With one photo it finds the camera from `rect` or `horizon`.\n\nThe film is a moving picture of `texture.create`: `path: \"clip.mp4\"`, or `frames:\n[\"clip/*.jpg\"]` with its `fps`; one shot without cuts, up to 600 pictures.\nTo aim a camera at something of the scene use `constraint.look_at`.\n\nAll places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the\nmiddle.",
           "properties": {
             "frame": {
               "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are\nabout. Default: the film's first.",
@@ -14773,7 +14797,7 @@
           ]
         },
         "file": {
-          "description": "A sound file (.wav, .mp3 or .ogg) under the asset root.",
+          "description": "A sound file (.wav, .mp3 or .ogg) under the asset root, or a video, whose sound it is\n(.mp4, .mov...; the program `ffmpeg` reads it).",
           "type": [
             "string",
             "null"

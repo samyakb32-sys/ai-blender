@@ -131,6 +131,38 @@ pub trait AssetLoader {
         let m = format!("'{pattern}': files cannot be listed here; name each of them");
         Err(ErrorInfo::new(ErrorCode::InvalidValue, m))
     }
+
+    /// The pictures of the video at `path`; nothing if it is no video by its name.
+    fn film(&self, _path: &str, _part: &FilmPart) -> Option<Result<Reel, ErrorInfo>> {
+        None
+    }
+}
+
+/// Which pictures of a video are wanted.
+#[derive(Debug, Clone)]
+pub struct FilmPart {
+    /// Seconds.
+    pub start: f64,
+    pub seconds: Option<f64>,
+    /// Pictures of each second; by itself its own, at most 30.
+    pub fps: Option<f64>,
+    /// Most pictures.
+    pub most: usize,
+    /// Longest side of each, and most pixels of all together.
+    pub side: u32,
+    pub pixels: f64,
+}
+
+/// The pictures of a video.
+#[derive(Debug)]
+pub struct Reel {
+    /// Files (JPEG) of one size.
+    pub stills: Vec<Vec<u8>>,
+    pub fps: f64,
+    /// How long the video is in seconds, if it says so.
+    pub long: Option<f64>,
+    /// There would have been more.
+    pub cut: bool,
 }
 
 /// Loader that refuses every path: only inline data is accepted.
@@ -169,7 +201,14 @@ pub fn apply_op_with(
     match op {
         Op::TextureCreate(o) => {
             new_id(scene, &cx, &o.id)?;
-            let tex = texture(&cx, o, assets).map_err(|e| e.with_id(&o.id))?;
+            let tex = texture(
+                &cx,
+                o,
+                assets,
+                f64::from(scene.fps.0) / f64::from(scene.fps.1),
+                ch,
+            )
+            .map_err(|e| e.with_id(&o.id))?;
             scene.textures.insert(o.id.clone(), tex);
             ch.create(&o.id);
         }
@@ -1928,6 +1967,8 @@ fn texture(
     cx: &Ctx,
     o: &p::TextureCreate,
     assets: &dyn AssetLoader,
+    scene_fps: f64,
+    ch: &mut Changes,
 ) -> Result<TextureAsset, ErrorInfo> {
     let bad = |field: &str, m: String| cx.err(ErrorCode::InvalidValue, field, m);
     let from_svg = |bytes: &[u8], field: &str| geo::decal_ops::svg_png(cx, field, bytes, o.pixels);
@@ -1961,6 +2002,71 @@ fn texture(
         }
         TextureAsset::from_stills(stills, from, o.once.unwrap_or(false)).map_err(|m| bad(field, m))
     };
+    let only = [&o.data_base64, &o.svg].iter().all(|v| v.is_none())
+        && o.pattern.is_none()
+        && o.frames.is_none();
+    let part = FilmPart {
+        start: o.start.unwrap_or(0.0),
+        seconds: o.seconds,
+        fps,
+        most: engine3d_import::image::MOST_FRAMES,
+        side: most,
+        pixels: engine3d_import::image::MOST_PIXELS,
+    };
+    if !(0.0..=1e6).contains(&part.start) {
+        return Err(bad("start", "start must be 0 or more".into()));
+    }
+    if part.seconds.is_some_and(|s| !(s > 0.0 && s <= 1e6)) {
+        return Err(bad("seconds", "seconds must be more than 0".into()));
+    }
+    if let Some(reel) = o
+        .path
+        .as_ref()
+        .filter(|_| only)
+        .and_then(|path| assets.film(path, &part))
+    {
+        let name = o.path.as_deref().unwrap_or_default();
+        let reel = reel.map_err(|mut e| {
+            e.path = Some(format!("/ops/{}/path", cx.index));
+            e.op_index = Some(cx.index);
+            e
+        })?;
+        let count = reel.stills.len();
+        let (each, shown) = (1.0 / reel.fps, count as f64 / reel.fps);
+        let files: Vec<_> = reel
+            .stills
+            .into_iter()
+            .map(|b| (b, name.to_owned()))
+            .collect();
+        let stills = engine3d_import::image::sequence(&files, most, each);
+        let stills = stills.map_err(|m| bad("path", m))?;
+        let asset = TextureAsset::from_stills(stills, from, o.once.unwrap_or(false));
+        let asset = asset.map_err(|m| bad("path", m))?;
+        let mut note = format!(
+            "{}: {count} pictures of {}x{}, {:.4} a second, {shown:.2} s: frames {from} to {}",
+            o.id,
+            asset.width,
+            asset.height,
+            reel.fps,
+            from + (shown * scene_fps).round() as i64 - 1,
+        )
+        .replace(".0000 a second", " a second");
+        if let (true, Some(long)) = (reel.cut, reel.long) {
+            note += &format!(
+                ". The video is {long:.1} s long; start and seconds take another part of it"
+            );
+        }
+        ch.notes.push(note);
+        return Ok(asset);
+    }
+    for (field, there) in [
+        ("start", o.start.is_some()),
+        ("seconds", o.seconds.is_some()),
+    ] {
+        if there {
+            return Err(bad(field, format!("{field} is for a video in `path`")));
+        }
+    }
     let (field, name, bytes) = match (&o.path, &o.data_base64, &o.pattern, &o.svg, &o.frames) {
         (None, None, None, Some(svg), None) => ("svg", "", from_svg(svg.as_bytes(), "svg")?),
         (Some(path), None, None, None, None) => ("path", path.as_str(), load("path", path)?),
@@ -2016,7 +2122,7 @@ fn texture(
     .find(|f| f.1)
     {
         return Err(bad(f.0, "this picture does not move".into())
-            .with_hint("Give an animated GIF or PNG, or several files in `frames`."));
+            .with_hint("Give a video, an animated GIF or PNG, or several files in `frames`."));
     }
     let bytes = if geo::decal_ops::is_svg(&bytes) {
         from_svg(&bytes, field)?

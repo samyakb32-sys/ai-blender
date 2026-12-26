@@ -2,15 +2,17 @@
 
 use crate::plate::{finished, outside, Pic, Place, Plate, Px};
 use crate::titles::{laid_out, stored};
-use crate::{merge_stats, moving, RootLoader, Runtime};
+use crate::{clips, merge_stats, moving, RootLoader, Runtime};
 use engine3d_geometry::text::{Align, FONT};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
-use engine3d_scene::ops::{eased, suggest, with_below};
+use engine3d_scene::ops::{eased, suggest, with_below, FilmPart};
 use engine3d_scene::{model::Film, AssetLoader, Kind, Scene};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 const MOST_LAYERS: usize = 64;
+/// Most pictures of a video that is a layer.
+const MOST_VIDEO: usize = 1800;
 /// Pictures made in one go.
 const GO: usize = 12;
 /// Largest side of what colours and words are drawn at.
@@ -31,30 +33,64 @@ pub struct Moment {
 enum Stills {
     One(Arc<Pic>),
     /// Each with the second at which it goes.
-    Many(Vec<(Arc<Pic>, f64)>, i64, bool),
+    /// Then the frame at which they start, whether they stop at the last, and whether they go by the
+    /// scene's time.
+    Many(Vec<(Leaf, f64)>, i64, bool, bool),
+}
+
+/// A picture of a moving one. Those of a video would fill the memory, so they stay in their files.
+enum Leaf {
+    Ready(Arc<Pic>),
+    File(Vec<u8>),
+}
+
+impl Leaf {
+    fn pic(&self) -> Arc<Pic> {
+        match self {
+            Leaf::Ready(p) => p.clone(),
+            Leaf::File(bytes) => Arc::new(match engine3d_import::image::read(bytes, "") {
+                Ok(i) => Pic::new(
+                    i.width() as usize,
+                    i.height() as usize,
+                    i.to_rgba8().into_raw(),
+                ),
+                Err(_) => Pic::new(1, 1, vec![0; 4]),
+            }),
+        }
+    }
 }
 
 impl Stills {
-    /// The one shown at `time`, and its number.
-    fn at(&self, time: f64, fps: f64) -> (usize, &Arc<Pic>) {
+    /// The number of the one shown at a moment. A file goes by the layers' own time (in a film that
+    /// of the shot), a texture by the scene's.
+    fn which(&self, m: Moment, fps: f64) -> usize {
+        let time = if matches!(self, Stills::Many(_, _, _, true)) {
+            m.time
+        } else {
+            m.at as f64
+        };
         match self {
-            Stills::One(p) => (0, p),
-            Stills::Many(all, from, once) => {
+            Stills::One(_) => 0,
+            Stills::Many(all, from, once, _) => {
                 let long = all.last().map_or(1.0, |l| l.1).max(1e-6);
                 let t = ((time - *from as f64) / fps).max(0.0) + 1e-6;
                 let t = if *once { t.min(long) } else { t % long };
                 let k = all.iter().position(|(_, end)| t < *end);
-                let k = k.unwrap_or(all.len() - 1);
-                (k, &all[k].0)
+                k.unwrap_or(all.len() - 1)
             }
         }
     }
 
-    fn first(&self) -> &Pic {
+    fn pic(&self, k: usize) -> Arc<Pic> {
         match self {
-            Stills::One(p) => p,
-            Stills::Many(all, ..) => &all[0].0,
+            Stills::One(p) => p.clone(),
+            Stills::Many(all, ..) => all[k].0.pic(),
         }
+    }
+
+    /// The one shown at a moment.
+    fn at(&self, m: Moment, fps: f64) -> Arc<Pic> {
+        self.pic(self.which(m, fps))
     }
 }
 
@@ -383,6 +419,7 @@ impl Runtime {
         texture: Option<&str>,
         path: &str,
         need: [f64; 2],
+        play: (f64, i64),
     ) -> Result<Stills, ErrorInfo> {
         let read = |bytes: &[u8], name: &str| -> Result<Arc<Pic>, String> {
             let i = engine3d_import::image::read(bytes, name)?.to_rgba8();
@@ -406,14 +443,39 @@ impl Runtime {
             return match t.film.as_deref() {
                 None => Ok(Stills::One(read(&t.bytes, "").map_err(fault)?)),
                 Some(Film { stills, from, once }) => {
-                    let all = stills.iter().map(|(b, _, end)| Ok((read(b, "")?, *end)));
+                    let all = stills
+                        .iter()
+                        .map(|(b, _, end)| Ok((Leaf::Ready(read(b, "")?), *end)));
                     let all = all.collect::<Result<Vec<_>, String>>().map_err(fault)?;
-                    Ok(Stills::Many(all, *from, *once))
+                    Ok(Stills::Many(all, *from, *once, true))
                 }
             };
         }
         let name = picture.unwrap_or_default();
         let at = format!("{path}/picture");
+        let (start, from) = play;
+        if let Some(root) = self
+            .config
+            .asset_root
+            .as_ref()
+            .filter(|_| clips::is_video(name))
+        {
+            let part = FilmPart {
+                start,
+                seconds: None,
+                fps: None,
+                most: MOST_VIDEO,
+                side: need[0].max(need[1]).clamp(16.0, MOST_SIDE) as u32,
+                pixels: f64::INFINITY,
+            };
+            let full = RootLoader(root).place(name);
+            let reel = full.and_then(|full| clips::read(&full, name, &part));
+            let reel = reel.map_err(|e| e.with_path(&at))?;
+            let end = |k: usize| (k + 1) as f64 / reel.fps;
+            let all = reel.stills.into_iter().enumerate();
+            let all = all.map(|(k, s)| (Leaf::File(s), end(k))).collect();
+            return Ok(Stills::Many(all, from, true, false));
+        }
         let bytes = self.file(name, &at)?;
         let fault = |m: String| bad(at.clone(), format!("{name}: {m}"));
         let start = bytes.iter().find(|b| !b.is_ascii_whitespace() && **b < 128);
@@ -428,10 +490,10 @@ impl Runtime {
             let mut end = 0.0;
             let all = all.iter().map(|(png, long)| {
                 end += long;
-                Ok((read(png, "")?, end))
+                Ok((Leaf::Ready(read(png, "")?), end))
             });
             let all = all.collect::<Result<Vec<_>, String>>().map_err(fault)?;
-            return Ok(Stills::Many(all, 0, false));
+            return Ok(Stills::Many(all, from, false, false));
         }
         Ok(Stills::One(read(&bytes, name).map_err(fault)?))
     }
@@ -497,7 +559,7 @@ impl Runtime {
             return Err(bad(path, m)
                 .with_hint("Give one of camera, picture, texture, text, gradient and color."));
         };
-        let own: [(&str, bool, &str); 9] = [
+        let own: [(&str, bool, &str); 10] = [
             ("look", l.look.is_some(), "camera"),
             ("transparent", l.transparent, "camera"),
             ("only", l.only.is_some(), "camera"),
@@ -507,6 +569,7 @@ impl Runtime {
             ("align", l.align.is_some(), "text"),
             ("font", l.font.is_some(), "text"),
             ("fit", l.fit.is_some(), "picture"),
+            ("start", l.start.is_some(), "picture"),
         ];
         for (field, there, of) in own {
             if there && of != kind && !(of == "picture" && kind == "texture") {
@@ -598,8 +661,10 @@ impl Runtime {
                     l.texture.as_deref(),
                     &path,
                     need,
+                    (l.start.unwrap_or(0.0), l.from.unwrap_or(0)),
                 )?;
-                let (pw, ph) = (s.first().w as f64 * left[0], s.first().h as f64 * left[1]);
+                let first = s.pic(0);
+                let (pw, ph) = (first.w as f64 * left[0], first.h as f64 * left[1]);
                 match (wide, high) {
                     (Some(_), None) => span[1] = span[0] * ph / pw,
                     (None, Some(_)) => span[0] = span[1] * pw / ph,
@@ -677,7 +742,7 @@ impl Runtime {
                     Hole::Box
                 } else {
                     let (a, b) = (m.picture.as_deref(), m.texture.as_deref());
-                    Hole::Stills(self.stills(scene, a, b, &at("/mask"), span)?)
+                    Hole::Stills(self.stills(scene, a, b, &at("/mask"), span, (0.0, 0))?)
                 };
                 Some((hole, soft, m.invert))
             }
@@ -1066,11 +1131,11 @@ impl Runtime {
     ) -> Result<Made, ErrorInfo> {
         let mut still = match &s.source {
             Source::View { frame, .. } => frame.map_or(m.time, |f| f as f64).to_bits(),
-            Source::Stills(p) => p.at(m.time, stack.fps).0 as u64,
+            Source::Stills(p) => p.which(m, stack.fps) as u64,
             Source::Drawn(_) => 0,
         };
         if let Some((Hole::Stills(p), ..)) = &s.hole {
-            still = still.wrapping_mul(1009) ^ p.at(m.time, stack.fps).0 as u64;
+            still = still.wrapping_mul(1009) ^ p.which(m, stack.fps) as u64;
         }
         if let Some((of, made)) = kept.plates[k].take() {
             if of == still {
@@ -1112,7 +1177,7 @@ impl Runtime {
                         }
                         pic
                     }
-                    Source::Stills(all) => (**all.at(m.time, stack.fps).1).clone(),
+                    Source::Stills(all) => Arc::unwrap_or_clone(all.at(m, stack.fps)),
                     Source::Drawn(_) => unreachable!("drawn above"),
                 };
                 if let Some(g) = &s.grade {
@@ -1142,7 +1207,7 @@ impl Runtime {
             plate = plate.blurred(s.blur * fine, !matches!(s.source, Source::Drawn(_)));
         }
         if s.hole.is_some() || s.corners > 0.0 {
-            hole(s, &mut plate, own, |p| p.at(m.time, stack.fps).1.clone());
+            hole(s, &mut plate, own, |p| p.at(m, stack.fps));
         }
         if let Some((width, c)) = s.outline.filter(|o| o.0 > 0.0) {
             plate = plate.outlined(width * fine, c);

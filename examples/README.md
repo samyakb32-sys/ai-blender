@@ -62,6 +62,7 @@ is printed per request.
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `drawings.jsonl` | `drawing.create`: a lesson that draws itself on a blackboard with a piece of chalk at its tip, as GIF and GLB; a pencil sketch, a marker face from an SVG, a brush drawing and a neon sign; a line of one point is rejected |
 | `track.jsonl` | `camera.track`: the camera of a film is found from its pictures; a dog walks and letters stand in it, and a car stands in a single photo; a frame after the end of the film is rejected |
+| `videos.jsonl` | Videos as pictures: a filmed clip is cut, titled, framed and played on a television, with its sound (needs `ffmpeg`; `--assets` is the output folder); a video that is not there is refused |
 | `compose.jsonl` | `compose`: a magazine cover whose title stands behind the car, a grey picture with only the car in colour, and a moving one with a host cut out of a green screen; `only` with a node that is not there is rejected |
 | `labels.jsonl` | `labels`: a torch comes apart and every piece gets its name on a card with a line to it, as picture and GIF; a label for a node that is not there is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |

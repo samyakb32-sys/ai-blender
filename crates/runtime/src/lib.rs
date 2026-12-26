@@ -12,6 +12,7 @@ use engine3d_protocol::{
     self as p, ArtifactRef, ErrorCode, ErrorInfo, Op, OutputRequest, OutputResult, Request,
     Response,
 };
+use engine3d_scene::ops::{FilmPart, Reel};
 use engine3d_scene::{apply_op_with, finish_batch, AssetLoader, Changes, Kind, NoAssets, Scene};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -21,6 +22,7 @@ use std::time::Instant;
 
 mod around;
 pub mod artifacts;
+mod clips;
 mod compose;
 mod film;
 mod labels;
@@ -273,13 +275,19 @@ const MAX_VIDEO_FRAMES: usize = 900;
 /// Largest asset file read.
 const MAX_ASSET_BYTES: u64 = 256 << 20;
 
-impl AssetLoader for RootLoader<'_> {
-    fn load(&self, rel: &str) -> Result<Vec<u8>, ErrorInfo> {
-        let full = resolve_under(self.0, rel).map_err(|mut e| {
+impl RootLoader<'_> {
+    fn place(&self, rel: &str) -> Result<PathBuf, ErrorInfo> {
+        resolve_under(self.0, rel).map_err(|mut e| {
             e.message =
                 format!("asset path '{rel}' must be relative and stay inside the asset root");
             e
-        })?;
+        })
+    }
+}
+
+impl AssetLoader for RootLoader<'_> {
+    fn load(&self, rel: &str) -> Result<Vec<u8>, ErrorInfo> {
+        let full = self.place(rel)?;
         let meta = std::fs::metadata(&full)
             .map_err(|e| ErrorInfo::new(ErrorCode::Io, format!("{rel}: {e}")))?;
         if meta.len() > MAX_ASSET_BYTES {
@@ -344,6 +352,10 @@ impl AssetLoader for RootLoader<'_> {
             _ => format!("{folder}/{n}"),
         };
         Ok(names.into_iter().map(whole).collect())
+    }
+
+    fn film(&self, rel: &str, part: &FilmPart) -> Option<Result<Reel, ErrorInfo>> {
+        clips::is_video(rel).then(|| clips::read(&self.place(rel)?, rel, part))
     }
 }
 
