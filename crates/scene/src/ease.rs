@@ -25,7 +25,7 @@ pub(super) fn stored(way: Ease, turns: bool) -> Interpolation {
 }
 
 /// How far on the way from one key to the next at `u` of the time. `Smooth` here stops at both.
-pub(super) fn share(way: Ease, u: f64) -> f64 {
+pub fn share(way: Ease, u: f64) -> f64 {
     if u >= 1.0 {
         return 1.0;
     }

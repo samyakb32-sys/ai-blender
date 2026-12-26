@@ -5476,6 +5476,7 @@ pub enum OutputRequest {
     Export(ExportRequest),
     Check(CheckRequest),
     Film(FilmRequest),
+    Compose(ComposeRequest),
 }
 
 impl OutputRequest {
@@ -5486,6 +5487,7 @@ impl OutputRequest {
             OutputRequest::Export(_) => "export",
             OutputRequest::Check(_) => "check",
             OutputRequest::Film(_) => "film",
+            OutputRequest::Compose(_) => "compose",
         }
     }
 }
@@ -6526,9 +6528,314 @@ pub struct Shot {
     /// Words over the picture: titles, names, subtitles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<FilmTitle>,
+    /// Laid over the picture, under the titles: a logo, a picture in the picture, a person cut out
+    /// of a green screen; as in `compose`. Their `from`, `to` and `keys` count the frames of the
+    /// film from the start of the shot; layers with a `camera` show the scene as the shot does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
     /// How this shot looks, where it differs from the film's `look`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<RenderSettings>,
+}
+
+/// Pictures laid over one another as one picture, GIF or video: views of the scene, picture
+/// files, words, colours. For posters, covers, thumbnails, slides, things put into a photo,
+/// words behind someone, one thing in colour in a grey picture, green screens.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeRequest {
+    /// Width and height in pixels. Default the scene's, else `[1280,720]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// From the back to the front, at most 64. What none of them covers is see-through (black in a
+    /// video).
+    pub layers: Vec<Layer>,
+    /// Frames to make, default `[0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<i64>>,
+    /// One moving picture (GIF) instead; replaces `frames`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<GifRange>,
+    /// One animated PNG instead, in full colour and with soft edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apng: Option<GifRange>,
+    /// One video (.mp4) instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<GifRange>,
+    /// Colours of the whole, as in `render`: `"film"`, `{"vignette": 0.4}`...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Grade>,
+    /// Include the bytes as base64 in the response.
+    #[serde(default)]
+    pub inline: bool,
+    /// File name prefix under the output root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// One layer. It shows one of: the scene (`camera`), a picture (`picture`, `texture`), words
+/// (`text`), a `gradient`, a plain `color`.
+///
+/// Places and sizes are shares of the whole picture: `at: [0.5, 0.5]` is its middle, `[0, 0]` its
+/// top left corner, `wide: 1` its whole width.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// The scene through this camera, rendered in just the size of the layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    /// How the scene looks here (`preset`, `quality`, `grade`, `drawn`...), as in
+    /// `render.settings`, which fills in the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<RenderSettings>,
+    /// With `camera`: nothing behind the objects; with `ground` in the look, their shadows on
+    /// what is below. To put things into a photo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transparent: bool,
+    /// With `camera`: these nodes and what is below them, cut out of the picture:
+    /// `["car", "wheel_*"]`. Once more over words, they stand in front of the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    /// With `camera`: the picture without the places where these nodes are seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without: Option<Names>,
+    /// With `camera`: always this frame of the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// A texture of the scene, by its ID; moving ones move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    /// Words; `\n` starts a new line, long lines are broken to fit `wide` (default 0.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Height of a capital letter as a share of the picture's height, default 0.1. Words that
+    /// do not fit get smaller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letters: Option<f64>,
+    /// `left`, `center` (default) or `right`: how lines of text line up, and which part of the
+    /// words is at `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<TextAlign>,
+    /// A TrueType or OpenType font file under the asset root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Colour of the words (default white), or of the whole layer: linear RGB 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Colours that run into one another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
+    /// Where the middle of the layer is, default `[0.5,0.5]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// Width as a share of the picture's. With `wide` or `high` alone the other follows from the
+    /// layer's own shape; without both it covers everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f64>,
+    /// Height as a share of the picture's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    /// How a picture of another shape fills `wide` and `high`: `cover` (default; what sticks out
+    /// is cut off), `contain` (all of it is seen) or `stretch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
+    /// Shares cut off its left, top, right and bottom, before it is placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
+    /// Times its size, about its middle. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Degrees, clockwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<f64>,
+    /// Left and right swapped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
+    /// 0 to 1, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// How it mixes with what is below, default `normal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<Blend>,
+    /// Takes one colour out, as of a green screen or a white background: `true` (the colour at
+    /// the picture's rim), or an object with `color`, `strength` and `spill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Key>,
+    /// Round corners: this share of its shorter side, 0 to 0.5 (a square becomes a circle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<f64>,
+    /// Shows only a part, with soft or hard edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
+    /// Out of focus: a share of the picture's height, 0 to 0.2. 0.01 is a little. The edges of
+    /// photos and views without holes stay sharp; `mask: {"soft": 0.2}` softens them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f64>,
+    /// Colours of this layer, as in `render`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Grade>,
+    /// A line around it, following its shape, as on stickers and thumbnails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Outline>,
+    /// A soft shadow on what is below: `true`, or an object with `by`, `blur`, `color` and
+    /// `opacity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<LayerShadow>,
+    /// First and last frame at which it is seen. Default always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Frames in which it fades in after `from` and out before `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<i64>,
+    /// Lets it move: `[{"frame": 0, "at": [-0.2, 0.5]}, {"frame": 20, "at": [0.3, 0.5]}]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<LayerKey>,
+    /// How it gets from key to key, default `ease_in_out`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+}
+
+/// Where a layer is at a frame. What a key leaves out goes on from the keys that have it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayerKey {
+    pub frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    Cover,
+    Contain,
+    Stretch,
+}
+
+/// As in other picture programs: `multiply` and `darken` make darker, `screen`, `add` and
+/// `lighten` brighter (fire, light and smoke on black), `overlay`, `soft_light` and `hard_light`
+/// add contrast (textures), `color` keeps only the light and dark of what is below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Darken,
+    Lighten,
+    Add,
+    Difference,
+    Color,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    /// 2 to 8 colours at even distances: linear RGB 0..1, or RGBA to fade out: `[0,0,0,0]`.
+    pub colors: Vec<Vec<f64>>,
+    /// Degrees: 0 (default) runs from top to bottom, 90 from left to right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    /// From the middle outwards instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round: bool,
+}
+
+/// The colour that is taken out of a picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Key {
+    On(bool),
+    With(KeyLook),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyLook {
+    /// Linear RGB 0..1. Default: the colour at the picture's rim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// 0 to 1, default 0.5. More takes shades of it out too, less keeps more of the subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Takes the light that a coloured screen throws on the subject off again, 0 to 1 (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spill: Option<f64>,
+}
+
+/// Which part of a layer is seen: one of `picture`, `texture`, `gradient` and `oval`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mask {
+    /// A file under the asset root, stretched over the layer: seen where it is white (or, if parts
+    /// of it are see-through, where it is not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// The same with a texture of the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<String>,
+    /// Seen where it is white: `{"colors": [[0,0,0],[1,1,1]]}` fades it in downwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
+    /// The oval that just fits into the layer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oval: bool,
+    /// Softer edges: a share of the layer's shorter side, 0 to 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<f64>,
+    /// Shows the other part.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Outline {
+    /// A share of the picture's height, up to 0.1. Default 0.008.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Linear RGB 0..1, default white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LayerShadow {
+    On(bool),
+    With(ShadowLook),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowLook {
+    /// To the right and down, as shares of the picture's height. Default `[0.006,0.012]`; `[0,0]`
+    /// with a bright colour is a glow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<[f64; 2]>,
+    /// How soft, as a share of the picture's height, 0 to 0.2. Default 0.02.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f64>,
+    /// Linear RGB 0..1, default black.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// 0 to 1, default 0.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 /// Words over a shot, with a soft shadow so that they can be read on anything.

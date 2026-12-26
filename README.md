@@ -1922,6 +1922,46 @@ keyframes take them. They are not pushed back.
   guessed from their surroundings, glass is blurred as its front surface, and mirrors as the mirror.
 - Liquids and smoke have no motion blur; bent paths within one frame count as straight.
 
+## Layers: posters, photos, green screens
+
+![A magazine cover whose title stands behind a red car; the same car as the only thing in colour in a grey picture; a waving woman cut out of a green screen before a blurred view, with her name on a red bar](docs/images/compose.jpg)
+*`examples/compose.jsonl`: three `compose` outputs. Left, nine layers: the car hides part of its own title. Bottom right:
+the woman was rendered before a green wall, which `key` takes out.*
+
+`compose` lays layers over one another: what Blender's compositor and a picture editor do after the render.
+
+```json
+{"kind":"compose","path":"cover","size":[720,960],"layers":[
+  {"camera":"low","look":{"preset":"sky","quality":"high"}},
+  {"text":"VOLT","letters":0.2,"at":[0.5,0.3],"wide":0.94},
+  {"camera":"low","look":{"preset":"sky","quality":"high"},"only":["car"]},
+  {"gradient":{"colors":[[0,0,0,0],[0,0,0,0.85]]},"high":0.4,"at":[0.5,0.8]},
+  {"camera":"close","wide":0.27,"high":0.2,"at":[0.82,0.85],"corners":0.5,"outline":{"width":0.006},"shadow":true}]}
+```
+
+- A layer shows one thing: the scene through a `camera`, a `picture` file (PNG, JPEG, TGA, BMP, SVG; GIFs move), a
+  `texture` of the scene, `text`, a `gradient` or a plain `color`. The first is at the back.
+- Places and sizes are shares of the picture: `at` (its middle), `wide`, `high`; also `scale`, `turn`, `crop`, `mirror`,
+  `corners`. A view is rendered in just the size it is seen at, and only once if several layers use it.
+- `only` cuts nodes out of a view, `without` leaves them out, both with soft edges. The same view again with
+  `"only":["car"]` over words puts the words behind the car; over the view with `"grade":{"saturation":0}` it is
+  the one thing in colour.
+- Things in a photo: the photo, and over it a view with `"transparent":true` and `"ground":true` in its `look`:
+  the thing with its shadow on the photo's floor. Choose the camera's height and the sun to match the photo.
+  Where its shadow falls on one that is already in the photo, that place gets darker than it would really be.
+- `key` takes a colour out: green and blue screens, also unevenly lit ones, with their light on the edges; or white
+  paper behind a product (only what hangs together with the rim, so white parts of the thing stay). `true` finds the
+  colour by itself.
+- `blend`: `multiply`, `screen`, `overlay`, `soft_light`, `hard_light`, `darken`, `lighten`, `add`, `difference`, `color`.
+  `mask`: a picture, a gradient, an oval, or only `soft` edges. `blur`, `outline` (stickers), `shadow` (or a glow),
+  `grade` per layer and for the whole.
+- Layers move: `"keys":[{"frame":0,"at":[-0.3,0.8]},{"frame":14,"at":[0.3,0.8]}]` with `ease`; `from`, `to` and `fade` say
+  when they are seen. With `gif`, `apng` or `video` that is a moving picture.
+- The shots of a `film` take the same `layers`, under their titles: logos, a second view in the corner, a host in front
+  of a green screen. There frames count from the start of the shot.
+- What no layer covers is see-through in a PNG. Videos cannot be read as layers yet (GIFs can), and `only` does not know
+  blur: with `focus` or `motion_blur` its edges stay sharp.
+
 ## Films: several shots with sound
 
 ![A title, a run, a slow-motion jump, feet on stairs, a cheer and an end card](docs/images/film.gif)

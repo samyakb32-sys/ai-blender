@@ -242,6 +242,26 @@ impl RenderBackend for GpuRenderer {
         }
         render(gpu, scene, job, self.slots)
     }
+
+    fn grade(
+        &self,
+        rgba: Vec<u8>,
+        [w, h]: [u32; 2],
+        grade: &engine3d_runtime::Grade,
+        frame: i64,
+    ) -> Result<Vec<u8>, ErrorInfo> {
+        let mut r = output::Readback {
+            w,
+            h,
+            color: rgba,
+            ids: vec![],
+            depth: vec![],
+            layers: vec![],
+        };
+        // Pictures from elsewhere have no tone mapper; this one leaves most of a colour alone.
+        grade::apply(&mut r, grade, engine3d_runtime::Tonemap::Neutral, frame);
+        Ok(r.color)
+    }
 }
 
 /// A submitted view waiting for its readback.

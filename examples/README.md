@@ -61,6 +61,7 @@ is printed per request.
 | `terrace.jsonl` | A café terrace: one table laid with cup, juice and flowers, grouped and copied to both sides with `node.copy`; a guest walks to a chair named in `seat` and sits down; a copy under a name in use is rejected. PNG, GIF |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `drawings.jsonl` | `drawing.create`: a lesson that draws itself on a blackboard with a piece of chalk at its tip, as GIF and GLB; a pencil sketch, a marker face from an SVG, a brush drawing and a neon sign; a line of one point is rejected |
+| `compose.jsonl` | `compose`: a magazine cover whose title stands behind the car, a grey picture with only the car in colour, and a moving one with a host cut out of a green screen; `only` with a node that is not there is rejected |
 | `labels.jsonl` | `labels`: a torch comes apart and every piece gets its name on a card with a line to it, as picture and GIF; a label for a node that is not there is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
 | `bake.jsonl` | `node.bake`: a car and a walking, talking person, each beside its double baked into one light mesh with one set of pictures; the person as GLB; pictures too large are rejected |

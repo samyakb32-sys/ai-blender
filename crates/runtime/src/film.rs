@@ -1,5 +1,6 @@
 //! Several shots as one video with sound.
 
+use crate::compose::{opaque, Kept, Moment, Stack};
 use crate::labels::Plan;
 use crate::titles::{stored, Title};
 use crate::{moving, video, RootLoader, Runtime};
@@ -54,6 +55,8 @@ struct Cut {
     look: Option<p::RenderRequest>,
     color: [f32; 3],
     titles: Vec<Title>,
+    /// What is laid over its pictures.
+    layers: Option<Stack>,
     /// For the whole shot, so that the words stand still.
     labels: Option<Plan>,
 }
@@ -148,9 +151,19 @@ impl Runtime {
             let next = cuts.get(k + 1).map_or(0, |c| c.melt);
             let mut old = std::mem::take(&mut kept).into_iter();
             let mut carry = Carry::default();
+            let mut plates = Kept::default();
             for first in (0..cut.n).step_by(GO) {
                 let part = first..(first + GO).min(cut.n);
-                let made = self.part(scene, cut, part.clone(), k, size, &mut carry, result)?;
+                let mut made = self.part(scene, cut, part.clone(), k, size, &mut carry, result)?;
+                if let Some(layers) = &cut.layers {
+                    let when = |i: usize| Moment {
+                        at: (i - i % cut.hold) as i64,
+                        time: cut.time(i),
+                    };
+                    let when: Vec<Moment> = part.clone().map(when).collect();
+                    let laid = self.lay(scene, layers, &when, Some(&made), &mut plates, result)?;
+                    made = laid.iter().map(|p| opaque(p)).collect();
+                }
                 done += part.len();
                 let gone = begun.elapsed().as_secs_f64();
                 if let Some(tell) = self.config.progress.filter(|_| gone > told + 5.0) {
@@ -326,6 +339,12 @@ impl Runtime {
                 Title::new(t, size, n as f64 / fps)
                     .map_err(|(field, m)| bad(at(&format!("/titles/{i}{field}")), m))
             });
+            let layers = if shot.layers.is_empty() {
+                None
+            } else {
+                let path = format!("/shots/{k}");
+                Some(self.stack(scene, &shot.layers, size, &path, req.draft)?)
+            };
             let mut request = request;
             let labels = request.as_mut().and_then(|r| r.labels.take());
             let labels = match (labels, request.as_ref().and_then(|r| r.camera.as_deref())) {
@@ -352,6 +371,7 @@ impl Runtime {
                 look: request,
                 color: stored(shot.color.unwrap_or([0.0; 3])),
                 titles: titles.collect::<Result<_, _>>()?,
+                layers,
                 labels,
             });
         }

@@ -177,7 +177,7 @@ fn with_paths(req: &str, used: &mut std::collections::HashMap<String, u32>) -> O
     let mut changed = false;
     for o in v.get_mut("outputs")?.as_array_mut()? {
         let kind = o["kind"].as_str().unwrap_or_default().to_owned();
-        let made = matches!(kind.as_str(), "render" | "export" | "film");
+        let made = matches!(kind.as_str(), "render" | "export" | "film" | "compose");
         if !made || !o.is_object() || !o["path"].is_null() || o["inline"] == true {
             continue;
         }
@@ -342,7 +342,7 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
             .filter_map(|o| o["properties"]["op"]["const"].as_str())
             .collect();
         return Err(format!(
-            "no operation '{op}'. There are: {}; and the outputs inspect, render, export, check, film",
+            "no operation '{op}'. There are: {}; and the outputs inspect, render, export, check, film, compose",
             names.join(", ")
         ));
     };

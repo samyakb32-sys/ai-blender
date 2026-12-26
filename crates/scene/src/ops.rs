@@ -23,6 +23,7 @@ pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
 mod constraint_ops;
 #[path = "ease.rs"]
 mod ease;
+pub use ease::share as eased;
 #[path = "shape_keys.rs"]
 mod shape_keys;
 #[path = "skin_ops.rs"]
@@ -1049,6 +1050,14 @@ pub(crate) fn meant(scene: &Scene, name: &str) -> Vec<String> {
             .collect(),
         _ => vec![name.to_owned()],
     }
+}
+
+/// The nodes a name stands for, with all that is below them; none if there is no such node.
+pub fn with_below(scene: &Scene, name: &str) -> Vec<String> {
+    let there = |n: &String| scene.nodes.contains_key(n);
+    let some = meant(scene, name).into_iter().filter(there);
+    some.flat_map(|n| geo::physics_ops::subtree(scene, &n))
+        .collect()
 }
 
 /// Puts nodes below the group `id`, each where it is in the world.

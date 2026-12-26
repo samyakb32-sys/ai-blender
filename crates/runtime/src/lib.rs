@@ -21,9 +21,11 @@ use std::time::Instant;
 
 mod around;
 pub mod artifacts;
+mod compose;
 mod film;
 mod labels;
 mod moving;
+mod plate;
 mod titles;
 mod video;
 pub use artifacts::{Artifact, ArtifactStore};
@@ -169,6 +171,24 @@ pub struct Grade {
     pub fringe: f64,
 }
 
+/// All that a request's grade sets; `None` for a style that does not exist.
+fn grade_of(g: &p::Grade) -> Option<Grade> {
+    let l = g.look()?;
+    Some(Grade {
+        exposure: l.exposure.unwrap_or(0.0),
+        contrast: l.contrast.unwrap_or(1.0),
+        saturation: l.saturation.unwrap_or(1.0),
+        warmth: l.warmth.unwrap_or(0.0),
+        tint: l.tint.unwrap_or(0.0),
+        shadows: l.shadows,
+        highlights: l.highlights,
+        vignette: l.vignette.unwrap_or(0.0),
+        grain: l.grain.unwrap_or(0.0),
+        sharpen: l.sharpen.unwrap_or(0.0),
+        fringe: l.fringe.unwrap_or(0.0),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawnStyle {
     Cartoon,
@@ -219,6 +239,33 @@ pub struct RenderOutput {
 
 /// Reads asset paths under the configured asset root (same rules as output paths).
 struct RootLoader<'a>(&'a Path);
+
+/// A kind of moving picture, and how many frames of the scene go by from one to the next.
+struct Clip {
+    name: &'static str,
+    step: i64,
+}
+
+impl Clip {
+    /// The file with these PNGs, its MIME type and the end of its name.
+    fn make(
+        &self,
+        scene: &Scene,
+        shots: &[&[u8]],
+        size: [u32; 2],
+        dots: bool,
+    ) -> Result<(Vec<u8>, &'static str, &'static str), ErrorInfo> {
+        let (num, den) = scene.fps;
+        let seconds = self.step as f64 * f64::from(den) / f64::from(num.max(1));
+        let (made, mime, end) = match self.name {
+            "gif" => (moving::gif(shots, size, seconds, dots), "image/gif", "gif"),
+            "apng" => (moving::apng(shots, size, seconds), "image/apng", "png"),
+            _ => (video::mp4(shots, size, seconds), "video/mp4", "mp4"),
+        };
+        let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+        Ok((bytes, mime, end))
+    }
+}
 
 /// Longest video: half a minute at 30 pictures a second.
 const MAX_VIDEO_FRAMES: usize = 900;
@@ -331,6 +378,18 @@ fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
 pub trait RenderBackend: Send + Sync {
     /// Render every camera x frame x pass. Images must come back in that order.
     fn render(&self, scene: &Scene, job: &RenderJob) -> Result<RenderOutput, ErrorInfo>;
+
+    /// Change the colours of a finished picture (RGBA).
+    fn grade(
+        &self,
+        _rgba: Vec<u8>,
+        _size: [u32; 2],
+        _grade: &Grade,
+        _frame: i64,
+    ) -> Result<Vec<u8>, ErrorInfo> {
+        let m = "this renderer does not change colours";
+        Err(ErrorInfo::new(ErrorCode::GpuUnavailable, m))
+    }
 }
 
 /// One committed history entry.
@@ -699,6 +758,7 @@ impl Runtime {
             OutputRequest::Export(req) => self.export(scene, req, &mut result),
             OutputRequest::Render(req) => self.render(scene, req, &mut result),
             OutputRequest::Film(req) => self.film(scene, req, &mut result),
+            OutputRequest::Compose(req) => self.compose(scene, req, &mut result),
         };
         if let Err(mut e) = r {
             e.path = Some(format!(
@@ -941,78 +1001,21 @@ impl Runtime {
             None => req,
         };
         let size = req.size.unwrap_or(usual_size(req));
-        let mut frames = req.frames.clone().unwrap_or_else(|| vec![0]);
-        // (field, range, step, most pictures)
-        let most = self.config.max_images_per_request;
-        let clips = [
-            ("gif", &req.gif, 3, most),
-            ("apng", &req.apng, 3, most),
-            ("video", &req.video, 1, most.max(MAX_VIDEO_FRAMES)),
-        ];
-        let mut clips = clips
-            .iter()
-            .filter_map(|(name, r, step, most)| Some((*name, r.as_ref()?, *step, *most)));
-        let clip = clips
-            .next()
-            .map(|(name, r, step, most)| (name, r, r.step.unwrap_or(step), most));
-        if let (Some((one, ..)), Some((two, ..))) = (clip, clips.next()) {
-            let m = format!("a render makes {one} or {two}; add a second output for the other");
-            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{two}")));
-        }
-        if let Some((name, g, step, most)) = clip {
-            let step = i64::from(step);
-            let bad = |field: &str, m: String| {
-                ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}{field}"))
-            };
-            if req.frames.is_some() || req.passes.is_some() {
-                return Err(bad(
-                    "",
-                    format!(
-                    "{name} replaces frames, and shows colours only: leave frames and passes out"
-                ),
-                ));
-            }
-            if name == "video" && size.iter().any(|n| *n < 16) {
-                let m = "a video is at least 16 pixels wide and high";
-                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/size"));
-            }
-            if step == 0 {
-                return Err(bad("/step", "step must be at least 1".into()));
-            }
-            let last = g.to.checked_sub(g.from).filter(|n| *n >= 0);
-            let n = last.map(|n| n / step + 1);
-            let most = most as i64;
-            let Some(n) = n.filter(|n| *n <= most) else {
-                let m = format!(
-                    "from {} to {} in steps of {step} is not 1..{most} frames",
-                    g.from, g.to
-                );
-                return Err(bad("", m));
-            };
-            frames = (0..n).map(|i| g.from + i * step).collect();
-        }
+        let other = req.frames.is_some() || req.passes.is_some();
+        let (moving, clip) = self.clip_frames([&req.gif, &req.apng, &req.video], other, size)?;
+        let frames = moving.or(req.frames.clone()).unwrap_or_else(|| vec![0]);
         let out = self.pictures(scene, req, &frames, &[], result)?;
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
-        if let Some((name, _, step, _)) = clip {
-            let (num, den) = scene.fps;
+        if let Some(clip) = clip {
             let mut names: Vec<String> = out.images.iter().map(|i| i.camera.clone()).collect();
             names.dedup();
-            let seconds = f64::from(step) * f64::from(den) / f64::from(num.max(1));
             for camera in &names {
                 let shots = out.images.iter().filter(|i| i.camera == *camera);
                 let shots: Vec<&[u8]> = shots.map(|i| &i.png[..]).collect();
-                let (made, mime, ending) = match name {
-                    "gif" => {
-                        // Shadows on nothing are half see-through, which a GIF can only dot.
-                        let dots = req.ground.unwrap_or(false);
-                        let made = moving::gif(&shots, size, seconds, dots);
-                        (made, "image/gif", "gif")
-                    }
-                    "apng" => (moving::apng(&shots, size, seconds), "image/apng", "png"),
-                    _ => (video::mp4(&shots, size, seconds), "video/mp4", "mp4"),
-                };
-                let bytes = made.map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+                // Shadows on nothing are half see-through, which a GIF can only dot.
+                let dots = req.ground.unwrap_or(false);
+                let (bytes, mime, ending) = clip.make(scene, &shots, size, dots)?;
                 let path = req
                     .path
                     .as_ref()
@@ -1035,6 +1038,62 @@ impl Runtime {
             result.artifacts.push(art);
         }
         Ok(())
+    }
+
+    /// The frames of a moving picture, given as one of `gif`, `apng` and `video`, and which.
+    fn clip_frames(
+        &self,
+        ranges: [&Option<p::GifRange>; 3],
+        other: bool,
+        size: [u32; 2],
+    ) -> Result<(Option<Vec<i64>>, Option<Clip>), ErrorInfo> {
+        // (field, step, most pictures)
+        let most = self.config.max_images_per_request;
+        let kinds = [
+            ("gif", 3, most),
+            ("apng", 3, most),
+            ("video", 1, most.max(MAX_VIDEO_FRAMES)),
+        ];
+        let mut clips = kinds
+            .iter()
+            .zip(ranges)
+            .filter_map(|((name, step, most), r)| Some((*name, r.as_ref()?, *step, *most)));
+        let Some((name, g, step, most)) = clips.next() else {
+            return Ok((None, None));
+        };
+        if let Some((two, ..)) = clips.next() {
+            let m = format!("a render makes {name} or {two}; add a second output for the other");
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{two}")));
+        }
+        let step = i64::from(g.step.unwrap_or(step));
+        let bad = |field: &str, m: String| {
+            ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}{field}"))
+        };
+        if other {
+            let m = format!(
+                "{name} replaces frames, and shows colours only: leave frames and passes out"
+            );
+            return Err(bad("", m));
+        }
+        if name == "video" && size.iter().any(|n| *n < 16) {
+            let m = "a video is at least 16 pixels wide and high";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/size"));
+        }
+        if step == 0 {
+            return Err(bad("/step", "step must be at least 1".into()));
+        }
+        let last = g.to.checked_sub(g.from).filter(|n| *n >= 0);
+        let n = last.map(|n| n / step + 1);
+        let most = most as i64;
+        let Some(n) = n.filter(|n| *n <= most) else {
+            let m = format!(
+                "from {} to {} in steps of {step} is not 1..{most} frames",
+                g.from, g.to
+            );
+            return Err(bad("", m));
+        };
+        let frames = (0..n).map(|i| g.from + i * step).collect();
+        Ok((Some(frames), Some(Clip { name, step })))
     }
 
     /// Render `req` at `frames`, or at `times` close to them. `req` has the scene's settings
@@ -1283,19 +1342,7 @@ impl Runtime {
             focus: req.focus.clone(),
             motion_blur: req.motion_blur.unwrap_or(0.0),
             drawn,
-            grade: req.grade.as_ref().and_then(|g| g.look()).map(|l| Grade {
-                exposure: l.exposure.unwrap_or(0.0),
-                contrast: l.contrast.unwrap_or(1.0),
-                saturation: l.saturation.unwrap_or(1.0),
-                warmth: l.warmth.unwrap_or(0.0),
-                tint: l.tint.unwrap_or(0.0),
-                shadows: l.shadows,
-                highlights: l.highlights,
-                vignette: l.vignette.unwrap_or(0.0),
-                grain: l.grain.unwrap_or(0.0),
-                sharpen: l.sharpen.unwrap_or(0.0),
-                fringe: l.fringe.unwrap_or(0.0),
-            }),
+            grade: req.grade.as_ref().and_then(grade_of),
         };
         job.clouds = job.clouds.map(|c| c.at(job.time(0)));
         let drifts = job.clouds.is_some_and(|c| c.wind != [0.0; 2]) && job.frames.len() > 1;

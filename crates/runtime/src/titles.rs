@@ -117,8 +117,14 @@ impl Title {
             return Err(("/at", m.into()));
         }
         let (w, h) = (w as usize, h as usize);
-        let (outlines, letter) =
-            laid_out(&t.text, size * h as f64, w as f64 * wide, h as f64, align)?;
+        let (outlines, letter) = laid_out(
+            &t.text,
+            size * h as f64,
+            w as f64 * wide,
+            h as f64,
+            align,
+            FONT,
+        )?;
         let all = || outlines.iter().flatten();
         let low = all().fold(f64::MAX, |m, q| m.min(q.y));
         let high = all().fold(f64::MIN, |m, q| m.max(q.y));
@@ -225,15 +231,16 @@ pub fn laid_out(
     wide: f64,
     high: f64,
     align: Align,
+    font: &[u8],
 ) -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
     let made = |words: &str, size: f64| -> Result<Vec<Vec<DVec2>>, Fault> {
-        let r = text(words, FONT, size, align, 1.0, 6).map_err(|e| {
-            let m = match e {
-                TextError::Missing(c) => format!("the font has no letters for '{c}'"),
-                TextError::Blank => "there is nothing to read in it".into(),
-                TextError::BadFont(m) => m,
-            };
-            ("/text", m)
+        let r = text(words, font, size, align, 1.0, 6).map_err(|e| {
+            let blank = "there is nothing to read in it";
+            match e {
+                TextError::Missing(c) => ("/text", format!("the font has no letters for '{c}'")),
+                TextError::Blank => ("/text", blank.into()),
+                TextError::BadFont(m) => ("/font", format!("this is not a font: {m}")),
+            }
         })?;
         Ok(r.into_iter()
             .flat_map(|r| std::iter::once(r.outer).chain(r.holes))

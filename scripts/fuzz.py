@@ -710,6 +710,28 @@ def fuzz_films(server, rng, end):
             good[field] = gen.value(schema, field, "film.any")
         return good
 
+    def bent_layer():
+        """Something to show, and some of all that can be done to it."""
+        share = lambda lo=0.0, hi=1.0: rng.uniform(lo, hi)
+        rgb = lambda: [rng.random() for _ in "rgb"]
+        drawing = {"colors": [rgb(), [*rgb(), 0.2]], "angle": share(0, 360), "round": rng.random() < 0.5}
+        views = [{"camera": "cc"}, {"camera": "cc", "only": "*"}, {"camera": "cc", "transparent": True, "key": True}]
+        what = rng.choice([*views, {"text": "Hi a\nb", "letters": share(0.01, 1)}, {"color": rgb()}, {"gradient": drawing}])
+        more = {
+            "at": [share(-0.5, 1.5), share()], "wide": share(0.01, 2), "high": share(0.01, 2), "crop": [0.1, 0, share(0, 0.8), 0.3],
+            "scale": share(0.01, 3), "turn": share(-400, 400), "mirror": True, "opacity": share(), "corners": share(0, 0.5),
+            "blend": rng.choice(["multiply", "screen", "soft_light", "overlay", "color", "add"]), "blur": share(0, 0.2),
+            "mask": rng.choice([{"oval": True, "soft": 0.2}, {"soft": 0.4}, {"gradient": drawing, "invert": True}]),
+            "outline": {"width": share(0, 0.1)}, "shadow": rng.choice([True, {"by": [0.1, -0.1], "blur": share(0, 0.2)}]),
+            "from": rng.randint(-2, 3), "to": rng.randint(3, 9), "fade": rng.randint(0, 4), "ease": rng.choice(["smooth", "bounce", "elastic"]),
+            "keys": [{"frame": 0, "scale": share(0, 2)}, {"frame": 5, "at": [share(), share()], "turn": 90, "opacity": share()}],
+        }
+        more = {k: v for k, v in more.items() if rng.random() < 0.25}
+        if rng.random() < 0.15:
+            field, schema = rng.choice(list(DEFS["Layer"]["properties"].items()))
+            more[field] = gen.value(schema, field, "film.any")
+        return {**what, **more}
+
     while time.time() < end:
         n += 1
         shots, sounds = [], []
@@ -739,9 +761,17 @@ def fuzz_films(server, rng, end):
                 l.setdefault("at", [rng.uniform(-3, 3) for _ in "xyz"])
             look = {"size": 0.05, "card": rng.choice([False, [0, 0, 0]]), "color": [1, 0, 0]}
             cut |= {"size": size, "labels": rng.choice([items, {"items": items, **look}])}
+        layers = [bent_layer() for _ in range(rng.randint(1, 5))]
+        whole = {"kind": "compose", "size": rng.choice([[32, 32], [70, 30], [1, 9]]), "layers": layers, "inline": True}
+        if rng.random() < 0.3:
+            whole["frames"] = [0, rng.randint(1, 9)]
+        elif rng.random() < 0.3:
+            whole |= {rng.choice(["gif", "apng", "video"]): {"from": 0, "to": 6}, "size": [32, 24]}
+        if rng.random() < 0.3:
+            shots[0]["layers"] = [bent_layer() for _ in range(2)]
         film = {"kind": "film", "size": [32, 32], "inline": True, "wav": True, "shots": shots, "sound": sounds}
         try:
-            r = server.apply("film", [], [film, cut])
+            r = server.apply("film", [], [film, cut, whole])
             for out in r["outputs"] or [r]:
                 if out["ok"]:
                     for at in nulls(out.get("film", {})):

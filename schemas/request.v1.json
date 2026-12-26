@@ -28,6 +28,23 @@
       ],
       "type": "string"
     },
+    "Blend": {
+      "description": "As in other picture programs: `multiply` and `darken` make darker, `screen`, `add` and\n`lighten` brighter (fire, light and smoke on black), `overlay`, `soft_light` and `hard_light`\nadd contrast (textures), `color` keeps only the light and dark of what is below.",
+      "enum": [
+        "normal",
+        "multiply",
+        "screen",
+        "overlay",
+        "soft_light",
+        "hard_light",
+        "darken",
+        "lighten",
+        "add",
+        "difference",
+        "color"
+      ],
+      "type": "string"
+    },
     "BodySettings": {
       "additionalProperties": false,
       "description": "A node that falls, with settings of its own.",
@@ -1212,6 +1229,14 @@
       ],
       "type": "object"
     },
+    "Fit": {
+      "enum": [
+        "cover",
+        "contain",
+        "stretch"
+      ],
+      "type": "string"
+    },
     "Flicker": {
       "additionalProperties": false,
       "description": "An unsteady flame or a bad tube: the brightness wavers about what it is.",
@@ -1487,6 +1512,38 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Gradient": {
+      "additionalProperties": false,
+      "properties": {
+        "angle": {
+          "description": "Degrees: 0 (default) runs from top to bottom, 90 from left to right.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "colors": {
+          "description": "2 to 8 colours at even distances: linear RGB 0..1, or RGBA to fade out: `[0,0,0,0]`.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "round": {
+          "description": "From the middle outwards instead.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "colors"
+      ],
       "type": "object"
     },
     "HairKind": {
@@ -1803,6 +1860,17 @@
         }
       ]
     },
+    "Key": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/KeyLook"
+        }
+      ],
+      "description": "The colour that is taken out of a picture."
+    },
     "KeyArg": {
       "anyOf": [
         {
@@ -1845,6 +1913,41 @@
         }
       ],
       "description": "Schema only: `[frame, [value...]]` or `{\"frame\": f, \"value\": [...]}`."
+    },
+    "KeyLook": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "Linear RGB 0..1. Default: the colour at the picture's rim.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "spill": {
+          "description": "Takes the light that a coloured screen throws on the subject off again, 0 to 1 (default).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "strength": {
+          "description": "0 to 1, default 0.5. More takes shades of it out too, less keeps more of the subject.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Label": {
       "additionalProperties": false,
@@ -1975,6 +2078,397 @@
         }
       ],
       "description": "Labels on a picture: a list, or an object with their look."
+    },
+    "Layer": {
+      "additionalProperties": false,
+      "description": "One layer. It shows one of: the scene (`camera`), a picture (`picture`, `texture`), words\n(`text`), a `gradient`, a plain `color`.\n\nPlaces and sizes are shares of the whole picture: `at: [0.5, 0.5]` is its middle, `[0, 0]` its\ntop left corner, `wide: 1` its whole width.",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`left`, `center` (default) or `right`: how lines of text line up, and which part of the\nwords is at `at`."
+        },
+        "at": {
+          "description": "Where the middle of the layer is, default `[0.5,0.5]`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it mixes with what is below, default `normal`."
+        },
+        "blur": {
+          "description": "Out of focus: a share of the picture's height, 0 to 0.2. 0.01 is a little. The edges of\nphotos and views without holes stay sharp; `mask: {\"soft\": 0.2}` softens them.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "camera": {
+          "description": "The scene through this camera, rendered in just the size of the layer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "color": {
+          "description": "Colour of the words (default white), or of the whole layer: linear RGB 0..1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "corners": {
+          "description": "Round corners: this share of its shorter side, 0 to 0.5 (a square becomes a circle).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "crop": {
+          "description": "Shares cut off its left, top, right and bottom, before it is placed.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it gets from key to key, default `ease_in_out`."
+        },
+        "fade": {
+          "description": "Frames in which it fades in after `from` and out before `to`.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a picture of another shape fills `wide` and `high`: `cover` (default; what sticks out\nis cut off), `contain` (all of it is seen) or `stretch`."
+        },
+        "font": {
+          "description": "A TrueType or OpenType font file under the asset root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frame": {
+          "description": "With `camera`: always this frame of the scene.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "First and last frame at which it is seen. Default always.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "grade": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Grade"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Colours of this layer, as in `render`."
+        },
+        "gradient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gradient"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Colours that run into one another."
+        },
+        "high": {
+          "description": "Height as a share of the picture's.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Key"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Takes one colour out, as of a green screen or a white background: `true` (the colour at\nthe picture's rim), or an object with `color`, `strength` and `spill`."
+        },
+        "keys": {
+          "description": "Lets it move: `[{\"frame\": 0, \"at\": [-0.2, 0.5]}, {\"frame\": 20, \"at\": [0.3, 0.5]}]`.",
+          "items": {
+            "$ref": "#/$defs/LayerKey"
+          },
+          "type": "array"
+        },
+        "letters": {
+          "description": "Height of a capital letter as a share of the picture's height, default 0.1. Words that\ndo not fit get smaller.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenderSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the scene looks here (`preset`, `quality`, `grade`, `drawn`...), as in\n`render.settings`, which fills in the rest."
+        },
+        "mask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mask"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Shows only a part, with soft or hard edges."
+        },
+        "mirror": {
+          "description": "Left and right swapped.",
+          "type": "boolean"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Names"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `camera`: these nodes and what is below them, cut out of the picture:\n`[\"car\", \"wheel_*\"]`. Once more over words, they stand in front of the words."
+        },
+        "opacity": {
+          "description": "0 to 1, default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "outline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outline"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A line around it, following its shape, as on stickers and thumbnails."
+        },
+        "picture": {
+          "description": "A file under the asset root: PNG, JPEG, TGA, BMP, SVG. GIFs and animated PNGs move.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Times its size, about its middle. Default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerShadow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A soft shadow on what is below: `true`, or an object with `by`, `blur`, `color` and\n`opacity`."
+        },
+        "text": {
+          "description": "Words; `\\n` starts a new line, long lines are broken to fit `wide` (default 0.9).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "texture": {
+          "description": "A texture of the scene, by its ID; moving ones move.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transparent": {
+          "description": "With `camera`: nothing behind the objects; with `ground` in the look, their shadows on\nwhat is below. To put things into a photo.",
+          "type": "boolean"
+        },
+        "turn": {
+          "description": "Degrees, clockwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wide": {
+          "description": "Width as a share of the picture's. With `wide` or `high` alone the other follows from the\nlayer's own shape; without both it covers everything.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "without": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Names"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `camera`: the picture without the places where these nodes are seen."
+        }
+      },
+      "type": "object"
+    },
+    "LayerKey": {
+      "additionalProperties": false,
+      "description": "Where a layer is at a frame. What a key leaves out goes on from the keys that have it.",
+      "properties": {
+        "at": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frame": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "opacity": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "scale": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "turn": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "frame"
+      ],
+      "type": "object"
+    },
+    "LayerShadow": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/ShadowLook"
+        }
+      ]
     },
     "Level": {
       "anyOf": [
@@ -2118,6 +2612,54 @@
         "at",
         "radius"
       ],
+      "type": "object"
+    },
+    "Mask": {
+      "additionalProperties": false,
+      "description": "Which part of a layer is seen: one of `picture`, `texture`, `gradient` and `oval`.",
+      "properties": {
+        "gradient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gradient"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Seen where it is white: `{\"colors\": [[0,0,0],[1,1,1]]}` fades it in downwards."
+        },
+        "invert": {
+          "description": "Shows the other part.",
+          "type": "boolean"
+        },
+        "oval": {
+          "description": "The oval that just fits into the layer.",
+          "type": "boolean"
+        },
+        "picture": {
+          "description": "A file under the asset root, stretched over the layer: seen where it is white (or, if parts\nof it are see-through, where it is not).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "soft": {
+          "description": "Softer edges: a share of the layer's shorter side, 0 to 0.5.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "texture": {
+          "description": "The same with a texture of the scene.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ModelKind": {
@@ -11659,6 +12201,33 @@
       ],
       "description": "Schema only: a bare mesh ID or a full operand object."
     },
+    "Outline": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "Linear RGB 0..1, default white.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "A share of the picture's height, up to 0.1. Default 0.008.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "OutputRequest": {
       "description": "Work to run against the committed revision. Outputs fail independently and never\nroll back the edit.",
       "oneOf": [
@@ -12216,6 +12785,109 @@
           "required": [
             "kind",
             "shots"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pictures laid over one another as one picture, GIF or video: views of the scene, picture\nfiles, words, colours. For posters, covers, thumbnails, slides, things put into a photo,\nwords behind someone, one thing in colour in a grey picture, green screens.",
+          "properties": {
+            "apng": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GifRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One animated PNG instead, in full colour and with soft edges."
+            },
+            "frames": {
+              "description": "Frames to make, default `[0]`.",
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "gif": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GifRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One moving picture (GIF) instead; replaces `frames`."
+            },
+            "grade": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Grade"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Colours of the whole, as in `render`: `\"film\"`, `{\"vignette\": 0.4}`..."
+            },
+            "inline": {
+              "default": false,
+              "description": "Include the bytes as base64 in the response.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "compose",
+              "type": "string"
+            },
+            "layers": {
+              "description": "From the back to the front, at most 64. What none of them covers is see-through (black in a\nvideo).",
+              "items": {
+                "$ref": "#/$defs/Layer"
+              },
+              "type": "array"
+            },
+            "path": {
+              "description": "File name prefix under the output root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Width and height in pixels. Default the scene's, else `[1280,720]`.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "video": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GifRange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One video (.mp4) instead."
+            }
+          },
+          "required": [
+            "kind",
+            "layers"
           ],
           "type": "object"
         }
@@ -13352,6 +14024,54 @@
         }
       ]
     },
+    "ShadowLook": {
+      "additionalProperties": false,
+      "properties": {
+        "blur": {
+          "description": "How soft, as a share of the picture's height, 0 to 0.2. Default 0.02.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "by": {
+          "description": "To the right and down, as shares of the picture's height. Default `[0.006,0.012]`; `[0,0]`\nwith a bright colour is a glow.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "color": {
+          "description": "Linear RGB 0..1, default black.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "opacity": {
+          "description": "0 to 1, default 0.6.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ShapeDef": {
       "anyOf": [
         {
@@ -13523,6 +14243,13 @@
           "description": "First frame of the scene, default 0.",
           "format": "int64",
           "type": "integer"
+        },
+        "layers": {
+          "description": "Laid over the picture, under the titles: a logo, a picture in the picture, a person cut out\nof a green screen; as in `compose`. Their `from`, `to` and `keys` count the frames of the\nfilm from the start of the shot; layers with a `camera` show the scene as the shot does.",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "type": "array"
         },
         "look": {
           "anyOf": [
