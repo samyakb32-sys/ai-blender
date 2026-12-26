@@ -1,7 +1,7 @@
 //! Clothes and shoes, cut from a suit and a skirt that fit every body.
 
 use crate::hair::{ridge, Loose};
-use crate::look::{Surface, SOLID};
+use crate::look::{Fabric, Surface, SOLID};
 use crate::sheet::{mix, Sheet, Weights};
 use crate::{paint, step, Body, Color, Look, Part};
 use engine3d_geometry::bvh::{Bvh, Tri};
@@ -90,8 +90,12 @@ struct Tailor<'a> {
     seed: u64,
 }
 
-fn part(name: &'static str, s: &Sheet, color: Color, roughness: f64) -> Part {
-    let (mesh, weights) = s.mesh("cloth");
+fn part(name: &'static str, s: &Sheet, color: Color, roughness: f64, of: Surface) -> Part {
+    let (mut mesh, weights) = s.mesh("cloth");
+    if matches!(of, Surface::Cloth(_)) {
+        // Creases are round however deep.
+        mesh.smooth_deg = Some(180.0);
+    }
     Part {
         name,
         mesh,
@@ -100,19 +104,129 @@ fn part(name: &'static str, s: &Sheet, color: Color, roughness: f64) -> Part {
         color,
         roughness,
         double_sided: true,
-        surface: Surface::Plain,
+        surface: of,
     }
 }
 
 impl Tailor<'_> {
-    /// Folds: long soft ones that run across the pull of the cloth.
+    /// Creases: soft ridges that stand out from the cloth, never into the body. `at` stretches
+    /// space along them, and says how high they are.
     fn folds(&self, s: &mut Sheet, deep: f64, at: impl Fn(DVec3) -> (DVec3, f64)) {
         let out = s.normals();
         for (p, n) in s.points.iter_mut().zip(&out) {
             let (q, much) = at(*p);
-            let f = noise(q / self.size, self.seed, None)
-                + 0.5 * noise(q / self.size * 2.1, self.seed + 1, None);
+            let q = q / self.size;
+            // Highest where the noise is 0, which is along winding lines.
+            let ridge = |q: DVec3, seed| {
+                let v = noise(q, seed, None).abs() / 0.34;
+                (1.0 - v * v).max(0.0).powi(2)
+            };
+            let here = 0.55 + 1.1 * noise(q * 0.45, self.seed + 2, None);
+            let f = ridge(q, self.seed) * here.clamp(0.0, 1.0)
+                + 0.45 * ridge(q * 1.9, self.seed + 1) * (1.1 - here).clamp(0.0, 1.0);
             *p += *n * f * deep * much * self.size;
+        }
+    }
+
+    /// Lays the threads: round the arms and the legs, and round the body.
+    fn thread(&self, s: &mut Sheet, of: Fabric, legs: bool) {
+        let b = self.body;
+        let limbs = b.limbs();
+        let (hips, chest) = (b.at("hips"), b.at("upper_chest"));
+        let crotch = b.at("hip_l").y - 0.06 * self.size;
+        // Along a limb that bends, turning little by little.
+        let limb = |joints: [&str; 3], side: &str| {
+            let [a, m, c] = joints.map(|n| b.at(&format!("{n}_{side}")));
+            let (up, low) = (m - a, c - m);
+            move |p: DVec3| {
+                let on = |a: DVec3, way: DVec3| (p - a).dot(way) / way.length_squared();
+                let (first, second) = (on(a, up).min(1.0), on(m, low).max(0.0));
+                let t = first + second;
+                let bend = step(0.6, 1.4, t);
+                // The corner of the middle line is cut, or threads would crowd inside it.
+                let near = (1.0 - (t - 1.0).abs() / 0.4).max(0.0);
+                let at = a + up * first + low * second + (low - up) * 0.05 * near * near;
+                let way = up.normalize().lerp(low.normalize(), bend).normalize();
+                (at, way, up.length() * first + low.length() * second)
+            }
+        };
+        let arms = ["l", "r"].map(|s| limb(["arm", "elbow", "hand"], s));
+        let shins = ["l", "r"].map(|s| limb(["hip", "knee", "foot"], s));
+        let body = |p: DVec3| {
+            let t = (chest.y - p.y) / (chest.y - hips.y);
+            // The neck stands in front of the spine.
+            let neck = step(chest.y, b.at("neck").y, p.y) * 0.04 * self.size;
+            let z = chest.z + (hips.z - chest.z) * t.clamp(0.0, 1.0) + neck;
+            let at = DVec3::new(0.0, p.y, z);
+            (at, DVec3::NEG_Y, chest.y - p.y)
+        };
+        s.lay(of.tile() * self.size, |p, w| {
+            let side = usize::from(p.x < 0.0);
+            if limbs(w).0 > 0.5 {
+                (&arms[side], 0.36 * self.size)
+            } else if legs && p.y < crotch {
+                (&shins[side], 0.48 * self.size)
+            } else {
+                (&body, self.size)
+            }
+        });
+    }
+
+    /// Buttons down the front.
+    fn buttons(&self, s: &mut Sheet) {
+        const ROUND: usize = 14;
+        let front: Vec<(DVec3, usize)> = (0..s.points.len())
+            .map(|i| (s.points[i], i))
+            .filter(|(p, _)| p.z > self.body.at("neck").z && p.x.abs() < 0.03 * self.size)
+            .collect();
+        let (lo, hi) = front.iter().fold((f64::MAX, f64::MIN), |(l, h), (p, _)| {
+            (l.min(p.y), h.max(p.y))
+        });
+        let mut y = hi - 0.035 * self.size;
+        while y > lo + 0.03 * self.size {
+            let far = |p: &DVec3| DVec2::new(p.x, p.y - y).length_squared();
+            let near = front.iter().min_by(|a, b| far(&a.0).total_cmp(&far(&b.0)));
+            let Some((p, i)) = near else { return };
+            let weights = s.weights[*i].clone();
+            let out = {
+                // As steep as the front is there.
+                let other = |by: f64| {
+                    let far = |p: &DVec3| DVec2::new(p.x, p.y - y - by).length_squared();
+                    let n = front.iter().min_by(|a, b| far(&a.0).total_cmp(&far(&b.0)));
+                    n.map_or(*p, |n| n.0)
+                };
+                let up = other(0.02 * self.size) - other(-0.02 * self.size);
+                DVec3::new(0.0, -up.z, up.y).normalize_or(DVec3::Z)
+            };
+            let up = DVec3::X.cross(out) * -1.0;
+            let mid = DVec3::new(0.0, y, p.z + (y - p.y) * up.z / up.y);
+            let first = s.points.len() as u32;
+            for (r, h) in [
+                (0.0056, 0.0),
+                (0.0056, 0.0022),
+                (0.0044, 0.0030),
+                (0.0036, 0.0022),
+            ] {
+                for k in 0..ROUND {
+                    let a = k as f64 / ROUND as f64 * std::f64::consts::TAU;
+                    let at = DVec3::X * a.cos() * r + up * a.sin() * r + out * h;
+                    s.points.push(mid + at * self.size);
+                    s.weights.push(weights.clone());
+                }
+            }
+            let n = ROUND as u32;
+            for ring in 0..3 {
+                for k in 0..n {
+                    let (a, b) = (first + ring * n + k, first + ring * n + (k + 1) % n);
+                    s.faces.push(vec![a, b, b + n, a + n]);
+                    s.uvs.push(vec![[0.0; 2]; 4]);
+                    s.paint.push([0.42; 3]);
+                }
+            }
+            s.faces.push((0..n).map(|k| first + 3 * n + k).collect());
+            s.uvs.push(vec![[0.0; 2]; ROUND]);
+            s.paint.push([0.36; 3]);
+            y -= 0.088 * self.size;
         }
     }
 
@@ -161,7 +275,7 @@ impl Tailor<'_> {
             let t = ((y - hips.y) / (chest.y - hips.y)).clamp(0.0, 1.0);
             DVec2::new(0.0, hips.z + (chest.z - hips.z) * t)
         };
-        let down = if dress { 0.9 } else { 0.22 };
+        let down = if dress { 0.9 } else { 0.10 };
         s.hang(axis, down, |p, w| {
             let t = 1.0 - step(0.0, 0.35, limbs(w).0);
             t * step(
@@ -170,27 +284,49 @@ impl Tailor<'_> {
                 p.y,
             )
         });
-        let stiff = match kind {
-            Top::Tshirt | Top::Dress => 0.0035,
-            Top::Shirt => 0.0045,
-            Top::Sweater | Top::Jacket => 0.0055,
+        let deep = match kind {
+            Top::Dress => 0.007,
+            Top::Tshirt => 0.0125,
+            Top::Shirt | Top::Jacket => 0.0155,
+            Top::Sweater => 0.013,
         };
-        self.folds(&mut s, stiff, |p| {
+        s.split();
+        let wrist = sleeve > 1.5;
+        self.folds(&mut s, deep, |p| {
             let arm = b.along_arm(p);
             let on_arm = p.x.abs() > b.at("arm_l").x + 0.01 * size;
             let low = step(neck.y - 0.12 * size, neck.y - 0.35 * size, p.y);
             if on_arm {
-                // Rings round the elbow.
-                let e = 1.0 - ((arm - 1.0).abs() / 0.8).min(1.0);
-                (DVec3::new(arm * 6.0, p.z * 5.0, p.y * 3.0) * size, 0.4 + e)
-            } else {
+                // Rings that wind round the elbow, and where the sleeve is pushed up at the wrist.
+                let e = 1.0 - ((arm - 0.95).abs() / 0.55).min(1.0);
+                let end = if wrist {
+                    step(1.45, 1.75, arm) * step(1.9, 1.8, arm)
+                } else {
+                    0.0
+                };
                 (
-                    DVec3::new(p.x * 13.0, p.y * 7.0 + p.x.abs() * 9.0, p.z * 13.0),
-                    0.25 + 0.9 * low,
+                    DVec3::new(
+                        arm * 4.6 + p.z / size * 7.0,
+                        p.z / size * 6.0,
+                        p.y / size * 2.0,
+                    ) * size,
+                    (0.15 + 0.9 * e + 0.8 * end) * step(0.15, 0.5, arm),
+                )
+            } else {
+                // From the armpits and the chest down and inwards; it gathers above the hem.
+                let q = p / size;
+                let pit = (p - b.at(if p.x > 0.0 { "arm_l" } else { "arm_r" })) / size;
+                let pit = step(0.17, 0.05, (pit + DVec3::Y * 0.07).length());
+                let gather = step(hem + 0.16 * size, hem + 0.05 * size, p.y);
+                let lean = q.y * (3.0 + 5.0 * gather) + q.x.abs() * (7.0 - 5.0 * gather);
+                (
+                    DVec3::new(q.x * 9.5, lean, q.z * 9.5) * size,
+                    (0.85 * low + 0.45 * pit) * step(hem, hem + 0.03 * size, p.y).max(0.25),
                 )
             }
         });
         s.smooth(1);
+        s.even_edges(14);
         // It hangs from the hips and follows the legs only a little.
         let hips = b.data.bones.iter().position(|n| n == "hips").unwrap_or(0) as u8;
         let legs = |j: u8| {
@@ -209,8 +345,9 @@ impl Tailor<'_> {
     }
 
     /// A ring of cloth that grows from the edge round the neck: each step says how far out and
-    /// up it goes, and how wide it stands open in front.
-    fn collar(&self, s: &mut Sheet, steps: &[(f64, f64)], open: f64, color: [f32; 3]) {
+    /// up it goes, and how wide it stands open in front. The last `fall` steps hang down in two
+    /// points that part in front.
+    fn collar(&self, s: &mut Sheet, steps: &[(f64, f64)], open: f64, fall: usize, color: [f32; 3]) {
         let neck = self.body.at("neck");
         let rim = s.rim();
         let near = |i: u32| {
@@ -229,13 +366,35 @@ impl Tailor<'_> {
         }
         let mid: DVec3 =
             ring.iter().map(|i| s.points[*i as usize]).sum::<DVec3>() / ring.len() as f64;
-        let mut rows: Vec<Vec<u32>> = vec![ring.clone()];
-        for (out, up) in steps {
-            let row = ring.iter().map(|i| {
-                let p = s.points[*i as usize];
+        // The cut edge is a little ragged; the collar is not.
+        let n = ring.len();
+        let mut line: Vec<DVec3> = ring.iter().map(|i| s.points[*i as usize]).collect();
+        for _ in 0..8 {
+            let of = |k: usize| line[(k + n - 1) % n].midpoint(line[(k + 1) % n]);
+            line = (0..n).map(|k| line[k].midpoint(of(k))).collect();
+        }
+        let ahead = |p: DVec3| (p.z - mid.z) / (p.x - mid.x).hypot(p.z - mid.z).max(1e-9);
+        // What folds over shows its other side: it is a piece of its own, the other way round.
+        let first = if fall > 0 {
+            let copy = |i: &u32| {
+                s.points.push(s.points[*i as usize]);
+                s.weights.push(s.weights[*i as usize].clone());
+                s.points.len() as u32 - 1
+            };
+            ring.iter().map(copy).collect()
+        } else {
+            ring.clone()
+        };
+        let mut rows: Vec<Vec<u32>> = vec![first];
+        for (k, (out, up)) in steps.iter().enumerate() {
+            let hang = (k + 1 + fall).saturating_sub(steps.len()) as f64 / fall.max(1) as f64;
+            let row = ring.iter().zip(&line).map(|(i, p)| {
+                let p = *p;
                 let away = DVec3::new(p.x - mid.x, 0.0, p.z - mid.z).normalize_or(DVec3::Z);
                 let front = step(0.86, 1.0, away.z) * open;
-                let up = up * (1.0 - front);
+                let point = step(0.55, 0.97, away.z) * hang;
+                let up = up * (1.0 - front) - 0.034 * point;
+                let out = &(out + 0.006 * point);
                 s.points.push(p + (away * *out + DVec3::Y * up) * self.size);
                 let w = s.weights[*i as usize].clone();
                 s.weights.push(w);
@@ -244,11 +403,18 @@ impl Tailor<'_> {
             let row = row.collect();
             rows.push(row);
         }
-        let n = ring.len();
-        for r in rows.windows(2) {
+        for (k, r) in rows.windows(2).enumerate() {
             for i in 0..n {
                 let j = (i + 1) % n;
-                s.faces.push(vec![r[0][j], r[0][i], r[1][i], r[1][j]]);
+                let parted = ahead(line[i]).max(ahead(line[j])) > 0.985;
+                if parted && k + fall >= steps.len() {
+                    continue;
+                }
+                let mut face = vec![r[0][j], r[0][i], r[1][i], r[1][j]];
+                if fall > 0 {
+                    face.reverse();
+                }
+                s.faces.push(face);
                 s.uvs.push(vec![[0.0; 2]; 4]);
                 s.paint.push(color);
             }
@@ -267,25 +433,47 @@ impl Tailor<'_> {
         s.cut(|p, _| waist - p.y);
         let leg = look.bottom.leg();
         s.cut(|p, _| leg + 0.03 - b.along_leg(p));
-        let wide = if look.bottom == Bottom::Shorts {
-            0.020
-        } else {
-            0.014
-        } * size;
+        // Flat where the top hangs over it.
+        let hip = b.at("hip_l").y;
+        let out = move |p: DVec3| step(hip - 0.035 * size, hip - 0.12 * size, p.y);
+        // Straight down from the thigh: wider where the leg is thin.
         s.ease(4, |p, _| {
-            0.004 * size + wide * step(-0.05, 0.75, b.along_leg(p))
-        });
-        self.folds(&mut s, 0.0045, |p| {
             let a = b.along_leg(p);
-            let knee = 1.0 - ((a - 1.05).abs() / 0.35).min(1.0);
-            let ankle = step(1.5, 1.95, a);
-            let hip = step(0.35, 0.0, a.abs());
+            (0.004 + 0.018 * step(0.0, 0.6, a) * out(p) + 0.016 * step(1.45, 1.95, a)) * size
+        });
+        // The heel does not show.
+        for p in &mut s.points {
+            let side = if p.x >= 0.0 { "l" } else { "r" };
+            let [knee, foot] = ["knee", "foot"].map(|n| b.at(&format!("{n}_{side}")));
+            let down = (foot - knee).normalize();
+            let on = knee + down * (*p - knee).dot(down);
+            let d = *p - on;
+            let ahead = (d.z / d.length().max(1e-9)).max(0.0);
+            let most = (0.073 + 0.02 * ahead + 0.03 * step(1.6, 1.1, b.along_leg(*p))) * size;
+            if b.along_leg(*p) > 1.1 && d.length() > most {
+                *p = on + d.normalize() * (most + 0.15 * (d.length() - most));
+            }
+        }
+        s.split();
+        self.folds(&mut s, 0.014, |p| {
+            let a = b.along_leg(p);
+            let q = p / size;
+            let knee = 1.0 - ((a - 1.02).abs() / 0.33).min(1.0);
+            let ankle = step(1.5, 1.85, a) * step(leg, leg - 0.16, a);
+            // Fanning out from between the legs.
+            let hip = step(0.5, 0.08, a) * step(-0.25, 0.0, a);
+            let across = 5.0 + 9.0 * knee + 11.0 * ankle;
             (
-                DVec3::new(p.x * 9.0, p.y * 19.0 + p.z * 8.0, p.z * 9.0),
-                0.25 + 0.7 * knee + 1.1 * ankle + 0.4 * hip,
+                DVec3::new(
+                    q.x * 8.0,
+                    q.y * across + q.x.abs() * 12.0 * hip + q.z * 6.0,
+                    q.z * 8.0,
+                ) * size,
+                (0.10 + 0.65 * knee + 0.95 * ankle + 0.55 * hip) * out(p),
             )
         });
         s.smooth(1);
+        s.even_edges(8);
         s
     }
 
@@ -553,6 +741,7 @@ pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
                 &mut top,
                 &[(-0.006, 0.012), (-0.010, 0.026), (-0.009, 0.036)],
                 0.6,
+                0,
                 [0.6; 3],
             );
         }
@@ -561,17 +750,34 @@ pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
             t.collar(
                 &mut top,
                 &[
-                    (-0.007, 0.012),
-                    (-0.012, 0.027),
-                    (-0.006, 0.031),
-                    (0.004, 0.022),
-                    (0.014, 0.004),
+                    (-0.006, 0.012),
+                    (-0.009, 0.030),
+                    (-0.004, 0.036),
+                    (0.003, 0.031),
+                    (0.009, 0.016),
+                    (0.014, -0.001),
                 ],
-                0.85,
+                0.45,
+                3,
                 [1.0; 3],
             );
         }
         Top::Dress => {}
+    }
+    let cloth = match look.top {
+        Top::Tshirt | Top::Dress => Fabric::Jersey,
+        Top::Shirt => Fabric::Weave,
+        Top::Sweater => Fabric::Knit,
+        Top::Jacket => Fabric::Shell,
+    };
+    if matches!(look.top, Top::Tshirt | Top::Shirt) {
+        // A seam above the hem and at the end of short sleeves.
+        for (by, high) in [(0.62, 0.0205), (1.0 / 0.62, 0.0190)] {
+            top.dye(shade(by), |p, w| hem(p, w, high));
+            if look.top == Top::Tshirt {
+                top.dye(shade(by), |p, w| cuff(p, w, high * 4.0));
+            }
+        }
     }
     if matches!(look.top, Top::Shirt | Top::Jacket) {
         // The strip where it closes.
@@ -589,24 +795,40 @@ pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
             }
         });
     }
-    top.hem(0.0018 * size, 0.014 * size);
-    let rough = if look.top == Top::Jacket { 0.6 } else { 0.85 };
-    out.push(part("top", &top, look.top_color, rough));
+    t.thread(&mut top, cloth, false);
+    top.hem(0.0016 * size, 0.009 * size);
+    if look.top == Top::Shirt {
+        t.buttons(&mut top);
+    }
+    let rough = if look.top == Top::Jacket { 0.62 } else { 0.85 };
+    out.push(part(
+        "top",
+        &top,
+        look.top_color,
+        rough,
+        Surface::Cloth(cloth),
+    ));
 
     let mut low = if skirted(look) {
         t.skirt(look)
     } else {
         t.trousers(look)
     };
-    low.hem(0.0018 * size, 0.014 * size);
+    let cloth = match (look.top, look.bottom) {
+        (Top::Dress, _) => Fabric::Jersey,
+        (_, Bottom::Trousers | Bottom::Shorts) => Fabric::Twill,
+        _ => Fabric::Weave,
+    };
+    t.thread(&mut low, cloth, !skirted(look));
+    low.hem(0.0016 * size, 0.009 * size);
     let color = if look.top == Top::Dress {
         look.top_color
     } else {
         look.bottom_color
     };
-    out.push(part("bottom", &low, color, 0.85));
+    out.push(part("bottom", &low, color, 0.85, Surface::Cloth(cloth)));
     if let Some(shoes) = t.shoes(look) {
-        out.push(part("shoes", &shoes, [1.0; 3], 0.5));
+        out.push(part("shoes", &shoes, [1.0; 3], 0.5, Surface::Plain));
     }
     out
 }

@@ -35,6 +35,9 @@ pub fn mix(of: &[(&Weights, f64)]) -> Weights {
     out
 }
 
+/// The middle of a part of the body beside a point, the way down there, metres along.
+pub type Around<'a> = &'a dyn Fn(DVec3) -> (DVec3, DVec3, f64);
+
 impl Sheet {
     /// Leaves out points that no face uses.
     pub fn tidy(&mut self) {
@@ -289,6 +292,31 @@ impl Sheet {
             }
             above = *row;
         }
+        // Cloth spans hollows instead of going into them: the way of a tight string around each
+        // height.
+        for row in &mut wide {
+            let old = *row;
+            let at = |k: usize| {
+                let a = k as f64 / ROUND as f64 * std::f64::consts::TAU;
+                DVec2::new(a.cos(), a.sin()) * old[k % ROUND]
+            };
+            for (k, w) in row.iter_mut().enumerate() {
+                let a = k as f64 / ROUND as f64 * std::f64::consts::TAU;
+                let ray = DVec2::new(a.cos(), a.sin());
+                for back in 1..ROUND / 3 {
+                    // Less than half way round, or the line would pass behind.
+                    for on in 1..(ROUND / 2 - back).min(ROUND / 3) {
+                        let (a, b) = (at(k + ROUND - back), at(k + on));
+                        // Where the line from one to the other meets the ray.
+                        let along = b - a;
+                        let side = ray.perp_dot(along);
+                        if side.abs() > 1e-9 {
+                            *w = w.max(old[k] * 0.1 + 0.9 * a.perp_dot(along) / side);
+                        }
+                    }
+                }
+            }
+        }
         for _ in 0..6 {
             let old = wide.clone();
             for (h, row) in wide.iter_mut().enumerate() {
@@ -316,31 +344,100 @@ impl Sheet {
         }
     }
 
+    /// Takes small steps out of the edges.
+    pub fn even_edges(&mut self, rounds: usize) {
+        // In order, or sums would differ in their last digit from run to run.
+        let mut rim: Vec<(u32, u32)> = self.rim().into_iter().collect();
+        rim.sort_unstable();
+        for _ in 0..rounds {
+            let mut sums: HashMap<u32, (DVec3, f64)> = HashMap::new();
+            for (a, b) in &rim {
+                for (at, other) in [(a, b), (b, a)] {
+                    let s = sums.entry(*at).or_default();
+                    *s = (s.0 + self.points[*other as usize], s.1 + 1.0);
+                }
+            }
+            for (i, (sum, n)) in sums {
+                let p = &mut self.points[i as usize];
+                *p = p.lerp(sum / n, 0.5);
+            }
+        }
+    }
+
+    /// Lays the picture out in tiles of about this size around the parts of the body that `of`
+    /// picks for each face, starting behind. A part says for a point where its middle is, which
+    /// way it runs there and how far along that is, and how far round it is, metres.
+    pub fn lay<'a>(&mut self, tile: f64, of: impl Fn(DVec3, &Weights) -> (Around<'a>, f64)) {
+        use std::f64::consts::TAU;
+        for (f, uv) in self.faces.iter().zip(&mut self.uvs) {
+            let points = f.iter().map(|i| self.points[*i as usize]);
+            let mid = points.clone().sum::<DVec3>() / f.len() as f64;
+            let (part, around) = of(mid, &self.weights[f[0] as usize]);
+            // A whole number of tiles, so that no seam shows.
+            let count = (around / tile).round().max(1.0);
+            let turn = |p: DVec3| {
+                let (at, down, along) = part(p);
+                let ahead = (DVec3::Z - down * down.z).normalize_or(DVec3::X);
+                let d = p - at;
+                let turn = d.dot(down.cross(ahead)).atan2(d.dot(ahead)) / TAU;
+                (turn, along)
+            };
+            let first = turn(mid).0;
+            let lay = |p| {
+                let (t, along) = turn(p);
+                let t = t - first;
+                let u = first + t - t.round();
+                [(u * count) as f32, (along / tile) as f32]
+            };
+            *uv = points.map(lay).collect();
+        }
+    }
+
     /// Folds the edges inwards, so that cloth looks as thick as it is.
     pub fn hem(&mut self, thick: f64, deep: f64) {
         let out = self.normals();
         let rim = self.rim();
         let mut starts: Vec<u32> = rim.keys().copied().collect();
         starts.sort_unstable();
-        let mut of: HashMap<u32, [u32; 2]> = HashMap::new();
+        let mut of: HashMap<u32, [u32; 3]> = HashMap::new();
+        let cloth = self.points.clone();
         for a in &starts {
             let i = *a as usize;
             // Into the cloth: across the edge, away from the hole.
             let next = self.points[rim[a] as usize];
             let along = (next - self.points[i]).normalize_or_zero();
             let inside = out[i].cross(along).normalize_or_zero();
-            let p = self.points[i] - out[i] * thick;
+            let p = self.points[i];
             let first = self.points.len() as u32;
-            // Deeper in, or a bend in the cloth lets it show outside.
-            self.points.extend([p, p + inside * deep - out[i] * thick]);
+            // Where the cloth narrows, its inner edge does too.
+            let mut end = p + inside * deep - out[i] * thick * 3.0;
+            let far = |k: &usize| cloth[*k].distance_squared(end);
+            let near = (0..cloth.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+            if let Some(k) = near {
+                let above = (end - cloth[k]).dot(out[k]) + thick * 2.0;
+                end -= out[k] * above.max(0.0);
+            }
+            // On in the direction of the cloth and round, so that light on the edge does not
+            // change; then deep in, or a bend in the cloth lets it show outside.
+            self.points.extend([
+                p - (inside + out[i] * 0.35) * thick,
+                p - (inside * 0.6 + out[i] * 1.4) * thick,
+                end,
+            ]);
             let w = self.weights[i].clone();
-            self.weights.extend([w.clone(), w]);
-            of.insert(*a, [first, first + 1]);
+            self.weights.extend([w.clone(), w.clone(), w]);
+            of.insert(*a, [first, first + 1, first + 2]);
         }
-        let mut near: HashMap<u32, ([f32; 2], [f32; 3])> = HashMap::new();
+        // Of the face at each edge: another may lie at the other end of the picture.
+        let mut near: HashMap<u32, [[f32; 2]; 2]> = HashMap::new();
+        let mut color: HashMap<u32, [f32; 3]> = HashMap::new();
         for (k, f) in self.faces.iter().enumerate() {
             for (c, i) in f.iter().enumerate() {
-                near.insert(*i, (self.uvs[k][c], self.paint[k]));
+                let d = (c + 1) % f.len();
+                if rim.get(i) == Some(&f[d]) {
+                    near.insert(*i, [self.uvs[k][c], self.uvs[k][d]]);
+                    color.insert(*i, self.paint[k]);
+                }
             }
         }
         for a in &starts {
@@ -348,11 +445,11 @@ impl Sheet {
             let (Some(p), Some(q)) = (of.get(a), of.get(&b)) else {
                 continue;
             };
-            let (ua, paint) = near[a];
-            let ub = near[&b].0;
+            let ([ua, ub], paint) = (near[a], color[a]);
             self.faces.push(vec![b, *a, p[0], q[0]]);
             self.faces.push(vec![q[0], p[0], p[1], q[1]]);
-            for _ in 0..2 {
+            self.faces.push(vec![q[1], p[1], p[2], q[2]]);
+            for _ in 0..3 {
                 self.uvs.push(vec![ub, ua, ua, ub]);
                 self.paint.push(paint);
             }

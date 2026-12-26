@@ -253,7 +253,8 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             positions: skin.points.iter().map(|p| p.to_array()).collect(),
             faces: faces.collect(),
             colors: colors(body, look, from, &skin.points),
-            smooth_deg: None,
+            // A bent knuckle has no edges.
+            smooth_deg: Some(180.0),
         };
         let mut p = part(name, (mesh, skin.weights.clone()), 0.5);
         // Metres that a picture as wide as the layout would cover, by pictures of 4 cm.

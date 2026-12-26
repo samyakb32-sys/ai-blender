@@ -1067,10 +1067,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         var shade = atten;
         if (ld.w < 0.5) {
             if (frame.light_shadow[i].w > 0.5) {
-                shade = shade * shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), in.clip);
+                shade = shade * shadow_factor(frame.light_shadow[i], in.world_pos, side_n, in.clip);
             }
         } else if (frame.light_shadow[i].w > 0.5) {
-            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, normalize(in.normal), ld.xyz, in.clip, 8);
+            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, side_n, ld.xyz, in.clip, 8);
         }
         var sent = (diff + spec) * below;
         if (sheened) {

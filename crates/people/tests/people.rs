@@ -195,3 +195,67 @@ fn face_shapes_move_what_they_should() {
     let (_, by) = moved("brows_up");
     assert!(by[1] > 0.002);
 }
+
+/// Points of a part that belong to the trunk, not the arms: how far round, height, distance from
+/// the middle.
+fn trunk(who: &Person, name: &str) -> Vec<(usize, f64, f64)> {
+    let p = who.parts.iter().find(|p| p.name == name).unwrap();
+    let hips = who.joints.iter().find(|j| j.name == "hips").unwrap().at;
+    let arm = |j: u8| {
+        let mut at = Some(usize::from(j));
+        while let Some(k) = at {
+            if who.joints[k].name.starts_with("arm_") {
+                return true;
+            }
+            at = who.joints[k].parent;
+        }
+        false
+    };
+    let points = p.mesh.positions.iter().zip(&p.weights);
+    let points = points.filter(|(_, w)| w.iter().all(|w| w.1 < 0.1 || !arm(w.0)));
+    let of = points.map(|(q, _)| {
+        let (x, z) = (q[0] - hips.x, q[2] - hips.z);
+        let turn = z.atan2(x) / std::f64::consts::TAU + 0.5;
+        ((turn * 24.0) as usize % 24, q[1], x.hypot(z))
+    });
+    of.collect()
+}
+
+#[test]
+fn trousers_stay_under_the_top_and_cloth_has_threads() {
+    for (sex, weight, age) in [(0.0, 0.0, 30.0), (1.0, 0.9, 50.0), (0.5, -0.8, 9.0)] {
+        for top in [Top::Tshirt, Top::Shirt, Top::Sweater, Top::Jacket] {
+            let who = person(&Look {
+                sex,
+                weight,
+                age,
+                top,
+                ..look()
+            });
+            let (over, under) = (trunk(&who, "top"), trunk(&who, "bottom"));
+            let hem = over.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+            for k in 0..24 {
+                let far = |of: &[(usize, f64, f64)], lo: f64, hi: f64| {
+                    let of = of.iter().filter(|p| p.0 == k && p.1 > lo && p.1 < hi);
+                    of.map(|p| p.2).fold(0.0, f64::max)
+                };
+                let (a, b) = (hem + 0.012, hem + 0.04);
+                let (outer, inner) = (far(&over, a - 0.008, b + 0.008), far(&under, a, b));
+                assert!(
+                    outer > inner,
+                    "{top:?} {sex} {k}: {inner} pokes out of {outer}"
+                );
+            }
+            for name in ["top", "bottom"] {
+                let p = who.parts.iter().find(|p| p.name == name).unwrap();
+                assert!(matches!(p.surface, engine3d_people::Surface::Cloth(_)));
+                // No face runs back across the whole picture where the ends of it meet.
+                let wide = p.mesh.faces.iter().map(|f| {
+                    let u = f.uvs.iter().map(|u| u[0]);
+                    u.clone().fold(f32::MIN, f32::max) - u.fold(f32::MAX, f32::min)
+                });
+                assert!(wide.fold(0.0, f32::max) < 4.0);
+            }
+        }
+    }
+}

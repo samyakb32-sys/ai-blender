@@ -892,6 +892,8 @@ keyframes:
 *`examples/people.jsonl`: each person is one operation, each movement another.*
 
 ![Four portraits: long black hair, a full beard, curls, and grey hair pulled back](docs/images/portrait.jpg)
+
+![A knitted sweater, a T-shirt with shorts, a shirt with collar and buttons, and a dress](docs/images/clothes.jpg)
 *[`examples/portrait.jsonl`](examples/portrait.jsonl): the same people from close by, at `quality: "high"`.*
 
 ```json
@@ -922,9 +924,14 @@ keyframes:
   little way into it (`subsurface`). The pictures are textures of the scene like any other:
   `mia_hair_color`, `mia_face_bump`, `mia_face_rough`, `mia_eyes_color`. For pictures of a
   crowd, `subsurface: 0` on `mia_face_mat` and `mia_skin_mat` saves time.
+- Clothes hang from chest and hips and crease at elbows, wrists, knees and ankles. T-shirts and
+  dresses are fine knit, sweaters thick knit, shirts and skirts woven (shirts have buttons),
+  trousers twill, jackets smooth. The threads are textures in tiles of 2 to 5 cm
+  (`mia_top_color`, `mia_top_bump`); `base_color` still colours the cloth. The creases are made
+  once and bend with the body; they do not form anew with each pose.
 - They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
 - Not covered: likeness to a certain person, sleeves and jackets that swing (skirts do), glasses
-  and hats (put a node under `mia_head`). A person is 6 to 16 MB in a GLB, mostly hair and face shapes.
+  and hats (put a node under `mia_head`). A person is 9 to 19 MB in a GLB, mostly hair, face shapes and pictures of cloth.
 
 ### Ready-made animals
 

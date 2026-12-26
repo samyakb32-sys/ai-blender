@@ -418,6 +418,16 @@ fn place(
                 material.finish.subsurface = 0.0025;
                 material.finish.subsurface_color = Some([1.0, 0.5, 0.35]);
             }
+            people::Surface::Cloth(of) => {
+                // Loose ends of threads catch the light at the edges.
+                let much = match of {
+                    people::look::Fabric::Shell => 0.0,
+                    people::look::Fabric::Knit => 0.35,
+                    _ => 0.18,
+                };
+                material.finish.sheen = part.color.map(|v| much * (0.5 * v + 0.2));
+                material.finish.sheen_roughness = 0.5;
+            }
             people::Surface::Eyes { .. } | people::Surface::Plain => {}
         }
         scene.meshes.insert(mesh.clone(), asset);
@@ -454,8 +464,22 @@ fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsse
         let png = engine3d_geometry::noise::picture_file(&p.bytes, p.wide, high);
         TextureAsset::from_png(png).expect("a PNG just written")
     };
+    type Made = Vec<(look::Fabric, [TextureAsset; 2])>;
+    static CLOTH: OnceLock<std::sync::Mutex<Made>> = OnceLock::new();
     match of {
         Surface::Plain => Vec::new(),
+        Surface::Cloth(of) => {
+            let mut known = CLOTH
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let at = known.iter().position(|k| k.0 == of).unwrap_or_else(|| {
+                known.push((of, look::threads(of).map(made)));
+                known.len() - 1
+            });
+            let [color, bump] = known[at].1.clone();
+            vec![("base_color", "_color", color), ("normal", "_bump", bump)]
+        }
         Surface::Strands => {
             let [color, bump] = STRANDS.get_or_init(|| look::strands().map(made)).clone();
             vec![("base_color", "_color", color), ("normal", "_bump", bump)]

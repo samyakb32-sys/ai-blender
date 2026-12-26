@@ -151,8 +151,9 @@ fn hair_skin_and_eyes_have_pictures_that_files_hold_once() {
     let long = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let doc: Value = serde_json::from_slice(&bytes[20..20 + long]).unwrap();
     let images = doc["images"].as_array().unwrap().len();
-    // Hairs and their bumps, pores twice, and one or two colours of eyes.
-    assert!((5..=6).contains(&images), "{images}");
+    // Hairs and their bumps, pores twice, one or two colours of eyes, and two for each kind of
+    // cloth, of which there are at most five.
+    assert!((9..=16).contains(&images), "{images}");
     // Changing a material does not ask for its pictures again, and they can be reused.
     let ops = json!([{"op":"material.update","id":"a_face_mat","subsurface":0},
         {"op":"material.create","id":"wig","base_color_texture":"a_hair_color","alpha_cutoff":0.5}]);

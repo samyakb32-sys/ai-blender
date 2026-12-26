@@ -14,8 +14,38 @@ pub enum Surface {
     Strands,
     /// [`pores`], repeated so many times across the part's picture; light goes in.
     Skin { repeat: f64 },
+    /// Threads of a cloth, by [`threads`]; the part's picture is laid out in tiles of it.
+    Cloth(Fabric),
     /// Painted by [`eye`].
     Eyes { iris: Color },
+}
+
+/// How a cloth is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fabric {
+    /// Fine knit of T-shirts.
+    Jersey,
+    /// Thick wool in stitches one can count.
+    Knit,
+    /// Threads over and under each other.
+    Weave,
+    /// The slanting ribs of jeans.
+    Twill,
+    /// Close and smooth, for jackets.
+    Shell,
+}
+
+impl Fabric {
+    /// How wide one tile of its picture is, metres.
+    pub(crate) fn tile(self) -> f64 {
+        match self {
+            Fabric::Jersey => 0.026,
+            Fabric::Knit => 0.050,
+            Fabric::Weave => 0.026,
+            Fabric::Twill => 0.034,
+            Fabric::Shell => 0.022,
+        }
+    }
 }
 
 /// Eight bits per channel, rows from the top.
@@ -165,6 +195,73 @@ pub fn pores() -> [Picture; 2] {
     [of(bumps(&high, N, 1.3, 1.3)), of(rough)]
 }
 
+/// One tile of a cloth: how bright, and bumps. Repeats.
+pub fn threads(of: Fabric) -> [Picture; 2] {
+    const N: usize = 256;
+    let mut high = Vec::with_capacity(N * N);
+    let mut color = Vec::with_capacity(N * N * 3);
+    // A rounded thread: 1 along its middle, 0 at its edges.
+    // Counts are powers of 2, or the picture made smaller would show stripes.
+    let round = |x: f64| (PI * x.rem_euclid(1.0)).sin().max(0.0);
+    for i in 0..N * N {
+        let p = DVec2::new((i % N) as f64 + 0.5, (i / N) as f64 + 0.5) / N as f64;
+        let odd = |k: f64| k.rem_euclid(2.0) < 1.0;
+        let loose = noise((p * 24.0).extend(0.0), 5, Some([24, 24, 1]));
+        // Stitches: two threads that lean towards each other, row over row.
+        let stitch = |columns: f64, rows: f64| {
+            let x = p.x * columns;
+            let side = x.rem_euclid(1.0) - 0.5;
+            let along = p.y * rows + 1.1 * side.abs();
+            let a = along.rem_euclid(1.0) - 0.5;
+            let b = (side.abs() - 0.25) / 0.25;
+            let d = (a / 0.56).powi(2) + (b * 0.96 + 0.25 * a).powi(2);
+            (1.0 - d).max(0.0).sqrt()
+        };
+        let h = match of {
+            Fabric::Jersey => 0.8 * stitch(16.0, 32.0),
+            Fabric::Knit => stitch(8.0, 8.0) + 0.10 * loose,
+            Fabric::Weave => {
+                let q = p * 32.0;
+                let up = odd(q.x.floor() + q.y.floor());
+                let (over, under) = (round(q.x), round(q.y));
+                let (a, b) = if up { (over, q.y) } else { (under, q.x) };
+                a.sqrt() * (0.45 + 0.55 * round(b))
+            }
+            Fabric::Twill => {
+                let q = p * 32.0;
+                let rib = round(q.x + q.y);
+                rib.sqrt() * (0.75 + 0.25 * round(2.0 * q.y - q.x))
+            }
+            Fabric::Shell => {
+                let q = p * 32.0;
+                0.35 * (round(q.x) + round(q.y))
+            }
+        };
+        let deep = match of {
+            Fabric::Knit => 0.42,
+            Fabric::Shell => 0.06,
+            Fabric::Twill => 0.34,
+            _ => 0.26,
+        };
+        // Jeans: white threads show between the blue ones.
+        let thread = 0.05 * loose;
+        high.push(h);
+        color.extend([srgb(1.0 - deep * (1.0 - h.min(1.0)) + thread - 0.02); 3]);
+    }
+    let bump = match of {
+        Fabric::Knit => 2.6,
+        Fabric::Jersey => 0.9,
+        Fabric::Shell => 0.35,
+        _ => 0.8,
+    };
+    let of = |bytes| Picture {
+        wide: N as u32,
+        channels: 3,
+        bytes,
+    };
+    [of(color), of(bumps(&high, N, bump, bump))]
+}
+
 /// How far from the middle of [`eye`] a place so many degrees from the front lies.
 pub(crate) fn from_front(deg: f64) -> f64 {
     0.5 * (deg / 114.0).sqrt()
@@ -249,6 +346,34 @@ mod tests {
         let at = |x: usize, y: usize| f64::from(bumps.bytes[(y * n + x) * 3]);
         let jump = |a: usize, b: usize| (0..n).map(|y| (at(a, y) - at(b, y)).abs()).sum::<f64>();
         assert!(jump(0, n - 1) < 1.5 * jump(200, 201).max(jump(100, 101)));
+    }
+
+    #[test]
+    fn cloth_repeats_without_a_seam_and_keeps_its_colour() {
+        use Fabric::*;
+        for f in [Jersey, Knit, Weave, Twill, Shell] {
+            let [color, bumps] = threads(f);
+            let n = color.wide as usize;
+            let mean = color.bytes.iter().map(|v| f64::from(*v)).sum::<f64>();
+            let mean = mean / color.bytes.len() as f64;
+            assert!(mean > 200.0, "{f:?} {mean}");
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                let at = |x: usize, y: usize| {
+                    let i = ((y % n) * n + x % n) * 3;
+                    [0, 1, 2].map(|k| f64::from(bumps.bytes[i + k]))
+                };
+                let jump = |line: usize| {
+                    let of = (0..n).map(|k| {
+                        let (x, y) = if dx == 1 { (line, k) } else { (k, line) };
+                        let (a, b) = (at(x, y), at(x + dx, y + dy));
+                        (0..3).map(|k| (a[k] - b[k]).abs()).sum::<f64>()
+                    });
+                    of.sum::<f64>()
+                };
+                let most = (0..n - 1).map(jump).fold(0.0, f64::max);
+                assert!(jump(n - 1) <= 1.3 * most, "{f:?}");
+            }
+        }
     }
 
     #[test]

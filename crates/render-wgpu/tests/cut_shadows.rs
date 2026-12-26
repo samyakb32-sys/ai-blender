@@ -75,3 +75,37 @@ fn light_falls_through_the_holes() {
         );
     }
 }
+
+/// A sheet that casts shadows does not lie in its own, whichever of its sides the light meets.
+#[test]
+fn both_sides_of_a_sheet_are_lit_alike() {
+    let r = Arc::new(GpuRenderer::with_slots(1));
+    if let Err(e) = r.init() {
+        if std::env::var("E3_REQUIRE_GPU").is_ok_and(|v| v == "1") {
+            panic!("E3_REQUIRE_GPU=1 but no GPU: {}", e.message);
+        }
+        eprintln!("SKIPPED: no GPU adapter ({})", e.message);
+        return;
+    }
+    let rt = Runtime::new(Config::default()).with_renderer(r);
+    let sun = json!({"op":"light.directional","id":"sun","direction":[0,-1,0.2],"lux":300,"shadows":true});
+    let lamp =
+        json!({"op":"light.point","id":"lamp","position":[0,5,0],"lumens":60000,"shadows":true});
+    for (name, light) in [("sun", sun), ("lamp", lamp)] {
+        let ops = json!([
+            {"op":"material.create","id":"cloth","base_color":[0.5,0.5,0.5,1],"double_sided":true},
+            {"op":"mesh.plane","id":"p","size":[1,1]},
+            {"op":"node.create","id":"up","mesh":"p","material":"cloth","translation":[-0.6,0.5,0]},
+            {"op":"node.create","id":"down","mesh":"p","material":"cloth","translation":[0.6,0.5,0],
+             "rotation_euler_deg":[180,0,0]},
+            light,
+            {"op":"camera.look_at","id":"cam","eye":[0,2.5,0],"target":[0,0.5,0.001],"up":[0,0,-1],
+             "vertical_fov_deg":32}
+        ]);
+        let [front, back] = under(&rt, name, ops);
+        assert!(
+            front > 60 && front.abs_diff(back) < 4,
+            "{name}: {front} {back}"
+        );
+    }
+}

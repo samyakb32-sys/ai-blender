@@ -405,7 +405,7 @@ impl Solid {
                 positions: self.points.iter().map(DVec3::to_array).collect(),
                 faces: faces.collect(),
                 colors: self.colors,
-                smooth_deg: None,
+                smooth_deg: (name == "body").then_some(180.0),
             },
             weights: self.weights,
             shapes: Vec::new(),
