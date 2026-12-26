@@ -1,7 +1,7 @@
 //! `character.create` and `animal.create`: a clothed person or an animal with a skeleton, skins, materials and face shapes.
 
 use super::super::{attach, new_id_at, Changes, Ctx};
-use crate::model::{Material, MeshAsset, Node, Scene, Skin, Trs};
+use crate::model::{Material, MeshAsset, Node, Scene, Skin, TextureAsset, Trs};
 use engine3d_geometry::noise::random;
 use engine3d_people as people;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
@@ -307,8 +307,10 @@ fn place(
     for j in &who.joints {
         new_id_at(scene, cx, "id", &named(&j.name))?;
     }
-    for part in &who.parts {
-        for s in ["", "_mesh", "_mat", "_bind"] {
+    let drawn: Vec<_> = who.parts.iter().map(|p| pictures(p.surface)).collect();
+    for (part, pictures) in who.parts.iter().zip(&drawn) {
+        let ends = ["", "_mesh", "_mat", "_bind"];
+        for s in ends.iter().chain(pictures.iter().map(|p| &p.1)) {
             new_id_at(scene, cx, "id", &named(&format!("{}{s}", part.name)))?;
         }
     }
@@ -357,7 +359,7 @@ fn place(
         add(scene, &id, plain(Some(parent), local));
         ch.create_quietly(&id);
     }
-    for part in who.parts {
+    for (part, pictures) in who.parts.into_iter().zip(drawn) {
         let id = named(part.name);
         let (mesh, mat, bind) = (
             format!("{id}_mesh"),
@@ -395,12 +397,29 @@ fn place(
             shares,
         );
         let [r, g, b] = part.color;
-        let material = Material {
+        let mut material = Material {
             base_color: [r, g, b, 1.0],
             roughness: part.roughness,
             double_sided: part.double_sided,
             ..Material::default()
         };
+        let mut made = Vec::new();
+        for (slot, end, picture) in pictures {
+            let t = format!("{id}{end}");
+            scene.textures.insert(t.clone(), picture);
+            material.textures.insert(slot.to_owned(), t.clone());
+            made.push(t);
+        }
+        match part.surface {
+            people::Surface::Strands => material.alpha_cutoff = Some(0.5),
+            people::Surface::Skin { repeat } => {
+                material.place.scale = [repeat; 2];
+                material.roughness = 1.0;
+                material.finish.subsurface = 0.0025;
+                material.finish.subsurface_color = Some([1.0, 0.5, 0.35]);
+            }
+            people::Surface::Eyes { .. } | people::Surface::Plain => {}
+        }
         scene.meshes.insert(mesh.clone(), asset);
         scene.materials.insert(mat.clone(), Arc::new(material));
         scene.skins.insert(bind.clone(), Arc::new(skin));
@@ -416,11 +435,40 @@ fn place(
         }
         add(scene, &id, node);
         ch.create(&id);
-        for id in [&mesh, &mat, &bind] {
+        for id in [&mesh, &mat, &bind].into_iter().chain(&made) {
             ch.create_quietly(id);
         }
     }
     Ok(())
+}
+
+/// The pictures of a surface: slot, end of the ID, picture. Those that all people share are
+/// made once.
+fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsset)> {
+    use people::{look, Surface};
+    use std::sync::OnceLock;
+    static STRANDS: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+    static PORES: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+    let made = |p: look::Picture| {
+        let high = (p.bytes.len() / usize::from(p.channels)) as u32 / p.wide;
+        let png = engine3d_geometry::noise::picture_file(&p.bytes, p.wide, high);
+        TextureAsset::from_png(png).expect("a PNG just written")
+    };
+    match of {
+        Surface::Plain => Vec::new(),
+        Surface::Strands => {
+            let [color, bump] = STRANDS.get_or_init(|| look::strands().map(made)).clone();
+            vec![("base_color", "_color", color), ("normal", "_bump", bump)]
+        }
+        Surface::Skin { .. } => {
+            let [bump, rough] = PORES.get_or_init(|| look::pores().map(made)).clone();
+            vec![
+                ("normal", "_bump", bump),
+                ("metallic_roughness", "_rough", rough),
+            ]
+        }
+        Surface::Eyes { iris } => vec![("base_color", "_color", made(look::eye(iris)))],
+    }
 }
 
 pub(in crate::ops) fn animal_create(

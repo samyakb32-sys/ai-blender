@@ -118,7 +118,54 @@ pub struct Object {
     pub blends: bool,
     /// Not closed: glass of this shape is a thin sheet without an inside.
     pub thin: bool,
+    /// Hair, grass or leaves: light finds its way between them, so they are no wall.
+    loose: bool,
     bounds: (Vec3, Vec3),
+}
+
+/// Whether a mesh is a crowd of small open pieces: narrow ones, or with holes in them (`cut`).
+/// Going by its first triangles.
+fn is_loose(mesh: &DrawMesh, cut: bool) -> bool {
+    const LOOK: usize = 3000;
+    let tris = || mesh.indices.chunks_exact(3).take(LOOK);
+    let count = tris().len();
+    if count < 256 {
+        return false;
+    }
+    let mut ids: HashMap<[u32; 3], usize> = HashMap::new();
+    let mut up: Vec<usize> = Vec::new();
+    let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
+    fn top(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut narrow = 0;
+    for t in tris() {
+        let p = [0, 1, 2].map(|k| mesh.positions[t[k] as usize]);
+        let of = p.map(|p| {
+            let next = up.len();
+            let id = *ids.entry(p.map(|v| (v + 0.0).to_bits())).or_insert(next);
+            if id == next {
+                up.push(next);
+            }
+            id
+        });
+        for (a, b) in [(of[0], of[1]), (of[1], of[2]), (of[2], of[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            let (a, b) = (top(&mut up, a), top(&mut up, b));
+            up[a] = b;
+        }
+        let [a, b, c] = p.map(Vec3::from_array);
+        let long = [b - a, c - b, a - c].map(|e| e.length_squared());
+        let long = long.into_iter().fold(0.0, f32::max);
+        narrow += usize::from((b - a).cross(c - a).length() < 0.2 * long);
+    }
+    let pieces = (0..up.len()).filter(|&i| up[i] == i).count();
+    let open = edges.values().filter(|n| **n == 1).count();
+    pieces * 64 > count && open * 4 > count && (cut || narrow * 4 > count * 3)
 }
 
 /// Whether every edge of a mesh joins two triangles, going by where the corners are.
@@ -771,6 +818,7 @@ impl Scene {
                 }
             }));
             let thin = inst.transmission() > 0.0 && !is_closed(mesh);
+            let loose = is_loose(mesh, cutoff.is_some());
             let bounds = points.iter().fold(
                 (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                 |(lo, hi), p| (lo.min(*p), hi.max(*p)),
@@ -779,6 +827,7 @@ impl Scene {
                 clear,
                 blends: inst.blends(),
                 thin,
+                loose,
                 bounds,
                 source,
                 normals,
@@ -1797,7 +1846,7 @@ impl Scene {
         // A wall with holes is one too.
         let wall = |h: &crate::bvh::Hit| {
             let o = self.object(h.tri);
-            !o.clear && !o.blends
+            !o.clear && !o.blends && !o.loose
         };
         d < self.radius * 1e-5 || self.bvh.trace(from, way / d, d, true, wall).is_none()
     }
@@ -2187,6 +2236,52 @@ mod tests {
         panels: &[],
         clouds: None,
     };
+
+    #[test]
+    fn hair_is_no_wall_but_bricks_and_pierced_shades_are() {
+        let quads = |list: Vec<[Vec3; 4]>| {
+            let corners = list
+                .iter()
+                .flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]);
+            source(corners.collect(), [0.5; 3], [0.0; 3]).mesh
+        };
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+        // Strands of four pieces each, 3 mm wide and 20 cm long.
+        let strand = |i: usize, wide: f32| {
+            let at = x * (i % 20) as f32 * 0.01 + z * (i / 20) as f32 * 0.01;
+            (0..4).map(move |k| {
+                let (a, b) = (y * k as f32 * 0.05, y * (k + 1) as f32 * 0.05);
+                [at + a, at + x * wide + a, at + x * wide + b, at + b]
+            })
+        };
+        let tuft = |wide: f32| quads((0..200).flat_map(|i| strand(i, wide)).collect());
+        assert!(is_loose(&tuft(0.003), false));
+        // Wide ones only if a picture cuts holes into them.
+        assert!(!is_loose(&tuft(0.04), false) && is_loose(&tuft(0.04), true));
+        let brick = |i: usize| {
+            let o = x * (i % 20) as f32 * 0.3 + y * (i / 20) as f32 * 0.1;
+            let (a, b, c) = (x * 0.28, y * 0.09, z * 0.1);
+            [
+                [o, o + b, o + a + b, o + a],
+                [o + c, o + a + c, o + a + b + c, o + b + c],
+                [o, o + a, o + a + c, o + c],
+                [o + b, o + b + c, o + a + b + c, o + a + b],
+                [o, o + c, o + b + c, o + b],
+                [o + a, o + a + b, o + a + b + c, o + a + c],
+            ]
+        };
+        assert!(!is_loose(&quads((0..200).flat_map(brick).collect()), true));
+        let round = |i: usize| {
+            let p = |k: usize| {
+                let a = k as f32 / 64.0 * std::f32::consts::TAU;
+                x * a.cos() * 0.15 + z * a.sin() * 0.15
+            };
+            let (h, up) = (y * (i / 64) as f32 * 0.02, y * 0.02);
+            let (a, b) = (p(i % 64) + h, p((i + 1) % 64) + h);
+            [a, b, b + up, a + up]
+        };
+        assert!(!is_loose(&quads((0..640).map(round).collect()), true));
+    }
 
     /// Inside a sphere every patch lights every point equally, so the exact answer is
     /// known: emission x its share of the area / (1 - albedo).

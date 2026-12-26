@@ -646,7 +646,7 @@ impl<'a> Tracer<'a> {
                 let rays = if rough < ROUGH {
                     1
                 } else if s.under != Vec3::ZERO {
-                    UNDER_RAYS / samples
+                    UNDER_RAYS / if samples == 1 { 4 } else { samples }
                 } else {
                     (ROUGH_RAYS / samples / if samples == 1 { 4 } else { 1 }).max(1)
                 };
@@ -803,6 +803,8 @@ impl<'a> Tracer<'a> {
                 let reach = match rough {
                     r if r < 0.2 => 1,
                     r if r < 0.3 => 2,
+                    // Of one sample each there are four in what is one pixel later.
+                    r if r == UNDER && samples == 1 => 8,
                     r if r == UNDER => 5,
                     _ => 3,
                 };

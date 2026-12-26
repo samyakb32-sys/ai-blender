@@ -90,6 +90,7 @@ run example_modify example examples/modify.jsonl INVALID_VALUE
 run example_breaking example examples/breaking.jsonl INVALID_VALUE
 run example_walk example examples/walk.jsonl INVALID_VALUE
 run example_people example examples/people.jsonl INVALID_VALUE
+run example_portrait example examples/portrait.jsonl ""
 run example_swing example examples/swing.jsonl INVALID_VALUE
 run example_carry example examples/carry.jsonl INVALID_VALUE
 run example_dance example examples/dance.jsonl INVALID_VALUE examples/assets

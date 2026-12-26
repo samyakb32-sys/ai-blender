@@ -553,6 +553,7 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
     }
     let mut out = files(s.into_bytes());
     let plain = Material::default();
+    let mut stored = std::collections::BTreeMap::new();
     let mut m = String::from("# engine3d\n");
     for id in used {
         let of = id.and_then(|i| scene.materials.get(i));
@@ -592,7 +593,8 @@ fn obj(scene: &Scene, parts: &[Part], stem: &str) -> Result<Files, ErrorInfo> {
             } else {
                 "jpg"
             };
-            let file = format!("{stem}_{}.{end}", word(t).replace(['/', '\\', ':'], "_"));
+            let own = || format!("{stem}_{}.{end}", word(t).replace(['/', '\\', ':'], "_"));
+            let file = stored.entry(asset.hash.clone()).or_insert_with(own).clone();
             let _ = writeln!(m, "{key} {file}");
             if !out.beside.iter().any(|b| b.0 == file) {
                 out.beside.push((file, asset.bytes.to_vec()));

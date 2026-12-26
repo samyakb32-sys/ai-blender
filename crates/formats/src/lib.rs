@@ -248,9 +248,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     };
 
     // Textures used by any material, embedded as PNG images with one shared sampler
-    // (linear, mipmapped, repeat), in texture ID order.
+    // (linear, mipmapped, repeat), in texture ID order. Those that are alike are one image.
     let mut images: Vec<Value> = Vec::new();
     let mut texture_index: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut stored: BTreeMap<&str, usize> = BTreeMap::new();
     for (id, tex) in &scene.textures {
         if !scene
             .materials
@@ -264,8 +265,13 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 "texture '{id}' is a moving picture; the file has only its first one"
             ));
         }
+        if let Some(same) = stored.get(tex.hash.as_str()) {
+            texture_index.insert(id, *same);
+            continue;
+        }
         let view = b.push_view(&tex.bytes, None);
         texture_index.insert(id, images.len());
+        stored.insert(&tex.hash, images.len());
         images.push(json!({"name": id, "bufferView": view, "mimeType": tex.mime}));
     }
 
@@ -1396,8 +1402,9 @@ mod tests {
         let b64 = base64_encode(&png);
         let s = build(&[
             &format!(r#"{{"op":"texture.create","id":"wood","data_base64":"{b64}"}}"#),
+            &format!(r#"{{"op":"texture.create","id":"twin","data_base64":"{b64}"}}"#),
             &format!(r#"{{"op":"texture.create","id":"unused","data_base64":"{b64}"}}"#),
-            r#"{"op":"material.create","id":"m","base_color_texture":"wood","normal_texture":"wood","roughness_texture":"wood"}"#,
+            r#"{"op":"material.create","id":"m","base_color_texture":"wood","normal_texture":"twin","roughness_texture":"wood"}"#,
             r#"{"op":"mesh.box","id":"cube"}"#,
             r#"{"op":"node.create","id":"n","mesh":"cube","material":"m"}"#,
         ]);
@@ -1407,7 +1414,7 @@ mod tests {
         assert_eq!(
             doc["images"].as_array().unwrap().len(),
             1,
-            "unused texture skipped"
+            "unused texture skipped, two alike stored once"
         );
         assert_eq!(doc["images"][0]["mimeType"], "image/png");
         let view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];

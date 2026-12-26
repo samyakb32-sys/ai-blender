@@ -1,6 +1,7 @@
 //! Skin with its colours, eyes, mouth, lashes and brows.
 
 use crate::hair::{hairline, lock};
+use crate::look::{from_front, Surface};
 use crate::sheet::Sheet;
 use crate::teeth;
 use crate::{blend, paint, step, Beard, Body, Color, HairStyle, Look, Part};
@@ -51,7 +52,11 @@ fn colors(body: &Body, look: &Look, from: &[u32], points: &[DVec3]) -> Vec<[f32;
             c = red(c, 0.25 * d.mask("ears", i));
             let nose = DVec3::new(0.0, mid.y + 0.45 * (eye_l.y - mid.y), mid.z + 0.02 * size);
             c = red(c, 0.25 * near(p, nose, 0.4 * far));
-            c = blend(c, c.map(|v| v * 0.72), 0.6 * d.mask("eyelids", i));
+            c = blend(
+                c,
+                [c[0] * 0.88, c[1] * 0.68, c[2] * 0.66],
+                0.6 * d.mask("eyelids", i),
+            );
             let over = hairline(body, p);
             if look.hair != HairStyle::Bald {
                 let most = if look.hair == HairStyle::Buzz {
@@ -59,11 +64,13 @@ fn colors(body: &Body, look: &Look, from: &[u32], points: &[DVec3]) -> Vec<[f32;
                 } else {
                     1.0
                 };
-                c = blend(
-                    c,
-                    look.hair_color.map(|v| v * 0.6),
-                    most * step(-0.004, 0.006, over),
-                );
+                // Between the roots skin shows.
+                let root = if look.hair == HairStyle::Buzz {
+                    look.hair_color.map(|v| v * 0.6)
+                } else {
+                    blend(c, look.hair_color.map(|v| v * 0.5), 0.82)
+                };
+                c = blend(c, root, most * step(-0.004, 0.006, over));
             }
             let chin = beard(body, p, mid, far, d.mask("lips", i), d.mask("ears", i));
             let dark = match look.beard {
@@ -159,11 +166,12 @@ fn part(name: &'static str, mesh: (Mesh, Vec<crate::Weights>), roughness: f64) -
         color: [1.0; 3],
         roughness,
         double_sided: false,
+        surface: Surface::Plain,
     }
 }
 
-/// An eyeball, looking ahead, coloured ring by ring.
-fn eye(center: DVec3, r: f64, iris: Color, bone: u8, out: &mut Sheet) {
+/// An eyeball, looking ahead, laid out for [`crate::look::eye`].
+fn eye(center: DVec3, r: f64, bone: u8, out: &mut Sheet) {
     const AROUND: usize = 28;
     // Up to an angle from the front, degrees.
     let rings: [f64; 13] = [
@@ -189,19 +197,16 @@ fn eye(center: DVec3, r: f64, iris: Color, bone: u8, out: &mut Sheet) {
             if k == 0 {
                 f.remove(3);
             }
-            let up = (i as f64 / AROUND as f64 * TAU).sin();
-            let ray =
-                0.75 + 0.5 * noise(DVec3::new(i as f64 * 1.7, center.x * 50.0, 0.0), 3, None).abs();
-            let c = match k {
-                0 | 1 => [0.004; 3],
-                2..=4 => iris.map(|v| v * ray * (1.15 - 0.3 * up) * (0.8 + 0.12 * k as f64)),
-                5 => iris.map(|v| v * 0.55),
-                6 => iris.map(|v| v * 0.25 + 0.03),
-                _ => [0.72, 0.68, 0.65].map(|v| v * (0.95 - 0.12 * up - 0.02 * (k as f64 - 7.0))),
+            let uv = |k: usize, i: usize| {
+                let (s, c) = (i as f64 / AROUND as f64 * TAU).sin_cos();
+                let r = from_front(rings[k]);
+                [(0.5 + r * c) as f32, (0.5 - r * s) as f32]
             };
-            out.uvs.push(vec![[0.0; 2]; f.len()]);
+            let mut uvs = vec![uv(k, i), uv(k + 1, i), uv(k + 1, j), uv(k, j)];
+            uvs.truncate(f.len());
+            out.uvs.push(uvs);
             out.faces.push(f);
-            out.paint.push(paint(c));
+            out.paint.push([1.0; 3]);
         }
     }
 }
@@ -251,6 +256,11 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             smooth_deg: None,
         };
         let mut p = part(name, (mesh, skin.weights.clone()), 0.5);
+        // Metres that a picture as wide as the layout would cover, by pictures of 4 cm.
+        let wide = if name == "face" { 1.08 } else { 2.2 };
+        p.surface = Surface::Skin {
+            repeat: (wide / 0.04 * body.size).round().max(1.0),
+        };
         if name == "face" {
             p.shapes = body.shapes(from);
         }
@@ -265,9 +275,11 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
         let r = all
             .map(|i| body.points[i as usize].distance(c))
             .fold(0.0, f64::max);
-        eye(c, r, look.eyes, head, &mut eyes);
+        eye(c, r, head, &mut eyes);
     }
-    out.push(part("eyes", eyes.mesh("eye"), 0.12));
+    let mut eyes = part("eyes", eyes.mesh("eye"), 0.06);
+    eyes.surface = Surface::Eyes { iris: look.eyes };
+    out.push(eyes);
 
     // Teeth and tongue; that lies on the floor of the mouth and goes with the lower teeth.
     let mut inner = Sheet::default();
@@ -309,7 +321,7 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
         }
         inner.join(s);
     }
-    let mut teeth = part("mouth", keep(&inner, "mouth"), 0.75);
+    let mut teeth = part("mouth", keep(&inner, "mouth"), 0.45);
     teeth.shapes = shapes;
     teeth.double_sided = true;
     out.push(teeth);
@@ -373,7 +385,7 @@ fn brows(body: &Body, look: &Look, skin: &Sheet, out: &mut Vec<Part>) {
             let hit = bvh.trace(from.as_vec3(), glam::Vec3::NEG_Z, 0.3, false, |_| true);
             hit.map(|h| from - DVec3::Z * f64::from(h.t))
         };
-        const HAIRS: usize = 110;
+        const HAIRS: usize = 150;
         for k in 0..HAIRS {
             let rnd =
                 |n: i64| engine3d_geometry::noise::random([k as i64, n, side as i64], look.seed);
@@ -394,8 +406,16 @@ fn brows(body: &Body, look: &Look, skin: &Sheet, out: &mut Vec<Part>) {
                 .collect();
             if path.len() == 3 {
                 let c = paint(color.map(|v| v * (0.8 + 0.4 * rnd(4))));
-                let w = [0.00055, 0.0005, 0.0001].map(|w| w * size * thick);
-                lock(&mut s, &path, &w, |_| DVec3::Z, c, |_| vec![(head, 1.0)]);
+                let w = [0.00055, 0.0005, 0.0003].map(|w| w * size * thick);
+                lock(
+                    &mut s,
+                    &path,
+                    &w,
+                    3,
+                    |_| DVec3::Z,
+                    c,
+                    |_, _| vec![(head, 1.0)],
+                );
             }
         }
     }
@@ -423,12 +443,14 @@ fn brows(body: &Body, look: &Look, skin: &Sheet, out: &mut Vec<Part>) {
                 .collect::<Vec<_>>(),
         );
     }
-    // The upper ones; the lower ones hardly show.
-    let (lashes, lash_from) = body.sheet("lashes", |k| {
-        let f = d.faces[k].map(|i| body.points[i as usize]);
-        let mid = (f[0] + f[1] + f[2] + f[3]) / 4.0;
-        mid.y > eye.y + 0.0015 * size
-    });
+    lashes(
+        body,
+        look,
+        head,
+        paint(color.map(|v| v * 0.4)),
+        &mut s,
+        &mut under,
+    );
     for (name, by) in &mut shapes {
         let of = d.shape(&format!("face-{name}"));
         for u in &under {
@@ -438,17 +460,89 @@ fn brows(body: &Body, look: &Look, skin: &Sheet, out: &mut Vec<Part>) {
                     .sum::<f64>() as f32
             }));
         }
-        by.extend(
-            lash_from
-                .iter()
-                .map(|i| of[*i as usize].map(|v| v * size as f32)),
-        );
     }
-    let mut lashes = lashes;
-    lashes.paint.fill(paint(color.map(|v| v * 0.4)));
-    s.join(lashes);
     let mut p = part("brows", keep(&s, "hair"), 0.6);
     p.shapes = shapes;
     p.double_sided = true;
+    p.surface = Surface::Strands;
     out.push(p);
+}
+
+/// Lashes one by one along the lids. `under` gets for each point the points of the data whose
+/// moves it follows, and how much.
+fn lashes(
+    body: &Body,
+    look: &Look,
+    head: u8,
+    color: [f32; 3],
+    s: &mut Sheet,
+    under: &mut Vec<Vec<(u32, f64)>>,
+) {
+    let d = body.data;
+    let size = body.size;
+    // The data has a band along each lid. Which of its faces begin at the lid, and with which
+    // edge: the one nearer to the middle of the eye.
+    let mut rows = Vec::new();
+    let mut tips = std::collections::HashSet::new();
+    for k in d.group("lashes") {
+        let f = d.faces[k];
+        let p = f.map(|i| body.points[i as usize]);
+        let side = if p[0].x > 0.0 { 1.0 } else { -1.0 };
+        let eye = body.at(if side > 0.0 { "eye_l" } else { "eye_r" });
+        let far = p.map(|p| p.distance(eye));
+        let turned = |n: usize| [0, 1, 2, 3].map(|i| (i + n) % 4);
+        let gain = |o: [usize; 4]| far[o[2]] + far[o[3]] - far[o[0]] - far[o[1]];
+        let ways = [0, 1, 2, 3].map(turned);
+        let o = ways
+            .into_iter()
+            .max_by(|a, b| gain(*a).total_cmp(&gain(*b)));
+        let o = o.unwrap_or([0, 1, 2, 3]);
+        let edge = |a: usize, b: usize| (f[a].min(f[b]), f[a].max(f[b]));
+        tips.insert(edge(o[2], o[3]));
+        rows.push((o.map(|i| f[i]), edge(o[0], o[1]), side, eye));
+    }
+    rows.retain(|r| !tips.contains(&r.1));
+    for (k, ([a, b, c, e], _, side, eye)) in rows.into_iter().enumerate() {
+        let at = |i: u32| body.points[i as usize];
+        let upper = (at(a).y + at(b).y) / 2.0 > eye.y + 0.0015 * size;
+        let gap = if upper { 0.00042 } else { 0.0010 } * size;
+        let count = (at(a).distance(at(b)) / gap).ceil() as i64;
+        for i in 0..count {
+            let r = |n: i64| engine3d_geometry::noise::random([k as i64, i, n], look.seed);
+            let u = (i as f64 + r(1)) / count as f64;
+            let (root, tip) = (at(a).lerp(at(b), u), at(e).lerp(at(c), u));
+            let reach = root.distance(tip).max(1e-6);
+            let outer = ((root.x - eye.x) * side / (0.014 * size)).clamp(-1.0, 1.0);
+            let (long, curl) = if upper {
+                (0.0078 + 0.0024 * outer, 0.62)
+            } else {
+                (0.0034 + 0.0006 * outer, -0.25)
+            };
+            // None in the inner corner.
+            if outer < if upper { -0.7 } else { -0.3 } {
+                continue;
+            }
+            let long = long * size * (0.75 + 0.4 * r(2));
+            let fan = DVec3::X * side * (0.25 * outer + 0.35 * (r(3) - 0.5));
+            let way = ((tip - root) / reach + fan).normalize_or(DVec3::Z);
+            let place = |t: f64| root + (way * t + DVec3::Y * curl * t * t) * long;
+            let path = [place(0.0), place(0.5), place(1.0)];
+            let half = [0.00026, 0.00022, 0.00012].map(|w| w * size);
+            let from = s.points.len();
+            let up = DVec3::Y * curl.signum();
+            lock(s, &path, &half, 2, |_| up, color, |_, _| vec![(head, 1.0)]);
+            let rings = (s.points.len() - from) / 2;
+            for j in 0..rings * 2 {
+                let t = (j / 2) as f64 / (rings - 1) as f64;
+                // It turns with the band, whose edge is nearer than its tip.
+                let on = (t * long / reach).min(3.0);
+                under.push(vec![
+                    (a, (1.0 - on) * (1.0 - u)),
+                    (b, (1.0 - on) * u),
+                    (c, on * u),
+                    (e, on * (1.0 - u)),
+                ]);
+            }
+        }
+    }
 }

@@ -5,6 +5,7 @@ pub mod animal;
 mod data;
 mod hair;
 mod head;
+pub mod look;
 mod muzzle;
 mod near;
 mod sheet;
@@ -12,6 +13,7 @@ mod teeth;
 mod wear;
 
 pub use hair::HairStyle;
+pub use look::Surface;
 pub use sheet::Weights;
 pub use wear::{Bottom, Shoes, Top};
 
@@ -77,6 +79,7 @@ pub struct Part {
     pub color: Color,
     pub roughness: f64,
     pub double_sided: bool,
+    pub surface: Surface,
 }
 
 pub struct Person {

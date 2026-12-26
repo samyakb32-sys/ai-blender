@@ -364,9 +364,20 @@ pub fn picture(
 
 /// [`picture`] as a PNG file.
 pub fn picture_png(rgb: &[u8], size: u32) -> Vec<u8> {
+    picture_file(rgb, size, size)
+}
+
+/// A picture so many points wide and high as a PNG file; with four bytes per point the last is
+/// how solid it is.
+pub fn picture_file(rgb: &[u8], wide: u32, high: u32) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, size, size);
-    enc.set_color(png::ColorType::Rgb);
+    let mut enc = png::Encoder::new(&mut out, wide, high);
+    let points = wide as usize * high as usize;
+    enc.set_color(if rgb.len() == points * 4 {
+        png::ColorType::Rgba
+    } else {
+        png::ColorType::Rgb
+    });
     enc.set_depth(png::BitDepth::Eight);
     enc.set_compression(png::Compression::Fast);
     let mut w = enc.write_header().expect("a header into memory");

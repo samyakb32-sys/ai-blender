@@ -1,6 +1,7 @@
 //! Clothes and shoes, cut from a suit and a skirt that fit every body.
 
-use crate::hair::{lock, Loose};
+use crate::hair::{ridge, Loose};
+use crate::look::{Surface, SOLID};
 use crate::sheet::{mix, Sheet, Weights};
 use crate::{paint, step, Body, Color, Look, Part};
 use engine3d_geometry::bvh::{Bvh, Tri};
@@ -99,6 +100,7 @@ fn part(name: &'static str, s: &Sheet, color: Color, roughness: f64) -> Part {
         color,
         roughness,
         double_sided: true,
+        surface: Surface::Plain,
     }
 }
 
@@ -360,8 +362,8 @@ impl Tailor<'_> {
                 let path: Vec<DVec3> = path.collect();
                 if path.len() == 9 {
                     let half = [0.0028 * self.size; 9];
-                    let w = |_| vec![(bone.unwrap_or(0) as u8, 1.0)];
-                    lock(s, &path, &half, |_| DVec3::Y, color, w);
+                    let w = |_, _| vec![(bone.unwrap_or(0) as u8, 1.0)];
+                    ridge(s, &path, &half, [SOLID[0]; 2], |_| DVec3::Y, color, w);
                 }
             }
         }

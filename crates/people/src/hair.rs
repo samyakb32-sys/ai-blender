@@ -1,5 +1,6 @@
 //! Hair as many thin locks that lie over the head and hang from it.
 
+use crate::look::{window, Surface, SOLID};
 use crate::near::Near;
 use crate::sheet::{Sheet, Weights};
 use crate::{head, paint, step, Beard, Body, Color, Look, Part};
@@ -60,14 +61,63 @@ pub(crate) fn hairline(body: &Body, p: DVec3) -> f64 {
     p.y - (eye.y + y * tall)
 }
 
-/// A thin lock along a path: a roof-shaped strip that ends in a point.
+/// A flat strip along a path that [`crate::look::strands`] cuts into so many `hairs`. Twice as
+/// many steps as the path has, on a smooth curve. `weights` gets each place and how far along it
+/// is, 0 to 1.
 pub(crate) fn lock(
     s: &mut Sheet,
     path: &[DVec3],
     half: &[f64],
+    hairs: usize,
     out: impl Fn(usize) -> DVec3,
     color: [f32; 3],
-    weights: impl Fn(DVec3) -> Weights,
+    weights: impl Fn(DVec3, f64) -> Weights,
+) {
+    let first = s.points.len() as u32;
+    let k = s.faces.len();
+    let n = path.len() - 1;
+    let at = |i: usize| path[i.min(n)];
+    // Each lies a little differently, or they would look like one sheet.
+    let tilt = (random([k as i64, 1, 77], 5) - 0.5) * 0.45;
+    for j in 0..=2 * n {
+        let (i, mid) = (j / 2, j % 2 == 1);
+        let (p, along, up, wide) = if mid {
+            let (a, b) = (at(i.saturating_sub(1)), at(i + 2));
+            let p = (at(i) + at(i + 1)) * 0.5625 - (a + b) * 0.0625;
+            let up = out(i) + out(i + 1);
+            (p, at(i + 1) - at(i), up, (half[i] + half[i + 1]) / 2.0)
+        } else {
+            let along = at(i + 1) - at(i.saturating_sub(1));
+            (at(i), along, out(i), half[i])
+        };
+        let along = along.normalize_or(DVec3::NEG_Y);
+        let side = along.cross(up).normalize_or(DVec3::X);
+        let side = DQuat::from_axis_angle(along, tilt) * side;
+        let w = weights(p, j as f64 / (2 * n) as f64);
+        s.points.extend([p - side * wide, p + side * wide]);
+        s.weights.extend([w.clone(), w]);
+    }
+    let (u0, u1) = window(hairs, k);
+    for j in 0..2 * n as u32 {
+        let a = first + 2 * j;
+        s.faces.push(vec![a, a + 1, a + 3, a + 2]);
+        let v = |j: u32| j as f32 / (2 * n) as f32;
+        let (v0, v1) = (v(j), v(j + 1));
+        s.uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+        s.paint.push(color);
+    }
+}
+
+/// A roof-shaped strip along a path, for what is seen from close by the skin it lies on. `across`
+/// is where its sides are in the picture. `weights` as in [`lock`].
+pub(crate) fn ridge(
+    s: &mut Sheet,
+    path: &[DVec3],
+    half: &[f64],
+    across: [f32; 2],
+    out: impl Fn(usize) -> DVec3,
+    color: [f32; 3],
+    weights: impl Fn(DVec3, f64) -> Weights,
 ) {
     let first = s.points.len() as u32;
     let n = path.len();
@@ -76,7 +126,7 @@ pub(crate) fn lock(
         let up = out(i);
         let side = along.cross(up).normalize_or(DVec3::X);
         let up = side.cross(along).normalize_or(up);
-        let w = weights(path[i]);
+        let w = weights(path[i], i as f64 / (n - 1) as f64);
         for (a, b) in [(-1.0, 0.0), (0.0, 0.45), (1.0, 0.0)] {
             s.points
                 .push(path[i] + side * half[i] * a + up * half[i] * b);
@@ -87,14 +137,11 @@ pub(crate) fn lock(
         for k in 0..2 {
             let a = first + 3 * i + k;
             s.faces.push(vec![a, a + 1, a + 4, a + 3]);
-            let (u, v) = (k as f32 / 2.0, i as f32 / (n - 1) as f32);
+            let u = |k: u32| across[0] + (across[1] - across[0]) * k as f32 / 2.0;
+            let (u0, u1) = (u(k), u(k + 1));
             let step = 1.0 / (n - 1) as f32;
-            s.uvs.push(vec![
-                [u, v],
-                [u + 0.5, v],
-                [u + 0.5, v + step],
-                [u, v + step],
-            ]);
+            let (v0, v1) = (i as f32 * step, (i + 1) as f32 * step);
+            s.uvs.push(vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
             s.paint.push(color);
         }
     }
@@ -161,7 +208,7 @@ struct Grower<'a> {
 }
 
 impl Grower<'_> {
-    fn weights(&self) -> impl Fn(DVec3) -> Weights + '_ {
+    fn weights(&self) -> impl Fn(DVec3, f64) -> Weights + '_ {
         let id = |n: &str| {
             self.body
                 .data
@@ -173,7 +220,7 @@ impl Grower<'_> {
         let (head, neck, chest) = (id("head"), id("neck"), id("upper_chest"));
         let top = self.body.at("head").y;
         let size = self.body.size;
-        move |p| {
+        move |p, _| {
             // What lies on the shoulders stays with them.
             let t = step(0.0, 0.2, (top - p.y) / size - 0.02);
             let all = [
@@ -203,16 +250,17 @@ impl Grower<'_> {
         s: &mut Sheet,
         k: usize,
         root: &Root,
-        (long, steps, half): (f64, usize, f64),
+        (long, steps, half, hairs): (f64, usize, f64, usize),
         gap: impl Fn(f64) -> f64,
         first: DVec3,
         flow: impl Fn(DVec3, DVec3, f64) -> DVec3,
     ) {
-        let step = long / steps as f64;
-        let (mut p, mut dir) = (root.at - root.out * 0.001, first.normalize_or(DVec3::NEG_Y));
+        let (mut p, mut dir) = (root.at, first.normalize_or(DVec3::NEG_Y));
         let (mut path, mut ups) = (vec![p], vec![root.out]);
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
+            // Shorter ones at first, round the head.
+            let step = long / steps as f64 * (0.65 + 0.7 * (t - 0.5 / steps as f64));
             dir = flow(p, dir, t).normalize_or(dir);
             // It slides over what it lies on, forward or back off the shoulders.
             if let Some((q, n)) = self.solid.find(p).filter(|f| f.1.y > 0.25) {
@@ -236,6 +284,13 @@ impl Grower<'_> {
             );
             ups.push(up);
         }
+        // Where it was pushed aside it has a kink.
+        for _ in 0..2 {
+            for i in 1..steps {
+                let p = path[i] * 0.5 + (path[i - 1] + path[i + 1]) * 0.25;
+                path[i] = self.solid.clear(p, gap(i as f64 / steps as f64));
+            }
+        }
         // A single lock across the bare throat looks like a crack.
         let (neck, low) = (
             self.body.at("neck"),
@@ -253,7 +308,8 @@ impl Grower<'_> {
                 half * (0.6 + 0.4 * (t * 4.0).min(1.0)) * (1.0 - t.powi(blunt)).max(0.04)
             })
             .collect();
-        lock(s, &path, &widths, |i| ups[i], self.shade(k), self.weights());
+        let color = self.shade(k);
+        lock(s, &path, &widths, hairs, |i| ups[i], color, self.weights());
     }
 }
 
@@ -409,7 +465,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     &mut s,
                     k,
                     r,
-                    (long, 4, 0.0029 * size),
+                    (long, 4, 0.0032 * size, 17),
                     gap,
                     first,
                     |_, d, t| d + (comb + jitter - d) * 0.4 + DVec3::NEG_Y * 0.15 * t,
@@ -423,7 +479,13 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                 body.at("upper_chest").y + 0.1 * size
             };
             let mut locks = Vec::new();
-            for (k, r) in roots(body, 2100, look.seed, scalp).iter().enumerate() {
+            // More along the parting, or a bald line would show.
+            let line = |p: DVec3, i: usize| {
+                scalp(p, i) * (1.0 - (p.x - part).abs() / (0.012 * size)).max(0.0).powi(2)
+            };
+            let mut all = roots(body, 1850, look.seed, scalp);
+            all.extend(roots(body, 420, look.seed + 7, line));
+            for (k, r) in all.iter().enumerate() {
                 let to = if r.at.x - part >= 0.0 { 1.0 } else { -1.0 };
                 let up = step(0.1, 0.8, r.out.y);
                 let long =
@@ -433,13 +495,13 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     DVec3::new(to, 0.0, -0.35) * up + r.out * 0.6 + DVec3::NEG_Y * (1.0 - up);
                 let wave = rnd(k / 9, 3) * TAU;
                 let steps = if look.hair == HairStyle::Bob { 8 } else { 11 };
-                let gap = move |t: f64| lift * (0.4 + 0.6 * (t * 4.0).min(1.0));
+                let gap = move |t: f64| 0.0018 * size + lift * crate::step(0.0, 0.35, t);
                 locks.push(s.points.len());
                 g.grow(
                     &mut s,
                     k,
                     r,
-                    (long.max(0.03 * size), steps, 0.0040 * size),
+                    (long.max(0.03 * size), steps, 0.0045 * size, 26),
                     gap,
                     first,
                     |p, d, t| {
@@ -508,7 +570,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     &mut s,
                     k,
                     r,
-                    (long, 6, 0.0035 * size),
+                    (long, 6, 0.0040 * size, 24),
                     gap,
                     far + r.out * 0.03,
                     |p, d, _| d * 0.2 + (tie - p).normalize_or(d),
@@ -535,7 +597,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                     let half: Vec<f64> = (0..9)
                         .map(|i| 0.0032 * size * (i as f64 * 0.35 + 0.1).sin().max(0.1))
                         .collect();
-                    lock(&mut s, &path, &half, at, g.shade(k), g.weights());
+                    lock(&mut s, &path, &half, 20, at, g.shade(k), g.weights());
                 }
             } else {
                 let end = body.at("upper_chest").y + 0.17 * size;
@@ -560,7 +622,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                         &mut s,
                         k,
                         &root,
-                        (long, 11, 0.0040 * size),
+                        (long, 11, 0.0045 * size, 26),
                         gap,
                         first,
                         |p, d, t| {
@@ -600,9 +662,9 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                 };
                 let path: Vec<DVec3> = (0..=8).map(at).collect();
                 let half: Vec<f64> = (0..=8)
-                    .map(|i| 0.0023 * size * (1.0 - (i as f64 / 8.0).powi(4)).max(0.1))
+                    .map(|i| 0.0030 * size * (1.0 - (i as f64 / 8.0).powi(4)).max(0.1))
                     .collect();
-                lock(&mut s, &path, &half, |_| r.out, g.shade(k), g.weights());
+                lock(&mut s, &path, &half, 9, |_| r.out, g.shade(k), g.weights());
             }
         }
     }
@@ -616,16 +678,16 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
         };
         let color = look.hair_color.map(|v| v * 0.85);
         let g = Grower { color, ..g };
-        for (k, r) in roots(body, 1500, look.seed + 1, grows).iter().enumerate() {
+        for (k, r) in roots(body, 2200, look.seed + 1, grows).iter().enumerate() {
             let chin = step(0.0, -0.05 * size, r.at.y - mid.y);
-            let long = (0.008 + 0.016 * chin) * (0.7 + 0.6 * rnd(k, 1)) * size;
+            let long = (0.0095 + 0.016 * chin) * (0.7 + 0.6 * rnd(k, 1)) * size;
             let first = r.out * 0.5 + DVec3::NEG_Y + DVec3::X * (rnd(k, 2) - 0.5) * 0.6;
             let gap = move |t: f64| (0.001 + 0.006 * t * chin) * size;
             g.grow(
                 &mut s,
                 k,
                 r,
-                (long, 3, 0.0013 * size),
+                (long, 3, 0.0013 * size, 5),
                 gap,
                 first,
                 |_, d, _| d + DVec3::NEG_Y * 0.3,
@@ -644,6 +706,7 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
         color: [1.0; 3],
         roughness: 0.42,
         double_sided: true,
+        surface: Surface::Strands,
     });
     loose
 }
@@ -653,7 +716,7 @@ fn band(s: &mut Sheet, at: DVec3, axis: DVec3, r: f64, g: &Grower) {
     let side = axis.any_orthonormal_vector();
     let first = s.points.len() as u32;
     let (n, m) = (20u32, 6u32);
-    let w = g.weights()(at);
+    let w = g.weights()(at, 0.0);
     for i in 0..n {
         let out = DQuat::from_axis_angle(axis, f64::from(i) / f64::from(n) * TAU) * side;
         for k in 0..m {
@@ -668,7 +731,7 @@ fn band(s: &mut Sheet, at: DVec3, axis: DVec3, r: f64, g: &Grower) {
             let id = |i: u32, k: u32| first + (i % n) * m + k % m;
             s.faces
                 .push(vec![id(i, k), id(i + 1, k), id(i + 1, k + 1), id(i, k + 1)]);
-            s.uvs.push(vec![[0.0; 2]; 4]);
+            s.uvs.push(vec![SOLID; 4]);
             s.paint.push([0.02, 0.02, 0.025]);
         }
     }

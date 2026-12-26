@@ -138,3 +138,33 @@ fn a_person_goes_out_and_comes_back() {
         assert_eq!(v["ok"], true, "{format}: {v}");
     }
 }
+
+#[test]
+fn hair_skin_and_eyes_have_pictures_that_files_hold_once() {
+    let r = rt();
+    let ops = json!([{"op":"character.create","id":"a","hair":"short"},
+        {"op":"character.create","id":"b","at":[1,0,0],"hair":"curly"}]);
+    let v = run(&r, ops, json!([{"kind":"export","format":"glb"}]));
+    assert_eq!(v["ok"], true, "{v}");
+    let id = v["outputs"][0]["artifacts"][0]["id"].as_str().unwrap();
+    let bytes = r.artifact(id).unwrap().bytes.clone();
+    let long = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&bytes[20..20 + long]).unwrap();
+    let images = doc["images"].as_array().unwrap().len();
+    // Hairs and their bumps, pores twice, and one or two colours of eyes.
+    assert!((5..=6).contains(&images), "{images}");
+    // Changing a material does not ask for its pictures again, and they can be reused.
+    let ops = json!([{"op":"material.update","id":"a_face_mat","subsurface":0},
+        {"op":"material.create","id":"wig","base_color_texture":"a_hair_color","alpha_cutoff":0.5}]);
+    let v = run(&r, ops, json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    // A picture that is there already is not overwritten.
+    let v = run(
+        &rt(),
+        json!([{"op":"texture.create","id":"c_eyes_color","pattern":{"kind":"checker"}},
+            {"op":"character.create","id":"c"}]),
+        json!([]),
+    );
+    assert_eq!(v["error"]["code"], "DUPLICATE_ID", "{v}");
+    assert_eq!(v["error"]["op_index"], 1, "{v}");
+}

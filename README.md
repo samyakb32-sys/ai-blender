@@ -891,6 +891,9 @@ keyframes:
 ![Four people: a woman in a red dress, a bearded man, a waving boy and an old lady on a bench](docs/images/people.jpg)
 *`examples/people.jsonl`: each person is one operation, each movement another.*
 
+![Four portraits: long black hair, a full beard, curls, and grey hair pulled back](docs/images/portrait.jpg)
+*[`examples/portrait.jsonl`](examples/portrait.jsonl): the same people from close by, at `quality: "high"`.*
+
 ```json
 {"op":"character.create","id":"mia"}
 {"op":"character.create","id":"tom","at":[1,0,0],"sex":"male","age":44,"hair":"short","beard":"full",
@@ -914,9 +917,14 @@ keyframes:
 - The result is ordinary scene content under the group `id`: 52 joints and a few more for hair and skirts (`mia_hips`, `mia_hand_l`,
   fingers), and nodes `mia_face`, `_skin`, `_eyes`, `_mouth`, `_brows`, `_hair`, `_top`, `_bottom`,
   `_shoes`, each with its own material `mia_top_mat` and so on. Change them like any other.
+- They hold up from close by: hair, beard, brows and lashes are single hairs (locks with a picture
+  that cuts the gaps between them), eyes have a drawn iris, skin has pores and light goes a
+  little way into it (`subsurface`). The pictures are textures of the scene like any other:
+  `mia_hair_color`, `mia_face_bump`, `mia_face_rough`, `mia_eyes_color`. For pictures of a
+  crowd, `subsurface: 0` on `mia_face_mat` and `mia_skin_mat` saves time.
 - They stand at ease; `arms_out: true` gives the pose the skin was made in, for other programs.
 - Not covered: likeness to a certain person, sleeves and jackets that swing (skirts do), glasses
-  and hats (put a node under `mia_head`). A person is 4 to 11 MB in a GLB, mostly hair and face shapes.
+  and hats (put a node under `mia_head`). A person is 6 to 16 MB in a GLB, mostly hair and face shapes.
 
 ### Ready-made animals
 
@@ -941,7 +949,7 @@ keyframes:
   `rex_tail_1` to `_5`, legs) and nodes `rex_body`, `_fur`, `_eyes`, `_horn`, each with a material.
   A collar or a saddle: give it a joint as parent.
 - Not covered: likeness to a breed, face shapes, `character.play` and `character.hold`, and gaits for
-  four-legged characters from elsewhere. An animal with fur is 4 to 16 MB in a GLB, without under 4.
+  four-legged characters from elsewhere. An animal is 4 to 17 MB in a GLB, mostly fur.
 
 ### Ready-made furniture, vehicles and buildings
 

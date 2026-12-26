@@ -3,7 +3,8 @@
 //!
 //! Built standing, looking along +Z with their left at +X; the ground is y = 0.
 
-use crate::hair::lock;
+use crate::hair::ridge;
+use crate::look::{window, Surface, SOLID};
 use crate::muzzle::{Lips, Sides};
 use crate::sheet::Sheet;
 use crate::{blend, paint, step, Color, Joint, Part, Weights};
@@ -411,6 +412,7 @@ impl Solid {
             color: [1.0; 3],
             roughness,
             double_sided: false,
+            surface: Surface::Plain,
         }
     }
 }
@@ -833,6 +835,7 @@ pub fn animal(look: &Look) -> Animal {
         color: [1.0; 3],
         roughness: 0.8,
         double_sided: false,
+        surface: Surface::Plain,
         mesh,
     }];
     if !hair.faces.is_empty() {
@@ -845,6 +848,7 @@ pub fn animal(look: &Look) -> Animal {
             color: [1.0; 3],
             roughness: 0.75,
             double_sided: true,
+            surface: Surface::Strands,
         });
     }
     if !inner.faces.is_empty() {
@@ -857,6 +861,7 @@ pub fn animal(look: &Look) -> Animal {
             color: [1.0; 3],
             roughness: 0.4,
             double_sided: true,
+            surface: Surface::Plain,
         });
     }
     parts.push(eyes.part("eyes", 0.06));
@@ -1121,7 +1126,22 @@ impl Coat<'_> {
             half * (0.75 + t).min(1.0) * (1.0 - t.powi(2) * 0.92)
         };
         let half: Vec<f64> = (0..=steps).map(thin).collect();
-        lock(&mut self.sheet, &path, &half, |i| ups[i], color, weights);
+        // Fur is too short for single hairs to show.
+        let across = if steps > 3 {
+            window(22, self.sheet.faces.len()).into()
+        } else {
+            [SOLID[0]; 2]
+        };
+        let weights = |p: DVec3, _: f64| weights(p);
+        ridge(
+            &mut self.sheet,
+            &path,
+            &half,
+            across,
+            |i| ups[i],
+            color,
+            weights,
+        );
     }
 
     fn fur(&mut self, mesh: &Mesh, weights: &[Weights], ahead: DVec3) {
@@ -1294,18 +1314,15 @@ impl Coat<'_> {
                 .map(|i| half * (1.0 - (i as f64 / steps as f64).powi(3) * 0.9))
                 .collect();
             let whole = (t0, long);
-            // Each ring of the lock knows its place by its order.
-            let ring = std::cell::Cell::new(0);
-            lock(
+            let across = window(26, self.sheet.faces.len()).into();
+            ridge(
                 &mut self.sheet,
                 &path,
                 &half,
+                across,
                 |i| ups[i],
                 color,
-                |_| {
-                    let u = ring.replace(ring.get() + 1) as f64 / steps as f64;
-                    held(whole.0 + whole.1 * u)
-                },
+                |_, u| held(whole.0 + whole.1 * u),
             );
         }
     }

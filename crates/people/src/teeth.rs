@@ -177,7 +177,7 @@ pub fn row(body: &Body, s: &mut Sheet, upper: bool) -> (Sheet, Vec<Hold>) {
                 teeth.uvs.push(vec![[0.0; 2]; f.len()]);
                 // Teeth at the back are in the shade of the cheeks, and yellower.
                 let back = n as f64 / 6.0;
-                let c = crate::blend([0.68, 0.63, 0.54], [0.50, 0.44, 0.34], back);
+                let c = crate::blend([0.93, 0.87, 0.76], [0.62, 0.55, 0.43], back);
                 teeth.paint.push(crate::paint(c));
                 teeth.faces.push(f);
             };
