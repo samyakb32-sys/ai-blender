@@ -3904,6 +3904,10 @@ pub struct AnimalCreate {
     /// Linear colour of belly, throat and paws, and of patches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_color: Option<[f64; 3]>,
+    /// How dark the stripes of a tabby are, 0 to 1. Default 0.6 for a cat without a `color` of its
+    /// own, else 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stripes: Option<f64>,
     /// How much of it has patches of the second colour, 0 to 1. Default 0.55 for a cow, else 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<f64>,

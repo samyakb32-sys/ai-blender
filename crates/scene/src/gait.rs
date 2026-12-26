@@ -30,6 +30,12 @@ pub struct Beast {
     pub blades: [DVec3; 2],
     /// Its joints from the root on.
     pub tail: Vec<DVec3>,
+    /// How far skin and hair stand off each of its bones.
+    pub thick: Vec<f64>,
+    /// From its last joint to the end of its hair.
+    pub end: f64,
+    /// How much higher its trunk lies on the ground than its joints alone would tell.
+    pub lift: f64,
 }
 
 impl Beast {
@@ -245,8 +251,8 @@ impl Plan<'_> {
         } else {
             [0.485, 0.27]
         };
-        s = s.lerp(DVec3::new(0.0, low[0] * y, fore), n.lie);
-        h = h.lerp(DVec3::new(0.0, low[1] * y, aft), n.lie);
+        s = s.lerp(DVec3::new(0.0, low[0] * y + b.lift, fore), n.lie);
+        h = h.lerp(DVec3::new(0.0, low[1] * y + b.lift, aft), n.lie);
         [s, h]
     }
 
@@ -1081,9 +1087,16 @@ fn pose(plan: &Plan, frame: usize, clock: f64, lower: [f64; 2]) -> (Pose, [f64; 
         .tail
         .first()
         .map_or(hips_at, |t| hips_at + q_hips * (*t - b.hips));
-    let ground = n.levels[1] + 0.03 * tall;
+    // A stump of a tail does not reach the ground.
+    let reach = match (b.tail.first(), b.tail.last()) {
+        (Some(a), Some(z)) => a.distance(*z),
+        _ => 0.0,
+    };
+    let lain = if reach > 0.25 * tall { n.lie } else { 0.0 };
     for i in 0..b.tail.len() {
         let k = i as f64;
+        let thick = b.thick.get(i + 1).or(b.thick.last()).map_or(0.0, |t| *t);
+        let ground = n.levels[1] + thick.max(0.03 * tall);
         // Paws wag, hooves let it hang and swish now and then.
         let (wide, fast) = if b.hoofed() {
             (0.05 + 0.12 * (time * 0.7).sin().powi(8), 5.0)
@@ -1097,7 +1110,7 @@ fn pose(plan: &Plan, frame: usize, clock: f64, lower: [f64; 2]) -> (Pose, [f64; 
         let mut pitch = slope * (1.0 - n.sit * 0.9) + lift + wave;
         let bone = match b.tail.get(i + 1) {
             Some(next) => *next - b.tail[i],
-            None if i > 0 => b.tail[i] - b.tail[i - 1],
+            None if i > 0 => (b.tail[i] - b.tail[i - 1]).normalize_or(DVec3::NEG_Z) * b.end,
             None => DVec3::ZERO,
         };
         // It lies on the ground rather than going through it.
@@ -1109,7 +1122,7 @@ fn pose(plan: &Plan, frame: usize, clock: f64, lower: [f64; 2]) -> (Pose, [f64; 
         // Pitched by a, a bone that points back rises by a.
         pitch = pitch.max(built - most);
         // Lying down it sinks to the ground and curls round the paws.
-        pitch = mix(pitch, built - most.min(0.75), n.lie);
+        pitch = mix(pitch, built - most.min(0.75), lain);
         let curl = if b.hoofed() { 0.0 } else { 0.38 };
         let side = side * (1.0 - 0.8 * n.lie) - n.lie * curl * k;
         let q = facing * DQuat::from_rotation_y(behind + side) * pitched(pitch);

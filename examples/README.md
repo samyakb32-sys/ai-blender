@@ -56,7 +56,7 @@ is printed per request.
 | `grade.jsonl` | The café in black and white, faded, in orange and teal, and in a grade of its own (`grade`); too much contrast is rejected |
 | `cartoon.jsonl` | A woman and a dog walk through a meadow, as a cartoon (GIF), in ink, in pencil and as a poster with thick violet lines (`drawn`); an unknown style is rejected |
 | `finishes.jsonl` | A lacquered toy car, a velvet cushion, a jade rabbit and a burning wax candle on a varnished table (`coat`, `sheen`, `subsurface`), exported as GLB, FBX and USDZ; light travelling 3 m under a surface is rejected. PNG |
-| `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; a horse that should sit is rejected |
+| `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; close portraits of all six; a horse that should sit is rejected |
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |

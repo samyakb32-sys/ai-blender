@@ -18,6 +18,20 @@ pub enum Surface {
     Cloth(Fabric),
     /// Painted by [`eye`].
     Eyes { iris: Color },
+    /// Painted by [`beast_eye`].
+    Beast { iris: Color, pupil: Pupil },
+    /// Short hair, by [`hide`].
+    Hide { shine: f64 },
+}
+
+/// The shape of the hole in an eye.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pupil {
+    Round,
+    /// Upright, of cats and foxes.
+    Slit,
+    /// Lying, of what grazes.
+    Bar,
 }
 
 /// How a cloth is made.
@@ -310,6 +324,97 @@ pub fn eye(iris: Color) -> Picture {
         channels: 3,
         bytes,
     }
+}
+
+/// An animal's eye, laid out as [`eye`]: mostly iris, with little white, and that dark.
+pub fn beast_eye(iris: Color, pupil: Pupil) -> Picture {
+    const N: usize = 256;
+    let rim = match pupil {
+        Pupil::Slit => 50.0,
+        Pupil::Round => 41.0,
+        Pupil::Bar => 56.0,
+    };
+    let mut bytes = Vec::with_capacity(N * N * 3);
+    for i in 0..N * N {
+        let p = DVec2::new((i % N) as f64 + 0.5, (i / N) as f64 + 0.5) / N as f64 - 0.5;
+        let (r, turn) = (p.length(), p.y.atan2(p.x));
+        let a = 114.0 * (2.0 * r).powi(2);
+        let ring = |n: f64, s: f64, seed| {
+            let q = DVec3::new(turn.cos() * n, turn.sin() * n, a * s);
+            noise(q, seed, None)
+        };
+        let (x, y) = (a * turn.cos().abs(), a * turn.sin().abs());
+        // 1 at the edge of the pupil.
+        let hole = match pupil {
+            Pupil::Round => a / 17.0,
+            Pupil::Slit => (x / 7.5).powf(1.5) + (y / 33.0).powf(1.5),
+            Pupil::Bar => ((x / 30.0).powi(2) + (y / 17.0).powi(2)).sqrt(),
+        };
+        let threads = 0.35 * ring(8.0, 0.04, 1) + 0.4 * ring(20.0, 0.07, 2);
+        let near = step(2.4, 1.0, hole);
+        let light = 1.05 + threads + 0.25 * near - 0.8 * step(rim * 0.72, rim, a);
+        let warm = blend(iris, [iris[0] * 1.25, iris[1] * 0.95, iris[2] * 0.7], near);
+        let mut c = warm.map(|v| v * light.max(0.08) + 0.0015);
+        c = blend(c, [0.002; 3], step(1.12, 0.94, hole));
+        let white = blend([0.32, 0.24, 0.19], [0.10, 0.06, 0.05], step(rim, 95.0, a));
+        c = blend(c, white, step(rim - 1.0, rim + 5.0, a));
+        // The lid above keeps light off.
+        let shade = 1.0 - 0.40 * step(0.1, 1.0, -(turn.sin())) * step(8.0, 40.0, a);
+        bytes.extend(c.map(|v| srgb(v * shade)));
+    }
+    Picture {
+        wide: N as u32,
+        channels: 3,
+        bytes,
+    }
+}
+
+/// Short hair that lies one over the other, growing down the picture; repeats. How bright, and
+/// bumps.
+pub fn hide() -> [Picture; 2] {
+    const N: usize = 256;
+    let mut high = vec![0.0f64; N * N];
+    let mut tone = vec![1.0f64; N * N];
+    const HAIRS: usize = 5200;
+    for k in 0..HAIRS {
+        let r = |n: i64| random([k as i64, n, 51], 3);
+        let (x, y) = (r(0) * N as f64, r(1) * N as f64);
+        let long = 26.0 + 26.0 * r(2);
+        let lean = 0.30 * (r(3) - 0.5);
+        let half = 0.75 + 0.55 * r(4);
+        // Later ones lie on top.
+        let level = 0.25 + 0.75 * k as f64 / HAIRS as f64;
+        let bright = 0.80 + 0.28 * r(5);
+        for j in 0..long as usize {
+            let t = j as f64 / long;
+            let mid = x + lean * j as f64;
+            let w = half * (1.0 - t.powi(3));
+            for i in -2..=2 {
+                let at = mid.floor() + f64::from(i);
+                let d = (at + 0.5 - mid).abs();
+                if d > w {
+                    continue;
+                }
+                // Each rises from under the others and ends on top.
+                let h = level * (0.45 + 0.55 * step(0.0, 0.5, t)) * (1.0 - 0.5 * (d / w).powi(2));
+                let i = (y as usize + j) % N * N + (at as i64).rem_euclid(N as i64) as usize;
+                if h > high[i] {
+                    (high[i], tone[i]) = (h, bright);
+                }
+            }
+        }
+    }
+    let color = high
+        .iter()
+        .zip(&tone)
+        .flat_map(|(h, t)| [srgb(t * (0.62 + 0.40 * h)); 3])
+        .collect();
+    let of = |bytes| Picture {
+        wide: N as u32,
+        channels: 3,
+        bytes,
+    };
+    [of(color), of(bumps(&high, N, 0.55, 0.25))]
 }
 
 #[cfg(test)]

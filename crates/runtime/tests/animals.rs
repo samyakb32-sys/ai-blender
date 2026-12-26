@@ -275,6 +275,47 @@ fn colours_and_parts_are_as_asked() {
 }
 
 #[test]
+fn lying_ones_lie_on_the_ground_and_not_in_it() {
+    for kind in ["cow", "horse", "fox"] {
+        let rt = Runtime::new(Config::default());
+        let v = run(
+            &rt,
+            json!([{"op":"animal.create","id":"a","kind":kind,"at":[2,1,0],"height":1},
+                {"op":"character.move","character":"a","steps":[{"kind":"lie"}]}]),
+            json!([{"kind":"inspect","frame":55,"nodes":["a_body","a_fur"]}]),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        for n in v["outputs"][0]["inspect"]["nodes"].as_array().unwrap() {
+            let low = n["world_bounds"]["min"][1].as_f64().unwrap();
+            assert!((0.96..1.03).contains(&low), "{kind} {} {low}", n["id"]);
+        }
+    }
+}
+
+#[test]
+fn coats_have_marks_and_eyes_their_picture() {
+    let rt = Runtime::new(Config::default());
+    let v = run(
+        &rt,
+        json!([{"op":"animal.create","id":"a","kind":"cat","stripes":0,"fur":0},
+            {"op":"animal.create","id":"b","kind":"cat","stripes":1,"fur":0,"at":[1,0,0]},
+            {"op":"animal.create","id":"c","kind":"cat","color":[0.02,0.02,0.02],"at":[2,0,0]}]),
+        json!([]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let v = run(
+        &rt,
+        json!([{"op":"animal.create","id":"d","kind":"cat","stripes":2}]),
+        json!([]),
+    );
+    assert_eq!(v["ok"], false);
+    assert!(
+        v["error"]["path"].as_str().unwrap().ends_with("stripes"),
+        "{v}"
+    );
+}
+
+#[test]
 fn mistakes_are_named() {
     let rt = new("horse");
     for (steps, path, says) in [

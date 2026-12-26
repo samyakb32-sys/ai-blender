@@ -298,11 +298,12 @@ pub(super) fn animal_move(
     // The height of the paws above the ground is in proportion as animal.create makes them.
     let hip = middle(2, 0);
     let mid = (middle(0, 0) + hip) / 2.0;
-    let ground = lowest(scene, &rest, &joints).unwrap_or_else(|| middle(2, 3).y);
+    let ground = lowest(scene, &rest, &joints, &bones.tail).unwrap_or_else(|| middle(2, 3).y);
     let origin = DVec3::new(mid.x, ground, mid.z);
     let back = turned(-built);
     let own = |q: DVec3| back * (q - origin);
-    let beast = Beast {
+    let (thick, end) = thickness(scene, &rest, &joints, &bones.tail);
+    let mut beast = Beast {
         hips: own(of("hips")),
         spine: own(of("spine")),
         chest: own(of("chest")),
@@ -311,6 +312,9 @@ pub(super) fn animal_move(
         legs: world_legs.map(|l| l.map(own)),
         blades: [own(of("shoulder_l")), own(of("shoulder_r"))],
         tail: bones.tail.iter().map(|j| own(w(j))).collect(),
+        thick,
+        end,
+        lift: 0.0,
     };
 
     // Where it is now.
@@ -319,6 +323,50 @@ pub(super) fn animal_move(
             .iter()
             .any(|t| scene.tracks.contains_key(&(j.clone(), *t)))
     });
+    if o.steps.iter().any(|s| s.kind == MoveKind::Lie) {
+        // Tried on a copy: how far belly and folded legs would sink into the ground.
+        for _ in 0..2 {
+            let step = [Step {
+                act: Act::Lie { seconds: 2.0 },
+                face: None,
+                look: None,
+            }];
+            let start = Start {
+                at: DVec2::new(origin.x, origin.z),
+                yaw: built,
+                level: ground,
+                feet: None,
+                frames_per_second: 10.0,
+                clock: 0.0,
+            };
+            let Some(tried) = gait::perform(&beast, &step, &start, None, MAX_FRAMES) else {
+                break;
+            };
+            let mut copy = scene.clone();
+            copy.tracks.clear();
+            let moves = Moves {
+                rest: &rest,
+                built,
+                leg: beast.tall(),
+                driven: bones.driven.clone(),
+                before: None,
+                count: tried.frames.len(),
+                turn: &|j, f| bones.turn(j, &tried.frames[f]),
+                place: &|f| tried.frames[f].hips_at,
+                shift: None,
+            };
+            record(&mut copy, cx, id, &moves, 0, &mut Changes::default())?;
+            let end = Some(tried.frames.len() as f64 - 1.0);
+            let ids = copy.nodes_in_order();
+            let pose = Pose::evaluate_unconstrained(&copy, end, &ids);
+            let Some(low) = lowest(&copy, &pose, &joints, &bones.tail) else {
+                break;
+            };
+            // Soft as it is, it settles a little.
+            let sinks = ground - low - 0.008 * beast.tall();
+            beast.lift = (beast.lift + sinks).clamp(0.0, 0.2 * beast.tall());
+        }
+    }
     let names: Vec<&str> = scene.nodes_in_order();
     let now = poses(scene, cx, Some((from, from)), &names)?;
     let now = now.at(0).clone();
@@ -409,17 +457,67 @@ pub(super) fn animal_move(
     Ok(())
 }
 
-/// The lowest point of what the joints carry.
-fn lowest(scene: &Scene, rest: &Pose, joints: &BTreeSet<String>) -> Option<f64> {
-    let mut least = f64::INFINITY;
+/// Every point of the skins on these joints, and the joint that holds it most.
+fn skins(scene: &Scene, pose: &Pose, joints: &BTreeSet<String>, mut each: impl FnMut(DVec3, &str)) {
     for (id, n) in &scene.nodes {
-        let bound = n.skin.as_ref().and_then(|s| scene.skins.get(s));
-        let ours = bound.is_some_and(|s| s.joints.iter().any(|j| joints.contains(j)));
-        if n.mesh.is_some() && ours && rest.world.contains_key(id) {
-            if let Some(b) = rest.node_bounds(scene, id) {
-                least = least.min(b.min.y);
-            }
+        let Some(skin) = Pose::skin_of(scene, id) else {
+            continue;
+        };
+        if n.mesh.is_none() || !skin.joints.iter().any(|j| joints.contains(j)) {
+            continue;
+        }
+        let points = pose.skinned_positions(scene, id).unwrap_or_default();
+        for (k, p) in points.iter().enumerate() {
+            let (at, share) = (&skin.joint_indices[k], &skin.weights[k]);
+            let most = (0..4).max_by(|a, b| share[*a].total_cmp(&share[*b]));
+            let joint = at[most.unwrap_or(0)] as usize;
+            each(*p, skin.joints.get(joint).map_or("", String::as_str));
         }
     }
+}
+
+/// The lowest point of what the joints carry, tails aside.
+fn lowest(scene: &Scene, pose: &Pose, joints: &BTreeSet<String>, tail: &[String]) -> Option<f64> {
+    let mut least = f64::INFINITY;
+    skins(scene, pose, joints, |p, j| {
+        if p.y < least && !tail.iter().any(|t| t == j) {
+            least = p.y;
+        }
+    });
     least.is_finite().then_some(least)
+}
+
+/// How far skin and hair stand off each bone of the tail, and how far they go on after the last.
+fn thickness(
+    scene: &Scene,
+    rest: &Pose,
+    joints: &BTreeSet<String>,
+    tail: &[String],
+) -> (Vec<f64>, f64) {
+    let at: Vec<DVec3> = tail
+        .iter()
+        .map(|j| rest.world[j].w_axis.truncate())
+        .collect();
+    let mut far: Vec<Vec<f64>> = vec![Vec::new(); tail.len()];
+    let mut end: f64 = 0.0;
+    skins(scene, rest, joints, |p, j| {
+        if let Some(k) = tail.iter().position(|t| t == j) {
+            let (a, b) = if k + 1 < at.len() {
+                (at[k], at[k + 1])
+            } else {
+                (at[k.saturating_sub(1)], at[k])
+            };
+            let way = (b - a).normalize_or(DVec3::NEG_Z);
+            far[k].push((p - a).reject_from(way).length());
+            if k + 1 == at.len() {
+                end = end.max((p - at[k]).dot(way));
+            }
+        }
+    });
+    let most = |mut v: Vec<f64>| {
+        // A few stray hairs do not count.
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() * 9 / 10).copied().unwrap_or(0.0)
+    };
+    (far.into_iter().map(most).collect(), end)
 }

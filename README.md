@@ -938,6 +938,9 @@ keyframes:
 ![A horse, a dog and a fox gallop past a cow, a deer and a cat](docs/images/animals.gif)
 *`examples/animals.jsonl`: one `animal.create` and one `character.move` for each*
 
+![Close portraits of the cat, dog, fox, horse, cow and deer](docs/images/animal_faces.jpg)
+*The same file: eyes under lids, whiskers, fur or short hair, stripes and patches*
+
 ```json
 {"op":"animal.create","id":"rex","kind":"dog"},
 {"op":"character.move","character":"rex","steps":[
@@ -946,7 +949,7 @@ keyframes:
 
 - `kind`: `dog`, `cat`, `fox`, `horse`, `cow`, `deer`. Optional: `at`, `facing_deg`, `height` (metres
   at the shoulder), `weight` -1 to 1, `color`, `second_color` (belly, throat, paws, patches), `patches`
-  0 to 1, `eye_color`, `mane_color`, `fur` (1 as usual, 0 none), `horns`, `seed`.
+  0 to 1, `stripes` 0 to 1 (a tabby; cats have them unless they have a `color`), `eye_color`, `mane_color`, `fur` (1 as usual, 0 none), `horns`, `seed`.
 - `character.move` gives them the gaits of their kind: `walk` with four beats, `trot` with diagonal
   pairs, `run` (or `gallop`) with a bending back and moments in the air. A horse goes 1.6, 3.9 and
   7.1 m/s, a dog 0.9, 2.3 and 4.2 unless `speed` is given. They `jump` over things and onto them,
@@ -954,9 +957,10 @@ keyframes:
   hills, and a later `character.move` goes on from where the last one ended.
 - Under the group `id` are 32 joints (`rex_hips`, `rex_chest`, `rex_head`, `rex_jaw`, `rex_ear_l`,
   `rex_tail_1` to `_5`, legs) and nodes `rex_body`, `_fur`, `_eyes`, `_horn`, each with a material.
+  The skin has a picture of short hair, the eyes one of iris and pupil: upright slits, round, or lying bars.
   A collar or a saddle: give it a joint as parent.
 - Not covered: likeness to a breed, face shapes, `character.play` and `character.hold`, and gaits for
-  four-legged characters from elsewhere. An animal is 4 to 17 MB in a GLB, mostly fur.
+  four-legged characters from elsewhere. An animal is 5 to 18 MB in a GLB, mostly fur.
 
 ### Ready-made furniture, vehicles and buildings
 

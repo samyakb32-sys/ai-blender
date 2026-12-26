@@ -551,7 +551,15 @@ impl Tailor<'_> {
                 if path.len() == 9 {
                     let half = [0.0028 * self.size; 9];
                     let w = |_, _| vec![(bone.unwrap_or(0) as u8, 1.0)];
-                    ridge(s, &path, &half, [SOLID[0]; 2], |_| DVec3::Y, color, w);
+                    ridge(
+                        s,
+                        &path,
+                        (&half, 0.45),
+                        [SOLID[0]; 2],
+                        |_| DVec3::Y,
+                        color,
+                        w,
+                    );
                 }
             }
         }

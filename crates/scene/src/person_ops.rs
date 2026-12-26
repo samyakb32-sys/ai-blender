@@ -428,7 +428,13 @@ fn place(
                 material.finish.sheen = part.color.map(|v| much * (0.5 * v + 0.2));
                 material.finish.sheen_roughness = 0.5;
             }
-            people::Surface::Eyes { .. } | people::Surface::Plain => {}
+            people::Surface::Hide { shine } => {
+                material.finish.sheen = [shine; 3];
+                material.finish.sheen_roughness = 0.45;
+            }
+            people::Surface::Eyes { .. }
+            | people::Surface::Beast { .. }
+            | people::Surface::Plain => {}
         }
         scene.meshes.insert(mesh.clone(), asset);
         scene.materials.insert(mat.clone(), Arc::new(material));
@@ -459,6 +465,7 @@ fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsse
     use std::sync::OnceLock;
     static STRANDS: OnceLock<[TextureAsset; 2]> = OnceLock::new();
     static PORES: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+    static HIDE: OnceLock<[TextureAsset; 2]> = OnceLock::new();
     let made = |p: look::Picture| {
         let high = (p.bytes.len() / usize::from(p.channels)) as u32 / p.wide;
         let png = engine3d_geometry::noise::picture_file(&p.bytes, p.wide, high);
@@ -491,6 +498,13 @@ fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsse
                 ("metallic_roughness", "_rough", rough),
             ]
         }
+        Surface::Hide { .. } => {
+            let [color, bump] = HIDE.get_or_init(|| look::hide().map(made)).clone();
+            vec![("base_color", "_color", color), ("normal", "_bump", bump)]
+        }
+        Surface::Beast { iris, pupil } => {
+            vec![("base_color", "_color", made(look::beast_eye(iris, pupil)))]
+        }
         Surface::Eyes { iris } => vec![("base_color", "_color", made(look::eye(iris)))],
     }
 }
@@ -521,6 +535,7 @@ pub(in crate::ops) fn animal_create(
         color: color(cx, "color", o.color)?,
         second: color(cx, "second_color", o.second_color)?,
         patches: within(cx, "patches", o.patches, 0.0, 1.0)?,
+        stripes: within(cx, "stripes", o.stripes, 0.0, 1.0)?,
         eyes: color(cx, "eye_color", o.eye_color)?,
         mane: color(cx, "mane_color", o.mane_color)?,
         fur: within(cx, "fur", o.fur, 0.0, 3.0)?.unwrap_or(1.0),

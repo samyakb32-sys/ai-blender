@@ -3,8 +3,11 @@
 //!
 //! Built standing, looking along +Z with their left at +X; the ground is y = 0.
 
+#[path = "features.rs"]
+mod features;
+
 use crate::hair::ridge;
-use crate::look::{window, Surface, SOLID};
+use crate::look::{window, Surface};
 use crate::muzzle::{Lips, Sides};
 use crate::sheet::Sheet;
 use crate::{blend, paint, step, Color, Joint, Part, Weights};
@@ -36,6 +39,8 @@ pub struct Look {
     pub second: Option<Color>,
     /// How much of the back has patches of the second colour, 0..1.
     pub patches: Option<f64>,
+    /// How dark the stripes of a tabby are, 0..1.
+    pub stripes: Option<f64>,
     pub eyes: Option<Color>,
     /// Of the mane and the long hair of the tail.
     pub mane: Option<Color>,
@@ -135,7 +140,7 @@ fn build(kind: Kind) -> Build {
         tail: 0.62,
         tail_r: [0.04, 0.018],
         tail_down: [35.0, -10.0],
-        eye: 0.021,
+        eye: 0.024,
         fur: [0.026, 0.045],
         color: [0.62, 0.36, 0.13],
         second: [0.82, 0.66, 0.44],
@@ -155,11 +160,11 @@ fn build(kind: Kind) -> Build {
             muzzle: 0.235,
             muzzle_r: [0.05, 0.024],
             ears: Ears::Pointed,
-            ear: 0.17,
+            ear: 0.112,
             tail: 0.95,
             tail_r: [0.05, 0.095],
             tail_down: [40.0, 12.0],
-            eye: 0.022,
+            eye: 0.027,
             fur: [0.042, 0.115],
             color: [0.60, 0.17, 0.035],
             second: [0.85, 0.78, 0.68],
@@ -176,21 +181,21 @@ fn build(kind: Kind) -> Build {
             hind_r: [0.135, 0.075, 0.036, 0.038],
             neck: [[0.83, 0.07], [1.03, 0.21]],
             neck_r: [0.13, 0.105],
-            skull: 0.148,
-            muzzle: 0.185,
+            skull: 0.150,
+            muzzle: 0.192,
             muzzle_r: [0.074, 0.054],
             nose_down: 22.0,
             ears: Ears::Pointed,
-            ear: 0.165,
+            ear: 0.102,
             tail: 1.05,
             tail_r: [0.04, 0.032],
             tail_down: [20.0, -65.0],
-            eye: 0.031,
+            eye: 0.036,
             fur: [0.034, 0.045],
             color: [0.42, 0.22, 0.09],
             second: [0.82, 0.76, 0.68],
             nose: [0.45, 0.17, 0.15],
-            eyes: [0.30, 0.42, 0.06],
+            eyes: [0.24, 0.30, 0.055],
             ..dog
         },
         Kind::Horse => Build {
@@ -619,67 +624,15 @@ pub fn animal(look: &Look) -> Animal {
         );
     }
 
-    // Ears.
     let side = |l: bool| if l { (1.0, "l") } else { (-1.0, "r") };
-    for (x, of) in [side(true), side(false)] {
-        let e = b.ear;
-        let (root, way, wide, bend) = match b.ears {
-            Ears::Hanging => (
-                from(-0.1 * s, 0.55 * s, 0.72 * s * x),
-                DVec3::new(0.42 * x, -0.9, 0.12),
-                0.36,
-                0.55,
-            ),
-            Ears::Pointed => (
-                from(-0.15 * s, 0.62 * s, 0.52 * s * x),
-                DVec3::new(0.36 * x, 1.0, -0.02),
-                if look.kind == Kind::Cat { 0.52 } else { 0.42 },
-                0.0,
-            ),
-            Ears::Leaf => (
-                from(-0.35 * s, 0.62 * s, 0.55 * s * x),
-                match look.kind {
-                    Kind::Horse => DVec3::new(0.22 * x, 1.0, 0.12),
-                    _ => DVec3::new(1.0 * x, 0.30, -0.12),
-                },
-                0.24,
-                0.0,
-            ),
-        };
-        let way = way.normalize();
-        let ear = m.joint(format!("ear_{of}"), Some(head), root);
-        // A flat egg, its face turned forwards or, hanging, outwards.
-        let out = if bend > 0.0 { DVec3::X * x } else { DVec3::Z };
-        let across = way.cross(out).normalize();
-        let thick = across.cross(way).normalize();
-        let turn = DQuat::from_mat3(&glam::DMat3::from_cols(across, way, thick)).normalize();
-        let thin = (e * 0.13).max(0.0145);
-        let body = |t: f64, long: f64, wide: f64| {
-            Form::Ellipsoid(
-                root + way * e * t,
-                DVec3::new(e * wide, e * long, thin),
-                turn,
-            )
-        };
-        m.put(body(0.38, 0.56, wide), 0.015, ear);
-        if b.ears == Ears::Pointed {
-            // Up to a point.
-            let tip = root + way * e * 1.0;
-            m.put(
-                Form::Limb(root + way * e * 0.45, e * wide * 0.42, tip, 0.012),
-                0.02,
-                ear,
-            );
-        }
-        if bend == 0.0 {
-            let inner = Form::Ellipsoid(
-                root + way * e * 0.42 + thick * thin * 1.1 * thick.z.signum(),
-                DVec3::new(e * wide * 0.62, e * 0.46, thin),
-                turn,
-            );
-            m.color(inner, 0.012, blend(second, [0.55, 0.25, 0.2], 0.4), false);
-        }
-    }
+    features::bones(&mut m, &b, look, &from, head);
+    let outer = if look.kind == Kind::Cow {
+        color
+    } else {
+        color.map(|v| v * 0.85)
+    };
+    let lining = blend(second, [0.50, 0.22, 0.17], if b.hoof { 0.35 } else { 0.5 });
+    let (ears, tufts) = features::ears(&mut m, &b, look, &from, head, (outer, lining));
 
     // The tail.
     let root = DVec3::new(0.0, l.y + r * 0.35, aft - b.rump.1[2] * 0.72);
@@ -726,18 +679,20 @@ pub fn animal(look: &Look) -> Animal {
         let wrist = m.joint(format!("wrist_{of}"), Some(elbow), p[3]);
         let paw = m.joint(format!("paw_{of}"), Some(wrist), p[4]);
         let [r0, r1, r2, r3] = b.front_r;
+        // What grazes has no round breast.
+        let full = if b.hoof { 0.80 } else { 1.0 };
         m.put(
             Form::Limb(
                 blade - DVec3::Y * 0.1,
                 r0 * 0.75,
                 p[1] - DVec3::Z * 0.02,
-                r0 * 0.86,
+                r0 * 0.86 * full,
             ),
             0.11,
             shoulder,
         );
         m.put(
-            Form::Limb(p[1] - DVec3::Z * 0.02, r0 * 0.84, p[2], r1),
+            Form::Limb(p[1] - DVec3::Z * 0.02, r0 * 0.84 * full, p[2], r1),
             0.07,
             arm,
         );
@@ -789,11 +744,14 @@ pub fn animal(look: &Look) -> Animal {
 
     let made = sculpt(&m.clay, paint(color), DETAIL, u64::MAX);
     let mut mesh = made.map_or_else(|_| empty(), |s| s.mesh);
+    let gazes = features::gazes(&m, &b, look, &from);
+    features::mark(&mut mesh, &b, look, &from, &gazes, second);
     let mut weights: Vec<Weights> = mesh
         .positions
         .iter()
         .map(|p| m.weights(DVec3::from_array(*p)))
         .collect();
+    let nose = from(b.muzzle, -0.2 * s, 0.0);
     // The mouth, cut open.
     let smile = lips(&m, &b, look, &from);
     let seen = |p: DVec3| [(p - brain).dot(ahead), (p - brain).dot(crown)];
@@ -813,6 +771,28 @@ pub fn animal(look: &Look) -> Animal {
         inner = lips.inside(&sides, |p| field(&m.clay, p));
         mouth(&mut m, &b, &lips, &smile, &sides);
     }
+    let bald = |p: DVec3| {
+        let eye = gazes.iter().map(|g| g.c.distance(p) / g.r);
+        let eye = step(1.25, 2.8, eye.fold(f64::INFINITY, f64::min));
+        eye * step(0.9, 2.2, (nose - p).length() / b.muzzle_r[1])
+    };
+    if !mesh.faces.is_empty() {
+        let skin: Vec<(DVec3, [f32; 3])> = mesh
+            .positions
+            .iter()
+            .zip(&mesh.colors)
+            .map(|(p, c)| (DVec3::from_array(*p), *c))
+            .filter(|(p, _)| gazes.iter().any(|g| g.c.distance(*p) < 3.5 * g.r))
+            .collect();
+        let coat = |p: DVec3| {
+            let near = |a: &&(DVec3, [f32; 3]), b: &&(DVec3, [f32; 3])| {
+                a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p))
+            };
+            skin.iter().min_by(near).map_or([0.5; 3], |s| s.1)
+        };
+        let lids = features::lids(&gazes, look.kind, head, coat);
+        lids.onto(&mut mesh, &mut weights, "lids");
+    }
     let mut coat = Coat {
         m: &m,
         b: &b,
@@ -821,21 +801,44 @@ pub fn animal(look: &Look) -> Animal {
         tail: line,
         mane,
     };
-    coat.fur(&mesh, &weights, ahead);
+    coat.fur(&mesh, &weights, ahead, bald);
+    coat.tufts(&tufts);
+    if look.fur > 0.0 {
+        features::whiskers(&m, &b, look, &from, head, &mut coat.sheet);
+    }
     coat.brush();
     if look.kind == Kind::Horse {
         coat.mane([n0, n1, n2], crown, &from);
     }
     let hair = coat.sheet;
-    let eyes = eyes(&m, &b, look, &from, head);
+    let iris = look.eyes.unwrap_or(b.eyes);
+    let eyes = features::eyeballs(&gazes, look.kind, iris, head);
+    if !mesh.faces.is_empty() {
+        ears.onto(&mut mesh, &mut weights, "ears");
+    }
+    let name = |i: u32| {
+        m.joints[usize::from(weights[i as usize][0].0)]
+            .name
+            .as_str()
+    };
+    const LEGS: [&str; 6] = ["elbow", "wrist", "paw", "knee", "hock", "foot"];
+    let legs = |i: u32| LEGS.iter().any(|l| name(i).starts_with(l));
+    let skull = |i: u32| ["head", "jaw"].contains(&name(i));
+    features::lay_hair(&mut mesh, legs, skull, ahead);
     let mut parts = vec![Part {
         name: "body",
         weights,
         shapes: Vec::new(),
         color: [1.0; 3],
-        roughness: 0.8,
+        roughness: match look.kind {
+            Kind::Horse => 0.55,
+            Kind::Cow => 0.62,
+            _ => 0.8,
+        },
         double_sided: false,
-        surface: Surface::Plain,
+        surface: Surface::Hide {
+            shine: if b.hoof { 0.05 } else { 0.0 },
+        },
         mesh,
     }];
     if !hair.faces.is_empty() {
@@ -864,7 +867,7 @@ pub fn animal(look: &Look) -> Animal {
             surface: Surface::Plain,
         });
     }
-    parts.push(eyes.part("eyes", 0.06));
+    parts.push(eyes);
     parts.push(std::mem::take(&mut m.hard).part("horn", 0.35));
 
     let size = look.height.unwrap_or(b.height);
@@ -892,7 +895,7 @@ fn lips(m: &Model, b: &Build, look: &Look, from: From) -> Vec<(DVec3, f64)> {
     let up = (from(0.0, 1.0, 0.0) - from(0.0, 0.0, 0.0)).normalize();
     let low = if b.hoof { -0.55 } else { -0.35 };
     let reach = if look.kind == Kind::Cat { 0.3 } else { 0.62 };
-    let n = 12;
+    let n = 24;
     let one = |i: usize| {
         let t = i as f64 / n as f64;
         let c = from(
@@ -902,10 +905,11 @@ fn lips(m: &Model, b: &Build, look: &Look, from: From) -> Vec<(DVec3, f64)> {
         );
         let turn = (t * 3.0).min(1.0) * 1.35;
         let way = ahead * turn.cos() + DVec3::X * turn.sin();
-        let curl = 0.25 * step(0.6, 1.0, t) + if t == 0.0 { 0.25 } else { 0.0 };
+        let curl = 0.10 * step(0.6, 1.0, t) + 0.20 * step(0.25, 0.0, t);
         let at = m.surface(c, way + up * (low + curl));
-        let at = at + m.out(at).0 * 0.0016;
-        (at, 0.0032 * (1.0 - 0.7 * step(0.6, 1.0, t)))
+        let thick = (if b.hoof { 0.018 } else { 0.010 } * s).max(0.0007);
+        let at = at + m.out(at).0 * thick * 0.4;
+        (at, thick * (1.0 - 0.7 * step(0.6, 1.0, t)))
     };
     (0..=n).map(one).collect()
 }
@@ -976,15 +980,21 @@ fn mouth(m: &mut Model, b: &Build, lips: &Lips, line: &[(DVec3, f64)], sides: &S
     for [back, out, tall, thick, way] in teeth {
         let a = front - back * long;
         for x in [1.0, -1.0] {
-            let half = sides.half(a);
-            let root = lips.at(a, lips.high(a) + way * 0.06 * m1, x * half * out);
+            // Behind the lips, however the front of the muzzle is shaped.
+            let place = |k: usize| {
+                let a = a - 0.02 * long * k as f64;
+                let half = sides.half(a);
+                lips.at(a, lips.high(a) + way * 0.06 * m1, x * half * out)
+            };
+            let deep = |p: &DVec3| field(&m.clay, *p) < -(0.10 + thick) * m1;
+            let root = (0..12).map(place).find(deep).unwrap_or_else(|| place(12));
             // Shorter where it would come through the skin of the other lip.
             let tip = |k: usize| {
                 let tall = tall * (1.0 - 0.1 * k as f64);
                 let down = lips.up * way * (tall + 0.06) + lips.ahead * 0.12 * tall;
                 root - down * m1
             };
-            let inside = |p: &DVec3| field(&m.clay, *p) < -(0.05 + 0.3 * thick) * m1;
+            let inside = |p: &DVec3| field(&m.clay, *p) < -(0.10 + 0.6 * thick) * m1;
             let end = (0..8).map(tip).find(inside).unwrap_or_else(|| tip(8));
             let blunt = if b.hoof { 0.75 } else { 0.0 };
             let line = (0..=4).map(|i| {
@@ -1005,42 +1015,41 @@ fn mouth(m: &mut Model, b: &Build, lips: &Lips, line: &[(DVec3, f64)], sides: &S
 fn face(m: &mut Model, b: &Build, look: &Look, from: From, head: usize) {
     let s = b.skull;
     let m1 = b.muzzle_r[1];
-    let flat = DQuat::from_rotation_x(b.nose_down.to_radians());
     let inside = from(b.muzzle - m1, -0.30 * s, 0.0);
     let ahead = (from(1.0, 0.0, 0.0) - from(0.0, 0.0, 0.0)).normalize();
     let up = (from(0.0, 1.0, 0.0) - from(0.0, 0.0, 0.0)).normalize();
     let dark: Color = [0.012, 0.008, 0.008];
-    if b.hoof {
+    if b.hoof && look.kind != Kind::Deer {
         for x in [1.0, -1.0] {
             let at = m.surface(inside, ahead * 0.9 + up * 0.35 + DVec3::X * 0.62 * x);
             let turn = DQuat::from_rotation_arc(DVec3::Z, m.out(at).0);
-            let half = DVec3::new(0.17, 0.27, 0.07) * m1;
+            let half = DVec3::new(0.17, 0.30, 0.07) * m1;
+            // Sunk in, so that only a dark opening shows.
+            let at = at - m.out(at).0 * 0.045 * m1;
             m.hard.ball(at, half, turn, head, |_| dark);
         }
-        if look.kind == Kind::Deer {
-            let at = m.surface(inside, ahead + up * 0.25);
-            let half = DVec3::new(0.62, 0.42, 0.3) * m1;
-            m.hard.ball(at, half, flat, head, |_| b.nose);
-        }
     } else {
-        let at = m.surface(inside, ahead + up * 0.55);
-        let half = DVec3::new(0.46, 0.33, 0.34) * m1;
-        m.hard.ball(at, half, flat, head, |_| b.nose);
-        for x in [1.0, -1.0] {
-            let c = at + (ahead * 0.27 + DVec3::X * 0.2 * x - up * 0.03) * m1;
-            let half = DVec3::new(0.09, 0.08, 0.08) * m1;
-            m.hard.ball(c, half, flat, head, |_| [0.001; 3]);
-        }
+        let at = m.surface(inside, ahead + up * 0.50);
+        features::nose(&mut m.hard, m1, at, (ahead, up), b.nose, head);
+        // Down to where the lips meet.
+        let line = (0..=5).map(|i| {
+            let t = f64::from(i) / 5.0;
+            let p = m.surface(inside, ahead + up * (0.32 - 0.62 * t));
+            (p + m.out(p).0 * 0.0004, (0.010 * s).max(0.0008))
+        });
+        let line: Vec<_> = line.collect();
+        m.hard.horn(&line, |_| dark, head);
     }
     if !look.horns {
         return;
     }
-    let bone = |t: f64| blend([0.50, 0.42, 0.30], [0.12, 0.09, 0.07], step(0.55, 1.0, t));
+    let bone = |t: f64| blend([0.50, 0.42, 0.30], [0.12, 0.09, 0.07], step(0.60, 0.95, t));
     for x in [1.0, -1.0] {
         match look.kind {
             Kind::Cow => {
                 let root = from(-0.35 * s, 0.62 * s, 0.42 * s * x);
-                let line = (0..=10).map(|i| {
+                let line = (-1..=10).map(|i| {
+                    // From below the skin on.
                     let t = f64::from(i) / 10.0;
                     let a = t * 1.25;
                     let p = DVec3::new(
@@ -1048,7 +1057,7 @@ fn face(m: &mut Model, b: &Build, look: &Look, from: From, head: usize) {
                         (1.0 - a.cos()) * 0.13 + 0.01 * t,
                         0.04 * t,
                     );
-                    (root + p, 0.026 * (1.0 - t * 0.82))
+                    (root + p, 0.026 * (1.0 - t.max(0.0).powf(1.4)).max(0.03))
                 });
                 m.hard.horn(&line.collect::<Vec<_>>(), bone, head);
             }
@@ -1070,9 +1079,13 @@ fn face(m: &mut Model, b: &Build, look: &Look, from: From, head: usize) {
                     let line = (0..=6).map(|i| {
                         let u = f64::from(i) / 6.0;
                         let way = DVec3::new(0.10 * x * (t - 0.4), 0.55 * u + 0.25, 0.85 - 0.3 * u);
-                        (beam(t) + way * long * u, 0.0095 * (1.0 - 0.75 * u))
+                        (
+                            beam(t) + way * long * u,
+                            0.0115 * (1.0 - 0.65 * t) * (1.0 - 0.75 * u),
+                        )
                     });
-                    m.hard.horn(&line.collect::<Vec<_>>(), wood, head);
+                    let tip = move |u: f64| wood(t + (1.0 - t) * u);
+                    m.hard.horn(&line.collect::<Vec<_>>(), tip, head);
                 }
             }
             _ => {}
@@ -1126,17 +1139,13 @@ impl Coat<'_> {
             half * (0.75 + t).min(1.0) * (1.0 - t.powi(2) * 0.92)
         };
         let half: Vec<f64> = (0..=steps).map(thin).collect();
-        // Fur is too short for single hairs to show.
-        let across = if steps > 3 {
-            window(22, self.sheet.faces.len()).into()
-        } else {
-            [SOLID[0]; 2]
-        };
+        let hairs = if steps > 3 { 22 } else { 9 };
+        let across = window(hairs, self.sheet.faces.len()).into();
         let weights = |p: DVec3, _: f64| weights(p);
         ridge(
             &mut self.sheet,
             &path,
-            &half,
+            (&half, if steps > 2 { 0.45 } else { 0.15 }),
             across,
             |i| ups[i],
             color,
@@ -1144,9 +1153,10 @@ impl Coat<'_> {
         );
     }
 
-    fn fur(&mut self, mesh: &Mesh, weights: &[Weights], ahead: DVec3) {
+    fn fur(&mut self, mesh: &Mesh, weights: &[Weights], ahead: DVec3, bald: impl Fn(DVec3) -> f64) {
         let [back, _] = self.b.fur.map(|v| v * self.look.fur);
-        if back <= 0.0 || mesh.faces.is_empty() {
+        // Shorter than this, the picture of the skin shows it better.
+        if back < 0.02 || mesh.faces.is_empty() {
             return;
         }
         // Along each joint, and how long it is there.
@@ -1163,7 +1173,6 @@ impl Coat<'_> {
                 match part {
                     "head" => (-ahead, 0.42),
                     "jaw" => (-ahead + DVec3::NEG_Y * 0.3, 0.4),
-                    "ear" => (DVec3::Y * 0.6 - DVec3::Z, 0.3),
                     "neck" => (DVec3::new(0.0, -0.8, -0.75), 1.15),
                     "tail" => (on, 0.9),
                     "shoulder" => (DVec3::new(0.0, -0.8, -0.6), 0.9),
@@ -1187,7 +1196,7 @@ impl Coat<'_> {
             sum
         });
         let sums: Vec<f64> = sums.collect();
-        const LOCKS: usize = 9000;
+        const LOCKS: usize = 15000;
         for k in 0..LOCKS {
             let r = self.rnd(k, 0) * sum;
             let f = &mesh.faces[sums.partition_point(|s| *s <= r).min(sums.len() - 1)];
@@ -1208,28 +1217,60 @@ impl Coat<'_> {
                 long += l * w;
             }
             // Bare round the eyes, nose and pads.
-            long *= step(-0.02, 0.10, p.y) * back;
+            long *= step(-0.02, 0.10, p.y) * 1.45 * back * bald(p);
             let (out, _) = self.m.out(p);
             let stray = DVec3::from_array([10, 11, 12].map(|n| self.rnd(k, n) - 0.5)) * 0.5;
             let along = way + stray;
             let along = (along - out * along.dot(out)).normalize_or(along);
             let long = long * (0.75 + 0.5 * self.rnd(k, 13));
-            if long < back * 0.12 {
+            if long < 0.012 {
                 continue;
             }
-            let tone = 0.78 + 0.42 * self.rnd(k, 14);
+            let tone = 0.90 + 0.22 * self.rnd(k, 14);
             let color = (c * tone).as_vec3().to_array();
-            let half = (long * 0.17).clamp(0.0028, 0.008);
-            let first = (along + out * 0.35).normalize();
+            let half = (long * 0.20).clamp(0.0030, 0.011);
+            let first = (along + out * 0.16).normalize();
             self.grow(
                 p - out * 0.002,
                 first,
-                (long, 3, half),
-                long * 0.10,
+                (long, 2, half),
+                long * 0.07,
                 color,
                 |_, d, _| d * 0.4 + along,
                 |_| held.clone(),
             );
+        }
+    }
+
+    /// Short hair on the ears, and longer at their inner edge.
+    fn tufts(&mut self, on: &[features::Tuft]) {
+        let back = self.b.fur[0] * self.look.fur;
+        if back < 0.02 {
+            return;
+        }
+        for (k, t) in on.iter().enumerate() {
+            for more in 0..4 {
+                let r = |n: i64| self.rnd(k * 4 + more, 60 + n);
+                let long = back * if t.inner { 0.75 } else { 0.62 } * (0.7 + 0.6 * r(0));
+                let stray = DVec3::new(r(1) - 0.5, r(2) - 0.5, r(3) - 0.5) * 0.45;
+                let dir = (t.way + stray + t.out * 0.06).normalize();
+                let from = t.at + stray * self.b.ear * 0.12 - t.out * 0.002;
+                let path: Vec<DVec3> = (0..=2)
+                    .map(|i| from + dir * long * f64::from(i) / 2.0)
+                    .collect();
+                let half = (long * 0.22).clamp(0.0025, 0.008);
+                let across = window(12, self.sheet.faces.len()).into();
+                let tone = 0.9 + 0.3 * r(4) as f32;
+                ridge(
+                    &mut self.sheet,
+                    &path,
+                    (&[half, half, half * 0.4], 0.2),
+                    across,
+                    |_| t.out,
+                    t.color.map(|v| v * tone),
+                    |_, _| vec![(t.joint as u8, 1.0)],
+                );
+            }
         }
     }
 
@@ -1318,7 +1359,7 @@ impl Coat<'_> {
             ridge(
                 &mut self.sheet,
                 &path,
-                &half,
+                (&half, 0.45),
                 across,
                 |i| ups[i],
                 color,
@@ -1345,18 +1386,18 @@ impl Coat<'_> {
         for k in 0..620 {
             let r = |n: i64| random([k, n, 37], self.look.seed);
             let fore = k % 9 == 0;
-            let t = if fore { 1.0 } else { 0.14 + 0.86 * r(0) };
+            let t = if fore { 1.0 } else { 0.14 + 0.54 * r(0) };
             let back = (n2 - n0).cross(DVec3::X).normalize();
             let back = if back.y < 0.0 { -back } else { back };
             let way = if t > 0.7 { crown } else { back };
             let p = m.surface(bone(t), way + DVec3::X * 0.18 * (r(1) - 0.5));
             let long = if fore {
-                0.15 + 0.06 * r(2)
+                0.11 + 0.05 * r(2)
             } else {
                 (0.17 + 0.08 * r(2)) * (0.6 + 0.4 * step(0.0, 0.25, t))
             };
             let side = if fore {
-                DVec3::new(0.35 * (r(3) - 0.5), -0.35, 1.0)
+                DVec3::new(0.20 * (r(3) - 0.5), -0.35, 1.0)
             } else {
                 DVec3::new(1.0, 0.1, -0.25 + 0.3 * (r(3) - 0.5))
             };
@@ -1492,28 +1533,6 @@ fn coat(
             m.color(form, 0.05, socks, false);
         }
     }
-    let patches = look.patches.unwrap_or(b.patches);
-    let count = (patches * 26.0).round() as i64;
-    for k in 0..count {
-        let r = |n: i64| random([k, n, 11], look.seed);
-        // Spread from rump to neck on both sides.
-        let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-        let share = ((k / 2) as f64 + r(0)) / (count as f64 / 2.0);
-        let z = aft - 0.15 + (b.back + 0.5) * share;
-        let y = b.waist.0[0] - 0.2 + 0.5 * r(2);
-        let size = 0.06 + 0.12 * r(3);
-        let c = DVec3::new(side * b.waist.1[0] * 1.1, y, z);
-        // Two that overlap, for an uneven edge.
-        for (n, share) in [(0, 1.0), (1, 0.75)] {
-            let off = DVec3::new(0.0, r(6) - 0.5, r(7) - 0.5) * size * 1.7 * f64::from(n);
-            let form = Form::Ellipsoid(
-                c + off,
-                DVec3::new(0.2, size * (0.7 + 0.6 * r(4 + 4 * i64::from(n))), size) * share,
-                DQuat::from_rotation_x(3.0 * r(5 + 4 * i64::from(n))),
-            );
-            m.color(form, 0.008, second, false);
-        }
-    }
     if look.kind == Kind::Cow {
         // A blaze, and light lower legs.
         let blaze = from(b.muzzle * 0.45, 0.35 * s, 0.0);
@@ -1534,55 +1553,87 @@ fn coat(
     }
 }
 
-/// Two glossy balls, half sunk in the head.
-fn eyes(m: &Model, b: &Build, look: &Look, from: From, head: usize) -> Solid {
-    let (s, r) = (b.skull, b.eye);
-    let iris = look.eyes.unwrap_or(b.eyes);
-    let mut out = Solid::default();
-    for x in [1.0, -1.0] {
-        // Hunters look ahead, grazers to the sides.
-        let (inside, place, way) = match look.kind {
-            Kind::Cat => (
-                from(0.0, 0.0, 0.0),
-                (0.86, 0.10, 0.52),
-                DVec3::new(0.34, 0.10, 1.0),
-            ),
-            Kind::Dog | Kind::Fox => (
-                from(0.0, 0.0, 0.0),
-                (0.88, 0.30, 0.56),
-                DVec3::new(0.55, 0.12, 1.0),
-            ),
-            _ => (
-                from(0.75 * s, -0.05 * s, 0.0),
-                (0.0, 0.30, 0.9),
-                DVec3::new(1.0, 0.10, 0.40),
-            ),
-        };
-        let o = from(0.0, 0.0, 0.0);
-        let to = from(place.0, place.1, place.2 * x) - o;
-        let at = m.surface(inside, to);
-        let way = DVec3::new(way.x * x, way.y, way.z).normalize();
-        let normal = m.out(at).0;
-        let turn = DQuat::from_rotation_arc(DVec3::Z, (way + normal * 0.6).normalize());
-        // A dark rim, then the ball.
-        let c = at - normal * r * 0.42;
-        out.ball(
-            c - way * r * 0.36,
-            DVec3::splat(r * 1.16),
-            turn,
-            head,
-            |_| [0.012, 0.009, 0.008],
-        );
-        let slit = look.kind == Kind::Cat;
-        out.ball(c, DVec3::splat(r), turn, head, |a| {
-            if a < if slit { 0.42 } else { 0.55 } {
-                [0.003, 0.003, 0.004]
-            } else if a < 1.12 {
-                iris
-            } else {
-                [0.02, 0.014, 0.012]
-            }
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(kind: Kind) -> Look {
+        Look {
+            kind,
+            height: None,
+            weight: 0.0,
+            color: None,
+            second: None,
+            patches: None,
+            stripes: None,
+            eyes: None,
+            mane: None,
+            fur: 0.0,
+            horns: false,
+            seed: 1,
+        }
     }
-    out
+
+    /// How bright the points of the skin are.
+    fn bright(look: &Look) -> Vec<f32> {
+        let made = animal(look);
+        let body = &made.parts[0].mesh;
+        body.colors.iter().map(|c| c.iter().sum()).collect()
+    }
+
+    #[test]
+    fn stripes_darken_and_patches_cover_what_they_say() {
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let plain = bright(&Look {
+            stripes: Some(0.0),
+            ..of(Kind::Cat)
+        });
+        let tabby = bright(&Look {
+            stripes: Some(1.0),
+            ..of(Kind::Cat)
+        });
+        assert!(mean(&tabby) < 0.93 * mean(&plain));
+        let light = |patches: f64| {
+            let v = bright(&Look {
+                patches: Some(patches),
+                ..of(Kind::Cow)
+            });
+            v.iter().filter(|b| **b > 1.4).count() as f64 / v.len() as f64
+        };
+        let (none, some, many) = (light(0.0), light(0.4), light(0.9));
+        assert!(
+            some > none + 0.1 && many > some + 0.15,
+            "{none} {some} {many}"
+        );
+    }
+
+    #[test]
+    fn eyes_look_out_from_under_their_lids_on_both_sides() {
+        for kind in [
+            Kind::Dog,
+            Kind::Cat,
+            Kind::Fox,
+            Kind::Horse,
+            Kind::Cow,
+            Kind::Deer,
+        ] {
+            let made = animal(&of(kind));
+            let body = &made.parts[0].mesh;
+            let eyes = &made.parts.iter().find(|p| p.name == "eyes").unwrap().mesh;
+            let tagged = |t: &str| {
+                body.faces
+                    .iter()
+                    .filter(|f| f.tag.as_deref() == Some(t))
+                    .count()
+            };
+            assert!(tagged("lids") > 400 && tagged("ears") > 600, "{kind:?}");
+            assert!(body.faces.iter().all(|f| f.uvs.len() == f.indices.len()));
+            let sum: f64 = eyes.positions.iter().map(|p| p[0]).sum();
+            let far = eyes.positions.iter().fold(0.0f64, |m, p| m.max(p[0].abs()));
+            assert!(
+                sum.abs() < 0.02 * far * eyes.positions.len() as f64,
+                "{kind:?}"
+            );
+        }
+    }
 }

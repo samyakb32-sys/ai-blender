@@ -113,7 +113,7 @@ pub(crate) fn lock(
 pub(crate) fn ridge(
     s: &mut Sheet,
     path: &[DVec3],
-    half: &[f64],
+    (half, arch): (&[f64], f64),
     across: [f32; 2],
     out: impl Fn(usize) -> DVec3,
     color: [f32; 3],
@@ -127,7 +127,7 @@ pub(crate) fn ridge(
         let side = along.cross(up).normalize_or(DVec3::X);
         let up = side.cross(along).normalize_or(up);
         let w = weights(path[i], i as f64 / (n - 1) as f64);
-        for (a, b) in [(-1.0, 0.0), (0.0, 0.45), (1.0, 0.0)] {
+        for (a, b) in [(-1.0, 0.0), (0.0, arch), (1.0, 0.0)] {
             s.points
                 .push(path[i] + side * half[i] * a + up * half[i] * b);
             s.weights.push(w.clone());

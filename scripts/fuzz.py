@@ -145,7 +145,7 @@ START = [
     *({"op": "node.create", "id": f"w_{j}_{s}", "parent": p + e, "translation": t} for s, x in (("l", 0.1), ("r", -0.1)) for j, p, e, t in (("hip", "w_hips", "", [x, 0, 0]), ("knee", "w_hip_", s, [0, -0.45, 0]), ("foot", "w_knee_", s, [0, -0.45, 0]))),
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
-    {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
+    {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "stripes": 0.5, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
     {"op": "model.svg", "id": "badge", "svg": SVG, "without": ["background"], "width": 0.5, "depth": 0.05, "raise": 0.01, "bevel": 0.004, "at": [0, 3, 0], "facing_deg": 20},
     {"op": "node.decal", "id": "mark", "node": "n_0", "svg": SVG, "width": 0.4, "height": 0.3, "from": "top", "shift": [0.1, 0.1], "turn_deg": 20, "reach": 0.5},
     {"op": "node.decal", "id": "belt", "node": "eve", "texture": "mark_picture", "height": 0.1, "wrap": True, "at": [9, 1, 0], "frame": 3},
