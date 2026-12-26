@@ -144,6 +144,8 @@ pub enum Op {
     VolumeSmoke(VolumeSmoke),
     #[serde(rename = "mesh.rope")]
     MeshRope(MeshRope),
+    #[serde(rename = "mesh.formula")]
+    MeshFormula(MeshFormula),
     #[serde(rename = "mesh.ocean")]
     MeshOcean(MeshOcean),
     #[serde(rename = "mesh.particles")]
@@ -283,6 +285,7 @@ impl Op {
             Op::MeshLiquid(_) => "mesh.liquid",
             Op::VolumeSmoke(_) => "volume.smoke",
             Op::MeshRope(_) => "mesh.rope",
+            Op::MeshFormula(_) => "mesh.formula",
             Op::MeshOcean(_) => "mesh.ocean",
             Op::MeshParticles(_) => "mesh.particles",
             Op::VolumeCreate(_) => "volume.create",
@@ -743,6 +746,9 @@ pub enum Pattern {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<PathTurn>,
     },
+    /// Copies wherever formulas put them, turned, sized and, with `to`, moved by them: swarms,
+    /// spirals, waves of blocks, fans that open. The node itself becomes the first.
+    Formula(FormulaPattern),
     /// `count` copies rotated about `axis` (default Y) through `center` (default origin),
     /// evenly over `total_deg` (default 360; with less than 360 the last copy lands on it).
     Radial {
@@ -754,6 +760,40 @@ pub enum Pattern {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total_deg: Option<f64>,
     },
+}
+
+/// Formulas as in `material.nodes`, of `i` (which copy, from 0), `u` (the same from 0 to 1) and
+/// `t` (seconds since `from`). `random(i)`, `random(i, 1)`, ... are numbers from 0 to 1 for each.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormulaPattern {
+    /// 1 to 10000.
+    pub count: u32,
+    /// Metres from where the node stands, as `vec3(x, y, z)`. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Formula>,
+    /// Turn about its own origin: `vec3` of degrees about x, y and z, on top of the node's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Formula>,
+    /// Factor to the node's size: a number or a `vec3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Formula>,
+    /// Named steps the others use.
+    #[serde(
+        default,
+        rename = "let",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lets: std::collections::BTreeMap<String, Formula>,
+    /// First frame of the movement, default 0. With `from` or `to` every copy gets tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 120 after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Another number, other noise. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// How something on a path turns with it.
@@ -2710,6 +2750,80 @@ pub struct MeshRope {
     /// What a long one lies on. Default: at y = 0, or at its lowest end if that is lower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor: Option<PhysicsFloor>,
+}
+
+/// A mesh from a formula, still or moving: what Blender builds with Geometry Nodes, metaballs and
+/// wave modifiers. Give one of `surface`, `curve`, `solid`, or `source` with `move`. Formulas are
+/// those of `material.nodes`; `t` is the time in seconds since `from`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshFormula {
+    pub id: String,
+    /// A place for every `u` and `v` from 0 to 1: `"vec3(u*4-2, 0.2*sin(u*12+t*3), v*4-2)"`.
+    /// Edges that meet are joined, so round things and rings are closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Formula>,
+    /// A tube along the places for `u` from 0 to 1: `"vec3(cos(u*30), u*2, sin(u*30))"`. It is
+    /// closed where the ends meet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Formula>,
+    /// The tube's radius, a number or a formula of `u` and `t`. Default 0.02.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<Formula>,
+    /// Solid wherever this is below 0, of the place `p`: `"length(p)-0.5"` is a ball.
+    /// `box(p, half)`, `segment(p, a, b)-r`, `ring(p, R)-r` are other shapes; `min` joins,
+    /// `max` keeps what they share, `max(a, -b)` cuts b out, `smin(a, b, 0.1)` joins softly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solid: Option<Formula>,
+    /// The box a solid is looked for in, default 2 m each way. What goes on past it is cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    /// The middle of that box, default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Cells of a solid along the box's longest side, 8 to 200, default 64. Edges come out
+    /// rounded by about a cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<u32>,
+    /// A mesh to move by `move`; it stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// How far every point of `source` goes, of its place `p` and normal `n`: a number goes
+    /// along the normal, a `vec3` that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<Formula>,
+    /// Surface: faces along u and v, default 64. Curve: pieces along it and sides round it,
+    /// default `[200, 12]`. One number is for u only of a curve, for both of a surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Counts>,
+    /// Colour of every point, of `p` and `n` (and `u` and `v`), as it is at first. It is
+    /// multiplied with the material's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    /// Named steps the others use.
+    #[serde(
+        default,
+        rename = "let",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lets: std::collections::BTreeMap<String, Formula>,
+    /// First frame of the movement, default 0. Without `from` and `to` it stands still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 120 after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Another number, other noise. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// One count, or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Counts {
+    One(u32),
+    Two([u32; 2]),
 }
 
 /// Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The
@@ -6834,6 +6948,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "volume.smoke" => {
             r#"{"op":"volume.smoke","id":"fire","sources":[{"at":[0,0.1,0],"radius":0.2,"fire":1}],"to":90}"#
         }
+        "mesh.formula" => {
+            r#"{"op":"mesh.formula","id":"blob","solid":"smin(length(p)-0.4, length(p-vec3(0.5*cos(t),0.2,0))-0.25, 0.15)","size":[2,1.4,1.4],"to":120}"#
+        }
         "mesh.ocean" => {
             r#"{"op":"mesh.ocean","id":"sea","wind":8,"heading_deg":60,"foam":1,"to":240,"repeat":true,"floats":["boat"],"shore":["island"]}"#
         }
@@ -6925,6 +7042,16 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.font" | "mesh.letters" | "text.create" => "mesh.text",
         "mesh.create" | "mesh.raw" | "mesh.from_vertices" => "mesh.polygons",
         "mesh.noise" => "mesh.displace",
+        "mesh.surface"
+        | "mesh.parametric"
+        | "mesh.function"
+        | "mesh.implicit"
+        | "mesh.sdf"
+        | "mesh.geometry_nodes"
+        | "geometry.nodes"
+        | "mesh.nodes"
+        | "mesh.equation"
+        | "mesh.wave" => "mesh.formula",
         "mesh.landscape" | "mesh.mountains" | "mesh.island" | "mesh.ground" | "terrain.create"
         | "landscape.create" => "mesh.terrain",
         "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
@@ -7021,9 +7148,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "particles.fire" | "particles.smoke" | "volume.explosion" => "volume.smoke",
         "volume.cloud" | "volume.fog" | "volume.mist" | "cloud.create" | "fog.create"
         | "mesh.cloud" | "scene.fog" | "volume.formula" => "volume.create",
-        "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" | "mesh.sdf" => {
-            "mesh.sculpt"
-        }
+        "mesh.metaball" | "mesh.metaballs" | "mesh.blob" | "mesh.blend" => "mesh.sculpt",
         _ => name,
     };
     if meant != name {

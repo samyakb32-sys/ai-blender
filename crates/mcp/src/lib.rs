@@ -349,7 +349,8 @@ per node, so you can fix framing by moving the camera (camera.look_at) and rende
 camera.frame fit the camera for you. \
 Units: metres, Y up, 30 fps, IDs shared across kinds. Errors carry a code, a JSON \
 pointer to the bad field, a hint and close-match candidates. Results are brief by default \
-(no renderer diagnostics or timings, 12-digit artifact handles); pass detail: \"full\" for the \
+(no renderer diagnostics or timings, 12-digit artifact handles, many copies as one entry \
+c_1..c_299 with sums); pass detail: \"full\" for the \
 whole protocol response. Full schema: resource engine3d://schema/request.";
 
 /// Shapes agents otherwise have to guess, stated once in the `apply` description
@@ -371,6 +372,7 @@ mesh.sweep (outline [[right,up],...] run along a path of points: roads, kerbs, l
 mesh.sculpt (parts {at, radius: number or [x,y,z] half extents, rotation_euler_deg} or limbs {at, to, radius, to_radius}, melted together, carve:true removes, color on a part or the op colours it (linear RGB times base_color: use a white material), paint:true with color only colours the skin inside the part (spots, belly, eyes), mirror:\"x\" does both sides: animals, people, organic bodies in one mesh; blend = width of the soft joins in m, default half a part's radius, joins swell by up to a quarter of it, but limbs listed in a row that share a point and radius run on evenly (legs, tails); detail = grid cells along the longest side, default 64, max 256), \
 mesh.subdivide (rounds a mesh off; sharp keeps edges). \
 mesh.modify (id, source, steps: [{kind, ..}] one after the other, like Blender's modifiers): mirror {keep:\"+x\"}, cut {keep: \"+y\"|[x,y,z]|\"both\", at: number or point} (closed by a lid tagged cut), fill (closes openings), pull {at, by, scale, reach} (like clay), follow {axis, path} (text round an arch, tails), bend {axis, toward, deg}, twist and taper {axis, deg|scale}, shell {thickness} (hollow; walls for open meshes), wire {thickness}, extrude {faces, inset, depth, each} (windows, panels, buttons), delete {faces}, tag {faces, name}, shade {smooth_deg: 0 shows every facet (low-poly look), 180 all smooth, 40 if not set}, repeat {count, step | axis}, move {by: formula of p and n}, smooth, decimate {ratio | triangles}, remesh {detail}, weld, wrap {onto}. faces: a tag, \"all\", {facing:\"+y\"}, {where: formula > 0} or a list. One object, several materials: node.create {mesh, material, materials:{inside:\"gold\", cut:\"cream\"}} by face tag; name faces with a tag step (labels, stripes, caps; cut keep:\"both\" first for a clean edge). \
+Anything else by formula (like Geometry Nodes; the language of material.nodes, t = seconds): mesh.formula {id, let, to, and one of solid: \"smin(length(p)-0.4, box(p-vec3(0.5,0,0), vec3(0.2)), 0.1)\" (inside is below 0; box, segment, ring, smin, smax, turn_y; size = box to look in, detail), surface: \"vec3(..u..v..)\", curve: \"vec3(..u..)\" with radius, or source + move (waves, wobble, growth)}, color; with `to` it moves. Swarms, spirals, dominoes, waves of blocks: node.pattern {id, pattern:{kind:\"formula\", count, at, turn, scale: formulas of i, u = 0..1, t; to}}. \
 Flat outlines: mesh.extrude (outline [[x,y],...], holes, depth, bevel; axis:\"y\" lays it flat with points [x,z]: walls with windows, logos, gears, floor plans; smooth:true curves it), mesh.text (solid letters facing +Z, size = capital height, bevel; Hindi, other Indian scripts, Arabic and Hebrew too). mesh.polygons takes raw vertices and faces. \
 mesh.displace (noise: terrain from mesh.plane with divisions 100+ and along:\"up\"; rocks from a sphere). node.scatter spreads copies of one node over another's surface (trees on terrain, pebbles: count, scale [min,max], min_distance, seed). \
 Along a path: node.pattern {id, pattern:{kind:\"path\", path, spacing | count}} for fence posts, lamps, sleepers, avenues (the node's own translation is its distance from the path, +X left); node.move {id, path, speed (m/s) | to, wheels:[child nodes with their origin at the hub], steers, on:[terrain], lean:1 for bikes and planes, offset:-6 for the next carriage, laps} drives a car, train, boat or plane built facing +Z with its origin on the ground, never set such keys by hand; camera.move follow goes behind it. Give road, markings, lamps and cars the same path. \
@@ -464,6 +466,73 @@ fn take_detail(args: &mut Map<String, Value>) -> Result<Detail, String> {
 /// `detail: "full"` keeps them.
 const BRIEF_DROP: [&str; 3] = ["render", "elapsed_ms", "bytes"];
 
+/// As many copies are listed one by one.
+const FEW: usize = 8;
+
+/// Makes `c_1`, `c_2`, .. `c_299` one entry `c_1..c_299`, in lists of IDs and of what a picture
+/// shows. The latter then has the sum of the pixels, the rectangle round all, how many are `seen`
+/// and whether any is clipped.
+fn fold(key: &str, list: Vec<Value>) -> Vec<Value> {
+    let name = |v: &Value| {
+        let id = match key {
+            "created" | "updated" | "deleted" => v.as_str(),
+            "objects" => v["node"].as_str(),
+            _ => None,
+        };
+        let (stem, number) = id?.rsplit_once('_')?;
+        // `c_01` is not a number that runs.
+        let n: u64 = number.parse().ok()?;
+        (n.to_string() == number).then(|| (stem.to_owned(), n))
+    };
+    let mut out = Vec::new();
+    let mut rest = &list[..];
+    while let Some(first) = rest.first() {
+        let start = name(first);
+        let follows = |k: &usize| match (&start, rest.get(*k).and_then(name)) {
+            (Some((a, n)), Some((b, m))) => *a == b && n + *k as u64 == m,
+            _ => false,
+        };
+        let count = (1..rest.len()).take_while(follows).count() + 1;
+        let (run, after) = rest.split_at(count);
+        rest = after;
+        let Some((stem, n)) = start.filter(|_| count > FEW) else {
+            out.extend_from_slice(run);
+            continue;
+        };
+        let all = format!("{stem}_{n}..{stem}_{}", n + count as u64 - 1);
+        if key != "objects" {
+            out.push(json!(all));
+            continue;
+        }
+        let sum = |k: &str| run.iter().filter_map(|o| o[k].as_f64()).sum::<f64>() as u64;
+        let bound = |k: usize| {
+            let of = run.iter().filter_map(|o| o["projected_bounds"][k].as_f64());
+            json!(if k < 2 {
+                of.fold(f64::MAX, f64::min)
+            } else {
+                of.fold(f64::MIN, f64::max)
+            })
+        };
+        let seen = |o: &&Value| {
+            ["visible_pixels", "pixels_through_glass"]
+                .iter()
+                .any(|k| o[k].as_f64() > Some(0.0))
+        };
+        let mut one = json!({
+            "node": all,
+            "seen": run.iter().filter(seen).count(),
+            "visible_pixels": sum("visible_pixels"),
+            "projected_bounds": [bound(0), bound(1), bound(2), bound(3)],
+            "clipped": run.iter().any(|o| o["clipped"] == true),
+        });
+        if sum("pixels_through_glass") > 0 {
+            one["pixels_through_glass"] = json!(sum("pixels_through_glass"));
+        }
+        out.push(one);
+    }
+    out
+}
+
 /// The brief form of a protocol response (REVIEW.md A5). It is lossless for an agent's
 /// decisions and drops only what agents rarely read:
 /// - renderer diagnostics (`render`), `elapsed_ms` and `bytes`;
@@ -475,7 +544,8 @@ const BRIEF_DROP: [&str; 3] = ["render", "elapsed_ms", "bytes"];
 /// - documented defaults: `visible: true`, identity `world_translation` / `world_rotation`
 ///   / `world_scale`, and zero `counts`;
 /// - echoes: the top-level `request_id` and `scene` (the agent sent them), and nested
-///   `revision` / `scene_hash` equal to the top-level ones.
+///   `revision` / `scene_hash` equal to the top-level ones;
+/// - copies one by one: more than [`FEW`] with running numbers are one entry (see [`fold`]).
 pub fn brief(v: &Value) -> Value {
     fn is_default(parent: &str, k: &str, x: &Value) -> bool {
         match k {
@@ -509,7 +579,7 @@ pub fn brief(v: &Value) -> Value {
             }
             Value::Array(a) => {
                 let out: Vec<Value> = a.iter().filter_map(|x| walk(x, key, false, echo)).collect();
-                (!out.is_empty()).then_some(Value::Array(out))
+                (!out.is_empty()).then(|| Value::Array(fold(key, out)))
             }
             Value::Number(n) if n.is_f64() => {
                 let f = n.as_f64().unwrap_or_default();
@@ -848,6 +918,27 @@ mod tests {
             json!({"revision": 2, "scene_hash": "aaaaaaaaaaaa", "outputs": [{"inspect": {
                 "counts": {"nodes": 1},
                 "nodes": [{"id": "n", "world_translation": [0, 2, 0]}, {"id": "h", "visible": false}]}}]})
+        );
+        // Many copies are one entry, a few stay as they are.
+        let shown = |i: i32| {
+            json!({"node": format!("c_{i}"), "visible_pixels": if i == 4 { 0 } else { i },
+                "projected_bounds": [i, 5, i + 10, 6 + i], "clipped": i == 9})
+        };
+        let ids = |to: i32| {
+            (1..=to)
+                .map(|i| json!(format!("c_{i}")))
+                .collect::<Vec<_>>()
+        };
+        let made = [&[json!("a_1"), json!("c")][..], &ids(300)].concat();
+        let many = json!({"ok": true, "created": made,
+            "updated": ids(8), "outputs": [{"artifacts": [{"objects": (1..=20).map(shown).collect::<Vec<_>>()}]}]});
+        let b = brief(&many);
+        assert_eq!(b["created"], json!(["a_1", "c", "c_1..c_300"]));
+        assert_eq!(b["updated"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            b["outputs"][0]["artifacts"][0]["objects"],
+            json!([{"node": "c_1..c_20", "seen": 19, "visible_pixels": 206,
+                    "projected_bounds": [1.0, 5.0, 30.0, 26.0], "clipped": true}])
         );
         // Failures keep everything an agent needs to fix the call.
         let err = json!({"ok": false, "error": {"code": "UNKNOWN_NODE", "path": "/ops/0/id",

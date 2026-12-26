@@ -735,6 +735,26 @@
       ],
       "type": "object"
     },
+    "Counts": {
+      "anyOf": [
+        {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "One count, or two."
+    },
     "CutAt": {
       "anyOf": [
         {
@@ -7572,6 +7592,175 @@
         },
         {
           "additionalProperties": false,
+          "description": "A mesh from a formula, still or moving: what Blender builds with Geometry Nodes, metaballs and\nwave modifiers. Give one of `surface`, `curve`, `solid`, or `source` with `move`. Formulas are\nthose of `material.nodes`; `t` is the time in seconds since `from`.",
+          "properties": {
+            "at": {
+              "description": "The middle of that box, default the origin.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Colour of every point, of `p` and `n` (and `u` and `v`), as it is at first. It is\nmultiplied with the material's."
+            },
+            "curve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A tube along the places for `u` from 0 to 1: `\"vec3(cos(u*30), u*2, sin(u*30))\"`. It is\nclosed where the ends meet."
+            },
+            "detail": {
+              "description": "Cells of a solid along the box's longest side, 8 to 200, default 64. Edges come out\nrounded by about a cell.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame of the movement, default 0. Without `from` and `to` it stands still.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps the others use.",
+              "type": "object"
+            },
+            "move": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How far every point of `source` goes, of its place `p` and normal `n`: a number goes\nalong the normal, a `vec3` that way."
+            },
+            "op": {
+              "const": "mesh.formula",
+              "type": "string"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The tube's radius, a number or a formula of `u` and `t`. Default 0.02."
+            },
+            "seed": {
+              "description": "Another number, other noise. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "The box a solid is looked for in, default 2 m each way. What goes on past it is cut off.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "solid": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Solid wherever this is below 0, of the place `p`: `\"length(p)-0.5\"` is a ball.\n`box(p, half)`, `segment(p, a, b)-r`, `ring(p, R)-r` are other shapes; `min` joins,\n`max` keeps what they share, `max(a, -b)` cuts b out, `smin(a, b, 0.1)` joins softly."
+            },
+            "source": {
+              "description": "A mesh to move by `move`; it stays as it is.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "steps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Counts"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Surface: faces along u and v, default 64. Curve: pieces along it and sides round it,\ndefault `[200, 12]`. One number is for u only of a curve, for both of a surface."
+            },
+            "surface": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A place for every `u` and `v` from 0 to 1: `\"vec3(u*4-2, 0.2*sin(u*12+t*3), v*4-2)\"`.\nEdges that meet are joined, so round things and rings are closed."
+            },
+            "to": {
+              "description": "Last frame, default 120 after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Open water to the horizon with the waves a wind makes: the sea, or a lake with little wind. The\nresult is a mesh in world coordinates: show it with a `node.create` without a transform and\nwithout a material: it wears `ID_mat`, made for it (ripples on dark blue-green). It has no bottom; rocks\nsimply stand in it, and with `shore` it breaks on the land. `mesh.liquid` is for water in vessels\nand splashes.",
           "properties": {
             "at": {
@@ -11681,6 +11870,92 @@
           "required": [
             "kind",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Copies wherever formulas put them, turned, sized and, with `to`, moved by them: swarms,\nspirals, waves of blocks, fans that open. The node itself becomes the first.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Metres from where the node stands, as `vec3(x, y, z)`. Default none."
+            },
+            "count": {
+              "description": "1 to 10000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from": {
+              "description": "First frame of the movement, default 0. With `from` or `to` every copy gets tracks.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "formula",
+              "type": "string"
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps the others use.",
+              "type": "object"
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Factor to the node's size: a number or a `vec3`."
+            },
+            "seed": {
+              "description": "Another number, other noise. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame, default 120 after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "turn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Turn about its own origin: `vec3` of degrees about x, y and z, on top of the node's own."
+            }
+          },
+          "required": [
+            "kind",
+            "count"
           ],
           "type": "object"
         },

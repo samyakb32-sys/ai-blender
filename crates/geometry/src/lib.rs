@@ -19,6 +19,7 @@ pub mod decal;
 pub mod expr;
 pub mod extrude;
 pub mod flat;
+pub mod formula;
 pub mod fracture;
 pub mod grass;
 pub mod hair;

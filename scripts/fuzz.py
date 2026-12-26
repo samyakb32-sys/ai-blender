@@ -77,6 +77,7 @@ START = [
     {"op": "track.set", "node": "n_1", "path": "rotation_euler_deg", "keys": [[0, [0, 0, 0]], [12, [0, 90, 0]], [20, [0, 200, 0]]], "interpolation": "smooth", "repeat": 2},
     {"op": "node.move", "id": "drive", "path": [[0, 0, 5], [4, 0, 6], [6, 1, 9]], "speed": 8, "from": 2, "on": ["n_0"], "lean": 1, "offset": -1, "wheels": ["wheel"], "steers": ["wheel"]},
     {"op": "node.create", "id": "bead", "mesh": "m_s"}, {"op": "node.pattern", "id": "bead", "pattern": {"kind": "path", "path": [[0, 3, 5], [2, 3, 6], [5, 4, 5], [0, 3, 5]], "count": 5, "turn": "full"}},
+    {"op": "node.create", "id": "bee", "mesh": "m_s"}, {"op": "node.pattern", "id": "bee", "pattern": {"kind": "formula", "count": 4, "at": "vec3(i, sin(t*3+i), random(i))", "turn": "vec3(0, 90*u, 0)", "scale": "1-u*0.5", "to": 5}},
     {"op": "node.create", "id": "sheet", "mesh": "m_f", "translation": [0, 2, 0]},
     {"op": "node.create", "id": "stands", "mesh": "m_b", "translation": [1.5, 0.1, 0], "on": ["n_1", "n_0"]},
     {"op": "light.moon", "id": "l_moon", "elevation_deg": 30, "azimuth_deg": 200, "lit": -0.4, "size": 6, "lux": 2},
@@ -98,6 +99,10 @@ START = [
      "lakes": [{"at": [-6, 2], "size": [9, 7]}], "rivers": [{"path": [[8, -9], [2, -3], [-5, 2]], "width": 4}],
      "roads": [{"path": [[-9, 0], [0, 4], [9, 0]], "width": 1, "lines": True}]},
     {"op": "grass.create", "id": "g_gr", "on": "sheet", "at": [0, 0], "radius": 3, "count": 300, "flowers": 5, "height": 0.1, "color": [0.1, 0.2, 0.05], "avoid": ["cork"], "clear": 0.05, "wind": [2, 0, 1], "to": 6},
+    {"op": "mesh.formula", "id": "m_fs", "solid": "smin(length(p)-0.4, box(p-0.3, vec3(0.2)), a)", "let": {"a": "0.1+t"}, "size": [1, 1.2, 1], "detail": 16, "to": 4},
+    {"op": "mesh.formula", "id": "m_fu", "surface": "vec3(cos(u*6), v+t, sin(u*6))", "steps": [12, 4], "color": "vec3(u, v, 1)", "to": 4},
+    {"op": "mesh.formula", "id": "m_fc", "curve": "vec3(cos(u*2*pi), 0, sin(u*2*pi))", "radius": "0.1+u", "steps": [12, 5]},
+    {"op": "mesh.formula", "id": "m_fm", "source": "m_b", "move": "0.1*sin(p.x*9+t)", "to": 4},
     {"op": "mesh.ocean", "id": "m_oc", "wind": 9, "foam": 2, "to": 4, "repeat": True, "detail": 32, "reach": 60, "floats": ["cork"], "shore": ["sheet"], "wake": 1.5},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
@@ -288,6 +293,9 @@ class Gen:
             for step in op["steps"]:
                 if step.get("kind") == "remesh" and self.r.random() < 0.9:  # slow in a debug build
                     step["detail"] = self.r.randint(8, 24)
+        if name == "mesh.formula":
+            op.setdefault("detail", 16)
+            op["steps"] = [self.r.randint(1, 20), self.r.randint(1, 12)] if self.r.random() < 0.9 else op.get("steps")
         if name == "mesh.subdivide" and op.get("levels") in (4, 5):  # millions of triangles
             op["levels"] = 3
         if name == "mesh.particles":
@@ -333,6 +341,10 @@ class Gen:
         kind, verb = name.split(".")
         pick = lambda k: self.r.choice(self.ids.get(k) or ["none"])  # noqa: E731
         if name in ("material.nodes", "mesh.hair", "volume.create") and field not in ("id", "mesh", "source"):
+            return self.formula()
+        if name == "mesh.formula" and field not in ("id", "source"):
+            return self.formula()
+        if name == "node.pattern" and field in ("at", "turn", "scale"):
             return self.formula()
         if name == "mesh.modify" and field in ("by", "where"):
             return self.formula()

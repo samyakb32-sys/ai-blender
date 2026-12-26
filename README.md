@@ -1513,6 +1513,39 @@ another give the inside a mesh of its own. `pull` needs points where it pulls: u
   file. If its faces have no tags, they get the names of their materials: `{"materials":{"Eyes":"green"}}` then
   changes one of them. Only pieces that move differently (other shapes or bones) stay nodes of their own.
 
+### Shapes and movement by formula
+
+![A lattice ball, a coloured knot, a sea shell, ripples, melting drops and a dish of 300 cubes](docs/images/formulas.jpg)
+![The same moving](docs/images/formulas.gif)
+*`examples/formulas.jsonl`: every shape here is one line of formula*
+
+What Geometry Nodes, metaballs and wave modifiers do in Blender takes a line of text here, in the
+same language as `material.nodes`, with `t` for the seconds that have passed:
+
+```json
+{"op":"mesh.formula","id":"lattice","size":[1.2,1.2,1.2],"detail":140,
+ "solid":"max(length(p)-0.55, abs(dot(sin(p*15), cos(p.yzx*15)))/15 - 0.016)"}
+{"op":"mesh.formula","id":"ripples","to":60,
+ "surface":"vec3(u*2-1, 0.05*sin(26*length(vec2(u-0.5,v-0.5)) - 4*pi*t), v*2-1)"}
+{"op":"node.pattern","id":"cube","pattern":{"kind":"formula","count":300,"to":60,
+ "at":"vec3(0.03*sqrt(i)*cos(i*2.4), 0.1*sin(sqrt(i)-t*pi), 0.03*sqrt(i)*sin(i*2.4))","scale":"1-u*0.5"}}
+```
+
+- `solid` is there wherever the formula is below 0. `length(p)-r` is a ball, `box(p, half)`,
+  `segment(p, a, b)-r` and `ring(p, R)-r` are other shapes; `min(a,b)` joins, `max(a,b)` keeps what
+  they share, `max(a,-b)` cuts b out, and `smin(a,b,0.1)` melts them together. `turn_x`, `turn_y`
+  and `turn_z(p, degrees)` turn. `size` and `at` say where to look and `detail` how finely; edges
+  come out rounded by about a cell, so for sharp edges use `mesh.boolean`.
+- `surface` gives a place for `u` and `v` from 0 to 1, `curve` a tube along `u` with a `radius` that
+  may change. Edges that meet are joined, so a ball or a ring is closed and measures right.
+- `source` with `move` moves the points of another mesh: a number goes along the normal, a `vec3`
+  that way. `color` colours the points.
+- With `to` it moves, a shape for every frame. Files carry that, except for a solid that changes:
+  there its last shape is in the file.
+- The pattern `formula` puts, turns and sizes copies of a node by `i` (which one), `u` (the same from
+  0 to 1), `random(i)` and `t`. With `to` every copy gets tracks, which all file formats carry.
+- `let` names steps, and a mistake is told with its place, as in `material.nodes`.
+
 ### Open sea
 
 ![A sailing boat, a buoy and another boat far away on a sea with white caps](docs/images/ocean.jpg)
@@ -2105,7 +2138,12 @@ Results are **brief** by default, to save agent context. A brief result is the p
 - nulls, empty lists and documented defaults (identity transforms, `visible: true`, zero
   counts);
 - echoes of what the agent sent (`request_id`, `scene`, repeated revision and hash);
-- float noise beyond 6 decimals.
+- float noise beyond 6 decimals;
+- copies one by one: `c_1`, `c_2`, ... are one entry `c_1..c_299` in `created` and in what a picture
+  shows, with the pixels added up. The answer to a picture of 300 cubes is
+  1.1 KB that way instead of 42.
+
+On the command line, `engine3d apply --brief` answers the same.
 
 Artifact handles and scene hashes are cut to 12 hex digits; `artifact` accepts any unique
 prefix of 12 or more characters. `"detail": "full"` on `apply`, `inspect` or `render` returns
@@ -2291,7 +2329,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

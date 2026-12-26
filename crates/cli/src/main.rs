@@ -1,7 +1,7 @@
 //! `engine3d` command-line front end.
 //!
 //! ```text
-//! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE]   apply request(s)
+//! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--brief]   apply request(s)
 //! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
 //! engine3d mcp [--out DIR] [--assets DIR]             MCP server (JSON-RPC over stdio)
 //! engine3d schema [OP | --write DIR]                  print or write the JSON Schemas, or one op's
@@ -13,6 +13,8 @@
 //! `--out` is where output `path`s are written and `--assets` where `texture.create`
 //! `path`s are read; `apply` and `replay` default both to the working directory, `serve`
 //! disables each unless given.
+//!
+//! `--brief` answers as the MCP server does: without timings, defaults and the copies one by one.
 //!
 //! `apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
 //! on the first render, so runs without render outputs never touch the GPU.
@@ -32,7 +34,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage:
-  engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu]
+  engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu] [--brief]
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
   engine3d mcp [--out DIR] [--assets DIR] [--no-gpu]
   engine3d schema [OP | --write DIR]    all of it, or one operation with its fields: schema mesh.box
@@ -48,6 +50,7 @@ struct Args {
     write: Option<PathBuf>,
     assets: Option<PathBuf>,
     gpu: bool,
+    brief: bool,
 }
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -58,6 +61,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         write: None,
         assets: None,
         gpu: true,
+        brief: false,
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -72,6 +76,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--write" => a.write = Some(value("--write")?),
             "--assets" => a.assets = Some(value("--assets")?),
             "--no-gpu" => a.gpu = false,
+            "--brief" => a.brief = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => a.positional.push(arg.clone()),
         }
@@ -188,8 +193,13 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
         let resp = rt.apply_json(&req);
         all_ok &= resp.ok && resp.outputs.iter().all(|o| o.ok);
         last_scene = Some(resp.scene.clone());
-        writeln!(out, "{}", serde_json::to_string(&resp).unwrap_or_default())
-            .map_err(|e| e.to_string())?;
+        let line = if args.brief {
+            let full = serde_json::to_value(&resp).unwrap_or_default();
+            engine3d_mcp::brief(&full).to_string()
+        } else {
+            serde_json::to_string(&resp).unwrap_or_default()
+        };
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
     }
     if let (Some(path), Some(scene)) = (args.log, last_scene) {
         let log = rt

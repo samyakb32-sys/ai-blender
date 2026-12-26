@@ -6,7 +6,7 @@
 //! points at a time.
 
 use crate::noise::{self, Pattern};
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use std::collections::BTreeMap;
 
 /// What is wrong, and in which formula: a name of `lets` or of an output.
@@ -102,7 +102,7 @@ pub struct Program {
     pub tiles: Vec<bool>,
 }
 
-const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan atan2 sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
+const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan atan2 sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize turn_x turn_y turn_z box ring segment smin smax vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
 
 pub struct Setting<'a> {
     pub lets: &'a BTreeMap<String, String>,
@@ -289,6 +289,13 @@ fn cells(p: DVec3, seed: u64, period: [i64; 3]) -> DVec3 {
         }
     }
     DVec3::new(near[0].0.min(1.0), border.clamp(0.0, 1.0), near[0].2)
+}
+
+/// The smaller one, rounded where they are less than `k` apart.
+fn softly(a: DVec3, b: DVec3, k: DVec3) -> DVec3 {
+    let k = k.max(DVec3::splat(1e-12));
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(DVec3::ZERO, DVec3::ONE);
+    b + (a - b) * h - k * h * (1.0 - h)
 }
 
 pub fn hsv(c: DVec3) -> DVec3 {
@@ -1065,6 +1072,46 @@ impl Builder<'_> {
                     _ => self.two(|a, b| a.cross(b), a, b, Some(true), still),
                 }
             }
+            "turn_x" | "turn_y" | "turn_z" => {
+                count(2, 2, &format!("{name}(p, degrees)"))?;
+                let f: Two = match name {
+                    "turn_x" => |p, a| DQuat::from_rotation_x(a.x.to_radians()) * p,
+                    "turn_y" => |p, a| DQuat::from_rotation_y(a.x.to_radians()) * p,
+                    _ => |p, a| DQuat::from_rotation_z(a.x.to_radians()) * p,
+                };
+                self.two(f, args[0], args[1], Some(true), still)
+            }
+            // How far it is to a shape, below 0 inside.
+            "box" => {
+                count(2, 2, "box(p, half its size)")?;
+                let f = |p: DVec3, half: DVec3| {
+                    let q = p.abs() - half;
+                    DVec3::splat(q.max(DVec3::ZERO).length() + q.max_element().min(0.0))
+                };
+                self.two(f, args[0], args[1], Some(false), still)
+            }
+            "ring" => {
+                count(2, 2, "ring(p, radius)")?;
+                let f = |p: DVec3, r: DVec3| DVec3::splat((p.x.hypot(p.z) - r.x).hypot(p.y));
+                self.two(f, args[0], args[1], Some(false), still)
+            }
+            "segment" => {
+                count(3, 3, "segment(p, from, to)")?;
+                let f = |p: DVec3, a: DVec3, b: DVec3| {
+                    let way = b - a;
+                    let t = (p - a).dot(way) / way.length_squared().max(1e-300);
+                    DVec3::splat(p.distance(a + way * t.clamp(0.0, 1.0)))
+                };
+                self.three(f, [args[0], args[1], args[2]], Some(false))
+            }
+            "smin" | "smax" => {
+                count(3, 3, &format!("{name}(a, b, how soft)"))?;
+                let f: Three = match name {
+                    "smin" => softly,
+                    _ => |a, b, k| -softly(-a, -b, k),
+                };
+                self.three(f, [args[0], args[1], args[2]], None)
+            }
             "length" => {
                 let f = of_one(|a| DVec3::splat(a.length()), "length(p)")?;
                 self.one(f, args[0], Some(false), still)
@@ -1100,6 +1147,10 @@ impl Builder<'_> {
                 count(2, 2, "vec2(x, y)")?;
                 let z = self.constant(DVec3::ZERO, false)?;
                 self.pack([args[0], args[1], z])
+            }
+            // One number for all three.
+            "vec3" if args.len() == 1 && !self.kinds[args[0] as usize].wide => {
+                self.one(|a| DVec3::splat(a.x), args[0], Some(true), still)
             }
             "vec3" | "rgb" | "hsv" => {
                 count(3, 3, &format!("{name}(a, b, c)"))?;

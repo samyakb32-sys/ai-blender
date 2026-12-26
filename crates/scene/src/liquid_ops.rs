@@ -107,6 +107,30 @@ pub(super) fn blocks(
 }
 
 /// Number of frames from `from` to `to`.
+/// Where there is none (yet), a drop too small to see keeps the mesh a mesh.
+pub(super) fn specks(
+    keys: &mut [(i64, Vec<[f32; 3]>)],
+    skins: &mut [Vec<[u32; 4]>],
+    at: [f32; 3],
+    size: f32,
+) {
+    for (key, skin) in keys.iter_mut().zip(skins).filter(|k| k.1.is_empty()) {
+        let corner = |i: usize| {
+            let on = |k: usize| if i >> k & 1 == 1 { size } else { 0.0 };
+            [at[0] + on(0), at[1] + on(1), at[2] + on(2)]
+        };
+        key.1 = (0..8).map(corner).collect();
+        *skin = vec![
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+    }
+}
+
 pub(super) fn frames(cx: &Ctx, id: &str, from: i64, to: i64, least: i64) -> Result<i64, ErrorInfo> {
     to.checked_sub(from)
         .filter(|f| (least..=MAX_FRAMES).contains(f) && from.unsigned_abs() <= 1_000_000)
@@ -397,24 +421,8 @@ pub fn liquid(
         return Err(bad("pour", m)
             .with_hint("Check that at is clear of other things and the frames of the pour."));
     };
-    // Where there is none (yet), a drop too small to see keeps the mesh a mesh.
     let at = keys[first].1[0];
-    let speck = (cell * 1e-3) as f32;
-    for (key, skin) in keys.iter_mut().zip(&mut skins).filter(|k| k.1.is_empty()) {
-        let corner = |i: usize| {
-            let on = |k: usize| if i >> k & 1 == 1 { speck } else { 0.0 };
-            [at[0] + on(0), at[1] + on(1), at[2] + on(2)]
-        };
-        key.1 = (0..8).map(corner).collect();
-        *skin = vec![
-            [0, 2, 3, 1],
-            [4, 5, 7, 6],
-            [0, 1, 5, 4],
-            [2, 6, 7, 3],
-            [0, 4, 6, 2],
-            [1, 3, 7, 5],
-        ];
-    }
+    specks(&mut keys, &mut skins, at, (cell * 1e-3) as f32);
     let (all, lost) = sim.count();
     if lost * 50 > all {
         ch.warnings.push(format!(

@@ -31,6 +31,8 @@ pub(super) mod break_ops;
 pub(super) mod decal_ops;
 #[path = "follow_ops.rs"]
 pub(super) mod follow_ops;
+#[path = "formula_ops.rs"]
+pub(super) mod formula_ops;
 #[path = "grass_ops.rs"]
 pub(super) mod grass_ops;
 #[path = "hair_ops.rs"]
@@ -495,6 +497,13 @@ fn pattern_matrices(cx: &Ctx, field: &str, pat: &Pattern) -> Result<Vec<DMat4>, 
                 })
                 .collect())
         }
+        Pattern::Formula(of) => {
+            if of.from.is_some() || of.to.is_some() {
+                let m = "only copies made by node.pattern can move";
+                return Err(cx.err(ErrorCode::InvalidValue, &format!("{field}/to"), m));
+            }
+            Ok(formula_ops::swarm(cx, "", field, of, 0, 30.0)?.first())
+        }
         Pattern::Path {
             path,
             smooth,
@@ -760,6 +769,9 @@ pub(super) fn node_pattern(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let src = single_node(scene, cx, &o.id, "patterns")?;
+    if let Pattern::Formula(of) = &o.pattern {
+        return node_swarm(scene, cx, o, of, &src, ch);
+    }
     let mats = pattern_matrices(cx, "pattern", &o.pattern)?;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
     let t = DVec3::from_array(src.local.translation);
@@ -789,6 +801,66 @@ pub(super) fn node_pattern(
         scene.nodes.insert(id.clone(), Arc::new(n));
         attach(scene, &id, src.parent.as_deref());
         ch.create(&id);
+        all.push(id);
+    }
+    if let Some(on) = &o.on {
+        stand_ops::settle(scene, cx, &all, on, Some(0.0), ch)?;
+        ch.update(&o.id);
+    }
+    Ok(())
+}
+
+/// Copies placed, turned and sized by formulas, and moved by them; the node is the first.
+fn node_swarm(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::NodePattern,
+    of: &p::FormulaPattern,
+    src: &Arc<Node>,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let play = of.from.is_some() || of.to.is_some();
+    let from = of.from.unwrap_or(0);
+    let to = of.to.unwrap_or(from.saturating_add(120));
+    let shown = if play {
+        if o.on.is_some() {
+            let m = "copies that move by a formula cannot be stood on something as well";
+            return Err(cx.err(ErrorCode::InvalidValue, "on", m).with_id(&o.id));
+        }
+        liquid_ops::frames(cx, &o.id, from, to, 1)? as usize
+    } else {
+        0
+    };
+    let fps = physics_ops::frames_per_second(scene);
+    let swarm = formula_ops::swarm(cx, &o.id, "pattern", of, shown, fps)?;
+    let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
+    let t = DVec3::from_array(src.local.translation);
+    let r = DQuat::from_array(src.local.rotation);
+    let s = DVec3::from_array(src.local.scale);
+    let mut all = Vec::new();
+    for i in 0..of.count as usize {
+        let id = if i == 0 {
+            o.id.clone()
+        } else {
+            format!("{prefix}_{i}")
+        };
+        let mut n = (**src).clone();
+        n.local.translation = (t + swarm.at[0][i]).to_array();
+        n.local.rotation = (swarm.turn[0][i] * r).normalize().to_array();
+        n.local.scale = (s * swarm.scale[0][i]).to_array();
+        if i == 0 {
+            scene.nodes.insert(id.clone(), Arc::new(n));
+            ch.update(&id);
+        } else {
+            new_id_at(scene, cx, "prefix", &id)?;
+            n.children = Vec::new();
+            scene.nodes.insert(id.clone(), Arc::new(n));
+            attach(scene, &id, src.parent.as_deref());
+            ch.create(&id);
+        }
+        if play {
+            swarm.play(scene, (&id, i), from, (t, r, s));
+        }
         all.push(id);
     }
     if let Some(on) = &o.on {

@@ -25,6 +25,7 @@ is printed per request.
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; one rejected request |
 | `cuts.jsonl` | `mesh.modify` with a plane, a hand and a path: a ball cut open, letters round an arch, a bird pulled out of a ball, a bar along a coil; a cut that leaves nothing is rejected |
+| `formulas.jsonl` | `mesh.formula`: a lattice ball, a coloured knot, a sea shell, ripples and drops that melt together, and 300 cubes that move by `node.pattern` with `"kind":"formula"`; a solid that is nowhere is rejected |
 | `animate.jsonl` | `value.animate`: evening falls, windows light up and a porch lamp flickers on; a candle wavers while four balls move with four easings; a light has no `brightness` |
 | `night.jsonl` | `light.moon`: a house with lit windows by full moon, and at dusk with a crescent and the first stars; a moon that is more than full is rejected |
 | `screens.jsonl` | Pictures that move: a galloping dog is filmed as a GIF, which then plays on a TV over a brick wall; a conveyor belt scrolls under its parcels and arrows run along a sign; a picture that repeats 0 times is rejected. Its assets folder is its output folder. GIF, GLB |

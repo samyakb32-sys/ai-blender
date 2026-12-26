@@ -117,6 +117,7 @@ run example_lake example examples/lake.jsonl INVALID_VALUE
 run example_meadow example examples/meadow.jsonl INVALID_VALUE
 run example_beach example examples/beach.jsonl WRONG_KIND
 run example_ocean example examples/ocean.jsonl INVALID_VALUE
+run example_formulas example examples/formulas.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE
 run example_bevel example examples/bevel_after_boolean.jsonl ""
