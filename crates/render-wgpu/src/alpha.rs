@@ -7,7 +7,7 @@ use engine3d_protocol::{ErrorCode, ErrorInfo};
 use engine3d_runtime::{RenderJob, RenderOutput};
 use engine3d_scene::Scene;
 
-use crate::output::{from_srgb, srgb_lut, to_srgb, Readback};
+use crate::output::{from_srgb, srgb_lut, Readback};
 use crate::{grade, par};
 
 /// The lighter one, linear. White is the most exact, but light added to it (glow) or spread
@@ -81,11 +81,37 @@ fn decode(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((info.width, info.height, data))
 }
 
-/// The picture whose colours, laid over black and over `light`, give `dark` and `bright`.
+/// Backgrounds, as numbers in a file, over which a see-through pixel should look right.
+const OVER: [f32; 3] = [0.2, 0.5, 0.8];
+
+fn decoded(v: f32) -> f32 {
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn encoded(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The picture that, laid over others, looks as if the scene had been rendered in front of them,
+/// from one before black and one before `light`.
+///
+/// Laid over as pictures are everywhere (browsers, paint programs, `compose`): by the numbers in
+/// the files, not by the light they stand for. With shares of light shadows came out too dark.
 fn join(dark: &[u8], bright: &[u8], light: f32) -> Result<Readback, String> {
     let (w, h, dark) = decode(dark)?;
     let (_, _, bright) = decode(bright)?;
     let lut = srgb_lut();
+    let behind = OVER.map(decoded);
+    let middle = OVER.iter().sum::<f32>() / 3.0;
+    let spread: f32 = OVER.iter().map(|v| (v - middle).powi(2)).sum();
     let mut color = Vec::with_capacity(dark.len() / 3 * 4);
     for (d, b) in dark.chunks_exact(3).zip(bright.chunks_exact(3)) {
         if d == b {
@@ -99,15 +125,24 @@ fn join(dark: &[u8], bright: &[u8], light: f32) -> Result<Readback, String> {
             .map(|(b, o)| (lut[*b as usize] - o) / light)
             .sum::<f32>()
             / 3.0;
+        let through = through.clamp(0.0, 1.0);
+        // The line nearest to how it looks over darker and lighter ones: what it adds itself,
+        // and the share of what is behind.
+        let looks = own.map(|o| behind.map(|b| encoded(o + through * b)));
+        let mean = looks.map(|l| l.iter().sum::<f32>() / 3.0);
+        let slope = looks.iter().flat_map(|l| l.iter().zip(OVER));
+        let slope: f32 = slope.map(|(l, v)| l * (v - middle)).sum::<f32>() / (3.0 * spread);
+        let slope = slope.clamp(0.0, 1.0);
+        let adds = mean.map(|m| (m - slope * middle).max(0.0));
         // What shines needs some cover to be shown at all.
-        let most = own.iter().fold(0.0, |a: f32, b| a.max(*b));
-        let cover = (1.0 - through).clamp(0.0, 1.0).max(most);
+        let most = adds.iter().fold(0.0, |a: f32, b| a.max(*b));
+        let cover = (1.0 - slope).max(most).min(1.0);
         let cover8 = (cover * 255.0).round();
         if cover8 <= 0.0 {
             color.extend([0; 4]);
             continue;
         }
-        let [r, g, b] = own.map(|v| to_srgb((v / cover).min(1.0)));
+        let [r, g, b] = adds.map(|v| ((v / cover).min(1.0) * 255.0).round() as u8);
         color.extend([r, g, b, cover8 as u8]);
     }
     Ok(Readback {

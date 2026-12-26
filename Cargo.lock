@@ -626,6 +626,7 @@ dependencies = [
  "engine3d-protocol",
  "engine3d-sound",
  "engine3d-things",
+ "engine3d-tracking",
  "glam 0.30.10",
  "serde",
  "serde_json",
@@ -642,6 +643,14 @@ dependencies = [
 
 [[package]]
 name = "engine3d-things"
+version = "0.1.0"
+dependencies = [
+ "engine3d-geometry",
+ "glam 0.30.10",
+]
+
+[[package]]
+name = "engine3d-tracking"
 version = "0.1.0"
 dependencies = [
  "engine3d-geometry",

@@ -8,6 +8,7 @@ members = [
     "crates/things",
     "crates/physics",
     "crates/sound",
+    "crates/tracking",
     "crates/scene",
     "crates/formats",
     "crates/runtime",
@@ -34,6 +35,7 @@ engine3d-people = { path = "crates/people" }
 engine3d-things = { path = "crates/things" }
 engine3d-physics = { path = "crates/physics" }
 engine3d-sound = { path = "crates/sound" }
+engine3d-tracking = { path = "crates/tracking" }
 engine3d-scene = { path = "crates/scene" }
 engine3d-formats = { path = "crates/formats" }
 engine3d-runtime = { path = "crates/runtime" }
@@ -76,6 +78,8 @@ opt-level = 2
 [profile.dev.package.engine3d-things]
 opt-level = 2
 [profile.dev.package.engine3d-geometry]
+opt-level = 2
+[profile.dev.package.engine3d-tracking]
 opt-level = 2
 [profile.dev.package.engine3d-sound]
 opt-level = 2

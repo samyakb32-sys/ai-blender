@@ -3,6 +3,8 @@
 `venice_sunset_1k.hdr`: "Venice Sunset" by Greg Zaal, [Poly Haven](https://polyhaven.com/a/venice_sunset),
 CC0 (public domain), scaled down to 1024 x 512.
 
+`yard/`: 40 pictures of a yard, filmed with this engine for `track.jsonl`, free to use.
+
 `logo.svg`: a made-up mountain badge, drawn for this project, free to use.
 
 `shell.ply` (as from a 3D scanner) and `gears.3mf` (as from a printing program): made by

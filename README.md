@@ -365,11 +365,11 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 - For web pages, slides, thumbnails, stickers and game icons. The colour picture gets an alpha
   channel (not premultiplied); the other passes stay as they are.
 - `ground: true` leaves only the shadows of the floor, from the sun, lamps, area lights and glass.
-- Edges, fur, glass, smoke, glow, blur and `fade` are as see-through as they should be. Laid over a colour in
-  linear light it is the picture with that `background`: within 3 of 255 levels for solid things in
-  the tests, 20 for glass, and more at blurred edges. Coloured glass is see-through equally for all three
-  colours, since a PNG has one alpha. Most programs and browsers blend in sRGB, which makes soft
-  shadows a little darker.
+- Edges, fur, glass, smoke, glow, blur, `fade` and shadows are as see-through as they should be when the
+  picture is laid over another the way browsers, paint programs and `compose` do it (by the numbers in the
+  files, not in linear light). In the tests it then differs from the picture with that `background` by
+  0.2 of 255 levels on average, by up to 13 at single edge pixels, and more where edges are blurred.
+  Coloured glass is see-through equally for all three colours, since a PNG has one alpha.
 - The sky or photo gives light and reflections but does not show. The floor still shows in mirrors.
 - It renders everything twice, so it takes twice as long. `grade` works on the objects alone.
 - Moving: `apng` keeps the soft edges and shadows; in a `gif` a pixel is there or not, so its edges are
@@ -1947,7 +1947,8 @@ the woman was rendered before a green wall, which `key` takes out.*
   `"only":["car"]` over words puts the words behind the car; over the view with `"grade":{"saturation":0}` it is
   the one thing in colour.
 - Things in a photo: the photo, and over it a view with `"transparent":true` and `"ground":true` in its `look`:
-  the thing with its shadow on the photo's floor. Choose the camera's height and the sun to match the photo.
+  the thing with its shadow on the photo's floor. `camera.track` finds the camera (next section); choose the sun to
+  match the shadows in the photo.
   Where its shadow falls on one that is already in the photo, that place gets darker than it would really be.
 - `key` takes a colour out: green and blue screens, also unevenly lit ones, with their light on the edges; or white
   paper behind a product (only what hangs together with the rim, so white parts of the thing stay). `true` finds the
@@ -1961,6 +1962,49 @@ the woman was rendered before a green wall, which `key` takes out.*
   of a green screen. There frames count from the start of the shot.
 - What no layer covers is see-through in a PNG. Videos cannot be read as layers yet (GIFs can), and `only` does not know
   blur: with `focus` or `motion_blur` its edges stay sharp.
+
+## Things in real films and photos
+
+![A dog and golden letters stand on the paving of a filmed yard; a small picture shows the yard as it was filmed; below, a blue car parked in a photo of the yard](docs/images/track.jpg)
+*`examples/track.jsonl`: a walking dog and letters that stay in their place while the camera goes past; small, the film as
+it came. Below, a car in a single photo. (The yard was filmed in this engine too.)*
+
+`camera.track` finds how the camera of a film moved, and its lens, from the pictures alone: what Blender's Movie Clip
+Editor does, in one step. What stands in the scene then stays in its place in the film.
+
+```bash
+ffmpeg -i clip.mp4 clip/%04d.jpg
+```
+
+```json
+{"op":"texture.create","id":"clip","frames":["clip/*.jpg"],"fps":30},
+{"op":"camera.track","id":"shot","texture":"clip","height":1.6,"marks":{"spot":[0.4,0.8]}},
+{"op":"model.create","id":"car","kind":"car","parent":"spot"}
+```
+
+```json
+{"kind":"compose","path":"out","size":[1280,720],"video":{"from":0,"to":89},"layers":[
+  {"texture":"clip"},
+  {"camera":"shot","transparent":true,"look":{"ground":true,"preset":"sky"}}]}
+```
+
+- The floor is found by itself and becomes y = 0. Pictures do not say how large things are, so `height` (of the camera
+  at first, default 1.5 m) does, or a `length` that is known.
+- `rect`, four corners of something right-angled on the floor whose size is known (a tile, a carpet, a sheet of paper, a
+  parking space), gives size, place and directions exactly: its middle is the origin, +X goes to its right, +Z towards
+  you. `upright: true`: a door or a poster.
+- One photo works too, with `rect`, or with `horizon` or `upright` lines and `vertical_fov_deg`. Without a hint it is
+  taken as held level, with a warning.
+- `marks` are places in the picture, as shares from its top left corner: each becomes an empty node there, on the floor
+  or on what is seen (a wall, a table top). Put things on them with `parent`.
+- A camera on a tripod that only turns is recognised.
+- The answer says the lens, how far the camera went, how many points were followed and by how many pixels they are off
+  (0.1 is good, over 1.5 comes with a warning).
+- In the tests, on films rendered here with known cameras (400 pixels wide), the lens must be found to 1.5 %, marked places
+  to 2 cm on the floor and 6 cm on a wall, and the tilt of a tripod to 0.6 degrees; mostly it is far closer. Real films have blur, noise,
+  lens distortion and moving people, and were not available to test with. Lens distortion is not corrected. One shot at
+  a time, up to 600 pictures; most of what is seen must stand still.
+- Things stand in front of all that is in the film. For something in front of them cut it out with `mask` or `key`.
 
 ## Films: several shots with sound
 

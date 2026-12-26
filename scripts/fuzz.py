@@ -179,6 +179,10 @@ START = [
     {"op": "camera.look_at", "id": "co", "eye": [3, 3, 5], "target": [0, 0, 0], "ortho_height": 4, "near": 1},
     {"op": "camera.move", "camera": "co", "keys": [{"frame": 0}, {"frame": 9, "ortho_height": 1}]},
     {"op": "camera.move", "camera": "cc", "follow": {"node": "eve", "from": 1, "to": 20, "turn": True, "smooth": 0.2}},
+    {"op": "camera.track", "id": "ct", "texture": "drawn", "rect": {"corners": [[0.3, 0.8], [0.7, 0.8], [0.6, 0.6], [0.4, 0.6]], "size": [2, 3], "upright": False}, "marks": {"mk": [0.5, 0.7]}},
+    {"op": "camera.track", "id": "cu", "texture": "drawn", "vertical_fov_deg": 40, "horizon": [[0.1, 0.4], [0.9, 0.42]], "length": {"from": [0.3, 0.8], "to": [0.6, 0.9], "metres": 1}},
+    {"op": "camera.track", "id": "cv", "texture": "drawn", "upright": [[[0.1, 0.2], [0.12, 0.9]], [[0.9, 0.2], [0.88, 0.9]]], "marks": {"ml": [0.5, 0.9]}},
+    {"op": "camera.track", "id": "cw", "texture": "drawn", "frame": 0},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
 ]  # fmt: skip

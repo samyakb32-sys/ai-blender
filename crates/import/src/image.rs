@@ -269,6 +269,23 @@ pub fn moving(bytes: &[u8], most: u32) -> Result<Vec<Still>, String> {
     Ok(out)
 }
 
+/// A picture in shades of grey, 0 to 1, its longer side at most about `most` pixels: width,
+/// height, rows from the top.
+pub fn greys(bytes: &[u8], most: u32) -> Result<(usize, usize, Vec<f32>), String> {
+    let img = read(bytes, "")?;
+    let by = f64::from(img.width().max(img.height())) / f64::from(most);
+    let img = if by > 1.0 {
+        let to = |v: u32| ((f64::from(v) / by).round() as u32).max(1);
+        let (w, h) = (to(img.width()), to(img.height()));
+        img.resize_exact(w, h, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let grey = img.to_luma16();
+    let px = grey.as_raw().iter().map(|v| f32::from(*v) / 65535.0);
+    Ok((grey.width() as usize, grey.height() as usize, px.collect()))
+}
+
 /// Pictures from files, all made as large as the first, each to stay `seconds`.
 pub fn sequence(
     files: &[(Vec<u8>, String)],

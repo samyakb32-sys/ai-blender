@@ -5644,7 +5644,7 @@
               ]
             },
             "frames": {
-              "description": "Pictures that follow one another (files under the asset root), for a screen, a sign, a\nflame: at most 600. An animated GIF or PNG in `path` moves by itself.",
+              "description": "Pictures that follow one another (files under the asset root), for a screen, a sign, a\nflame: at most 600. `[\"clip/*.jpg\"]` takes all such files in the order of their numbers.\nAn animated GIF or PNG in `path` moves by itself.",
               "items": {
                 "type": "string"
               },
@@ -11098,6 +11098,125 @@
         },
         {
           "additionalProperties": false,
+          "description": "Finds how the camera of a real film moved, from its pictures alone, and makes a camera that\nmoves the same way (motion tracking): what is put into the scene then stays in its place when\n`compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out\nlooking along -Z. With one photo it finds the camera from `rect` or `horizon`.\n\nThe film is a moving picture of `texture.create`: `frames: [\"clip/*.jpg\"]` with its `fps`\n(`ffmpeg -i clip.mp4 clip/%04d.jpg` makes them), one shot without cuts, up to 600 pictures.\nTo aim a camera at something of the scene use `constraint.look_at`.\n\nAll places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the\nmiddle.",
+          "properties": {
+            "frame": {
+              "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are\nabout. Default: the film's first.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "How high above the floor the camera is at first, which gives everything its size:\ndefault 1.5, as held by a standing person.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "horizon": {
+              "description": "Two places on the horizon (or that are as high as the camera): says what is up.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The camera to make or to replace.",
+              "type": "string"
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrackLength"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A length that is known, instead of `height`."
+            },
+            "marks": {
+              "additionalProperties": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "description": "Makes an empty node at each of these places of the picture, on the floor or on what is\nseen there: `{\"spot\": [0.4, 0.8]}`. Put things there with `parent` or `at`.",
+              "type": "object"
+            },
+            "op": {
+              "const": "camera.track",
+              "type": "string"
+            },
+            "rect": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrackRect"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Something right-angled of known size on the floor (or standing on it): gives size, place\nand directions exactly. The origin is its middle (its lower edge's), +X goes to its right,\n+Z comes towards you."
+            },
+            "texture": {
+              "description": "The film or photo.",
+              "type": "string"
+            },
+            "upright": {
+              "description": "Lines in the picture that are upright in reality, such as edges of walls and doors, two or\nmore, each `[[x, y], [x, y]]`: says what is up.",
+              "items": {
+                "items": {
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "vertical_fov_deg": {
+              "description": "The lens, if it is known. Default: found from the film; 45 for a photo that does not show\nit.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "texture"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Perspective camera aimed at the centre of some nodes and pulled back until every\none of them is in view: no need to guess an eye position or render to check.\nCreates or replaces the camera; the result is an ordinary look-at camera.",
           "properties": {
             "aspect": {
@@ -14577,6 +14696,40 @@
       ],
       "type": "object"
     },
+    "TrackLength": {
+      "additionalProperties": false,
+      "description": "A length in the picture.",
+      "properties": {
+        "from": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "metres": {
+          "format": "double",
+          "type": "number"
+        },
+        "to": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "metres"
+      ],
+      "type": "object"
+    },
     "TrackPath": {
       "description": "Animated node property.",
       "oneOf": [
@@ -14603,6 +14756,49 @@
           "type": "string"
         }
       ]
+    },
+    "TrackRect": {
+      "additionalProperties": false,
+      "description": "Four corners of something with right angles whose size is known.",
+      "properties": {
+        "corners": {
+          "description": "Where they are in the picture: the two nearest you first, left then right, then the far\nright and the far left one. Of something upright: bottom left, bottom right, top right,\ntop left. Shares of the picture from its top left corner, as `[0.31, 0.82]`.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "size": {
+          "description": "Metres: from left to right, and from near to far (or from bottom to top).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "upright": {
+          "description": "It stands upright, its lower edge on the floor: a door, a poster, a box's front. Default\nfalse: it lies on the floor, as a tile, a carpet, a sheet of paper.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "corners",
+        "size"
+      ],
+      "type": "object"
     },
     "TreeKind": {
       "oneOf": [

@@ -880,8 +880,12 @@ pub fn shadow_matrix(dir: DVec3, bounds: &Aabb) -> (DMat4, f64) {
     (proj * view, (r - l).max(t - b) / SHADOW_SIZE as f64)
 }
 
-/// Height of the `ground: true` floor: y = 0, or under the lowest object if it is lower.
-pub fn ground_height(bounds: &Aabb) -> f64 {
+/// Height of the `ground: true` floor: y = 0, or under the lowest object if it is lower. That of
+/// a real film stays where it is.
+pub fn ground_height(bounds: &Aabb, cameras: &[&engine3d_scene::Camera]) -> f64 {
+    if cameras.iter().any(|c| c.filmed) {
+        return 0.0;
+    }
     bounds.min.y.min(0.0)
 }
 
@@ -890,10 +894,9 @@ pub const GROUND_COLOR: [f32; 4] = [0.42, 0.42, 0.43, 1.0];
 
 /// The floor instance: a quad six times the subject's radius around it, object ID 0
 /// (background), this colour and `emissive.w = 1` so the shader fades its edge into the background.
-pub fn ground_instance(bounds: &Aabb, color: [f32; 4]) -> Instance {
+pub fn ground_instance(bounds: &Aabb, y: f64, color: [f32; 4]) -> Instance {
     let c = bounds.center();
     let r = ((bounds.max - bounds.min).length() * 0.5).max(0.5) * 6.0;
-    let y = ground_height(bounds);
     let model = DMat4::from_scale_rotation_translation(
         DVec3::new(r, 1.0, r),
         glam::DQuat::IDENTITY,
@@ -1185,6 +1188,7 @@ mod tests {
             moves: Default::default(),
             even: false,
             gentle: false,
+            filmed: false,
         };
         let dir = DVec3::new(-1.0, -1.0, -0.4).normalize();
         let maps = |half: f64, c: &engine3d_scene::Camera| {

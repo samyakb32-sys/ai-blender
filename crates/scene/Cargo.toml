@@ -15,6 +15,7 @@ engine3d-people.workspace = true
 engine3d-things.workspace = true
 engine3d-sound.workspace = true
 engine3d-physics.workspace = true
+engine3d-tracking.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam.workspace = true

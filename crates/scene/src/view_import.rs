@@ -212,6 +212,7 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
         moves: Vec::new(),
         even: false,
         gentle: false,
+        filmed: false,
     };
     // Its way, frame by frame, if it or anything above it moves.
     if !doc.moving().contains(&node) {
@@ -228,6 +229,7 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
             target: (eye + ahead).to_array(),
             vertical_fov_deg: cam.vertical_fov_deg,
             ortho_height: cam.ortho_height,
+            up: None,
         });
     }
     // Straight on between keys that all lie on one line in time.

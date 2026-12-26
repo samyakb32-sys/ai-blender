@@ -84,6 +84,8 @@ pub(super) mod svg_ops;
 pub(super) mod swing_ops;
 #[path = "thing_ops.rs"]
 pub(super) mod thing_ops;
+#[path = "track_ops.rs"]
+pub(super) mod track_ops;
 #[path = "tree_ops.rs"]
 pub(super) mod tree_ops;
 #[path = "view_import.rs"]

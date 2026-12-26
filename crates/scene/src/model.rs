@@ -677,6 +677,9 @@ pub struct Camera {
     /// Starts and ends slowly.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gentle: bool,
+    /// Found from a film or photo, whose floor is at y = 0 whatever is put there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub filmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -687,6 +690,9 @@ pub struct CameraKey {
     pub vertical_fov_deg: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ortho_height: Option<f64>,
+    /// What is up in its picture then, if not as for the camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<[f64; 3]>,
 }
 
 impl Camera {
@@ -701,7 +707,10 @@ impl Camera {
         let all = |k: &CameraKey| {
             let (e, a) = (k.eye, k.target);
             let high = k.ortho_height.or(self.ortho_height).unwrap_or(0.0);
-            [e[0], e[1], e[2], a[0], a[1], a[2], k.vertical_fov_deg, high]
+            let (fov, u) = (k.vertical_fov_deg, k.up.unwrap_or(self.up));
+            [
+                e[0], e[1], e[2], a[0], a[1], a[2], fov, high, u[0], u[1], u[2],
+            ]
         };
         let now = if next == 0 || next == keys.len() {
             all(&keys[next.saturating_sub(1)])
@@ -716,14 +725,14 @@ impl Camera {
                 let (lo, hi) = (k.saturating_sub(1), (k + 1).min(keys.len() - 1));
                 let end = k == 0 || k == keys.len() - 1;
                 if end && self.gentle {
-                    return [0.0; 8];
+                    return [0.0; 11];
                 }
                 let time = (keys[hi].ticks - keys[lo].ticks) as f64;
                 let (p, q) = (all(&keys[lo]), all(&keys[hi]));
-                [0, 1, 2, 3, 4, 5, 6, 7].map(|c| (q[c] - p[c]) / time)
+                std::array::from_fn(|c| (q[c] - p[c]) / time)
             };
             let (sa, sb) = (slope(i), slope(i + 1));
-            [0, 1, 2, 3, 4, 5, 6, 7].map(|c| {
+            std::array::from_fn(|c| {
                 if self.even {
                     return va[c] + (vb[c] - va[c]) * u;
                 }
@@ -736,6 +745,9 @@ impl Camera {
         };
         cam.eye = [now[0], now[1], now[2]];
         cam.target = [now[3], now[4], now[5]];
+        if keys.iter().any(|k| k.up.is_some()) {
+            cam.up = [now[8], now[9], now[10]];
+        }
         // A curve may swing a little beyond its keys.
         cam.vertical_fov_deg = now[6].clamp(1.0, 170.0);
         if cam.ortho_height.is_some() {

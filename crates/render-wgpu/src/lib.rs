@@ -866,13 +866,14 @@ fn render(
                 stats.draw_calls = draw.batches.len() + draw.skinned.len();
                 // The floor goes last in the instance buffer. The ID pass draws it as id 0
                 // with negative depth, for ambient occlusion only.
+                let level = prep::ground_height(&draw.bounds, &cameras);
                 let ground = (job.ground && !draw.bounds.is_empty()).then(|| {
-                    draw.instances
-                        .push(prep::ground_instance(&draw.bounds, ground_color));
+                    let floor = prep::ground_instance(&draw.bounds, level, ground_color);
+                    draw.instances.push(floor);
                     draw.instances.len() as u32 - 1
                 });
                 // Cameras without perspective stand back far enough.
-                let floor = ground.map(|_| prep::ground_height(&draw.bounds));
+                let floor = ground.map(|_| level);
                 let back: Vec<f64> = cameras
                     .iter()
                     .map(|c| step_back(c, &draw.bounds, floor))
@@ -893,11 +894,7 @@ fn render(
                 let sun_fits: Vec<_> = suns
                     .iter()
                     .map(|(_, dir)| match ground {
-                        Some(_) => prep::with_ground_shadow(
-                            &draw.bounds,
-                            *dir,
-                            prep::ground_height(&draw.bounds),
-                        ),
+                        Some(_) => prep::with_ground_shadow(&draw.bounds, *dir, level),
                         None => draw.bounds,
                     })
                     .collect();

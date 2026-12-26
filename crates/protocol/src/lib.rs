@@ -198,6 +198,8 @@ pub enum Op {
     CharacterHold(CharacterHold),
     #[serde(rename = "camera.move")]
     CameraMove(CameraMove),
+    #[serde(rename = "camera.track")]
+    CameraTrack(Box<CameraTrack>),
     #[serde(rename = "camera.frame")]
     CameraFrame(CameraFrame),
     #[serde(rename = "mesh.shapes")]
@@ -324,6 +326,7 @@ impl Op {
             Op::JointsSwing(_) => "joints.swing",
             Op::CharacterHold(_) => "character.hold",
             Op::CameraMove(_) => "camera.move",
+            Op::CameraTrack(_) => "camera.track",
             Op::CameraFrame(_) => "camera.frame",
             Op::TrackSet(_) => "track.set",
             Op::TrackDelete(_) => "track.delete",
@@ -2526,7 +2529,8 @@ pub struct TextureCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<u32>,
     /// Pictures that follow one another (files under the asset root), for a screen, a sign, a
-    /// flame: at most 600. An animated GIF or PNG in `path` moves by itself.
+    /// flame: at most 600. `["clip/*.jpg"]` takes all such files in the order of their numbers.
+    /// An animated GIF or PNG in `path` moves by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<Vec<String>>,
     /// Pictures per second. Default: as the file says, 12 for `frames`.
@@ -3933,6 +3937,82 @@ pub struct CameraMove {
     /// Straight and even between the keys. Default false: smooth, starting and ending gently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<bool>,
+}
+
+/// Four corners of something with right angles whose size is known.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackRect {
+    /// Where they are in the picture: the two nearest you first, left then right, then the far
+    /// right and the far left one. Of something upright: bottom left, bottom right, top right,
+    /// top left. Shares of the picture from its top left corner, as `[0.31, 0.82]`.
+    pub corners: [[f64; 2]; 4],
+    /// Metres: from left to right, and from near to far (or from bottom to top).
+    pub size: [f64; 2],
+    /// It stands upright, its lower edge on the floor: a door, a poster, a box's front. Default
+    /// false: it lies on the floor, as a tile, a carpet, a sheet of paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upright: Option<bool>,
+}
+
+/// A length in the picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackLength {
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    pub metres: f64,
+}
+
+/// Finds how the camera of a real film moved, from its pictures alone, and makes a camera that
+/// moves the same way (motion tracking): what is put into the scene then stays in its place when
+/// `compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out
+/// looking along -Z. With one photo it finds the camera from `rect` or `horizon`.
+///
+/// The film is a moving picture of `texture.create`: `frames: ["clip/*.jpg"]` with its `fps`
+/// (`ffmpeg -i clip.mp4 clip/%04d.jpg` makes them), one shot without cuts, up to 600 pictures.
+/// To aim a camera at something of the scene use `constraint.look_at`.
+///
+/// All places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the
+/// middle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraTrack {
+    /// The camera to make or to replace.
+    pub id: String,
+    /// The film or photo.
+    pub texture: String,
+    /// The lens, if it is known. Default: found from the film; 45 for a photo that does not show
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fov_deg: Option<f64>,
+    /// How high above the floor the camera is at first, which gives everything its size:
+    /// default 1.5, as held by a standing person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Something right-angled of known size on the floor (or standing on it): gives size, place
+    /// and directions exactly. The origin is its middle (its lower edge's), +X goes to its right,
+    /// +Z comes towards you.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<TrackRect>,
+    /// Two places on the horizon (or that are as high as the camera): says what is up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon: Option<[[f64; 2]; 2]>,
+    /// Lines in the picture that are upright in reality, such as edges of walls and doors, two or
+    /// more, each `[[x, y], [x, y]]`: says what is up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upright: Vec<[[f64; 2]; 2]>,
+    /// A length that is known, instead of `height`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<TrackLength>,
+    /// The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are
+    /// about. Default: the film's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// Makes an empty node at each of these places of the picture, on the floor or on what is
+    /// seen there: `{"spot": [0.4, 0.8]}`. Put things there with `parent` or `at`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub marks: std::collections::BTreeMap<String, [f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -7773,6 +7853,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "camera.move" => {
             r#"{"op":"camera.move","camera":"cam","keys":[{"frame":0},{"frame":60,"eye":[2,1,3],"target":[0,0.5,0]}]}"#
         }
+        "camera.track" => {
+            r#"{"op":"camera.track","id":"cam","texture":"clip","height":1.6,"marks":{"spot":[0.5,0.8]}}"#
+        }
         "volume.create" => {
             r#"{"op":"volume.create","id":"cloud","at":[0,3,0],"size":[4,2,3],"density":"smoothstep(0.1, 0.5, noise(p * 1.5, 6) + 0.6 - length(u)) * 12"}"#
         }
@@ -7949,8 +8032,18 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "animation.retarget" | "animation.import" | "character.motion" | "character.mocap"
         | "character.dance" | "character.retarget" | "mocap.import" | "bvh.import"
         | "skin.retarget" => "character.play",
-        "camera.animate" | "camera.orbit" | "camera.track" | "camera.path" | "camera.dolly"
-        | "camera.keyframes" | "camera.fly" => "camera.move",
+        "camera.match"
+        | "camera.solve"
+        | "camera.matchmove"
+        | "camera.from_video"
+        | "camera.from_photo"
+        | "camera.motion_tracking"
+        | "clip.track"
+        | "clip.solve"
+        | "texture.track"
+        | "motion.track" => "camera.track",
+        "camera.animate" | "camera.orbit" | "camera.path" | "camera.dolly" | "camera.keyframes"
+        | "camera.fly" => "camera.move",
         "volume.fire" | "fire.create" | "smoke.create" | "smoke.simulate" | "fire.simulate"
         | "mesh.smoke" | "mesh.fire" | "physics.fire" | "physics.smoke" | "volume.simulate"
         | "particles.fire" | "particles.smoke" | "volume.explosion" => "volume.smoke",

@@ -127,6 +127,7 @@ pub fn keys(
             target: (here + turn * (target - origin)).to_array(),
             vertical_fov_deg: cam.vertical_fov_deg,
             ortho_height: cam.ortho_height,
+            up: None,
         }
     };
     Ok(frames.into_iter().map(key).collect())

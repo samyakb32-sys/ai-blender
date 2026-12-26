@@ -124,6 +124,13 @@ impl Ctx {
 pub trait AssetLoader {
     /// Bytes of the file at `path`, or a structured error (e.g. `PATH_NOT_ALLOWED`).
     fn load(&self, path: &str) -> Result<Vec<u8>, ErrorInfo>;
+
+    /// The files that `pattern` (with one `*` in the file's name) means, in the order of the
+    /// numbers in their names.
+    fn list(&self, pattern: &str) -> Result<Vec<String>, ErrorInfo> {
+        let m = format!("'{pattern}': files cannot be listed here; name each of them");
+        Err(ErrorInfo::new(ErrorCode::InvalidValue, m))
+    }
 }
 
 /// Loader that refuses every path: only inline data is accepted.
@@ -957,6 +964,7 @@ pub fn apply_op_with(
             geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
         }
         Op::CameraMove(o) => move_camera(scene, &cx, o, ch)?,
+        Op::CameraTrack(o) => geo::track_ops::camera_track(scene, &cx, o, ch)?,
         Op::CameraFrame(o) => {
             let existed = upsert_id(scene, &cx, &o.id, Kind::Camera)?;
             let (cam, warning) = frame_camera(scene, &cx, o)?;
@@ -1243,6 +1251,7 @@ fn make_camera(
         moves: Vec::new(),
         even: false,
         gentle: false,
+        filmed: false,
     })
 }
 
@@ -1305,6 +1314,7 @@ fn move_camera(
                 target: cam.target,
                 vertical_fov_deg: cam.vertical_fov_deg,
                 ortho_height: cam.ortho_height,
+                up: None,
             });
         }
     }
@@ -1366,6 +1376,7 @@ fn move_camera(
             target: now.1,
             vertical_fov_deg: now.2,
             ortho_height: now.3,
+            up: None,
         });
     }
     cam.moves = keys;
@@ -1963,8 +1974,22 @@ fn texture(
         }
         (None, None, None, None, Some(paths)) => {
             let many = engine3d_import::image::MOST_FRAMES;
+            let mut named = Vec::new();
+            for (i, path) in paths.iter().enumerate().take(many + 1) {
+                if path.contains('*') {
+                    named.extend(assets.list(path).map_err(|mut e| {
+                        e.path = Some(format!("/ops/{}/frames/{i}", cx.index));
+                        e.op_index = Some(cx.index);
+                        e
+                    })?);
+                } else {
+                    named.push(path.clone());
+                }
+            }
+            let paths = named;
             if paths.is_empty() || paths.len() > many {
-                return Err(bad("frames", format!("frames takes 1 to {many} files")));
+                let m = format!("frames takes 1 to {many} files, got {}", paths.len());
+                return Err(bad("frames", m));
             }
             let mut files = Vec::with_capacity(paths.len());
             for (i, path) in paths.iter().enumerate() {

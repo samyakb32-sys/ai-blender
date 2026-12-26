@@ -293,6 +293,58 @@ impl AssetLoader for RootLoader<'_> {
         }
         std::fs::read(&full).map_err(|e| ErrorInfo::new(ErrorCode::Io, format!("{rel}: {e}")))
     }
+
+    fn list(&self, pattern: &str) -> Result<Vec<String>, ErrorInfo> {
+        let bad = |m: String| ErrorInfo::new(ErrorCode::InvalidValue, m);
+        let (folder, name) = pattern.rsplit_once('/').unwrap_or((".", pattern));
+        let ends = name.split_once('*').filter(|(_, b)| !b.contains('*'));
+        let Some((start, end)) = ends.filter(|_| !folder.contains('*')) else {
+            let m = format!("'{pattern}': one * in the file's name, as clip/*.jpg");
+            return Err(bad(m));
+        };
+        let full = resolve_under(self.0, folder).map_err(|mut e| {
+            e.message = format!("asset path '{pattern}' must stay inside the asset root");
+            e
+        })?;
+        let read = |e| ErrorInfo::new(ErrorCode::Io, format!("{folder}: {e}"));
+        let mut names: Vec<String> = std::fs::read_dir(&full)
+            .map_err(read)?
+            .filter_map(|f| f.ok()?.file_name().into_string().ok())
+            .filter(|n| {
+                n.len() >= start.len() + end.len() && n.starts_with(start) && n.ends_with(end)
+            })
+            .collect();
+        if names.is_empty() {
+            return Err(ErrorInfo::new(
+                ErrorCode::Io,
+                format!("no file is called {pattern}"),
+            ));
+        }
+        // 2 comes before 10.
+        names.sort_by_cached_key(|n| {
+            let mut key: Vec<(u64, char)> = Vec::new();
+            let mut number: Option<u64> = None;
+            for c in n.chars() {
+                match c.to_digit(10) {
+                    Some(d) => {
+                        let v = number.unwrap_or(0).saturating_mul(10);
+                        number = Some(v.saturating_add(u64::from(d)));
+                    }
+                    None => {
+                        key.extend(number.take().map(|v| (v, '0')));
+                        key.push((u64::MAX, c));
+                    }
+                }
+            }
+            key.extend(number.map(|v| (v, '0')));
+            (key, n.clone())
+        });
+        let whole = |n: String| match folder {
+            "." => n,
+            _ => format!("{folder}/{n}"),
+        };
+        Ok(names.into_iter().map(whole).collect())
+    }
 }
 
 /// One rendered image.

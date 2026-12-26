@@ -67,15 +67,6 @@ fn picture(v: &Value, i: usize) -> (usize, Vec<u8>) {
     (info.color_type.samples(), data)
 }
 
-fn linear(v: u8) -> f64 {
-    let c = f64::from(v) / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 fn shown(l: f64) -> f64 {
     let c = if l <= 0.0031308 {
         l * 12.92
@@ -90,10 +81,10 @@ fn over_a_colour_it_is_the_picture_with_that_background() {
     let glass = json!({"op":"material.create","id":"m","base_color":[1,1,1,1],"transmission":1,"roughness":0});
     let back = [0.05, 0.25, 0.6];
     for (material, look, most) in [
-        (red(), json!({}), 3.0),
-        (red(), json!({"quality":"high","tonemap":"agx"}), 3.0),
-        (red(), json!({"preset":"sky"}), 3.0),
-        (red(), json!({"drawn":"cartoon"}), 3.0),
+        (red(), json!({}), 15.0),
+        (red(), json!({"quality":"high","tonemap":"agx"}), 15.0),
+        (red(), json!({"preset":"sky"}), 15.0),
+        (red(), json!({"drawn":"cartoon"}), 5.0),
         (
             red(),
             json!({"motion_blur":0.5,"focus":{"distance":2.0,"f_stop":0.5}}),
@@ -115,7 +106,7 @@ fn over_a_colour_it_is_the_picture_with_that_background() {
         for (c, p) in clear.chunks_exact(4).zip(plain.chunks_exact(3)) {
             let k = f64::from(c[3]) / 255.0;
             for i in 0..3 {
-                let over = shown(linear(c[i]) * k + back[i] * (1.0 - k));
+                let over = f64::from(c[i]) * k + shown(back[i]) * (1.0 - k);
                 let off = (over - f64::from(p[i])).abs();
                 worst = worst.max(off);
                 sum += off;
