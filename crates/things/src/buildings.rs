@@ -1,6 +1,8 @@
 //! Houses, blocks, towers, shops, barns and a room to furnish. Glass is dark and hides that
 //! there is nothing behind it; doors are groups about their hinges.
 
+use std::borrow::Cow;
+
 use engine3d_geometry::noise::Pattern;
 use engine3d_geometry::sweep;
 use glam::DMat4;
@@ -17,7 +19,7 @@ struct Paints {
 }
 
 /// A wall's picture by its colour.
-fn plaster(name: &'static str, c: [f64; 3]) -> Paint {
+pub(crate) fn plaster(name: impl Into<Cow<'static, str>>, c: [f64; 3]) -> Paint {
     Paint {
         picture: Some(Picture {
             kind: Pattern::Noise,
@@ -31,7 +33,7 @@ fn plaster(name: &'static str, c: [f64; 3]) -> Paint {
     }
 }
 
-fn bricks(name: &'static str, c: [f64; 3]) -> Paint {
+pub(crate) fn bricks(name: impl Into<Cow<'static, str>>, c: [f64; 3]) -> Paint {
     Paint {
         picture: Some(Picture {
             kind: Pattern::Bricks,
@@ -46,7 +48,7 @@ fn bricks(name: &'static str, c: [f64; 3]) -> Paint {
     }
 }
 
-fn shingles(c: [f64; 3]) -> Paint {
+pub(crate) fn shingles(c: [f64; 3]) -> Paint {
     Paint {
         picture: Some(Picture {
             kind: Pattern::Bricks,
@@ -60,7 +62,7 @@ fn shingles(c: [f64; 3]) -> Paint {
     }
 }
 
-fn boards(name: &'static str, c: [f64; 3], across: f64) -> Paint {
+pub(crate) fn boards(name: impl Into<Cow<'static, str>>, c: [f64; 3], across: f64) -> Paint {
     Paint {
         picture: Some(Picture {
             kind: Pattern::Planks,

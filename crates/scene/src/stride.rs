@@ -401,7 +401,7 @@ impl Plan<'_> {
         if through.len() < 2 {
             return;
         }
-        let (line, at) = curve(&through, self.leg);
+        let (line, at) = curve(&through, self.leg, 1.5);
         let ends: Vec<f64> = marks.iter().map(|m| at[*m]).collect();
         let mut long = vec![0.0];
         for w in line.windows(2) {
@@ -597,9 +597,40 @@ impl Plan<'_> {
     }
 }
 
-/// A smooth way through points, and at which index of it each of them is.
-pub(crate) fn curve(points: &[DVec3], leg: f64) -> (Vec<DVec3>, Vec<f64>) {
+/// A smooth way through points, and at which index of it each of them is. `wide`: how many leg
+/// lengths before a sharp corner on the level the turn begins.
+pub(crate) fn curve(points: &[DVec3], leg: f64, wide: f64) -> (Vec<DVec3>, Vec<f64>) {
     let flat = |a: DVec3, b: DVec3| DVec2::new(a.x - b.x, a.z - b.z).length();
+    // Beside a sharp corner a long way would bulge by a step or more, off a stair or into a
+    // wall: a point more keeps it straight up to there.
+    let given = points;
+    // How far from the corner: a turn on the level has room, one on a stair must be tight.
+    let near = |i: usize| -> Option<f64> {
+        (i > 0 && i + 1 < given.len()).then_some(())?;
+        {
+            let [a, b] = [given[i] - given[i - 1], given[i + 1] - given[i]]
+                .map(|d| DVec2::new(d.x, d.z).normalize_or_zero());
+            let stairs = |j: usize| (given[j + 1].y - given[j].y).abs() > 0.3 * leg;
+            let climbs = stairs(i - 1) || stairs(i);
+            (a.dot(b) < if climbs { 0.995 } else { 0.64 })
+                .then_some(if climbs { 0.9 } else { wide } * leg)
+        }
+    };
+    let mut points = vec![given[0]];
+    let mut own = vec![true];
+    for i in 0..given.len() - 1 {
+        let (b, c) = (given[i], given[i + 1]);
+        let long = flat(b, c);
+        for (end, near) in [(false, near(i)), (true, near(i + 1))] {
+            if let Some(near) = near.filter(|n| long > 3.0 * n) {
+                let by = near / long;
+                points.push(b.lerp(c, if end { 1.0 - by } else { by }));
+                own.push(false);
+            }
+        }
+        points.push(c);
+        own.push(true);
+    }
     let n = points.len();
     let mut out = vec![points[0]];
     let mut at = vec![0.0];
@@ -626,7 +657,9 @@ pub(crate) fn curve(points: &[DVec3], leg: f64) -> (Vec<DVec3>, Vec<f64>) {
             s.y = mix(b.y, c.y, x);
             out.push(if k == count { c } else { s });
         }
-        at.push((out.len() - 1) as f64);
+        if own[i + 1] {
+            at.push((out.len() - 1) as f64);
+        }
     }
     (out, at)
 }

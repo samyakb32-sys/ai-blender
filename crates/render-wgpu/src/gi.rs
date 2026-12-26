@@ -44,6 +44,12 @@ use crate::textures::{FullTexture, SmallTexture};
 pub const TEXEL: u32 = 1;
 /// Rays per gather point (a square number: they are stratified).
 const RAYS: usize = 196;
+/// More of them for each part of the hemisphere beside one where the sky is seen, if it is seen
+/// in less than this share of all: a window is found by a few rays only.
+const WINDOW_RAYS: usize = 12;
+const WINDOW: f32 = 0.3;
+/// Metres across from which on glass is taken for a window, which keeps some light from a room.
+const PANE: f32 = 0.4;
 /// Rays per coarse cell, for the second and later bounces.
 const CELL_RAYS: usize = 64;
 /// Patches a coarse cell casts its rays from.
@@ -447,6 +453,8 @@ pub struct Scene {
     patch_tri: Vec<u32>,
     /// Bounding radius of the objects.
     pub radius: f32,
+    /// Boxes around glass large enough to be a window.
+    panes: Vec<(Vec3, Vec3)>,
 }
 
 /// Part of the light that small, very bright surfaces send out.
@@ -466,6 +474,8 @@ struct Bright {
 struct Sample {
     pos: Vec3,
     normal: Vec3,
+    /// How far the light at it hardly changes, in metres.
+    calm: f32,
     /// How far this sample's result holds, in metres.
     reach: f32,
     /// Texel it was made for.
@@ -538,6 +548,9 @@ pub struct Around {
     /// here. Below zero where nobody looked.
     whole: Vec<Vec3>,
     bright: Vec<Bright>,
+    excess: Excess,
+    /// Light arriving in each coarse cell.
+    lights: Vec<[f32; 4]>,
     /// Light at corners of patches, found when first asked for.
     corners: Vec<Mutex<Quick<Corner, Option<[f32; 4]>>>>,
 }
@@ -557,9 +570,17 @@ struct Spot {
     head: Head,
     light: [f32; 4],
     cell: u32,
+    /// It stands for several that are much alike: no need to look for walls.
+    alike: bool,
 }
 
 impl Around {
+    /// What is known of a place none of the cells around shares a room with: the light of its
+    /// own, or else that of the scene on average.
+    fn at_least(&self, room: u32) -> [f32; 4] {
+        self.lights.get(room as usize).copied().unwrap_or(self.mean)
+    }
+
     /// Bounced radiance and the share of the environment's light arriving at a surface. With a
     /// scene and the side of a patch ([`Scene::patch_side`]) the place is on, only what is on
     /// this side of its walls counts.
@@ -590,7 +611,7 @@ impl Around {
                     acc.iter_mut().zip(s.light).for_each(|(a, c)| *a += c * w);
                     sum += w;
                 };
-                if let [one] = &spots[..] {
+                if let Some(one) = spots.first().filter(|s| s.alike) {
                     add(one, w);
                     continue;
                 }
@@ -613,7 +634,7 @@ impl Around {
         let c = if sum > 1e-4 {
             acc.map(|c| c / sum)
         } else {
-            self.mean
+            self.at_least(room)
         };
         (Vec3::from_slice(&c), c[3])
     }
@@ -673,7 +694,9 @@ impl Around {
                         u = (within / w).clamp(0.0, 0.999_999);
                         continue;
                     }
-                    [one] => return (Vec3::from_slice(&one.light), one.light[3]),
+                    [one] if one.alike => {
+                        return (Vec3::from_slice(&one.light), one.light[3]);
+                    }
                     spots => {
                         let near =
                             |s: &Spot| 1.0 / (s.head.0.distance_squared(pos) + self.size * 1e-3);
@@ -705,7 +728,8 @@ impl Around {
         if self.cells.is_empty() {
             return (Vec3::ZERO, 1.0);
         }
-        (Vec3::from_slice(&self.mean), self.mean[3])
+        let c = self.at_least(self.room(scene, side));
+        (Vec3::from_slice(&c), c[3])
     }
 
     /// The same as [`Around::at`] in just this place, for things smaller than a coarse cell:
@@ -808,8 +832,10 @@ impl Around {
         let met = || hits.iter().filter(|h| **h != MISS);
         let within = met().filter(|h| **h % 2 == 1).count();
         (within * 2 < CORNER_RAYS && f.rays > 0.0).then(|| {
-            let sum: Vec3 = met().map(|h| self.radiance[*h as usize]).sum();
-            let glow = scene.bright_light(&self.bright, pos, n, 0.5, BRIGHT_RAYS).0;
+            let rays = CORNER_RAYS as f32;
+            let (glow, .., step) = scene.bright_light(&self.bright, pos, n, 0.5, BRIGHT_RAYS, rays);
+            let over = |h| self.excess.along(h, pos, n, step, rays);
+            let sum: Vec3 = met().map(|h| self.radiance[*h as usize] + over(*h)).sum();
             let sky = luminance(f.sky) / luminance(f.open).max(1e-6);
             (sum / f.rays + glow).extend(sky).to_array()
         })
@@ -862,6 +888,8 @@ impl Around {
     }
 }
 
+/// Tiles each way whose gather points are averaged where light changes slowly.
+const WIDE: usize = 6;
 /// Tile side in texels, which is also the spacing of the first gather points.
 const TILE: usize = 16;
 
@@ -897,6 +925,71 @@ pub fn spread(k: usize, n: usize, turn: (f32, f32)) -> (f32, f32) {
         (k as f32 * 0.618_034 + turn.1).fract(),
     )
 }
+
+/// The way of a ray through part `k` of a hemisphere of `side` times `side` parts.
+fn toward(k: usize, side: usize, turn: (f32, f32), [t, b, n]: [Vec3; 3]) -> Vec3 {
+    let x = ((k % side) as f32 + turn.0) / side as f32;
+    let y = ((k / side) as f32 + turn.1) / side as f32;
+    let (r, a) = (x.sqrt(), y * std::f32::consts::TAU);
+    t * (r * a.cos()) + b * (r * a.sin()) + n * (1.0 - x).sqrt()
+}
+
+/// Whether a part next to part `k` is among those `seen`. Not whether it is itself: if that
+/// decided over more rays, small windows would count for less than they are.
+fn beside(seen: &[bool], side: usize, k: usize) -> bool {
+    let (x, y) = (k % side, k / side);
+    (0..9).filter(|i| *i != 4).any(|i| {
+        let u = (x + i % 3).wrapping_sub(1);
+        u < side && seen[(y + side + i / 3 - 1) % side * side + u]
+    })
+}
+
+/// Which part of the light from a bright place of this `area` is left to rays cast at random,
+/// `rays` of them, where points for it are picked with `w * pick`. Large ones, such as the sunny
+/// ground outside a window, are found by rays, of which no point may be in sight; bulbs by points.
+fn share(w: f32, area: f32, pick: f32, rays: f32) -> f32 {
+    let (point, ray) = ((w * pick).min(1.0), rays * w * area);
+    if ray > 0.0 {
+        ray / (point + ray)
+    } else {
+        0.0
+    }
+}
+
+/// What patches send beyond an ordinary level.
+#[derive(Default)]
+struct Excess {
+    /// Per patch and side its place in `all`, or [`NOWHERE`].
+    of: Vec<u32>,
+    /// Where it is, the way it faces, and how much it is.
+    all: Vec<(Vec3, Vec3, Vec3)>,
+    /// What each of the points for them carries.
+    power: f32,
+}
+
+impl Excess {
+    /// The part of it that a ray brings to `pos`, for one of `rays`. `step`: as from
+    /// [`Scene::bright_light`].
+    fn along(&self, hit: u32, pos: Vec3, n: Vec3, step: f32, rays: f32) -> Vec3 {
+        let Some(&i) = self.of.get(hit as usize).filter(|i| **i != NOWHERE) else {
+            return Vec3::ZERO;
+        };
+        let (at, normal, over) = self.all[i as usize];
+        let area = self.power / luminance(over).max(1e-20);
+        let to = at - pos;
+        let d2 = to.length_squared();
+        let k = to.dot(n).max(0.0) * (-to.dot(normal)).max(0.0) / (d2 * (d2 + area)).max(1e-20);
+        let w = k * std::f32::consts::FRAC_1_PI;
+        if step <= 0.0 || w <= 0.0 {
+            return over;
+        }
+        over * share(w, area, self.power / step, rays)
+    }
+}
+
+/// More rays of a gather point: the parts of its hemisphere they went to, and what
+/// [`WINDOW_RAYS`] for each of them hit.
+type More = (Vec<u8>, Vec<u32>);
 
 /// Result of a hemisphere of rays.
 struct Fan {
@@ -1012,7 +1105,13 @@ impl Scene {
         }
         let tree = Tree::new(tris, &stands, kept.take());
         *kept = (tree.tris.len() <= MAX_TRIANGLES).then(|| tree.clone());
+        let panes = objects
+            .iter()
+            .filter(|o| o.clear && (o.bounds.1 - o.bounds.0).max_element() > PANE)
+            .map(|o| o.bounds)
+            .collect();
         Some(Scene {
+            panes,
             grove: tree.grove,
             tris: tree.tris,
             info,
@@ -1196,6 +1295,20 @@ impl Scene {
         })
     }
 
+    /// What windows leave of the light that a ray finds `max` away.
+    fn past_panes(&self, org: Vec3, dir: Vec3, max: f32) -> Vec3 {
+        let near = self.panes.iter().any(|(lo, hi)| {
+            let (a, b) = ((*lo - org) / dir, (*hi - org) / dir);
+            let near = a.min(b).max_element().max(0.0);
+            near <= a.max(b).min_element() && near < max
+        });
+        if !near {
+            return Vec3::ONE;
+        }
+        // What was found cannot be in its own way.
+        self.passes(org, dir, max * 0.9999).unwrap_or(Vec3::ONE)
+    }
+
     pub fn uv(&self, tri: u32, u: f32, v: f32) -> [f32; 2] {
         let o = &self.objects[self.info[tri as usize].0 as usize];
         let mesh = &o.source.mesh;
@@ -1301,12 +1414,12 @@ impl Scene {
             rays: 0.0,
         };
         let mut inverse = 0.0;
+        let toward = |k: usize, turn: (f32, f32)| toward(k, side, turn, [t, b, normal]);
+        let mut skies = vec![Vec3::ZERO; out.len()];
+        let mut seen = vec![false; out.len()];
         for (k, hit) in out.iter_mut().enumerate() {
             *hit = MISS;
-            let x = ((k % side) as f32 + turn.0) / side as f32;
-            let y = ((k / side) as f32 + turn.1) / side as f32;
-            let (r, a) = (x.sqrt(), y * std::f32::consts::TAU);
-            let dir = t * (r * a.cos()) + b * (r * a.sin()) + normal * (1.0 - x).sqrt();
+            let dir = toward(k, turn);
             if dir.dot(geo) < 1e-3 {
                 continue;
             }
@@ -1317,13 +1430,43 @@ impl Scene {
                 Some(h) => {
                     let outside = self.geometric(h.tri).dot(dir) < 0.0;
                     let patch = self.patch(h.tri, h.u, h.v);
-                    *hit = patch * 2 + !outside as u32;
-                    f.sky += env * (1.0 - self.cover(h.tri, h.u, h.v));
+                    // As many rays end at a window as it takes light from them all.
+                    let left = luminance(self.past_panes(org, dir, h.t));
+                    if (k as f32 * 0.618_034 + turn.0 + turn.1).fract() < left {
+                        *hit = patch * 2 + !outside as u32;
+                    }
+                    skies[k] = env * (1.0 - self.cover(h.tri, h.u, h.v));
                     inverse += 1.0 / h.t.max(1e-6);
                 }
-                None => f.sky += env,
+                None => skies[k] = env * self.past_panes(org, dir, f32::INFINITY),
+            }
+            seen[k] = skies[k] != Vec3::ZERO;
+        }
+        let found = seen.iter().filter(|s| **s).count();
+        if found > 0 && (found as f32) < WINDOW * f.rays {
+            for (k, sky) in skies.iter_mut().enumerate() {
+                if !beside(&seen, side, k) || toward(k, turn).dot(geo) < 1e-3 {
+                    continue;
+                }
+                for i in 0..WINDOW_RAYS {
+                    let at = spread(i, WINDOW_RAYS, (turn.1, turn.0));
+                    let dir = toward(k, at);
+                    if dir.dot(geo) < 1e-3 {
+                        continue;
+                    }
+                    let open = match self.trace(org, dir, f32::INFINITY, false, false) {
+                        Some(h) => 1.0 - self.cover(h.tri, h.u, h.v),
+                        None => 1.0,
+                    };
+                    if open > 0.0 {
+                        let left = self.past_panes(org, dir, f32::INFINITY);
+                        *sky += around.sample(dir) * open * left;
+                    }
+                }
+                *sky /= (WINDOW_RAYS + 1) as f32;
             }
         }
+        f.sky = skies.iter().sum();
         f.distance = if inverse > 0.0 {
             f.rays / inverse
         } else {
@@ -1419,6 +1562,7 @@ impl Scene {
                 let sample = Sample {
                     pos: t.pos,
                     normal: t.normal,
+                    calm: f.distance * 0.25,
                     reach: (f.distance * 0.5).clamp(t.size * 2.5, t.size * TILE as f32 * 2.0),
                     at: [x as u16, y as u16],
                     turn: (turn.0 + turn.1).fract(),
@@ -1436,6 +1580,47 @@ impl Scene {
             step /= 2;
         }
         view
+    }
+
+    /// Rays beside those few that hit something bright, `own` being the light a patch has by
+    /// itself: the sunny ground outside a window, say.
+    fn more(&self, v: &View, own: &[Vec3]) -> Vec<More> {
+        let side = RAYS.isqrt();
+        par::map(v.samples.len(), |i| {
+            let s = &v.samples[i];
+            let hits = &v.hits[i * RAYS..(i + 1) * RAYS];
+            let level = |h: &u32| match *h {
+                MISS => 0.0,
+                h => luminance(own[h as usize]),
+            };
+            let most = hits.iter().map(level).fold(0.0, f32::max);
+            let seen: Vec<bool> = hits.iter().map(|h| level(h) > 0.25 * most).collect();
+            let found = seen.iter().filter(|s| **s).count();
+            let mut out = More::default();
+            if found == 0 || found as f32 >= WINDOW * s.rays {
+                return out;
+            }
+            let (t, b) = s.normal.any_orthonormal_pair();
+            let geo = v.texels[s.at[1] as usize * v.width as usize + s.at[0] as usize].geo;
+            let org = s.pos + geo * self.skin(s.pos);
+            for k in (0..RAYS).filter(|k| beside(&seen, side, *k)) {
+                out.0.push(k as u8);
+                for n in 0..WINDOW_RAYS {
+                    let at = spread(n, WINDOW_RAYS, (s.turn, (s.turn * 7.0).fract()));
+                    let dir = toward(k, side, at, [t, b, s.normal]);
+                    let dice = ((k * WINDOW_RAYS + n) as f32 * 0.618_034 + s.turn).fract();
+                    let hit = (dir.dot(geo) >= 1e-3)
+                        .then(|| self.trace(org, dir, f32::INFINITY, false, false))
+                        .flatten()
+                        .filter(|h| dice < luminance(self.past_panes(org, dir, h.t)));
+                    out.1.push(hit.map_or(MISS, |h| {
+                        let outside = self.geometric(h.tri).dot(dir) < 0.0;
+                        self.patch(h.tri, h.u, h.v) * 2 + !outside as u32
+                    }));
+                }
+            }
+            out
+        })
     }
 
     /// Light every view: solve the light between patches, then fill the views' images. With
@@ -1456,15 +1641,17 @@ impl Scene {
         everywhere: bool,
         images: bool,
     ) -> (Vec<Image>, Around) {
-        let (radiance, bright, mut around) = self.radiance(views, l, everywhere, !images);
+        let (radiance, bright, mut around, more, excess) =
+            self.radiance(views, l, everywhere, !images);
         let images = views
             .iter()
-            .filter(|_| images)
-            .map(|v| v.image(self, &radiance, &bright, l))
+            .zip(&more)
+            .map(|(v, more)| v.image(self, &radiance, more, (&bright, &excess), l))
             .collect();
         if everywhere {
             around.radiance = radiance;
             around.bright = bright;
+            around.excess = excess;
             around.corners = (0..SHELVES).map(|_| Mutex::default()).collect();
         }
         (images, around)
@@ -1480,7 +1667,16 @@ impl Scene {
 
     /// Light from the bright points arriving at a surface point, divided by pi. `u` (0 to 1)
     /// picks which of them get a shadow ray.
-    fn bright_light(&self, bright: &[Bright], pos: Vec3, n: Vec3, u: f32, rays: usize) -> Glow {
+    /// `beside`: how many rays look for the same light at random, which leaves less to the points.
+    fn bright_light(
+        &self,
+        bright: &[Bright],
+        pos: Vec3,
+        n: Vec3,
+        u: f32,
+        rays: usize,
+        beside: f32,
+    ) -> Glow {
         let mut weights = [0.0f32; BRIGHT_POINTS];
         let mut total = 0.0;
         for (w, b) in weights.iter_mut().zip(bright) {
@@ -1493,7 +1689,7 @@ impl Scene {
             total += *w * b.power;
         }
         if total <= 0.0 {
-            return (Vec3::ZERO, 0, 0);
+            return (Vec3::ZERO, 0, 0, 0.0);
         }
         let org = pos + n * self.skin(pos);
         let step = total / rays as f32;
@@ -1509,7 +1705,8 @@ impl Scene {
                 next += step;
                 picks += 1;
             }
-            if picks == 0 {
+            let left = 1.0 - share(*w, b.area, b.power / step, beside);
+            if picks == 0 || left < 0.02 {
                 continue;
             }
             let to = b.pos + b.normal * self.skin(b.pos) - org;
@@ -1517,10 +1714,10 @@ impl Scene {
             cast += 1;
             if self.trace(org, to / d, d, true, false).is_none() {
                 seen += 1;
-                sum += b.flux * *w * (picks as f32 * step / own);
+                sum += b.flux * *w * (left * picks as f32 * step / own);
             }
         }
-        (sum, seen, cast)
+        (sum, seen, cast, step)
     }
 
     /// Light the lamps send to a surface facing `n`, divided by pi, exposure applied.
@@ -1669,7 +1866,7 @@ impl Scene {
         l: &Lighting,
         everywhere: bool,
         paths: bool,
-    ) -> (Vec<Vec3>, Vec<Bright>, Around) {
+    ) -> (Vec<Vec3>, Vec<Bright>, Around, Vec<Vec<More>>, Excess) {
         #[derive(Default)]
         struct Cell {
             points: Vec<(Vec3, Vec3)>,
@@ -1728,6 +1925,7 @@ impl Scene {
                 }
             }
         }
+        let mut more: Vec<Vec<More>> = Vec::new();
         // Cells cast rays that hit patches nothing hit before, which may need new cells.
         while !fresh.is_empty() {
             let mut new: Vec<Lit> = par::map(fresh.len(), |i| {
@@ -1799,6 +1997,12 @@ impl Scene {
                     c.points.push((p.pos, p.normal));
                 }
             }
+            if first == 0 && !paths {
+                for p in &new {
+                    out[p.id as usize] = p.own;
+                }
+                more = views.iter().map(|v| self.more(v, &out)).collect();
+            }
             lit.extend(new);
             // Where paths carry the light most of the way, half will do.
             let rays = if paths { CELL_RAYS / 2 } else { CELL_RAYS };
@@ -1817,6 +2021,11 @@ impl Scene {
                 }
             });
             fresh.clear();
+            if first == 0 {
+                for m in more.iter().flatten() {
+                    mark(&m.1, &mut seen, &mut fresh);
+                }
+            }
             for c in &cells[first..] {
                 mark(&c.hits, &mut seen, &mut fresh);
             }
@@ -1827,21 +2036,37 @@ impl Scene {
             often[*h as usize] += 1;
         }
         let mut own: Vec<Vec3> = lit.iter().map(|p| p.own).collect();
-        let (bright, over) = self.split(&lit, &mut own, &often);
+        let (bright, over, excess) = self.split(&lit, &mut own, &often);
         for (p, own) in lit.iter_mut().zip(&own) {
             p.own = *own;
             out[p.id as usize] = p.own;
         }
         let glow = |cells: &[Cell], rays: usize| {
             par::map(cells.len(), |i| {
-                let points = &cells[i].points;
+                let (points, hits) = (&cells[i].points, &cells[i].hits);
                 let n = points.len().min(CELL_POINTS);
                 let all = (0..n).map(|k| {
                     let (p, normal) = points[k * points.len() / n];
-                    self.bright_light(&bright, p, normal, 0.5, rays)
+                    self.bright_light(&bright, p, normal, 0.5, rays, hits.len() as f32)
                 });
-                let sum = all.fold(Glow::default(), |a, g| (a.0 + g.0, a.1 + g.1, a.2 + g.2));
-                (sum.0 / n as f32, sum.1, sum.2)
+                let sum = all.fold(Glow::default(), |a, g| {
+                    (a.0 + g.0, a.1 + g.1, a.2 + g.2, a.3 + g.3)
+                });
+                let step = sum.3 / n as f32;
+                let part = if n >= 4 { hits.len() / 4 } else { hits.len() };
+                let found: Vec3 = hits
+                    .chunks(part)
+                    .enumerate()
+                    .flat_map(|(k, some)| {
+                        let (p, normal) = points[k * points.len() * part / hits.len()];
+                        let rays = hits.len() as f32;
+                        let excess = &excess;
+                        let some = some.iter().filter(|h| **h != MISS);
+                        some.map(move |h| excess.along(*h, p, normal, step, rays))
+                    })
+                    .sum();
+                let found = found / cells[i].rays.max(1.0);
+                (sum.0 / n as f32 + found, sum.1, sum.2, step)
             })
         };
         let mut glows = glow(&cells, BRIGHT_RAYS / 4);
@@ -1914,6 +2139,7 @@ impl Scene {
                     head: heads[i as usize],
                     light: light[i as usize],
                     cell: i,
+                    alike: false,
                 };
                 let mut spots: Vec<Spot> = own.iter().map(spot).collect();
                 // No need to look for walls where it makes no difference.
@@ -1929,11 +2155,13 @@ impl Scene {
                     }
                     spots.truncate(1);
                     spots[0].light = mean;
+                    spots[0].alike = true;
                 }
                 (*k, spots)
             });
             around.cells = made.into_iter().collect();
             around.heads = heads;
+            around.lights = light.clone();
             around.open = (0..OPEN).map(|_| AtomicU64::new(u64::MAX)).collect();
         }
         // With all light in place, more may be bright: a lantern glows inside.
@@ -1954,16 +2182,22 @@ impl Scene {
                 around.whole[p.id as usize] = *v;
             }
         }
-        let (bright, _) = self.split(&lit, &mut all, &often);
+        let (bright, _, excess) = self.split(&lit, &mut all, &often);
         for (p, v) in lit.iter().zip(all) {
             out[p.id as usize] = v;
         }
-        (out, bright, around)
+        more.resize_with(if paths { 0 } else { views.len() }, Vec::new);
+        (out, bright, around, more, excess)
     }
 
     /// Split off what exceeds an ordinary level, a few times the average, from the light
     /// `values` leaving the patches: as points that carry it, and how much it is per patch.
-    fn split(&self, lit: &[Lit], values: &mut [Vec3], often: &[u32]) -> (Vec<Bright>, Vec<Vec3>) {
+    fn split(
+        &self,
+        lit: &[Lit],
+        values: &mut [Vec3],
+        often: &[u32],
+    ) -> (Vec<Bright>, Vec<Vec3>, Excess) {
         let mut level = (0.0f64, 1e-9f64);
         for (p, v) in lit.iter().zip(&*values) {
             let k = f64::from(often[p.id as usize]);
@@ -1992,8 +2226,18 @@ impl Scene {
         // hit them, and the two sides of one are neighbours, so without sorting the share each
         // side gets would vary with the view.
         excess.sort_unstable_by_key(|(id, _)| (id % 2, *id));
+        let mut out = Excess {
+            of: vec![NOWHERE; self.patch_tri.len() * 2],
+            ..Excess::default()
+        };
+        for (i, (id, p)) in excess.iter().enumerate() {
+            out.of[*id as usize] = i as u32;
+            out.all.push((p.0, p.1, p.2));
+        }
         let excess: Vec<_> = excess.into_iter().map(|(_, p)| p).collect();
-        (bright_points(&excess), over)
+        let points = bright_points(&excess);
+        out.power = points.first().map_or(0.0, |b| b.power);
+        (points, over, out)
     }
 
     /// A surface point with the room above it, up to `most`.
@@ -2007,6 +2251,11 @@ impl Scene {
     /// much the same light: nothing stands between them. Looked at from a little above, so that
     /// a bend of the surface is no wall.
     fn together(&self, a: Head, b: Head) -> bool {
+        // Little gets into a narrow gap, such as the one round a door, whatever lies before it.
+        let (less, room) = (a.2.min(b.2), a.2.max(b.2));
+        if less < self.radius * 3e-3 && room > 4.0 * less {
+            return false;
+        }
         let up = a.0.distance(b.0) * 0.5;
         let [from, to] = [a, b].map(|(p, n, room)| p + n * (up.min(room * 0.5) + self.skin(p)));
         let way = to - from;
@@ -2102,7 +2351,7 @@ fn cell_of(pos: Vec3, normal: Vec3, size: f32) -> ([i32; 3], u8) {
 }
 
 /// Light from the bright points at a place, and how many of the shadow rays to them arrived.
-type Glow = (Vec3, u32, u32);
+type Glow = (Vec3, u32, u32, f32);
 
 /// Whether few of the rays to the bright points arrive. Each then carries a lot: blotches,
 /// unless there are more of them.
@@ -2198,12 +2447,19 @@ impl View {
         v.map(|c| c / sum.max(1e-9))
     }
 
-    fn image(&self, scene: &Scene, radiance: &[Vec3], bright: &[Bright], l: &Lighting) -> Image {
+    fn image(
+        &self,
+        scene: &Scene,
+        radiance: &[Vec3],
+        more: &[More],
+        (bright, excess): (&[Bright], &Excess),
+        l: &Lighting,
+    ) -> Image {
         let (w, h) = (self.width as usize, self.height as usize);
         let glow = |rays: usize| {
             par::map(self.samples.len(), |i| {
                 let s = &self.samples[i];
-                scene.bright_light(bright, s.pos, s.normal, s.turn, rays)
+                scene.bright_light(bright, s.pos, s.normal, s.turn, rays, RAYS as f32)
             })
         };
         let mut glows = glow(BRIGHT_RAYS);
@@ -2212,16 +2468,27 @@ impl View {
         }
         let mut values: Vec<[f32; 4]> = par::map(self.samples.len(), |i| {
             let s = &self.samples[i];
-            let sum: Vec3 = self.hits[i * RAYS..(i + 1) * RAYS]
-                .iter()
-                .filter(|&&h| h != MISS)
-                .map(|&h| radiance[h as usize])
-                .sum();
+            let sent = |hits: &[u32]| -> Vec3 {
+                let hits = hits.iter().filter(|&&h| h != MISS);
+                let over = |h| excess.along(h, s.pos, s.normal, glows[i].3, RAYS as f32);
+                hits.map(|&h| radiance[h as usize] + over(h)).sum()
+            };
+            let hits = &self.hits[i * RAYS..(i + 1) * RAYS];
+            let mut sum = sent(hits);
+            if let Some((parts, rays)) = more.get(i) {
+                for (k, rays) in parts.iter().zip(rays.chunks_exact(WINDOW_RAYS)) {
+                    // The mean of all rays through this part in place of the one.
+                    let one = sent(&[hits[*k as usize]]);
+                    sum += (one + sent(rays)) / (WINDOW_RAYS + 1) as f32 - one;
+                }
+            }
             (sum / s.rays.max(1.0) + glows[i].0)
                 .extend(s.sky)
                 .to_array()
         });
-        // Average neighbouring points: their rays complement each other.
+        // Average neighbouring points: their rays complement each other. Close to a wall points lie
+        // far closer together than the light on it changes.
+        values = par::map(self.samples.len(), |i| self.level_out(i, &values));
         for _ in 0..2 {
             values = par::map(self.samples.len(), |i| {
                 let s = &self.samples[i];
@@ -2237,6 +2504,45 @@ impl View {
             self.average(t, i % w, i / w, &values)
         });
         self.finish(scene, light, l)
+    }
+
+    /// Mean of the values of the gather points around point `i`, as far as light changes slowly.
+    fn level_out(&self, i: usize, values: &[[f32; 4]]) -> [f32; 4] {
+        let s = &self.samples[i];
+        let own = &self.texels[s.at[1] as usize * self.width as usize + s.at[0] as usize];
+        let wide = s.calm.min(own.size * (TILE * WIDE) as f32);
+        if wide <= s.reach {
+            return values[i];
+        }
+        let cols = (self.width as usize).div_ceil(TILE);
+        let rows = (self.height as usize).div_ceil(TILE);
+        let (cx, cy) = (s.at[0] as usize / TILE, s.at[1] as usize / TILE);
+        let (mut v, mut sum) = ([0.0f32; 4], 0.0);
+        for ty in cy.saturating_sub(WIDE)..(cy + WIDE + 1).min(rows) {
+            for tx in cx.saturating_sub(WIDE)..(cx + WIDE + 1).min(cols) {
+                for &k in &self.tiles[ty * cols + tx] {
+                    let o = &self.samples[k as usize];
+                    let d = o.pos - s.pos;
+                    let off = d.dot(s.normal).abs() * 8.0;
+                    let facing = (1.0 - o.normal.dot(s.normal)).max(0.0);
+                    // One in a corner knows nothing of the open wall.
+                    let far = (d.length() + off) / wide.min(o.calm.max(o.reach));
+                    let w = 1.0 - far.max((facing * 20.0).sqrt());
+                    if w > 0.0 {
+                        let w = w * w;
+                        v.iter_mut()
+                            .zip(values[k as usize])
+                            .for_each(|(a, b)| *a += b * w);
+                        sum += w;
+                    }
+                }
+            }
+        }
+        if sum > 0.0 {
+            v.map(|c| c / sum)
+        } else {
+            values[i]
+        }
     }
 
     /// Texels within `reach` of texel `i`, itself included.

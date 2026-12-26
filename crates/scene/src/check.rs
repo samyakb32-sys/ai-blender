@@ -401,7 +401,12 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                         let mesh = n.mesh.as_ref().and_then(|m| scene.meshes.get(m));
                         n.skin.is_none() && mesh.is_some_and(|m| !m.topology.closed_manifold)
                     };
-                    if (sa > 8.0 * sb && open(a.id)) || (sb > 8.0 * sa && open(b.id)) {
+                    // Nor does one box round many small parts, such as the panes of a whole house.
+                    let sparse = |b: &Item, size: f64| {
+                        b.solid.as_ref().is_some_and(|(_, v)| *v < 0.05 * size)
+                    };
+                    let hollow = |b: &Item, size: f64| open(b.id) || sparse(b, size);
+                    if (sa > 8.0 * sb && hollow(a, sa)) || (sb > 8.0 * sa && hollow(b, sb)) {
                         continue;
                     }
                     // Nor does the box of walls round someone in a room: count their points
@@ -731,7 +736,10 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
                 fix: fix(-low),
                 nodes: names,
             });
-        } else if low < -TOL {
+        } else if low < -TOL
+            && !(low > -0.16 && names.iter().any(|n| n.ends_with("_floor_0_stone")))
+        {
+            // The foundation of a `house.create` belongs in the ground.
             issues.push(Issue {
                 code: "BELOW_FLOOR".into(),
                 severity: Severity::Warning,

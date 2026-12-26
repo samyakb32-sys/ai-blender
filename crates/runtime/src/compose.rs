@@ -229,6 +229,7 @@ pub struct Kept {
     views: BTreeMap<(String, u64), View>,
     /// The exposure each request chose.
     exposure: BTreeMap<String, f64>,
+    meters: BTreeMap<String, crate::meter::Last>,
     /// The last plate of each layer, and of what it was made.
     plates: Vec<Option<(u64, Made)>>,
 }
@@ -1005,10 +1006,12 @@ impl Runtime {
                 ..result.clone()
             };
             let ids = request.passes.is_some();
+            let mut meter = kept.meters.remove(&name).flatten();
             let out = self
-                .pictures(scene, &request, &frames, &times, &mut own)
+                .pictures(scene, &request, &frames, &times, &mut meter, &mut own)
                 .map_err(|e| in_look(e, path))?;
-            if !ids {
+            kept.meters.insert(name.clone(), meter);
+            if !ids && meter.is_none() {
                 kept.exposure.insert(name.clone(), out.stats.exposure_ev100);
             }
             for w in own.warnings.into_iter().chain(out.warnings) {

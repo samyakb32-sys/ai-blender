@@ -424,9 +424,11 @@ impl Runtime {
             ..result.clone()
         };
         let out = self
-            .pictures(scene, &look, &frames, &times, &mut own)
+            .pictures(scene, &look, &frames, &times, &mut carry.meter, &mut own)
             .map_err(|e| self.in_look(e, k))?;
-        carry.exposure = Some(out.stats.exposure_ev100);
+        if carry.meter.is_none() {
+            carry.exposure = Some(out.stats.exposure_ev100);
+        }
         for w in own.warnings.into_iter().chain(out.warnings) {
             if !result.warnings.contains(&w) && result.warnings.len() < 40 {
                 result.warnings.push(w);
@@ -688,6 +690,8 @@ impl Runtime {
 struct Carry {
     /// Chosen for its first pictures, or it would flicker.
     exposure: Option<f64>,
+    /// Indoors it is measured anew where the camera moves.
+    meter: crate::meter::Last,
     /// The last picture of a still, and its time.
     last: Option<(f64, Vec<u8>)>,
 }

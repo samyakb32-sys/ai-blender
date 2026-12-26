@@ -4,8 +4,10 @@
 
 mod buildings;
 mod furniture;
+pub mod home;
 mod household;
 pub mod kit;
+pub mod plan;
 mod vehicles;
 
 pub use kit::{Group, Kit, Paint, Picture};

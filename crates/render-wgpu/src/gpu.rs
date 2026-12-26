@@ -957,7 +957,7 @@ impl Gpu {
             1,
             wgpu::DepthBiasState {
                 constant: 2,
-                slope_scale: 2.0,
+                slope_scale: 0.5,
                 clamp: 0.0,
             },
         );
@@ -1005,14 +1005,14 @@ impl Gpu {
             1,
             wgpu::DepthBiasState {
                 constant: 2,
-                slope_scale: 2.0,
+                slope_scale: 0.5,
                 clamp: 0.0,
             },
         );
 
         let cut_bias = wgpu::DepthBiasState {
             constant: 2,
-            slope_scale: 2.0,
+            slope_scale: 0.5,
             clamp: 0.0,
         };
         let holes = Some(("fs_shadow_cut", &[] as &[_]));

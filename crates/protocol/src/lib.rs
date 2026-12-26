@@ -182,6 +182,8 @@ pub enum Op {
     GrassCreate(GrassCreate),
     #[serde(rename = "model.create")]
     ModelCreate(ModelCreate),
+    #[serde(rename = "house.create")]
+    HouseCreate(HouseCreate),
     #[serde(rename = "animal.create")]
     AnimalCreate(AnimalCreate),
     #[serde(rename = "character.create")]
@@ -318,6 +320,7 @@ impl Op {
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
             Op::ModelCreate(_) => "model.create",
+            Op::HouseCreate(_) => "house.create",
             Op::AnimalCreate(_) => "animal.create",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
@@ -4552,6 +4555,237 @@ pub struct ModelCreate {
     pub seed: Option<u64>,
 }
 
+/// A house from its floor plan, to walk through and to furnish: walls painted room by room,
+/// floors, ceilings, windows with glass, doors that open, stairs, a roof. Rooms are rectangles
+/// `[x, z]` in metres that touch where they share a wall; the walls, 0.12 m inside and 0.3 m
+/// outside, come by themselves. `{"id":"home","rooms":[{"name":"hall","from":[0,0],"to":[2,6]},
+/// {"name":"living","from":[2,0],"to":[7,6]}]}` is enough: doors and windows that are not given
+/// are placed as usual. All places are in the plan, before `at` and `facing_deg`; +Z is the front.
+/// The floor of storey 0 is y = 0, of the next 2.85 (`room_height` + 0.25).
+///
+/// Makes the group `id` with `{id}_floor_0`, `{id}_ceiling_0`, `{id}_floor_1` ... `{id}_roof`,
+/// each to be hidden to look in, `{id}_ROOM_wall` and `{id}_ROOM_floor` with materials of these
+/// names and `_mat`, and a node for each door. The note tells free floor, doors and stairs.
+/// `model.create kind:"house"` is only a house to see from outside.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HouseCreate {
+    pub id: String,
+    /// Where the plan's origin stands, with the floor of storey 0 at this height; 0.15 m of
+    /// foundation are below that. Default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way the front (+Z) looks, degrees about Y.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    pub rooms: Vec<HouseRoom>,
+    /// Left out: a front door and one into every room. `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doors: Option<Vec<HouseDoor>>,
+    /// Left out: in all outer walls. `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<HouseWindow>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stairs: Vec<HouseStair>,
+    /// From floor to ceiling, default 2.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_height: Option<f64>,
+    /// Linear colour of walls whose room has none of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_color: Option<[f64; 3]>,
+    /// Default `wood`; a room can have its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<FloorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_color: Option<[f64; 3]>,
+    /// Default `plaster`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<OutsideKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_color: Option<[f64; 3]>,
+    /// Window frames, casings, skirting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_color: Option<[f64; 3]>,
+    /// Default `gable`; pitched ones need walls along x and z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof: Option<RoofKind>,
+    /// Slope, default 36, of a hip roof 28.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof_color: Option<[f64; 3]>,
+    /// A lamp at the ceiling of every room, with a light `{id}_ROOM_light`. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lamps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+/// `from` one corner `to` the opposite one, or `corners` for other shapes. Up to the middle of
+/// the walls: 0.06 m on every side go to them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HouseRoom {
+    /// Such as `kitchen`. Rooms called bath or wc get small high windows, doors start from halls.
+    pub name: String,
+    /// `[x, z]`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<[f64; 2]>,
+    /// `[x, z]`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f64; 2]>,
+    /// `[[x, z], ...]` all the way round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Vec<[f64; 2]>>,
+    /// 0 (default) is the ground floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storey: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<FloorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_color: Option<[f64; 3]>,
+}
+
+/// Between two rooms, or a room and `outside`, or at a point of a wall.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HouseDoor {
+    /// Its node is `{id}_NAME`; default `door_1`, `door_2` ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `["kitchen", "hall"]`: it opens into the first. `["hall", "outside"]` leads out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between: Option<[String; 2]>,
+    /// `[x, z]` of its middle, moved onto the nearest wall. Default: the middle of the wall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// For `at` without `between`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storey: Option<u32>,
+    /// Which outer wall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<HouseSide>,
+    /// Default 0.9, a double door 1.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f64>,
+    /// Default 2.05.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    /// Default `panels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DoorKind>,
+    /// How far it stands open, default 0, 90 at right angles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_deg: Option<f64>,
+}
+
+/// In the outer wall of a room, or at a point of one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HouseWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    /// Which of its outer walls; default the longest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<HouseSide>,
+    /// So many side by side, evenly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// `[x, z]` of its middle, instead of `room`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// For `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storey: Option<u32>,
+    /// Default 1.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f64>,
+    /// Default up to 2.1 m above the floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    /// Its lower edge above the floor, default 0.9; 0 for one down to the floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sill: Option<f64>,
+}
+
+/// One storey up, with an opening in the floor above and railings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HouseStair {
+    /// `[[x, z], ...]` along its middle, from the first step to where one steps onto the floor
+    /// above; it turns at points between, by 90 degrees. To turn back: two points as far apart as
+    /// it is wide. A straight one takes about 4 m.
+    pub path: Vec<[f64; 2]>,
+    /// Where it starts, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storey: Option<u32>,
+    /// Default 0.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f64>,
+}
+
+/// Seen from the front: `right` is +X.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HouseSide {
+    /// +Z
+    Front,
+    /// +X
+    Right,
+    /// -Z
+    Back,
+    /// -X
+    Left,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorKind {
+    #[default]
+    Panels,
+    Glass,
+    /// Two leaves; one that leads outside has glass in them.
+    Double,
+    /// Just the way through.
+    Open,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FloorKind {
+    #[default]
+    Wood,
+    Tiles,
+    Stone,
+    Concrete,
+    Carpet,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideKind {
+    #[default]
+    Plaster,
+    Bricks,
+    Boards,
+    Concrete,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofKind {
+    #[default]
+    Gable,
+    Hip,
+    Flat,
+    /// Open above but for the ceilings.
+    None,
+}
+
 /// A person, dressed and ready to move: `character.move` walks them, `shape.set` moves the face.
 /// Everything but `id` may be left out and then differs from person to person. Makes a group
 /// `id`, a skeleton of 52 joints (`{id}_hips`, `{id}_head`, `{id}_hand_l` ...) and skinned meshes
@@ -7980,8 +8214,13 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "model" | "model.add" | "model.load" | "thing.create" | "object.create" | "prop.create"
         | "asset.create" | "furniture" | "furniture.create" | "chair.create" | "table.create"
         | "sofa.create" | "bed.create" | "lamp.create" | "vehicle.create" | "car.create"
-        | "bus.create" | "truck.create" | "boat.create" | "building.create" | "house.create"
-        | "room.create" => "model.create",
+        | "bus.create" | "truck.create" | "boat.create" | "building.create" | "room.create" => {
+            "model.create"
+        }
+        "house" | "home.create" | "floorplan.create" | "floor_plan.create" | "plan.create"
+        | "mesh.house" | "mesh.walls" | "mesh.wall" | "wall.create" | "walls.create"
+        | "mesh.stairs" | "stairs.create" | "mesh.roof" | "roof.create" | "interior.create"
+        | "apartment.create" => "house.create",
         "decal" | "decal.create" | "mesh.decal" | "material.decal" | "sticker" | "node.sticker"
         | "sticker.create" | "label.create" | "node.label" | "texture.project" | "node.project"
         | "decal.project" | "node.paint" => "node.decal",

@@ -26,7 +26,7 @@ fn glazed(name: &'static str, c: [f64; 3]) -> Paint {
     }
 }
 
-fn clear(name: &'static str, c: [f64; 3]) -> Paint {
+pub(crate) fn clear(name: &'static str, c: [f64; 3]) -> Paint {
     Paint {
         transmission: 1.0,
         ..Paint::new(name, c, 0.02)

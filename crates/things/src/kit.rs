@@ -1,6 +1,7 @@
 //! What every thing is put together with: groups that move by themselves, paints, and solids
 //! with rounded edges. Metres, Y up, the front towards +Z.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -37,7 +38,7 @@ pub struct Picture {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paint {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub color: [f64; 3],
     pub roughness: f64,
     pub metallic: f64,
@@ -92,9 +93,9 @@ impl Gleam {
 }
 
 impl Paint {
-    pub fn new(name: &'static str, color: [f64; 3], roughness: f64) -> Paint {
+    pub fn new(name: impl Into<Cow<'static, str>>, color: [f64; 3], roughness: f64) -> Paint {
         Paint {
-            name,
+            name: name.into(),
             color,
             roughness,
             metallic: 0.0,
@@ -108,7 +109,7 @@ impl Paint {
         }
     }
 
-    pub fn metal(name: &'static str, color: [f64; 3], roughness: f64) -> Paint {
+    pub fn metal(name: impl Into<Cow<'static, str>>, color: [f64; 3], roughness: f64) -> Paint {
         Paint {
             metallic: 1.0,
             ..Paint::new(name, color, roughness)
@@ -116,7 +117,7 @@ impl Paint {
     }
 
     /// Wood of about this colour, its grain along every piece.
-    pub fn wood(name: &'static str, c: [f64; 3]) -> Paint {
+    pub fn wood(name: impl Into<Cow<'static, str>>, c: [f64; 3]) -> Paint {
         Paint {
             coat: 0.25,
             picture: Some(Picture {
@@ -131,7 +132,7 @@ impl Paint {
         }
     }
 
-    pub fn cloth(name: &'static str, c: [f64; 3]) -> Paint {
+    pub fn cloth(name: impl Into<Cow<'static, str>>, c: [f64; 3]) -> Paint {
         Paint {
             sheen: shade(c, 0.35),
             ..Paint::new(name, c, 0.9)
@@ -162,6 +163,8 @@ pub struct Kit {
     /// What each group has of each paint.
     pub solids: BTreeMap<(usize, usize), Mesh>,
     pub seed: u64,
+    /// Paints whose parts are called after them alone, not after their group too.
+    pub alone: Vec<usize>,
     pieces: i64,
 }
 

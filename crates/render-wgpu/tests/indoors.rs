@@ -1,0 +1,166 @@
+//! Rooms by day: the camera sets its own brightness indoors, daylight comes through the windows
+//! and is spread about by the walls, and no sun gets through what is shut.
+//!
+//! GPU handling as in stage2.rs: `SKIPPED` without an adapter unless `E3_REQUIRE_GPU=1`.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use engine3d_render_wgpu::GpuRenderer;
+use engine3d_runtime::{Config, Runtime};
+use serde_json::{json, Value};
+
+fn runtime() -> Option<Runtime> {
+    let r = Arc::new(GpuRenderer::with_slots(4));
+    if let Err(e) = r.init() {
+        if std::env::var("E3_REQUIRE_GPU").is_ok_and(|v| v == "1") {
+            panic!("E3_REQUIRE_GPU=1 but no GPU: {}", e.message);
+        }
+        eprintln!("SKIPPED: no GPU adapter ({})", e.message);
+        return None;
+    }
+    Some(Runtime::new(Config::default()).with_renderer(r))
+}
+
+fn apply(rt: &Runtime, req: Value) -> Value {
+    let resp = serde_json::to_value(rt.apply_value(req)).unwrap();
+    assert_eq!(resp["ok"], true, "request failed: {resp:#}");
+    resp
+}
+
+struct Shot {
+    ev: f64,
+    /// Linear brightness of each pixel, as shown.
+    pixels: Vec<f64>,
+}
+
+impl Shot {
+    fn mean(&self) -> f64 {
+        self.pixels.iter().sum::<f64>() / self.pixels.len() as f64
+    }
+}
+
+fn shots(rt: &Runtime, scene: &str, more: Value) -> Vec<Shot> {
+    let mut out =
+        json!({"kind":"render","camera":"in","size":[120,90],"preset":"sky","ground":true});
+    for (k, v) in more.as_object().unwrap() {
+        out[k] = v.clone();
+    }
+    let r = apply(
+        rt,
+        json!({"version":1,"scene":scene,"ops":[],"outputs":[out]}),
+    );
+    let o = &r["outputs"][0];
+    assert_eq!(o["ok"], true, "render failed: {o:#}");
+    let ev = o["render"]["exposure_ev100"].as_f64().unwrap_or(f64::NAN);
+    let all = o["artifacts"].as_array().unwrap().iter();
+    all.map(|a| {
+        let bytes = rt.artifact(a["id"].as_str().unwrap()).unwrap().bytes;
+        let mut reader = png::Decoder::new(Cursor::new(&bytes[..]))
+            .read_info()
+            .unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(info.buffer_size());
+        let n = info.color_type.samples();
+        let linear = |b: u8| (f64::from(b) / 255.0).powf(2.2);
+        let light =
+            |p: &[u8]| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]);
+        Shot {
+            ev,
+            pixels: buf.chunks_exact(n).map(light).collect(),
+        }
+    })
+    .collect()
+}
+
+/// One room, 5 by 4 m, with the windows asked for, and a camera in it and one outside.
+fn room(rt: &Runtime, scene: &str, windows: Value) {
+    apply(
+        rt,
+        json!({"version":1,"scene":scene,"ops":[
+            {"op":"house.create","id":"h","rooms":[{"name":"r","from":[0,0],"to":[5,4]}],
+                "windows":windows},
+            {"op":"light.sun","id":"sun","elevation_deg":40,"azimuth_deg":35},
+            {"op":"camera.look_at","id":"in","eye":[0.6,1.5,0.6],"target":[4.4,1.1,3.4],
+                "vertical_fov_deg":60},
+            {"op":"camera.look_at","id":"out","eye":[-4,3,12],"target":[2.5,1.4,2],
+                "vertical_fov_deg":40}]}),
+    );
+}
+
+#[test]
+fn a_room_by_day_is_neither_black_nor_burnt_out() {
+    let Some(rt) = runtime() else { return };
+    let windows = json!([{"room":"r","side":"front","count":2}]);
+    room(&rt, "s", windows);
+    let inside = &shots(&rt, "s", json!({}))[0];
+    let outside = &shots(&rt, "s", json!({"camera":"out"}))[0];
+    // Four stops or so darker than the street, and shown as bright.
+    assert!(
+        (3.0..9.0).contains(&(outside.ev - inside.ev)),
+        "{} {}",
+        outside.ev,
+        inside.ev
+    );
+    assert!((0.1..0.75).contains(&inside.mean()), "{}", inside.mean());
+    // Walls get the light that others pass on: hardly anything is black.
+    let black = inside.pixels.iter().filter(|p| **p < 0.004).count();
+    assert!(black * 50 < inside.pixels.len(), "{black}");
+    // What is asked for is what is used, and its bounced light with it.
+    let asked = &shots(&rt, "s", json!({"exposure_ev100": inside.ev}))[0];
+    assert!((asked.mean() - inside.mean()).abs() < 0.02 * inside.mean());
+    let without = &shots(
+        &rt,
+        "s",
+        json!({"exposure_ev100": inside.ev, "bounce": false}),
+    )[0];
+    assert!(without.mean() != inside.mean());
+}
+
+#[test]
+fn quick_and_final_pictures_of_a_room_agree() {
+    let Some(rt) = runtime() else { return };
+    room(&rt, "s", json!([{"room":"r","side":"front","count":2}]));
+    let quick = &shots(&rt, "s", json!({"exposure_ev100":8.0,"tonemap":"neutral"}))[0];
+    let last = &shots(
+        &rt,
+        "s",
+        json!({"exposure_ev100":8.0,"tonemap":"neutral","quality":"final","samples":32}),
+    )[0];
+    let by = quick.mean() / last.mean();
+    assert!((0.7..1.4).contains(&by), "{} {}", quick.mean(), last.mean());
+}
+
+#[test]
+fn no_sun_gets_into_a_shut_room() {
+    let Some(rt) = runtime() else { return };
+    // A front door, closed, and no window.
+    room(&rt, "s", json!([]));
+    let dark = json!({"exposure_ev100":8.0,"tonemap":"neutral","preset":"none","bounce":false});
+    let shot = &shots(&rt, "s", dark)[0];
+    let lit = shot.pixels.iter().filter(|p| **p > 0.02).count();
+    assert!(
+        lit * 500 < shot.pixels.len(),
+        "{lit} of {}",
+        shot.pixels.len()
+    );
+}
+
+#[test]
+fn a_camera_that_walks_in_adapts() {
+    let Some(rt) = runtime() else { return };
+    room(&rt, "s", json!([{"room":"r","side":"front","count":2}]));
+    apply(
+        &rt,
+        json!({"version":1,"scene":"s","ops":[
+            {"op":"camera.move","camera":"in","keys":[
+                {"frame":0,"eye":[2.5,1.5,14],"target":[2.5,1.4,2]},
+                {"frame":40,"eye":[2.5,1.5,2.6],"target":[2.5,1.4,0]}]}]}),
+    );
+    let all = shots(&rt, "s", json!({"frames":[0,40]}));
+    assert_eq!(all.len(), 2);
+    for s in &all {
+        assert!((0.06..0.8).contains(&s.mean()), "{}", s.mean());
+    }
+}

@@ -350,7 +350,8 @@ camera.frame fit the camera for you. \
 Units: metres, Y up, 30 fps, IDs shared across kinds. Errors carry a code, a JSON \
 pointer to the bad field, a hint and close-match candidates. Results are brief by default \
 (no renderer diagnostics or timings, 12-digit artifact handles, many copies as one entry \
-c_1..c_299 with sums); pass detail: \"full\" for the \
+c_1..c_299 with sums, of crowded pictures the 12 largest things in full, also_seen the names of the \
+others, not_seen how many are not in it); pass detail: \"full\" for the \
 whole protocol response. Full schema: resource engine3d://schema/request.";
 
 /// Shapes agents otherwise have to guess, stated once in the `apply` description
@@ -398,7 +399,7 @@ Sketches, handwriting, blackboards, explainer films, neon: drawing.create {id, a
 Labels, numbers, stripes, prints on things: node.decal {id, node, svg:\"<svg...>\" or path or texture, width, from:\"front|back|left|right|top\", shift:[right,up], wrap:true round a bottle}. Sticks to curved, walking and blowing things. texture.create takes svg too.
 For games, the web, phones: node.bake {id:\"mia_light\", node:\"mia\", triangles:8000, size:1024} turns a person, animal, car or any group into one light mesh with one material and one set of pictures; it takes the parts' place and still walks, talks and rolls. Then export glb. 
 Things in a real film or photo: texture.create {id:\"clip\", path:\"clip.mp4\", start?, seconds?} (videos need the program ffmpeg; single pictures: frames:[\"clip/*.jpg\"], fps:30) or {id, path:\"photo.jpg\"}, then camera.track {id:\"shot\", texture:\"clip\", height:1.6 (of the camera at first) or rect:{corners:[4 corners of something right-angled on the floor, as shares [x,y] of the picture from its top left], size:[across, deep] in metres}, marks:{spot:[0.4,0.8]}} finds the camera's moves and lens; the floor is y = 0, marks become empty nodes to put things on with parent. Then {kind:compose, layers:[{picture:\"clip.mp4\"},{camera:\"shot\", transparent:true, look:{ground:true, preset:\"sky\"}}]} lays the scene over it; turn the sun so that shadows fall like those in the film. \
-Furniture, vehicles, buildings: model.create {id:\"desk\", kind: chair|armchair|sofa|stool|bench|table|round_table|desk|bed|bookcase|cabinet|wardrobe|table_lamp|floor_lamp|street_lamp|car|van|truck|bus|sailboat|house|apartments|office|shop|barn|room|counter|kitchen|fridge|stove|washing_machine|washbasin|toilet|bathtub|television|laptop|phone|cup|glass|bottle|plate|bowl|tray|vase|potted_plant|book|picture|clock|rug|pillow|pendant_lamp|bin|fence|traffic_light|parasol} makes one, finished, on y = 0, facing +Z; optional: at, facing_deg, size [w,h,d], color, second_color, floors, lit:true, seed. Its notes name what moves (doors, drawers, wheels: node.move {id:\"taxi\", path, wheels:[\"taxi_wheel_*\"], steers:[\"taxi_wheel_f*\"]}), its size, its materials, and where to sit. room = floor and three walls, open to +Z (ceiling, front_wall close it); put furniture in it. Small things: on:\"table\". A group again elsewhere: node.create {id:\"set\", children:[\"table\", \"chair_*\"]}, then node.copy {id:\"set\", to:\"set_2\", translation | by, rotation_euler_deg, mirror:\"x\", on}. \
+Furniture, vehicles, buildings: model.create {id:\"desk\", kind: chair|armchair|sofa|stool|bench|table|round_table|desk|bed|bookcase|cabinet|wardrobe|table_lamp|floor_lamp|street_lamp|car|van|truck|bus|sailboat|house|apartments|office|shop|barn|room|counter|kitchen|fridge|stove|washing_machine|washbasin|toilet|bathtub|television|laptop|phone|cup|glass|bottle|plate|bowl|tray|vase|potted_plant|book|picture|clock|rug|pillow|pendant_lamp|bin|fence|traffic_light|parasol} makes one, finished, on y = 0, facing +Z (a house only from outside); optional: at, facing_deg, size [w,h,d], color, second_color, floors, lit:true, seed. Its notes name what moves (doors, drawers, wheels: node.move {id:\"taxi\", path, wheels:[\"taxi_wheel_*\"], steers:[\"taxi_wheel_f*\"]}), its size, its materials, and where to sit. room = floor and three walls, open to +Z (ceiling, front_wall close it); put furniture in it. A house or flat to walk through: house.create {id:\"home\", rooms:[{name:\"hall\", from:[x,z], to:[x,z], storey?, floor: wood|tiles|stone|concrete|carpet, wall_color}], stairs:[{path:[[x,z],[x,z]]}], outside: plaster|bricks|boards|concrete, roof: gable|hip|flat|none, lamps}: rooms that touch share a wall, +Z is the front, doors and windows come by themselves (or doors:[{between:[\"hall\",\"outside\"], kind: panels|glass|double|open, open_deg}], windows:[{room, side, count, wide, high, sill}]); to look in from above hide home_roof and the ceilings (home_ceiling_0, home_floor_1); people walk in with character.move on:\"home\". Small things: on:\"table\". A group again elsewhere: node.create {id:\"set\", children:[\"table\", \"chair_*\"]}, then node.copy {id:\"set\", to:\"set_2\", translation | by, rotation_euler_deg, mirror:\"x\", on}. \
 An animal: animal.create {id:\"rex\", kind: dog|cat|fox|horse|cow|deer} makes one with skeleton, coat and fur; optional: at, facing_deg, height (at the shoulder), weight, color, second_color, patches, stripes, eye_color, mane_color, fur (0 = none, light files), horns. character.move {character:\"rex\", steps} moves it with the gaits of its kind: walk, trot, run (gallops), jump {to, height}, stand, sit (dog, cat, fox), lie; look:[x,y,z] or a node turns the head. Other kinds: sculpt them. \
 Hands: character.hold {character, node, hand: right|left|both, from, to?, put?:[x,y,z], carry: front|side|up|mouth|ear, bring?:[{at: mouth|ear, from, to, tilt_deg?}]} reaches, grips with the fingers, carries and puts down (call it after character.move; out of reach = in the hand at once); bring = sips, bites (tilt_deg 0), phone calls. Arms keep clear of furniture, so create tables first; who sits at one has the hands on it. Hair, tails, ears, chains: joints.swing {nodes:[\"tail_1\"] or character, wind?, stiffness?, damping?, gravity?, to?} makes them lag behind and swing on; people's hair and skirts do so by themselves (call it with character for wind); call it last. Recorded movement: character.play {character, path:\"dance.bvh\"} (BVH, GLB, FBX or USD from the asset root, or source:\"another character\"; clip:[from,to] seconds, speed, times, in_place) fits it to any body. \
 Talking: character.speak {character:\"mia\", text:\"Hello there!\", from:12} moves lips, head, brows and lids (people, animals, any face with shapes); path:\"line.wav\" follows a recording, with its text more exactly; English and Hindi are read. Notes give the frame of every word. To hear it: a film's sound [{say:\"Hello there!\", voice: man|woman|child|deep|robot, frame:12, node:\"mia\"}] or {file:\"line.wav\", frame, node}. Call it after character.move. \
@@ -536,6 +537,65 @@ fn fold(key: &str, list: Vec<Value>) -> Vec<Value> {
     out
 }
 
+/// More things than this in one picture are summed up (see [`sum_up`]).
+const MANY: usize = 16;
+
+/// A picture of a furnished house shows a hundred things, and each picture would tell of all of
+/// them. In full stay the dozen largest; of the others that are seen the names (`also_seen`), of
+/// the rest their number (`not_seen`): so what is listed nowhere is not in the picture.
+fn sum_up(artifact: &mut Map<String, Value>) {
+    let Some(list) = artifact.get("objects").and_then(Value::as_array) else {
+        return;
+    };
+    if list.len() <= MANY {
+        return;
+    }
+    let pixels = |o: &Value| {
+        let of = |k: &str| o[k].as_f64().unwrap_or(0.0);
+        of("visible_pixels") + of("pixels_through_glass")
+    };
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by(|a, b| pixels(&list[*b]).total_cmp(&pixels(&list[*a])));
+    order.truncate(12);
+    let (mut large, mut small, mut unseen) = (Vec::new(), Vec::new(), 0);
+    for (i, o) in list.iter().enumerate() {
+        if pixels(o) == 0.0 {
+            // An entry may stand for many copies.
+            let name = o["node"].as_str().unwrap_or_default();
+            unseen += match name.split_once("..").map(|(a, b)| {
+                let n = |s: &str| s.rsplit_once('_').and_then(|x| x.1.parse::<u64>().ok());
+                (n(a), n(b))
+            }) {
+                Some((Some(a), Some(b))) => b - a + 1,
+                _ => 1,
+            };
+        } else if order.contains(&i) {
+            let mut o = o.clone();
+            if let Some(o) = o.as_object_mut() {
+                o.remove("object_id");
+                if o.get("clipped") == Some(&json!(false)) {
+                    o.remove("clipped");
+                }
+                if let Some(b) = o.get_mut("projected_bounds").and_then(Value::as_array_mut) {
+                    for v in b {
+                        *v = json!(v.as_f64().unwrap_or(0.0).round() as i64);
+                    }
+                }
+            }
+            large.push(o);
+        } else {
+            small.push(o["node"].clone());
+        }
+    }
+    artifact.insert("objects".into(), json!(large));
+    if !small.is_empty() {
+        artifact.insert("also_seen".into(), json!(small));
+    }
+    if unseen > 0 {
+        artifact.insert("not_seen".into(), json!(unseen));
+    }
+}
+
 /// The brief form of a protocol response (REVIEW.md A5). It is lossless for an agent's
 /// decisions and drops only what agents rarely read:
 /// - renderer diagnostics (`render`), `elapsed_ms` and `bytes`;
@@ -548,7 +608,8 @@ fn fold(key: &str, list: Vec<Value>) -> Vec<Value> {
 ///   / `world_scale`, and zero `counts`;
 /// - echoes: the top-level `request_id` and `scene` (the agent sent them), and nested
 ///   `revision` / `scene_hash` equal to the top-level ones;
-/// - copies one by one: more than [`FEW`] with running numbers are one entry (see [`fold`]).
+/// - copies one by one: more than [`FEW`] with running numbers are one entry (see [`fold`]);
+/// - in pictures of more than [`MANY`] things, where the small ones are (see [`sum_up`]).
 pub fn brief(v: &Value) -> Value {
     fn is_default(parent: &str, k: &str, x: &Value) -> bool {
         match k {
@@ -583,6 +644,7 @@ pub fn brief(v: &Value) -> Value {
                         out.insert(k.clone(), y);
                     }
                 }
+                sum_up(&mut out);
                 (top || !out.is_empty()).then_some(Value::Object(out))
             }
             Value::Array(a) => {
@@ -666,7 +728,7 @@ fn tools() -> Value {
         "reflections": {"type": "boolean", "description": "Metal and glossy objects reflect the scene (traced rays). Default on with quality high; glass is always traced."},
         "bounce": {"type": "boolean", "description": "Traced bounced light from the whole scene, emissive materials included. Default on with quality high."},
         "glow": {"type": "boolean", "description": "Soft halo around bright emissive materials (flames, bulbs, neon). Default on with quality high."},
-        "exposure_ev100": {"type": "number", "description": "Brightness of the camera; higher is darker, 1 is a factor of 2. Left out it follows the strongest light. Sunny outdoors 14-15, overcast 12-13, dusk 8-10, lit rooms at night 5-8, streets at night 3-6, moonlight -2 to 1. The one used is in the answer: change it from there."},
+        "exposure_ev100": {"type": "number", "description": "Brightness of the camera; higher is darker, 1 is a factor of 2. Left out it follows the strongest light. Sunny outdoors 14-15, overcast 12-13, dusk 8-10, lit rooms at night 5-8, streets at night 3-6, moonlight -2 to 1. Indoors by day it is measured, 7-11 as a rule, and bounce is on. The one used is in the answer: change it from there."},
         "path": {"type": "string", "description": "Also write files under the output root with this prefix."},
         "preview_edge": {"type": "integer", "description": "Longest edge of inline previews (default 256, 0 for none)."},
         "detail": detail_prop(),
@@ -948,6 +1010,25 @@ mod tests {
             json!([{"node": "c_1..c_20", "seen": 19, "visible_pixels": 206,
                     "projected_bounds": [1.0, 5.0, 30.0, 26.0], "clipped": true}])
         );
+        // A crowded picture tells of the largest in full, and of the others whether they show.
+        let crowd: Vec<Value> = (0..40)
+            .map(|i| {
+                json!({"node": format!("thing_{}", i * 2), "object_id": i, "clipped": i == 39,
+                    "visible_pixels": if i < 10 { 0 } else { i }, "projected_bounds": [i, 1.4, 2.6, 3]})
+            })
+            .chain((0..20).map(|i| json!({"node": format!("leaf_{i}"), "visible_pixels": 0})))
+            .collect();
+        let b = brief(&json!({"ok": true, "outputs": [{"artifacts": [{"objects": crowd}]}]}));
+        let a = &b["outputs"][0]["artifacts"][0];
+        assert_eq!(a["objects"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            a["objects"][11],
+            json!({"node": "thing_78", "clipped": true, "visible_pixels": 39,
+                "projected_bounds": [39, 1, 3, 3]})
+        );
+        assert_eq!(a["also_seen"].as_array().unwrap().len(), 18);
+        assert_eq!(a["also_seen"][0], "thing_20");
+        assert_eq!(a["not_seen"], 30);
         // Failures keep everything an agent needs to fix the call.
         let err = json!({"ok": false, "error": {"code": "UNKNOWN_NODE", "path": "/ops/0/id",
                          "candidates": ["box"], "hint": "h"}, "outputs": []});

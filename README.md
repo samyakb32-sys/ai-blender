@@ -121,6 +121,7 @@ PNGs on the same machine.
   used is reported, so an agent can pin it for a sequence.
   From there one more is half as bright. Sunny outdoors is 14 to 15, overcast 12 to 13, dusk 8
   to 10, a lit room at night 5 to 8, a street at night 3 to 6, moonlight -2 to 1.
+  Indoors by day (a roof overhead, little sky in sight) it is measured, as a camera does: 7 to 11.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
 
@@ -244,7 +245,7 @@ quality for final pictures without slowing the defaults:
 | `transparent` | `false` | `true`: a PNG (also `apng`, `gif`) with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
 | `ground` | `false` | `true`: matte floor at y = 0 (or under the lowest object) that receives shadows and fades into the background |
 | `ao` | on with `high` and `bounce: false`, else off | cheap stand-in for `bounce`: ambient occlusion: darkens creases, inside corners and the floor where objects touch it |
-| `bounce` | on with `high`, off with `standard` | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
+| `bounce` | on with `high` and indoors by day, else off | bounced light, traced through the whole scene: one lamp fills a room, a wooden table warms the bottom of a white cup, emissive materials light what is near them, and the environment lights only what it can reach. Details below |
 | `reflections` | on with `high`, off with `standard` | metal (roughness up to 0.45) and glossy objects (up to 0.3) reflect the other objects and the floor, traced per pixel, mirrors in mirrors included. Glass is traced whatever this says |
 | `glow` | on with `high`, off with `standard` | a soft halo round `emissive` materials that are brighter than the tone mapper's white: a peak above 2 for `aces`, 1 for `neutral`, 4 for `agx`. Flames, bulbs, neon and screens; about 30 ms at 900x600 |
 
@@ -1004,6 +1005,42 @@ keyframes:
 - `check` takes each for one object, so its joints are no mistakes.
 - Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
   curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
+
+### Houses from a floor plan
+
+![A brick house from the street, its ground floor from above with named rooms, the furnished living room, and a woman on the stairs](docs/images/house.jpg)
+*`examples/floor_plan.jsonl`: one `house.create`, furnished with `model.create`; nothing in it is modelled by hand*
+
+```json
+{"op":"house.create","id":"home","outside":"bricks","rooms":[
+  {"name":"living","from":[0,0],"to":[5.2,7]},
+  {"name":"hall","from":[5.2,0],"to":[7.6,7],"floor":"tiles"},
+  {"name":"kitchen","from":[7.6,0],"to":[11.4,7],"floor":"tiles"},
+  {"name":"bedroom","storey":1,"from":[0,0],"to":[5.2,7]},
+  {"name":"landing","storey":1,"from":[5.2,0],"to":[11.4,7]}],
+ "stairs":[{"path":[[5.75,5.6],[5.75,1.4]]}]}
+```
+
+- `rooms`: `from` one corner `to` the opposite one, `[x, z]` in metres, or `corners` for other shapes; rooms
+  that touch share a wall. `storey` 1 lies on storey 0. +Z is the front. Each may have its own
+  `wall_color`, `floor` (`wood`, `tiles`, `stone`, `concrete`, `carpet`) and `floor_color`.
+- **Doors and windows come by themselves**: a front door, a door into every room (from the hall where there
+  is one), windows in all outer walls, small high ones in a bath. Or say which: `doors` `{between:["hall",
+  "outside"], at, side, wide, high, kind: panels|glass|double|open, open_deg}` and `windows` `{room, side, count,
+  wide, high, sill}`; `[]` is none.
+- `stairs`: a `path` up from the first point to the last, with turns; steps, landings, rails and the hole in
+  the floor above follow. A path that is too short is refused with the length it needs.
+- `roof` `gable`, `hip`, `flat` or `none`; `outside` `plaster`, `bricks`, `boards`, `concrete`; `lamps` hangs a lamp
+  with a light in every room.
+- It is a group of parts to hide when you look in: `home_roof`, `home_ceiling_1`, `home_floor_1`, `home_ceiling_0`
+  (`node.update visible:false`). Walls are `home_living_wall`, floors `home_living_floor`, with materials of the
+  same names. Doors turn about their hinges: `home_front_door`, `home_kitchen_door`.
+- People walk in and climb: `character.move` with `"on":"home"`. Put furniture at its height: 2.85 m on
+  the first floor.
+- **Inside it is as bright as in a photo**: by day the camera measures its brightness indoors
+  (`exposure_ev100` is in the answer, and yours is used if you give one), and `bounce` is on by itself there.
+- Not covered: round walls, balconies, dormers, sloping ceilings, pipes and sockets. At `standard` corners and
+  door frames show soft blotches; `final` is cleaner (this living room at 900x600: about half a minute).
 
 ### Logos and drawings (SVG)
 
@@ -2352,7 +2389,9 @@ Results are **brief** by default, to save agent context. A brief result is the p
 - float noise beyond 6 decimals;
 - copies one by one: `c_1`, `c_2`, ... are one entry `c_1..c_299` in `created` and in what a picture
   shows, with the pixels added up. The answer to a picture of 300 cubes is
-  1.1 KB that way instead of 42.
+  1.1 KB that way instead of 42;
+- in pictures of more than 16 things, all but the twelve largest: of the others that can be seen the names
+  are in `also_seen`, and how many cannot be seen is in `not_seen`.
 
 On the command line, `engine3d apply --brief` answers the same.
 

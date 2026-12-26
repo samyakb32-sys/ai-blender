@@ -72,7 +72,8 @@ run example_printing example examples/printing.jsonl INVALID_VALUE
 run example_logos example examples/logos.jsonl EMPTY_RESULT examples/assets
 run example_drawings example examples/drawings.jsonl INVALID_VALUE
 run example_compose example examples/compose.jsonl UNKNOWN_NODE
-run example_track example examples/track.jsonl INVALID_VALUE
+run example_floor_plan example examples/floor_plan.jsonl INVALID_VALUE
+run example_track example examples/track.jsonl INVALID_VALUE examples
 if command -v ffmpeg > /dev/null; then run example_videos example examples/videos.jsonl IO
 else skip example_videos "ffmpeg not installed"; fi
 run example_labels example examples/labels.jsonl UNKNOWN_NODE

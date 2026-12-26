@@ -26,6 +26,7 @@ mod clips;
 mod compose;
 mod film;
 mod labels;
+mod meter;
 mod moving;
 mod plate;
 mod titles;
@@ -369,7 +370,6 @@ pub struct RenderedImage {
     pub objects: Vec<p::VisibleObject>,
 }
 
-/// Add the counts of `b` to `a`; per-view figures keep the larger value.
 /// The size of a render that names none.
 fn usual_size(req: &p::RenderRequest) -> [u32; 2] {
     if req.panorama {
@@ -421,6 +421,7 @@ fn no_clips(req: &p::ExportRequest) -> Result<(), ErrorInfo> {
     Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/clips"))
 }
 
+/// Add the counts of `b` to `a`; per-view figures keep the larger value.
 fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
     a.images += b.images;
     a.views += b.views;
@@ -1068,7 +1069,7 @@ impl Runtime {
         let other = req.frames.is_some() || req.passes.is_some();
         let (moving, clip) = self.clip_frames([&req.gif, &req.apng, &req.video], other, size)?;
         let frames = moving.or(req.frames.clone()).unwrap_or_else(|| vec![0]);
-        let out = self.pictures(scene, req, &frames, &[], result)?;
+        let out = self.pictures(scene, req, &frames, &[], &mut None, result)?;
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
         if let Some(clip) = clip {
@@ -1168,6 +1169,7 @@ impl Runtime {
         req: &p::RenderRequest,
         frames: &[i64],
         times: &[f64],
+        last: &mut meter::Last,
         result: &mut OutputResult,
     ) -> Result<RenderOutput, ErrorInfo> {
         let time = |j: usize| times.get(j).copied().unwrap_or(frames[j] as f64);
@@ -1413,7 +1415,39 @@ impl Runtime {
         if drifts {
             views.resize_with(job.frames.len(), Default::default);
         }
-        let mut out = if views.iter().all(|v| v.lights.is_empty()) && !drifts {
+        let evs = {
+            let seen = |j: usize| match views.get(j) {
+                Some(v) => v.apply(scene),
+                None => scene.clone(),
+            };
+            let eye = |j: usize| -> Option<[glam::DVec3; 2]> {
+                let name = &job.cameras[0];
+                let moved = views.get(j).and_then(|v| v.cameras.get(name));
+                let c = moved.or(scene.cameras.get(name).map(|c| &**c))?;
+                c.ortho_height
+                    .is_none()
+                    .then(|| [c.eye, c.target].map(glam::DVec3::from_array))
+            };
+            let eyes: Option<Vec<_>> = (0..frames.len()).map(eye).collect();
+            match eyes {
+                Some(e) => meter::read(renderer.as_ref(), &seen, &job, &e, last)?,
+                None => None,
+            }
+        };
+        if let Some(evs) = &evs {
+            if job.cameras.len() > 1 {
+                return self.one_by_one(scene, req, &job.cameras, frames, times, result);
+            }
+            // Behind walls all light but the sun's own patches is bounced light.
+            job.bounce = req.bounce.unwrap_or(true);
+            job.ao &= !job.bounce;
+            job.exposure_ev100 = Some(evs[0]);
+        }
+        let steady = evs.as_ref().is_none_or(|e| e.iter().all(|v| *v == e[0]));
+        if !steady && views.is_empty() {
+            views.resize_with(frames.len(), Default::default);
+        }
+        let mut out = if steady && views.iter().all(|v| v.lights.is_empty()) && !drifts {
             let moved = views.into_iter().map(|v| v.cameras).collect();
             renderer.render(scene, &RenderJob { moved, ..job })?
         } else {
@@ -1428,6 +1462,7 @@ impl Runtime {
                     frames: vec![f],
                     times: vec![job.time(j)],
                     clouds: job.clouds.map(|c| c.at(job.time(j))),
+                    exposure_ev100: evs.as_ref().map_or(job.exposure_ev100, |e| Some(e[j])),
                     brightest: brightest.clone().map(|b| {
                         let ticks = Scene::frame_to_ticks(job.time(j));
                         [b, Arc::new(scene.brightest(Some(ticks)))]
@@ -1463,6 +1498,38 @@ impl Runtime {
             Self::label(scene, l, &times, &mut out, result)?;
         }
         Ok(out)
+    }
+
+    /// Cameras of which each needs its own exposure.
+    #[allow(clippy::too_many_arguments)]
+    fn one_by_one(
+        &self,
+        scene: &Scene,
+        req: &p::RenderRequest,
+        cameras: &[String],
+        frames: &[i64],
+        times: &[f64],
+        result: &mut OutputResult,
+    ) -> Result<RenderOutput, ErrorInfo> {
+        let mut all: Option<RenderOutput> = None;
+        for c in cameras {
+            let one = p::RenderRequest {
+                camera: Some(c.clone()),
+                cameras: None,
+                ..req.clone()
+            };
+            let out = self.pictures(scene, &one, frames, times, &mut None, result)?;
+            all = Some(match all {
+                None => out,
+                Some(mut a) => {
+                    merge_stats(&mut a.stats, &out.stats);
+                    a.images.extend(out.images);
+                    a.warnings.extend(out.warnings);
+                    a
+                }
+            });
+        }
+        Ok(all.unwrap_or_default())
     }
 
     /// Write `labels` on the colour pictures of `out`, those of each camera in the order of `times`.
@@ -1537,7 +1604,7 @@ impl Runtime {
                     warnings: vec![],
                     ..result.clone()
                 };
-                let one = self.pictures(&with, &six, &[*frame], &[time], &mut notes)?;
+                let one = self.pictures(&with, &six, &[*frame], &[time], &mut None, &mut notes)?;
                 for w in notes.warnings {
                     if !result.warnings.contains(&w) {
                         result.warnings.push(w);

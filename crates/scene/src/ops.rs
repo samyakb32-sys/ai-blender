@@ -984,6 +984,7 @@ pub fn apply_op_with(
         Op::DrawingCreate(o) => geo::draw_ops::create(scene, &cx, o, ch, assets)?,
         Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
+        Op::HouseCreate(o) => geo::thing_ops::house_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,
         Op::JointsSwing(o) => geo::swing_ops::joints_swing(scene, &cx, o, ch)?,

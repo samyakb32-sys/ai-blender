@@ -839,6 +839,27 @@
         }
       ]
     },
+    "DoorKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "panels",
+            "glass"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "double",
+          "description": "Two leaves; one that leads outside has glass in them.",
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "Just the way through.",
+          "type": "string"
+        }
+      ]
+    },
     "DrawPen": {
       "description": "What a drawing is made with.",
       "oneOf": [
@@ -1591,6 +1612,16 @@
       ],
       "type": "object"
     },
+    "FloorKind": {
+      "enum": [
+        "wood",
+        "tiles",
+        "stone",
+        "concrete",
+        "carpet"
+      ],
+      "type": "string"
+    },
     "Focus": {
       "additionalProperties": false,
       "description": "What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm\nlens too, a cup half a metre away blurs its background, a house does not.",
@@ -1967,6 +1998,343 @@
         "both"
       ],
       "type": "string"
+    },
+    "HouseDoor": {
+      "additionalProperties": false,
+      "description": "Between two rooms, or a room and `outside`, or at a point of a wall.",
+      "properties": {
+        "at": {
+          "description": "`[x, z]` of its middle, moved onto the nearest wall. Default: the middle of the wall.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "between": {
+          "description": "`[\"kitchen\", \"hall\"]`: it opens into the first. `[\"hall\", \"outside\"]` leads out.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "high": {
+          "description": "Default 2.05.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DoorKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `panels`."
+        },
+        "name": {
+          "description": "Its node is `{id}_NAME`; default `door_1`, `door_2` ...",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open_deg": {
+          "description": "How far it stands open, default 0, 90 at right angles.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HouseSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which outer wall."
+        },
+        "storey": {
+          "description": "For `at` without `between`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wide": {
+          "description": "Default 0.9, a double door 1.6.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HouseRoom": {
+      "additionalProperties": false,
+      "description": "`from` one corner `to` the opposite one, or `corners` for other shapes. Up to the middle of\nthe walls: 0.06 m on every side go to them.",
+      "properties": {
+        "corners": {
+          "description": "`[[x, z], ...]` all the way round.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FloorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "floor_color": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "`[x, z]`",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Such as `kitchen`. Rooms called bath or wc get small high windows, doors start from halls.",
+          "type": "string"
+        },
+        "storey": {
+          "description": "0 (default) is the ground floor.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "`[x, z]`",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "wall_color": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "HouseSide": {
+      "description": "Seen from the front: `right` is +X.",
+      "oneOf": [
+        {
+          "const": "front",
+          "description": "+Z",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "+X",
+          "type": "string"
+        },
+        {
+          "const": "back",
+          "description": "-Z",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "-X",
+          "type": "string"
+        }
+      ]
+    },
+    "HouseStair": {
+      "additionalProperties": false,
+      "description": "One storey up, with an opening in the floor above and railings.",
+      "properties": {
+        "path": {
+          "description": "`[[x, z], ...]` along its middle, from the first step to where one steps onto the floor\nabove; it turns at points between, by 90 degrees. To turn back: two points as far apart as\nit is wide. A straight one takes about 4 m.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "storey": {
+          "description": "Where it starts, default 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wide": {
+          "description": "Default 0.9.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "HouseWindow": {
+      "additionalProperties": false,
+      "description": "In the outer wall of a room, or at a point of one.",
+      "properties": {
+        "at": {
+          "description": "`[x, z]` of its middle, instead of `room`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "count": {
+          "description": "So many side by side, evenly.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "high": {
+          "description": "Default up to 2.1 m above the floor.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "room": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HouseSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which of its outer walls; default the longest."
+        },
+        "sill": {
+          "description": "Its lower edge above the floor, default 0.9; 0 for one down to the floor.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "storey": {
+          "description": "For `at`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wide": {
+          "description": "Default 1.3.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "InspectReport": {
       "properties": {
@@ -10189,6 +10557,216 @@
         },
         {
           "additionalProperties": false,
+          "description": "A house from its floor plan, to walk through and to furnish: walls painted room by room,\nfloors, ceilings, windows with glass, doors that open, stairs, a roof. Rooms are rectangles\n`[x, z]` in metres that touch where they share a wall; the walls, 0.12 m inside and 0.3 m\noutside, come by themselves. `{\"id\":\"home\",\"rooms\":[{\"name\":\"hall\",\"from\":[0,0],\"to\":[2,6]},\n{\"name\":\"living\",\"from\":[2,0],\"to\":[7,6]}]}` is enough: doors and windows that are not given\nare placed as usual. All places are in the plan, before `at` and `facing_deg`; +Z is the front.\nThe floor of storey 0 is y = 0, of the next 2.85 (`room_height` + 0.25).\n\nMakes the group `id` with `{id}_floor_0`, `{id}_ceiling_0`, `{id}_floor_1` ... `{id}_roof`,\neach to be hidden to look in, `{id}_ROOM_wall` and `{id}_ROOM_floor` with materials of these\nnames and `_mat`, and a node for each door. The note tells free floor, doors and stairs.\n`model.create kind:\"house\"` is only a house to see from outside.",
+          "properties": {
+            "at": {
+              "description": "Where the plan's origin stands, with the floor of storey 0 at this height; 0.15 m of\nfoundation are below that. Default the origin.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "door_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "doors": {
+              "description": "Left out: a front door and one into every room. `[]`: none.",
+              "items": {
+                "$ref": "#/$defs/HouseDoor"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way the front (+Z) looks, degrees about Y.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FloorKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `wood`; a room can have its own."
+            },
+            "floor_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lamps": {
+              "description": "A lamp at the ceiling of every room, with a light `{id}_ROOM_light`. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "house.create",
+              "type": "string"
+            },
+            "outside": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutsideKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `plaster`."
+            },
+            "outside_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "roof": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RoofKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `gable`; pitched ones need walls along x and z."
+            },
+            "roof_color": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "roof_deg": {
+              "description": "Slope, default 36, of a hip roof 28.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "room_height": {
+              "description": "From floor to ceiling, default 2.6.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rooms": {
+              "items": {
+                "$ref": "#/$defs/HouseRoom"
+              },
+              "type": "array"
+            },
+            "seed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "stairs": {
+              "items": {
+                "$ref": "#/$defs/HouseStair"
+              },
+              "type": "array"
+            },
+            "trim_color": {
+              "description": "Window frames, casings, skirting.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "wall_color": {
+              "description": "Linear colour of walls whose room has none of its own.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "windows": {
+              "description": "Left out: in all outer walls. `[]`: none.",
+              "items": {
+                "$ref": "#/$defs/HouseWindow"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "rooms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A four-legged animal, ready to move: `character.move` makes it walk, trot, gallop, jump, sit\nand lie with the gaits of its kind. Makes a group `id`, a skeleton (`{id}_hips`, `{id}_chest`,\n`{id}_head`, `{id}_jaw`, `{id}_tail_1` ...) and skinned meshes `{id}_body` and `{id}_eyes`.",
           "properties": {
             "at": {
@@ -12507,6 +13085,15 @@
       ],
       "type": "object"
     },
+    "OutsideKind": {
+      "enum": [
+        "plaster",
+        "bricks",
+        "boards",
+        "concrete"
+      ],
+      "type": "string"
+    },
     "PartRadius": {
       "anyOf": [
         {
@@ -13565,6 +14152,23 @@
         "ms"
       ],
       "type": "object"
+    },
+    "RoofKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "gable",
+            "hip",
+            "flat"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Open above but for the ceilings.",
+          "type": "string"
+        }
+      ]
     },
     "RopeEnd": {
       "anyOf": [

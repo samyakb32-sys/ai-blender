@@ -380,7 +380,7 @@ impl Plan<'_> {
         if points.len() < 2 {
             return vec![begin; legs.len()];
         }
-        let (line, at) = curve(&points, tall);
+        let (line, at) = curve(&points, tall, 3.0);
         let ends: Vec<usize> = ends.iter().map(|e| at[*e] as usize).collect();
         // How fast at each point of the way: it takes a while to get there and to stop.
         let gap =
