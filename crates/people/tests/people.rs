@@ -97,7 +97,13 @@ fn every_kind_of_person_is_whole() {
         Bottom::Skirt,
         Bottom::LongSkirt,
     ];
-    let shoes = [Shoes::Sneakers, Shoes::Boots, Shoes::Barefoot];
+    let shoes = [
+        Shoes::Sneakers,
+        Shoes::Boots,
+        Shoes::Formal,
+        Shoes::Sandals,
+        Shoes::Barefoot,
+    ];
     let ages = [3.0, 8.0, 14.0, 30.0, 60.0, 95.0];
     for k in 0..24 {
         let l = Look {
@@ -108,9 +114,9 @@ fn every_kind_of_person_is_whole() {
             features: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]][(k / 3) % 3],
             hair: hair[k % 8],
             beard: [Beard::None, Beard::Full, Beard::Stubble][(k / 4) % 3],
-            top: tops[k % 5],
+            top: tops[(k / 2) % 5],
             bottom: bottoms[(k / 2) % 4],
-            shoes: shoes[(k / 3) % 3],
+            shoes: shoes[k % 5],
             seed: k as u64,
             ..look()
         };
@@ -255,6 +261,66 @@ fn trousers_stay_under_the_top_and_cloth_has_threads() {
                     u.clone().fold(f32::MIN, f32::max) - u.fold(f32::MAX, f32::min)
                 });
                 assert!(wide.fold(0.0, f32::max) < 4.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn shoes_go_round_every_foot() {
+    let kinds = [Shoes::Sneakers, Shoes::Boots, Shoes::Formal, Shoes::Sandals];
+    for (k, (sex, age, weight)) in [
+        (0.0, 30.0, 0.0),
+        (1.0, 45.0, 1.0),
+        (0.5, 4.0, 0.3),
+        (0.0, 90.0, -1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for shoes in kinds {
+            let who = person(&Look {
+                sex,
+                age,
+                weight,
+                shoes,
+                bottom: Bottom::Shorts,
+                seed: k as u64,
+                ..look()
+            });
+            let what = format!("{shoes:?} at {age}");
+            let of = |n: &str| who.parts.iter().find(|p| p.name == n).unwrap();
+            let at = |n: &str| who.joints.iter().find(|j| j.name == n).unwrap().at;
+            let shoe = &of("shoes").mesh;
+            let ends = |side: f64, k: usize| {
+                let on = shoe.positions.iter().filter(|p| p[0] * side > 0.0);
+                on.fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                    (lo.min(p[k]), hi.max(p[k]))
+                })
+            };
+            // The soles stand on the floor and are as long as the foot, or a little longer.
+            for side in [1.0, -1.0] {
+                assert!(ends(side, 1).0.abs() < 0.002, "{what}: {:?}", ends(side, 1));
+                let (back, front) = ends(side, 2);
+                let foot = at("toe_l").z - at("foot_l").z;
+                assert!((1.6..3.2).contains(&((front - back) / foot)), "{what}");
+            }
+            let (l, r) = (ends(1.0, 0), ends(-1.0, 0));
+            assert!((l.1 + r.0).abs() < 0.004, "{what}: {l:?} {r:?}");
+            // Closed from below, with the surface to the outside.
+            let down = shoe.faces.iter().filter(|f| {
+                let p = |k: usize| glam::DVec3::from(shoe.positions[f.indices[k] as usize]);
+                let n = (p(1) - p(0)).cross(p(2) - p(0));
+                p(0).y < 0.001 && p(1).y < 0.001 && p(2).y < 0.001 && n.y > 1e-9
+            });
+            assert_eq!(down.count(), 0, "{what}: soles seen from inside");
+            // Bare feet only in sandals, and then on the bed of the shoe.
+            let skin = &of("skin").mesh.positions;
+            let low = skin.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+            if shoes == Shoes::Sandals {
+                assert!((0.008..0.022).contains(&low), "{what}: {low}");
+            } else {
+                assert!(low > 0.022, "{what}: {low}");
             }
         }
     }

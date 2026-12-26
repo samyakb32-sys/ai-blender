@@ -929,6 +929,7 @@ pub fn apply_op_with(
         Op::NodeDecal(o) => geo::decal_ops::node_decal(scene, &cx, o, ch, assets)?,
         Op::NodeBake(o) => geo::bake_ops::node_bake(scene, &cx, o, ch)?,
         Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
+        Op::DrawingCreate(o) => geo::draw_ops::create(scene, &cx, o, ch, assets)?,
         Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,

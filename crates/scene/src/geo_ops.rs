@@ -29,6 +29,8 @@ mod beast_ops;
 pub(super) mod break_ops;
 #[path = "decal_ops.rs"]
 pub(super) mod decal_ops;
+#[path = "draw_ops.rs"]
+pub(super) mod draw_ops;
 #[path = "follow_ops.rs"]
 pub(super) mod follow_ops;
 #[path = "formula_ops.rs"]

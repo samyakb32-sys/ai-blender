@@ -59,6 +59,7 @@ is printed per request.
 | `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; close portraits of all six; a horse that should sit is rejected |
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
+| `drawings.jsonl` | `drawing.create`: a lesson that draws itself on a blackboard with a piece of chalk at its tip, as GIF and GLB; a pencil sketch, a marker face from an SVG, a brush drawing and a neon sign; a line of one point is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
 | `bake.jsonl` | `node.bake`: a car and a walking, talking person, each beside its double baked into one light mesh with one set of pictures; the person as GLB; pictures too large are rejected |
 | `scans.jsonl` | `mesh.import` of a coloured PLY scan and of a 3MF print file in inches with parts made of parts; a cloud of points without faces is rejected (needs `--assets examples/assets`) |
@@ -71,7 +72,7 @@ is printed per request.
 | `character.jsonl` | A character sculpted, rigged and animated in one request: feet planted and hands placed by `constraint.reach`, a smile, a blink and an open mouth from `mesh.shapes`; a misspelt shape name is rejected with the right one as candidate. GIF and GLB |
 | `walk.jsonl` | The same character sits, runs, jumps over a crate, climbs a podium, cheers and waves: one `character.move` with six steps; a walk at running speed is rejected. GIF and GLB |
 | `people.jsonl` | Four ready-made people, one `character.create` each: a woman in a dress, a bearded man, a waving boy and an old lady who sits on a bench, with smiles and a blink; trousers with a dress are rejected. Two pictures and a GLB |
-| `portrait.jsonl` | Four people from close by at `quality: "high"`, each with two soft lamps: single hairs, a beard, drawn irises, skin that light goes into |
+| `portrait.jsonl` | Four people from close by at `quality: "high"`, each with two soft lamps: single hairs, a beard, drawn irises, skin that light goes into; sneakers, boots, formal shoes and sandals from close by |
 | `swing.jsonl` | Two women run and jump, their hair, dress and long skirt fly and settle by themselves; a lantern on a chain in the wind; a character without hair is rejected. GIF, animated GLB |
 | `carry.jsonl` | A woman takes a cup from one table to another; a man lifts a box off the floor with both hands and sets it down further on; a place out of reach is rejected. GIF, animated GLB |
 | `dance.jsonl` | One motion recording (`assets/dance.bvh`) danced by a woman, a tall man and a boy; a part of it that is not there is rejected. GIF |

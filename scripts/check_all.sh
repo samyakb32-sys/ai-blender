@@ -68,6 +68,7 @@ run example_animals example examples/animals.jsonl INVALID_VALUE
 run example_models example examples/models.jsonl INVALID_VALUE
 run example_printing example examples/printing.jsonl INVALID_VALUE
 run example_logos example examples/logos.jsonl EMPTY_RESULT examples/assets
+run example_drawings example examples/drawings.jsonl INVALID_VALUE
 run example_decals example examples/decals.jsonl INVALID_VALUE
 run example_bake example examples/bake.jsonl INVALID_VALUE
 run example_scans example examples/scans.jsonl INVALID_VALUE examples/assets

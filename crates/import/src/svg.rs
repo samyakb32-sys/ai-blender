@@ -221,6 +221,77 @@ impl usvg::FontResolver for OwnFont {
     }
 }
 
+/// A shape as a pen would draw it.
+#[derive(Debug, Clone)]
+pub struct Sketch {
+    /// Y goes up, in the units of the file. A closed one ends where it began.
+    pub lines: Vec<Vec<DVec2>>,
+    /// sRGB of what is inside, and whether every other outline is a hole.
+    pub fill: Option<([u8; 3], bool)>,
+    /// sRGB and width of the line.
+    pub stroke: Option<([u8; 3], f64)>,
+}
+
+/// The shapes of a drawing, bottom to top, with their outlines as they are written. Clips are
+/// not cut out.
+pub fn sketch(bytes: &[u8]) -> Result<Vec<Sketch>, String> {
+    fn all(r: &mut Reader, g: &usvg::Group, out: &mut Vec<Sketch>) -> Result<(), String> {
+        for n in g.children() {
+            let p = match n {
+                usvg::Node::Group(g) => {
+                    all(r, g, out)?;
+                    continue;
+                }
+                usvg::Node::Text(t) => {
+                    all(r, t.flattened(), out)?;
+                    continue;
+                }
+                usvg::Node::Image(_) => continue,
+                usvg::Node::Path(p) => p,
+            };
+            if !p.is_visible() {
+                continue;
+            }
+            let at = p.abs_transform();
+            let zoom = f64::from(at.sx * at.sy - at.kx * at.ky).abs().sqrt();
+            let even = |f: &usvg::Fill| f.rule() == usvg::FillRule::EvenOdd;
+            let shown = |paint, clear: f32| color(paint).filter(|c| c.1 * clear > 0.02);
+            let fill = p.fill().and_then(|f| {
+                let c = shown(f.paint(), f.opacity().get())?.0;
+                Some((c, even(f)))
+            });
+            let stroke = p.stroke().and_then(|s| {
+                let c = shown(s.paint(), s.opacity().get())?.0;
+                Some((c, f64::from(s.width().get()) * zoom))
+            });
+            if fill.is_none() && stroke.is_none() {
+                continue;
+            }
+            let lines = r.pieces(p.data(), at, true)?;
+            out.push(Sketch {
+                lines,
+                fill,
+                stroke,
+            });
+            if out.len() > MAX_AREAS {
+                return Err(format!("more than {MAX_AREAS} shapes"));
+            }
+        }
+        Ok(())
+    }
+    let (tree, _) = open(bytes)?;
+    let size = tree.size();
+    let mut r = Reader {
+        fine: f64::from(size.width().max(size.height())) * 4e-4,
+        points: 0,
+        out: Drawing::default(),
+        dropped: Vec::new(),
+    };
+    let mut out = Vec::new();
+    all(&mut r, tree.root(), &mut out)?;
+    Ok(out)
+}
+
 struct Reader {
     /// Largest distance of a curve from its chords.
     fine: f64,
@@ -362,6 +433,18 @@ impl Reader {
 
     /// Outlines of a path as straight pieces.
     fn lines(&mut self, path: &sk::Path, at: sk::Transform) -> Result<Vec<Vec<DVec2>>, String> {
+        let mut out = self.pieces(path, at, false)?;
+        out.retain(|l| l.len() > 2);
+        Ok(out)
+    }
+
+    /// The outlines of a path. `close`: those that are closed end where they began.
+    fn pieces(
+        &mut self,
+        path: &sk::Path,
+        at: sk::Transform,
+        close: bool,
+    ) -> Result<Vec<Vec<DVec2>>, String> {
         let mut out: Vec<Vec<DVec2>> = Vec::new();
         let place = |p: sk::Point| {
             let mut p = p;
@@ -404,7 +487,13 @@ impl Reader {
                     }
                     last = b;
                 }
-                sk::PathSegment::Close => {}
+                sk::PathSegment::Close => {
+                    let l = out.last_mut().filter(|_| close);
+                    if let Some(l) = l {
+                        last = l[0];
+                        l.push(last);
+                    }
+                }
             }
         }
         self.points += out.iter().map(Vec::len).sum::<usize>();
@@ -414,7 +503,6 @@ impl Reader {
         if out.iter().flatten().any(|p| !p.is_finite()) {
             return Err("a path that goes on without end".to_owned());
         }
-        out.retain(|l| l.len() > 2);
         Ok(out)
     }
 }

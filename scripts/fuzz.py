@@ -147,6 +147,10 @@ START = [
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
     {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "stripes": 0.5, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
     {"op": "model.svg", "id": "badge", "svg": SVG, "without": ["background"], "width": 0.5, "depth": 0.05, "raise": 0.01, "bevel": 0.004, "at": [0, 3, 0], "facing_deg": 20},
+    {"op": "drawing.create", "id": "note", "at": [0, 4, 0], "facing_deg": 10, "tilt_deg": 20, "pen": "chalk", "color": [0.9, 0.8, 0.7], "line_width": 0.01, "shake": 0.5, "from": 0, "to": 10, "redraw": 8, "redraw_to": 12, "strokes": [
+        {"text": "Hi", "size": 0.1, "align": "left", "at": [0.1, 0.2], "width": 0.01}, {"points": [[0, 0], [0.2, 0.1], [0.3, 0]], "smooth": True, "closed": False, "arrow": True, "color": [1, 0, 0], "erase": 9},
+        {"circle": [0, 0, 0.1], "fill": [0, 0, 1], "from": 2, "to": 8}, {"box": [0.2, 0.2, 0.1, 0.1], "hatch": [0, 1, 0]}, {"points": [[0, 0, 0], [0, 0.1, 0.2]]}]},
+    {"op": "drawing.create", "id": "doodle", "svg": SVG, "width": 0.5, "glow": 2, "pen": "marker"},
     {"op": "node.decal", "id": "mark", "node": "n_0", "svg": SVG, "width": 0.4, "height": 0.3, "from": "top", "shift": [0.1, 0.1], "turn_deg": 20, "reach": 0.5},
     {"op": "node.decal", "id": "belt", "node": "eve", "texture": "mark_picture", "height": 0.1, "wrap": True, "at": [9, 1, 0], "frame": 3},
     {"op": "texture.create", "id": "drawn", "svg": SVG, "pixels": 64},
@@ -459,7 +463,9 @@ def fuzz_ops(server, rng, end):
         with_all = rng.random() < 0.2
         ops = START if with_all else LIGHT
         scene, gen, log = f"ops{n}", Gen(rng, rng.choice([0, 0.05, 0.15]), ops), []
+        began = time.time()
         start = server.apply(scene, ops, limit=90)  # one of each: 10 s in a debug build
+        end += time.time() - began  # or a slow machine would set up scenes and try nothing
         if not start["ok"]:  # else everything below would be tried on an empty scene
             raise SystemExit(f"the start scene is refused: {json.dumps(start['error'])}")
         before = start["scene_hash"]
@@ -610,7 +616,7 @@ def fuzz_files(server, rng, end):
         n += 1
         kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
         if kind == "svg":
-            op = {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
+            op = {"op": "drawing.create", "id": "d", "svg": damage_text(rng, SVG), "pen": rng.choice(["pen", "chalk"])} if rng.random() < 0.3 else {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
             try:
                 r = server.apply("drawing", [{k: v for k, v in op.items() if v is not None}], [{"kind": "inspect"}])
                 if not r["ok"] and (not r["error"].get("path") or r["error"]["code"] == "INTERNAL"):
@@ -733,13 +739,14 @@ def main():
     ap.add_argument("--exe", default=str(ROOT / "target/debug/engine3d"))
     a = ap.parse_args()
     server = Server(a.exe)
-    start = time.time()
-    edits = fuzz_ops(server, random.Random(a.seed), start + a.seconds * 0.6)
-    files = fuzz_files(server, random.Random(a.seed), start + a.seconds * 0.85)
-    films = fuzz_films(server, random.Random(a.seed), start + a.seconds)
+    edits = fuzz_ops(server, random.Random(a.seed), time.time() + a.seconds * 0.6)
+    files = fuzz_files(server, random.Random(a.seed), time.time() + a.seconds * 0.25)
+    films = fuzz_films(server, random.Random(a.seed), time.time() + a.seconds * 0.15)
     server.stop()
     print(f"fuzz: seed {a.seed}, {edits} edit requests, {files} damaged files, {films} films, {len(FOUND)} findings")
-    return 1 if FOUND else 0
+    if not edits:
+        print("fuzz: not one edit was tried")
+    return 1 if FOUND or not edits else 0
 
 
 if __name__ == "__main__":

@@ -108,3 +108,46 @@ fn glass_and_solid_faces_on_one_object() {
     assert!(mid[2] > 100 && mid[0] < 60, "{mid:?}");
     assert!(p.iter().any(|c| c[0] > 100 && c[2] < 60));
 }
+
+/// Neon in two colours: each part has a halo of its own colour, whatever is drawn first.
+#[test]
+fn every_material_of_an_object_glows_in_its_own_colour() {
+    let Some(rt) = runtime() else { return };
+    let ops = json!([
+        {"op":"drawing.create","id":"neon","glow":6,"shake":0,"line_width":0.06,"strokes":[
+            {"points":[[-0.6,-0.5],[-0.6,0.5]],"color":[1,0.05,0.05]},
+            {"points":[[0.6,-0.5],[0.6,0.5]],"color":[0.05,0.1,1]}]},
+        {"op":"camera.look_at","id":"cam","eye":[0,0,4],"target":[0,0,0],"vertical_fov_deg":30}]);
+    let (_, px) = picture(&rt, "neon", ops, json!({"background":[0,0,0],"glow":true}));
+    // Just outside each line.
+    let at = |x: f64| {
+        let k = (W as f64 / 2.0) * (1.0 + x / (4.0 * 15f64.to_radians().tan()));
+        px[W / 2 * W + k as usize].map(i32::from)
+    };
+    let (red, blue) = (at(-0.7), at(0.7));
+    assert!(red[0] > red[2] + 30, "{red:?}");
+    assert!(blue[2] > blue[0] + 30, "{blue:?}");
+}
+
+/// A line that has not been drawn, and one that is wiped away, leave nothing.
+#[test]
+fn a_drawing_shows_what_is_drawn_so_far() {
+    let Some(rt) = runtime() else { return };
+    let mut ops = json!([
+        {"op":"drawing.create","id":"d","glow":0.8,"shake":0,"line_width":0.1,"from":0,"to":20,"strokes":[
+            {"points":[[-1,0],[1,0]],"color":[1,1,1],"erase":30}]},
+        {"op":"camera.look_at","id":"cam","eye":[0,0,4],"target":[0,0,0],"vertical_fov_deg":30}]);
+    for (frame, left, right) in [
+        (0, false, false),
+        (10, true, false),
+        (20, true, true),
+        (36, false, true),
+        (42, false, false),
+    ] {
+        let look = json!({"background":[0,0,0],"frames":[frame]});
+        let (_, px) = picture(&rt, "wipe", ops, look);
+        ops = json!([]);
+        let lit = |x: usize| px[W / 2 * W + x][0] > 100;
+        assert_eq!((lit(W / 4), lit(W * 3 / 4)), (left, right), "{frame}");
+    }
+}

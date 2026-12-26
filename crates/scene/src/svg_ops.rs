@@ -36,7 +36,7 @@ fn read_hex(s: &str) -> Option<[u8; 3]> {
     }
 }
 
-fn linear(v: u8) -> f64 {
+pub(super) fn linear(v: u8) -> f64 {
     let v = f64::from(v) / 255.0;
     if v <= 0.04045 {
         v / 12.92

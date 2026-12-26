@@ -9,6 +9,7 @@ pub mod look;
 mod muzzle;
 mod near;
 mod sheet;
+mod shoes;
 mod teeth;
 mod wear;
 
@@ -303,7 +304,7 @@ pub fn person(look: &Look) -> Person {
         points: data.mixed(&shares(look)),
         size: 1.0,
     };
-    let sole = if look.shoes == Shoes::Barefoot {
+    let sole = if matches!(look.shoes, Shoes::Barefoot | Shoes::Sandals) {
         "body"
     } else {
         "suit"

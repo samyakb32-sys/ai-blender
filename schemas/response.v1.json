@@ -822,6 +822,212 @@
         }
       ]
     },
+    "DrawPen": {
+      "description": "What a drawing is made with.",
+      "oneOf": [
+        {
+          "const": "marker",
+          "description": "Even, full lines with round ends.",
+          "type": "string"
+        },
+        {
+          "const": "pen",
+          "description": "Thin ink lines, a little thinner at their ends.",
+          "type": "string"
+        },
+        {
+          "const": "pencil",
+          "description": "Grey and grainy.",
+          "type": "string"
+        },
+        {
+          "const": "chalk",
+          "description": "Wide, white and rough, for blackboards.",
+          "type": "string"
+        },
+        {
+          "const": "brush",
+          "description": "Wide in the middle and thin at the ends, with streaks.",
+          "type": "string"
+        }
+      ]
+    },
+    "DrawStroke": {
+      "additionalProperties": false,
+      "description": "One thing that is drawn: give one of `points`, `text`, `circle` or `box`. Metres from the\nmiddle of the drawing, x to the right, y up.",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `center`."
+        },
+        "arrow": {
+          "description": "An arrowhead at the end of the line.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "Where text is written: the middle of its first line, or its left end with `align` left.\nDefault the middle of the drawing. Anything else is moved by this.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "box": {
+          "description": "`[x, y, width, height]`, x and y its middle.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "circle": {
+          "description": "`[x, y, r]`, or `[x, y, rx, ry]` for an ellipse.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "closed": {
+          "description": "Joins the last point to the first.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "color": {
+          "description": "Colour of the line, default that of the drawing.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "erase": {
+          "description": "Frame from which it is wiped away.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fill": {
+          "description": "Colour inside the line. Pencil and chalk shade it with strokes.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Frame at which this one is begun, in place of its turn.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hatch": {
+          "description": "Shades the inside with slanting lines of this colour.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "A line through `[x, y]` points, smooth where there are more than two, or through `[x, y, z]`,\nz towards the viewer: a round line in space.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Height of a capital letter, default 0.1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "smooth": {
+          "description": "A smooth line, default true; false joins the points straight.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Handwriting, line by line; `\\n` starts a new one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Frame at which it is done.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Width of the line in metres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Drawn": {
       "anyOf": [
         {
@@ -9127,6 +9333,172 @@
         },
         {
           "additionalProperties": false,
+          "description": "A drawing by hand, in lines of a pen, pencil, marker, chalk or brush, upright and readable\nfrom +Z: sketches, handwriting, arrows, diagrams. With `from` and `to` it draws itself, one\nstroke after the other in the order given. Makes a node `id`, its mesh `{id}_mesh`, material\n`{id}_mat`, and with `to` an empty node `{id}_tip` that goes where the pen is: parent a pen or\na hand's goal to it.",
+          "properties": {
+            "at": {
+              "description": "The middle of the drawing.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Colour of the lines. Default nearly black, grey for pencil, white for chalk.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "facing_deg": {
+              "description": "Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "Frame at which the pen begins, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "glow": {
+              "description": "Glows in the dark, like neon or light painting: how bright, 1 as a white wall in daylight.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "line_width": {
+              "description": "Width of the lines in metres. Default marker and chalk 0.012, brush 0.025, pencil 0.006, pen\n0.004, and thinner for small text.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "drawing.create",
+              "type": "string"
+            },
+            "path": {
+              "description": "A drawing file (SVG) under the asset root: its outlines are drawn, then filled. It comes\nbefore `strokes`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pen": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DrawPen"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default marker."
+            },
+            "redraw": {
+              "description": "Draws all lines anew so many times a second, as in animated films by hand: 8 is lively.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "redraw_to": {
+              "description": "Last frame of the redrawing, default `to`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "shake": {
+              "description": "How unsteady the hand is: 0 (ruled) to 3, default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "strokes": {
+              "description": "What is drawn, first to last.",
+              "items": {
+                "$ref": "#/$defs/DrawStroke"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "svg": {
+              "description": "The same written here: `<svg ...>...</svg>`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tilt_deg": {
+              "description": "Leans back by so many degrees: 90 lies on a table and is read from above.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Frame at which all is drawn. Without it the drawing is there from the start.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width in metres of the SVG. Give this or `height`; default: the longer side is 1 m.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A meadow: grass and flowers on the ground, thick near a camera and ever thinner, with wider\nblades, away from it, so that all of it looks full. Makes a node `id`, its mesh `{id}_mesh` and\nmaterial `{id}_mat`. It takes the colour of the ground and grows only where that is green, not\non the road or water of a `mesh.terrain`, nor where it is steep.",
           "properties": {
             "at": {
@@ -13014,12 +13386,26 @@
       "type": "string"
     },
     "ShoeKind": {
-      "enum": [
-        "sneakers",
-        "boots",
-        "barefoot"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "sneakers",
+            "boots",
+            "barefoot"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "formal",
+          "description": "Leather lace-ups with a low heel.",
+          "type": "string"
+        },
+        {
+          "const": "sandals",
+          "description": "Straps over bare feet.",
+          "type": "string"
+        }
+      ]
     },
     "Side": {
       "description": "Side of the world a cloth is held at.",

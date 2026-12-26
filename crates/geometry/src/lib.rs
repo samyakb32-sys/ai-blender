@@ -23,6 +23,8 @@ pub mod formula;
 pub mod fracture;
 pub mod grass;
 pub mod hair;
+pub mod hand;
+pub mod ink;
 pub mod land;
 pub mod modify;
 pub mod noise;

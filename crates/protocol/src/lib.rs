@@ -174,6 +174,8 @@ pub enum Op {
     NodeBake(NodeBake),
     #[serde(rename = "model.svg")]
     ModelSvg(ModelSvg),
+    #[serde(rename = "drawing.create")]
+    DrawingCreate(DrawingCreate),
     #[serde(rename = "grass.create")]
     GrassCreate(GrassCreate),
     #[serde(rename = "model.create")]
@@ -308,6 +310,7 @@ impl Op {
             Op::NodeDecal(_) => "node.decal",
             Op::NodeBake(_) => "node.bake",
             Op::ModelSvg(_) => "model.svg",
+            Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
             Op::ModelCreate(_) => "model.create",
             Op::AnimalCreate(_) => "animal.create",
@@ -4107,6 +4110,146 @@ pub struct ModelSvg {
     pub facing_deg: Option<f64>,
 }
 
+/// What a drawing is made with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawPen {
+    /// Even, full lines with round ends.
+    #[default]
+    Marker,
+    /// Thin ink lines, a little thinner at their ends.
+    Pen,
+    /// Grey and grainy.
+    Pencil,
+    /// Wide, white and rough, for blackboards.
+    Chalk,
+    /// Wide in the middle and thin at the ends, with streaks.
+    Brush,
+}
+
+/// One thing that is drawn: give one of `points`, `text`, `circle` or `box`. Metres from the
+/// middle of the drawing, x to the right, y up.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawStroke {
+    /// A line through `[x, y]` points, smooth where there are more than two, or through `[x, y, z]`,
+    /// z towards the viewer: a round line in space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<Vec<f64>>>,
+    /// Handwriting, line by line; `\n` starts a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `[x, y, r]`, or `[x, y, rx, ry]` for an ellipse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<Vec<f64>>,
+    /// `[x, y, width, height]`, x and y its middle.
+    #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[f64; 4]>,
+    /// Where text is written: the middle of its first line, or its left end with `align` left.
+    /// Default the middle of the drawing. Anything else is moved by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// Height of a capital letter, default 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Default `center`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<TextAlign>,
+    /// A smooth line, default true; false joins the points straight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Joins the last point to the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// An arrowhead at the end of the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow: Option<bool>,
+    /// Colour of the line, default that of the drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Width of the line in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Colour inside the line. Pencil and chalk shade it with strokes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 3]>,
+    /// Shades the inside with slanting lines of this colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch: Option<[f64; 3]>,
+    /// Frame at which this one is begun, in place of its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame at which it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Frame from which it is wiped away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erase: Option<i64>,
+}
+
+/// A drawing by hand, in lines of a pen, pencil, marker, chalk or brush, upright and readable
+/// from +Z: sketches, handwriting, arrows, diagrams. With `from` and `to` it draws itself, one
+/// stroke after the other in the order given. Makes a node `id`, its mesh `{id}_mesh`, material
+/// `{id}_mat`, and with `to` an empty node `{id}_tip` that goes where the pen is: parent a pen or
+/// a hand's goal to it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingCreate {
+    pub id: String,
+    /// What is drawn, first to last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strokes: Option<Vec<DrawStroke>>,
+    /// A drawing file (SVG) under the asset root: its outlines are drawn, then filled. It comes
+    /// before `strokes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The same written here: `<svg ...>...</svg>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// Width in metres of the SVG. Give this or `height`; default: the longer side is 1 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Default marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen: Option<DrawPen>,
+    /// Colour of the lines. Default nearly black, grey for pencil, white for chalk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Width of the lines in metres. Default marker and chalk 0.012, brush 0.025, pencil 0.006, pen
+    /// 0.004, and thinner for small text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f64>,
+    /// How unsteady the hand is: 0 (ruled) to 3, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shake: Option<f64>,
+    /// Glows in the dark, like neon or light painting: how bright, 1 as a white wall in daylight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<f64>,
+    /// The middle of the drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// Leans back by so many degrees: 90 lies on a table and is read from above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_deg: Option<f64>,
+    /// Frame at which the pen begins, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Frame at which all is drawn. Without it the drawing is there from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Draws all lines anew so many times a second, as in animated films by hand: 8 is lively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redraw: Option<f64>,
+    /// Last frame of the redrawing, default `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redraw_to: Option<i64>,
+}
+
 /// A meadow: grass and flowers on the ground, thick near a camera and ever thinner, with wider
 /// blades, away from it, so that all of it looks full. Makes a node `id`, its mesh `{id}_mesh` and
 /// material `{id}_mat`. It takes the colour of the ground and grows only where that is green, not
@@ -4354,6 +4497,10 @@ pub enum BottomKind {
 pub enum ShoeKind {
     Sneakers,
     Boots,
+    /// Leather lace-ups with a low heel.
+    Formal,
+    /// Straps over bare feet.
+    Sandals,
     Barefoot,
 }
 
@@ -6973,6 +7120,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "model.svg" => {
             r#"{"op":"model.svg","id":"logo","path":"logo.svg","width":0.4,"depth":0.02,"bevel":0.001}"#
         }
+        "drawing.create" => {
+            r#"{"op":"drawing.create","id":"note","at":[0,1.2,0],"pen":"chalk","strokes":[{"text":"Hello"},{"points":[[-0.2,-0.1],[0.2,-0.1]],"arrow":true}],"from":0,"to":60}"#
+        }
         "grass.create" => {
             r#"{"op":"grass.create","id":"meadow","on":"land","view":"cam","flowers":8,"avoid":["house"]}"#
         }
@@ -7123,6 +7273,34 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.svg" | "svg" | "svg.import" | "svg.create" | "import.svg" | "scene.svg"
         | "node.svg" | "curve.import" | "curve.svg" | "mesh.logo" | "logo" | "logo.create"
         | "model.logo" | "drawing.import" => "model.svg",
+        "drawing"
+        | "drawing.add"
+        | "drawing.make"
+        | "stroke.create"
+        | "strokes.create"
+        | "stroke"
+        | "stroke.add"
+        | "sketch"
+        | "sketch.create"
+        | "greasepencil"
+        | "grease_pencil"
+        | "gpencil"
+        | "greasepencil.create"
+        | "grease_pencil.create"
+        | "gpencil.create"
+        | "ink.create"
+        | "pencil.create"
+        | "chalk.create"
+        | "handwriting"
+        | "text.handwritten"
+        | "text.write"
+        | "mesh.stroke"
+        | "mesh.drawing"
+        | "line.create"
+        | "line.draw"
+        | "arrow.create"
+        | "draw"
+        | "doodle.create" => "drawing.create",
         "animal" | "animal.add" | "animal.make" | "character.animal" | "mesh.animal"
         | "animal.dog" | "animal.cat" | "animal.fox" | "animal.horse" | "animal.cow"
         | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "creature.create"

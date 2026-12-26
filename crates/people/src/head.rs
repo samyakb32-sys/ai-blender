@@ -216,10 +216,7 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
     // Skin, where no cloth covers it.
     let limbs = body.limbs();
     let (sleeve, leg) = (look.top.sleeve(), look.bottom.leg());
-    let shoe = look
-        .shoes
-        .height()
-        .map(|h| body.at("foot_l").y + h * body.size);
+    let shoe = crate::shoes::hides(body, look.shoes);
     let seen = |i: u32| {
         let (p, w) = (body.points[i as usize], &d.weights[i as usize]);
         let (arm, legs) = limbs(w);
@@ -227,8 +224,7 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             return body.along_arm(p) > sleeve - 0.08;
         }
         if legs > 0.5 {
-            return body.along_leg(p) > leg - 0.1
-                && shoe.is_none_or(|s| p.y > s - 0.02 * body.size);
+            return body.along_leg(p) > leg - 0.1 && shoe.is_none_or(|s| p.y > s);
         }
         p.y > body.at("upper_chest").y
     };

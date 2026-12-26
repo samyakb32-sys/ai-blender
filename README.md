@@ -893,6 +893,8 @@ keyframes:
 ![Four portraits: long black hair, a full beard, curls, and grey hair pulled back](docs/images/portrait.jpg)
 
 ![A knitted sweater, a T-shirt with shorts, a shirt with collar and buttons, and a dress](docs/images/clothes.jpg)
+
+![Red sneakers with white caps and laces, boots, brown leather shoes, and sandals](docs/images/shoes.jpg)
 *[`examples/portrait.jsonl`](examples/portrait.jsonl): the same people from close by, at `quality: "high"`.*
 
 ```json
@@ -910,7 +912,7 @@ keyframes:
   or a colour), `eye_color`.
 - `hair`: `bald`, `buzz`, `short`, `bob`, `long`, `ponytail`, `bun`, `curly`; `beard`: `none`, `stubble`, `full`.
 - Clothes: `top` (`tshirt`, `shirt`, `sweater`, `jacket`, `dress`), `bottom` (`trousers`, `shorts`,
-  `skirt`, `long_skirt`), `shoes` (`sneakers`, `boots`, `barefoot`), each with a colour. People are
+  `skirt`, `long_skirt`), `shoes` (`sneakers`, `boots`, `formal`, `sandals`, `barefoot`), each with a colour. People are
   always dressed, and the body under the clothes is not in the scene.
 - `face` sets face shapes, `shape.set` on the person's ID changes or keys them for skin, brows and
   teeth at once: `blink_l`, `blink_r`, `wide`, `brows_up`, `brows_down`, `brows_worry`, `smile`,
@@ -1006,6 +1008,35 @@ keyframes:
 - Takes fills, strokes with their ends, dashes, holes, clips, `use`, transforms, CSS and text (in the built-in
   font). Not masks, filters, patterns and pictures; a gradient becomes its mean colour, and half
   transparent parts become solid. The answer warns of what was not taken over. Up to 4,000 shapes and 200 colours.
+
+### Drawings that draw themselves
+
+![A blackboard on which chalk writes "How rain is made" and draws a sun, the sea, an arrow, a cloud and rain](docs/images/drawing.gif)
+![A pencil sketch, a marker face and a brush drawing on a desk under a pink and blue neon sign](docs/images/sketches.jpg)
+*`examples/drawings.jsonl`: explainer films, sketches, handwriting and neon with `drawing.create`*
+
+```json
+{"op":"drawing.create","id":"rain","at":[0,1.5,0.02],"pen":"chalk","from":0,"to":170,"strokes":[
+ {"text":"How rain is made","size":0.1,"at":[0,0.48]},
+ {"circle":[0.8,0.3,0.12],"fill":[0.95,0.72,0.15]},
+ {"points":[[0.45,-0.35],[0.62,-0.2],[0.4,0.18]],"arrow":true}]}
+{"op":"drawing.create","id":"face","path":"face.svg","height":0.36,"pen":"marker","tilt_deg":90}
+{"op":"drawing.create","id":"neon","glow":6,"color":[1,0.08,0.25],"strokes":[{"text":"open late","size":0.2}]}
+```
+
+- A stroke is `points` (smooth, or straight with `smooth:false`; `closed`, `arrow`), handwritten `text`, a
+  `circle` or a `box`, each with its own `color`, `width`, `fill` and `hatch`. Metres from the middle of the
+  drawing, x right, y up. Points with a third number make a round line in space.
+- `pen`: `marker`, `pen`, `pencil`, `chalk` or `brush`. Pencil and chalk leave grain and shade what they fill
+  with strokes. `shake` is how unsteady the hand is, 0 draws with a ruler.
+- With `to` the strokes come one after the other; a stroke's `from` and `to` give it its own time, `erase` wipes
+  it away. The node `rain_tip` goes where the pen is: parent a piece of chalk or a pencil to it.
+  `redraw:8` draws every line anew eight times a second, as films drawn by hand do.
+- An SVG (`path` or `svg`) is drawn outline by outline and then filled.
+- `at` a hair in front of the wall; `tilt_deg:90` lays it on a table. `glow` makes neon.
+- Handwriting has Latin letters without accents, digits, signs and a few arrows; other scripts, Hindi too,
+  come in the built-in font, wiped in from the left. A drawing that draws itself is large in a GLB: the lesson
+  takes 12 MB.
 
 ### Pictures that stick to things
 
@@ -2335,7 +2366,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

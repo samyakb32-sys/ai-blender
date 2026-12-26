@@ -183,6 +183,8 @@ fn look(cx: &Ctx, o: &p::CharacterCreate) -> Result<people::Look, ErrorInfo> {
     }
     let shoes = match o.shoes {
         Some(p::ShoeKind::Boots) => people::Shoes::Boots,
+        Some(p::ShoeKind::Formal) => people::Shoes::Formal,
+        Some(p::ShoeKind::Sandals) => people::Shoes::Sandals,
         Some(p::ShoeKind::Barefoot) => people::Shoes::Barefoot,
         Some(p::ShoeKind::Sneakers) | None => people::Shoes::Sneakers,
     };
@@ -202,13 +204,14 @@ fn look(cx: &Ctx, o: &p::CharacterCreate) -> Result<people::Look, ErrorInfo> {
         [0.25, 0.18, 0.11],
         [0.09, 0.13, 0.22],
     ];
-    let shoe = if shoes == people::Shoes::Boots {
-        [0.09, 0.045, 0.022]
-    } else {
-        pick(
+    let shoe = match shoes {
+        people::Shoes::Boots => [0.09, 0.045, 0.022],
+        people::Shoes::Formal => pick(17, &[[0.018, 0.016, 0.016], [0.085, 0.036, 0.018]]),
+        people::Shoes::Sandals => pick(17, &[[0.16, 0.08, 0.04], [0.045, 0.03, 0.025]]),
+        _ => pick(
             17,
             &[[0.75, 0.74, 0.7], [0.06, 0.06, 0.065], [0.45, 0.06, 0.05]],
-        )
+        ),
     };
     Ok(people::Look {
         sex,

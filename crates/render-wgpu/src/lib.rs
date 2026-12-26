@@ -653,16 +653,19 @@ fn render(
                 else {
                     break;
                 };
+                if let Some(params) = &ao {
+                    ao::apply(&mut readback, params);
+                }
+                // What glows is known for each material of a node.
+                let mut parts = Vec::new();
                 if wholes.len() > objects.len() {
+                    parts = readback.ids.clone();
                     for id in &mut readback.ids {
                         *id = (*id as usize)
                             .checked_sub(1)
                             .and_then(|i| wholes.get(i).copied())
                             .unwrap_or(*id);
                     }
-                }
-                if let Some(params) = &ao {
-                    ao::apply(&mut readback, params);
                 }
                 if let Some(params) = &drawn {
                     drawn::apply(&mut readback, params);
@@ -683,7 +686,14 @@ fn render(
                 let halo = (halo.is_some() || flames.is_some())
                     .then(|| {
                         let halo = halo.as_deref().map_or(&[][..], |h| h);
-                        glow::source(&readback, ss, halo, flames, job.tonemap)
+                        if !parts.is_empty() {
+                            std::mem::swap(&mut parts, &mut readback.ids);
+                        }
+                        let source = glow::source(&readback, ss, halo, flames, job.tonemap);
+                        if !parts.is_empty() {
+                            std::mem::swap(&mut parts, &mut readback.ids);
+                        }
+                        source
                     })
                     .flatten();
                 let mut readback = readback.downsample(ss);

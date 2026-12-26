@@ -1,12 +1,12 @@
 //! Clothes and shoes, cut from a suit and a skirt that fit every body.
 
-use crate::hair::{ridge, Loose};
-use crate::look::{Fabric, Surface, SOLID};
+use crate::hair::Loose;
+use crate::look::{Fabric, Surface};
 use crate::sheet::{mix, Sheet, Weights};
-use crate::{paint, step, Body, Color, Look, Part};
-use engine3d_geometry::bvh::{Bvh, Tri};
+use crate::shoes::shoes;
+use crate::{step, Body, Color, Look, Part};
 use engine3d_geometry::noise::noise;
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DVec2, DVec3};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Top {
@@ -29,6 +29,8 @@ pub enum Bottom {
 pub enum Shoes {
     Sneakers,
     Boots,
+    Formal,
+    Sandals,
     Barefoot,
 }
 
@@ -70,16 +72,9 @@ impl Shoes {
         match self {
             Shoes::Sneakers => 0.018,
             Shoes::Boots => 0.022,
+            Shoes::Formal => 0.012,
+            Shoes::Sandals => 0.017,
             Shoes::Barefoot => 0.0,
-        }
-    }
-
-    /// How far above the ankle joint they reach.
-    pub(crate) fn height(self) -> Option<f64> {
-        match self {
-            Shoes::Sneakers => Some(0.022),
-            Shoes::Boots => Some(0.11),
-            Shoes::Barefoot => None,
         }
     }
 }
@@ -512,109 +507,6 @@ impl Tailor<'_> {
         s.ease(1, |_, _| 0.004 * size);
         s
     }
-
-    /// Straps across the instep.
-    fn laces(&self, s: &mut Sheet, kind: Shoes) {
-        let b = self.body;
-        let mut tris = Vec::new();
-        for f in &s.faces {
-            let p = |k: usize| s.points[f[k] as usize].as_vec3();
-            tris.extend((1..f.len() - 1).map(|k| Tri {
-                v0: p(0),
-                e1: p(k) - p(0),
-                e2: p(k + 1) - p(0),
-            }));
-        }
-        let bvh = Bvh::new(&tris);
-        let color = if kind == Shoes::Sneakers {
-            [0.75; 3]
-        } else {
-            [0.02, 0.015, 0.01]
-        };
-        for side in ["l", "r"] {
-            let (foot, toe) = (b.at(&format!("foot_{side}")), b.at(&format!("toe_{side}")));
-            let bone = b
-                .data
-                .bones
-                .iter()
-                .position(|n| *n == format!("foot_{side}"));
-            let ahead = DVec3::new(toe.x - foot.x, 0.0, toe.z - foot.z);
-            let across = ahead.cross(DVec3::Y).normalize();
-            for k in 0..5 {
-                let at = foot + ahead * (0.42 + 0.13 * f64::from(k)) + DVec3::Y * 0.2 * self.size;
-                let path = (-4..=4).filter_map(|i| {
-                    let p = at + across * f64::from(i) * 0.0052 * self.size;
-                    let hit = bvh.trace(p.as_vec3(), Vec3::NEG_Y, 0.5, false, |_| true)?;
-                    Some(p + DVec3::Y * (0.0012 * self.size - f64::from(hit.t)))
-                });
-                let path: Vec<DVec3> = path.collect();
-                if path.len() == 9 {
-                    let half = [0.0028 * self.size; 9];
-                    let w = |_, _| vec![(bone.unwrap_or(0) as u8, 1.0)];
-                    ridge(
-                        s,
-                        &path,
-                        (&half, 0.45),
-                        [SOLID[0]; 2],
-                        |_| DVec3::Y,
-                        color,
-                        w,
-                    );
-                }
-            }
-        }
-    }
-
-    fn shoes(&self, look: &Look) -> Option<Sheet> {
-        let b = self.body;
-        let size = self.size;
-        let high = look.shoes.height()? * size;
-        let sole = look.shoes.sole();
-        let (mut s, _) = b.sheet("suit", |_| true);
-        let ankle = b.at("foot_l");
-        let toe = b.at("toe_l");
-        let limbs = b.limbs();
-        s.cut(|_, w| limbs(w).1 - 0.5);
-        s.split();
-        // Lower in front of and below the ankle bone, higher behind.
-        s.cut(|p, _| {
-            ankle.y + high - p.y + 0.35 * (ankle.z - p.z).clamp(-0.02 * size, 0.05 * size)
-        });
-        s.smooth(2);
-        s.split();
-        s.ease(6, |_, _| 0.0055 * size);
-        let low = s.points.iter().map(|p| p.y).fold(f64::MAX, f64::min);
-        let flat = 0.016 * size;
-        for p in &mut s.points {
-            // A flat underside with a sole.
-            let h = p.y - low;
-            let down = step(1.6 * flat, 0.4 * flat, h);
-            p.y -= (p.y - 0.0) * down.max(0.0) * if h < 0.8 * flat { 1.0 } else { down };
-            // Rounder at the front, which turns up a little.
-            let side = if p.x > 0.0 { 1.0 } else { -1.0 };
-            let ahead = DVec3::new((toe.x - ankle.x) * side, 0.0, toe.z - ankle.z).normalize();
-            let from = *p - DVec3::new(toe.x * side, p.y, toe.z);
-            let front = step(-0.02 * size, 0.085 * size, from.dot(ahead));
-            *p -= (from - ahead * from.dot(ahead)) * 0.42 * front * front;
-            p.y += 0.007 * size * front * step(0.05 * size, 0.0, p.y);
-        }
-        s.smooth(1);
-        let low = s.points.iter().map(|p| p.y).fold(f64::MAX, f64::min);
-        for p in &mut s.points {
-            p.y = (p.y - low).max(0.0);
-        }
-        let white = look.shoes == Shoes::Sneakers;
-        s.paint.fill(paint(look.shoe_color));
-        let edge = if white {
-            [0.8, 0.79, 0.76]
-        } else {
-            [0.03, 0.025, 0.02]
-        };
-        s.dye(|_| edge, |p, _| p.y - sole - 0.008 * size);
-        s.hem(0.003 * size, 0.02 * size);
-        self.laces(&mut s, look.shoes);
-        Some(s)
-    }
 }
 
 /// How far a place is from the edge of the neck hole.
@@ -835,7 +727,7 @@ pub(crate) fn clothes(body: &Body, look: &Look) -> Vec<Part> {
         look.bottom_color
     };
     out.push(part("bottom", &low, color, 0.85, Surface::Cloth(cloth)));
-    if let Some(shoes) = t.shoes(look) {
+    if let Some(shoes) = shoes(body, look) {
         out.push(part("shoes", &shoes, [1.0; 3], 0.5, Surface::Plain));
     }
     out
