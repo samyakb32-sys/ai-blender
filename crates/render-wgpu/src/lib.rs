@@ -461,6 +461,10 @@ fn render(
         let of = |i: usize| lights[i].intensity;
         of(*a).total_cmp(&of(*b))
     });
+    let own_ground = job.ground_color.map(|c| {
+        let [r, g, b] = c.map(|v| v as f32);
+        [r, g, b, 1.0]
+    });
     // The sky belongs to the strongest sun.
     let kept = match photo {
         Some(kept) => Some(kept),
@@ -470,9 +474,10 @@ fn render(
             match sun {
                 Some(sun) => {
                     let of = |l: &prep::RenderLight| (l.sun_dir(), l.color, l.intensity);
-                    let of = (of(sun), moon.map(of), job.clouds);
+                    let of = (of(sun), moon.map(of), job.clouds, own_ground);
                     let key = blake3::hash(format!("{of:?}").as_bytes());
-                    let ground = Vec3::from_slice(&prep::GROUND_COLOR[..3]);
+                    let ground = own_ground.unwrap_or(prep::GROUND_COLOR);
+                    let ground = Vec3::from_slice(&ground[..3]);
                     Some(gpu.sky(key, |_| {
                         let map = sky::SkyMap::new(sun, moon, ground, job.clouds.as_ref());
                         Ok((map, None))
@@ -540,7 +545,7 @@ fn render(
     let air = haze::Air::new(job.haze.as_ref());
     let ground_color = match around.photo() {
         Some(p) => p.ground.extend(1.0).to_array(),
-        None => prep::GROUND_COLOR,
+        None => own_ground.unwrap_or(prep::GROUND_COLOR),
     };
     // The sky comes in cd/m2.
     let env = match around {

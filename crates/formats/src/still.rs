@@ -2,6 +2,7 @@
 //! everything else that knows no scenes.
 
 use crate::Files;
+use engine3d_geometry::csg::{self, BoolOp};
 use engine3d_geometry::{modify, Face, Mesh};
 use engine3d_protocol::{ErrorCode, ErrorInfo, ShapeReport};
 use engine3d_scene::model::Material;
@@ -139,7 +140,11 @@ pub fn export(
                 tag: None,
             }));
         }
-        let one = modify::envelope(&all, detail);
+        let one = match o.detail {
+            None => joined(&parts),
+            Some(_) => None,
+        };
+        let one = one.or_else(|| modify::envelope(&all, detail));
         let one = one.ok_or_else(|| bad("solid", "there is nothing to join".into()))?;
         let name = match parts.as_slice() {
             [p] => p.name.clone(),
@@ -205,10 +210,13 @@ pub fn export(
         let of = |t: &[u32; 3]| at(t[0]).dot(at(t[1]).cross(at(t[2]))) / 6.0;
         p.triangles.iter().map(of).sum()
     };
+    let long = (hi - lo) * mm;
     let report = ShapeReport {
-        size_mm: ((hi - lo) * mm)
-            .to_array()
-            .map(|v| (v * 100.0).round() / 100.0),
+        size_mm: match printer {
+            true => [long.x, long.z, long.y],
+            false => long.to_array(),
+        }
+        .map(|v| (v * 100.0).round() / 100.0),
         triangles: parts.iter().map(|p| p.triangles.len()).sum(),
         closed,
         volume_cm3: closed.then(|| {
@@ -241,6 +249,65 @@ pub fn export(
     warnings.append(&mut files.warnings);
     files.warnings = warnings;
     Ok((files, report))
+}
+
+/// Closed parts as one, exact to the last corner; none if one is open.
+fn joined(parts: &[Part]) -> Option<Mesh> {
+    let closed = |p: &Part| {
+        let (lo, hi) = (p.mesh.positions.iter()).fold((DVec3::MAX, DVec3::MIN), |(a, b), p| {
+            let p = DVec3::from_array(*p);
+            (a.min(p), b.max(p))
+        });
+        let m = modify::weld(&p.mesh, (hi - lo).max_element() * 1e-7);
+        m.topology().closed_manifold.then_some(m)
+    };
+    let all: Vec<Mesh> = parts.iter().map(closed).collect::<Option<_>>()?;
+    let tris: Vec<csg::Tris> = all.iter().map(csg::to_tris).collect();
+    // One piece without another inside or through it stays as it is.
+    if let ([mesh], true) = (all.as_slice(), pieces(&tris[0]) == 1) {
+        return Some(mesh.clone());
+    }
+    let (first, rest) = tris.split_first()?;
+    let out = csg::default_kernel()?
+        .run(BoolOp::Union, first, rest)
+        .ok()?;
+    if out.triangles.is_empty() {
+        return None;
+    }
+    let mesh = Mesh {
+        positions: out.positions,
+        faces: (out.triangles.iter())
+            .map(|t| Face {
+                indices: t.to_vec(),
+                uvs: Vec::new(),
+                tag: None,
+            })
+            .collect(),
+        colors: Vec::new(),
+        smooth_deg: None,
+    };
+    mesh.topology().closed_manifold.then_some(mesh)
+}
+
+/// How many separate surfaces there are.
+fn pieces(t: &csg::Tris) -> usize {
+    let mut up: Vec<u32> = (0..t.positions.len() as u32).collect();
+    fn root(up: &mut [u32], mut i: u32) -> u32 {
+        while up[i as usize] != i {
+            up[i as usize] = up[up[i as usize] as usize];
+            i = up[i as usize];
+        }
+        i
+    }
+    for [a, b, c] in &t.triangles {
+        for (a, b) in [(*a, *b), (*b, *c)] {
+            let (a, b) = (root(&mut up, a), root(&mut up, b));
+            up[a as usize] = b;
+        }
+    }
+    let used: BTreeSet<u32> = t.triangles.iter().flatten().copied().collect();
+    let roots: BTreeSet<u32> = used.into_iter().map(|i| root(&mut up, i)).collect();
+    roots.len()
 }
 
 fn part(name: String, mesh: Mesh, looks: Vec<(Option<String>, Vec<usize>)>) -> Part {

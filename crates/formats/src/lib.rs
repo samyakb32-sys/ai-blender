@@ -12,12 +12,15 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 mod change;
+mod clips;
 pub mod fbx;
 mod gather;
 pub mod glb;
 pub mod layout;
 pub mod still;
 pub mod usd;
+
+pub use clips::Clip;
 
 /// A file with what lies beside it.
 #[derive(Debug, Clone)]
@@ -29,14 +32,19 @@ pub struct Files {
 }
 
 /// Export options.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct GlbOptions {
     pub animation: bool,
+    /// In place of one animation with everything.
+    pub clips: Vec<Clip>,
 }
 
 impl Default for GlbOptions {
     fn default() -> Self {
-        Self { animation: true }
+        Self {
+            animation: true,
+            clips: Vec::new(),
+        }
     }
 }
 
@@ -390,7 +398,16 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     // around a time is the straight line between them.
     let mut morphs: BTreeMap<&str, (Vec<i64>, Vec<Value>)> = BTreeMap::new();
     let mut shaped: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let shown: std::collections::BTreeSet<&str> = (scene.nodes.iter())
+        .filter(|(id, _)| scene.effectively_visible(id))
+        .filter_map(|(_, n)| n.mesh.as_deref())
+        .collect();
+    let mut big: Vec<(usize, &String)> = Vec::new();
     for (id, asset) in &scene.meshes {
+        if !shown.contains(id.as_str()) {
+            continue;
+        }
+        big.push((b.bin.len(), id));
         let mut d = asset.mesh.to_draw_mesh();
         let kept = d.weld();
         draw_maps.insert(id, d.source_vertex.clone());
@@ -472,6 +489,10 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             mesh_triangles.insert(id, (d.indices, d.triangle_face));
         }
     }
+
+    let ends = big.iter().skip(1).map(|m| m.0).chain([b.bin.len()]);
+    let mut big: Vec<(usize, &String)> = ends.zip(&big).map(|(e, m)| (e - m.0, m.1)).collect();
+    big.sort_by(|a, b| b.cmp(a));
 
     // glTF meshes: one per (mesh, material, skin) actually used. A skin adds
     // JOINTS_0/WEIGHTS_0, expanded from mesh vertices to draw vertices.
@@ -968,6 +989,23 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             animations.push(json!({"name": "default", "samplers": samplers, "channels": channels}));
         }
     }
+    if !opts.clips.is_empty() {
+        let whole = animations.pop().unwrap_or_default();
+        let below = |id: &str| {
+            if !scene.nodes.contains_key(id) {
+                let m = format!("no node named '{id}'");
+                return Err(ErrorInfo::new(ErrorCode::UnknownNode, m).with_path("/clips"));
+            }
+            let mut all = std::collections::BTreeSet::new();
+            let mut open = vec![id];
+            while let Some(id) = open.pop() {
+                all.insert(node_index[id]);
+                open.extend(scene.nodes[id].children.iter().map(String::as_str));
+            }
+            Ok(all)
+        };
+        animations = clips::cut(&mut b, &whole, &opts.clips, &nodes, below)?;
+    }
 
     let frame_range = animated.then(|| {
         let ticks = scene
@@ -980,6 +1018,17 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         // glTF time starts at 0: see `gltf_keys`.
         [f(lo).max(0), ceil_frame(hi).max(0)]
     });
+    if b.bin.len() > 10_000_000 {
+        let mb = |n: usize| (n as f64 / 1e5).round() / 10.0;
+        let top: Vec<String> = (big.iter().take(3))
+            .map(|(n, id)| format!("{id} {} MB", mb(*n)))
+            .collect();
+        warnings.push(format!(
+            "{} MB; the largest meshes: {}. mesh.modify decimate or node.bake make them lighter",
+            mb(b.bin.len()),
+            top.join(", ")
+        ));
+    }
     let sidecar = json!({
         "engine3d_sidecar": 1,
         "generator": concat!("engine3d ", env!("CARGO_PKG_VERSION")),

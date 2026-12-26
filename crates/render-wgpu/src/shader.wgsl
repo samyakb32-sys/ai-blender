@@ -479,10 +479,16 @@ fn map_shadow(which: i32, world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) ->
         var blockers = 0.0;
         var depth_sum = 0.0;
         for (var i = 0; i < 16; i = i + 1) {
-            let suv = uv + rot * disk[i] * t * search;
+            // Close by first and then ever farther out: something small right in the way is
+            // never missed, however wide the search.
+            let part = (f32(i) + 1.0) / 16.0;
+            let aside = normalize(disk[i]) * part * part * search;
+            let suv = uv + rot * aside * t;
             let texel = clamp(vec2<i32>(suv * size), vec2<i32>(0), vec2<i32>(size) - 1);
             let d = textureLoad(shadow_map, texel, layer, 0);
-            if (d < ndc.z - frame.sun_size[which].z) {
+            // Too far to the side for its distance: it hides nothing of the sun from here.
+            let reach = (ndc.z - d) * range_m * tan_a / texel_m + 2.0;
+            if (d < ndc.z - frame.sun_size[which].z && length(aside) < reach) {
                 blockers = blockers + 1.0;
                 depth_sum = depth_sum + d;
             }

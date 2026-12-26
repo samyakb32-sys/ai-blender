@@ -7,7 +7,7 @@ use engine3d_geometry::{Aabb, Mesh, TopologyInfo};
 use engine3d_protocol::{Axis, BoundsMode, Face, Interpolation, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use serde::{Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Ticks per frame for track keys. Integer frames map to multiples of this; inserted
@@ -1408,6 +1408,72 @@ impl Scene {
         let weights = self.shape_weights(node, ticks);
         let mesh = self.nodes.get(node)?.mesh.as_ref()?;
         (!weights.is_empty()).then(|| self.meshes[mesh].with_shapes(&weights))
+    }
+
+    /// The scene with only these nodes and what is below them. Joints that bend them and nodes
+    /// that rules place them by stay, without meshes; lights, cameras and smoke go.
+    pub fn only(&self, ids: &[String]) -> Scene {
+        let mut kept: BTreeSet<&str> = BTreeSet::new();
+        let mut open: Vec<&str> = ids.iter().map(String::as_str).collect();
+        while let Some(id) = open.pop() {
+            if let Some((id, n)) = self.nodes.get_key_value(id) {
+                if kept.insert(id) {
+                    open.extend(n.children.iter().map(String::as_str));
+                }
+            }
+        }
+        let skins = |id: &&str| self.nodes[*id].skin.as_deref();
+        let skins: BTreeSet<&str> = kept.iter().filter_map(skins).collect();
+        let mut needed: BTreeSet<&str> = BTreeSet::new();
+        let mut open: Vec<&str> = kept.iter().copied().collect();
+        for s in skins.iter().filter_map(|s| self.skins.get(*s)) {
+            open.extend(s.joints.iter().map(String::as_str));
+        }
+        let rules = || self.constraints.values().filter(|c| c.on_node());
+        while let Some(id) = open.pop() {
+            let Some((id, n)) = self.nodes.get_key_value(id) else {
+                continue;
+            };
+            if !needed.insert(id) {
+                continue;
+            }
+            open.extend(n.parent.as_deref());
+            for c in rules().filter(|c| c.followers().contains(&id.as_str())) {
+                open.push(c.target());
+                open.extend(c.followers());
+            }
+        }
+        let mut out = self.clone();
+        out.nodes.retain(|id, _| needed.contains(id.as_str()));
+        out.roots.retain(|id| needed.contains(id.as_str()));
+        for (id, n) in &mut out.nodes {
+            let n = Arc::make_mut(n);
+            n.children.retain(|c| needed.contains(c.as_str()));
+            if !kept.contains(id.as_str()) {
+                (n.mesh, n.skin) = (None, None);
+            }
+        }
+        out.lights.clear();
+        out.cameras.clear();
+        out.volumes.clear();
+        out.render = None;
+        out.skins.retain(|id, _| skins.contains(id.as_str()));
+        out.constraints.retain(|_, c| {
+            c.on_node()
+                && needed.contains(c.target())
+                && c.followers().iter().all(|f| needed.contains(f))
+        });
+        out.tracks.retain(|k, _| needed.contains(k.0.as_str()));
+        out.shape_tracks.retain(|k, _| kept.contains(k.0.as_str()));
+        out.fades.retain(|id, _| needed.contains(id.as_str()));
+        let worn: BTreeSet<&str> = kept
+            .iter()
+            .flat_map(|id| self.material_parts(id))
+            .filter_map(|p| p.0)
+            .collect();
+        out.materials.retain(|id, _| worn.contains(id.as_str()));
+        out.values.retain(|k, _| worn.contains(k.0.as_str()));
+        out
     }
 
     /// The materials of a node and the faces each is on. The node's own comes first, if it is

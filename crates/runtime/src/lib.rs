@@ -96,6 +96,8 @@ pub struct RenderJob {
     pub transparent: bool,
     /// Shadow-catching floor.
     pub ground: bool,
+    /// Colour of the floor, and of the earth under the sky.
+    pub ground_color: Option<[f64; 3]>,
     /// Screen-space ambient occlusion (contact shadows).
     pub ao: bool,
     /// Metal and glossy objects reflect the scene, traced. (Glass always is.)
@@ -260,6 +262,48 @@ fn usual_size(req: &p::RenderRequest) -> [u32; 2] {
     } else {
         [512, 512]
     }
+}
+
+/// The named stretches of an export, in seconds.
+fn clips(scene: &Scene, req: &p::ExportRequest) -> Result<Vec<engine3d_formats::Clip>, ErrorInfo> {
+    let bad = |name: &str, m: String| {
+        Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/clips/{name}")))
+    };
+    if req.animation == Some(false) {
+        no_clips(req)?;
+    }
+    let mut out = Vec::new();
+    for (name, clip) in &req.clips {
+        let (from, to, nodes) = match clip {
+            p::Clip::Frames([a, b]) => (*a, *b, None),
+            p::Clip::Of(c) => (c.from, c.to, c.nodes.clone()),
+        };
+        if !(from >= 0.0 && to > from && to <= 1e7) {
+            let m = format!(
+                "a clip goes from one frame, 0 or later, to a later one, not {from} to {to}"
+            );
+            return bad(name, m);
+        }
+        if let Some(id) = (nodes.iter().flatten()).find(|id| !scene.nodes.contains_key(*id)) {
+            return bad(name, format!("no node named '{id}'"));
+        }
+        let second = |f: f64| f * f64::from(scene.fps.1) / f64::from(scene.fps.0);
+        out.push(engine3d_formats::Clip {
+            name: name.clone(),
+            from: second(from),
+            to: second(to),
+            nodes,
+        });
+    }
+    Ok(out)
+}
+
+fn no_clips(req: &p::ExportRequest) -> Result<(), ErrorInfo> {
+    if req.clips.is_empty() {
+        return Ok(());
+    }
+    let m = "clips go with glb and its animation";
+    Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/clips"))
 }
 
 fn merge_stats(a: &mut p::RenderStats, b: &p::RenderStats) {
@@ -686,7 +730,6 @@ impl Runtime {
         let only = [
             (req.mesh.is_some(), "mesh"),
             (req.frame.is_some(), "frame"),
-            (req.nodes.is_some(), "nodes"),
             (req.size_mm.is_some(), "size_mm"),
             (req.solid, "solid"),
             (req.detail.is_some(), "detail"),
@@ -700,13 +743,28 @@ impl Runtime {
             };
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}")));
         }
+        let picked = match &req.nodes {
+            None => None,
+            Some(ids) => {
+                if let Some(k) = ids.iter().position(|id| !scene.nodes.contains_key(id)) {
+                    let m = format!("no node named '{}'", ids[k]);
+                    return Err(
+                        ErrorInfo::new(ErrorCode::UnknownNode, m).with_path(format!("/nodes/{k}"))
+                    );
+                }
+                Some(scene.only(ids))
+            }
+        };
+        let scene = picked.as_ref().unwrap_or(scene);
         if req.format != p::ExportFormat::Glb {
             return self.export_other(scene, req, result);
         }
+        let clips = clips(scene, req)?;
         let out = engine3d_formats::export_glb(
             scene,
             engine3d_formats::GlbOptions {
                 animation: req.animation.unwrap_or(true),
+                clips,
             },
         )?;
         result.warnings.extend(out.warnings);
@@ -747,6 +805,7 @@ impl Runtime {
             (req.solid, "solid"),
             (req.detail.is_some(), "detail"),
             (req.sidecar, "sidecar"),
+            (!req.clips.is_empty(), "clips"),
             (req.animation == Some(true), "animation"),
         ];
         if let Some((_, name)) = other.iter().find(|o| o.0) {
@@ -779,6 +838,7 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
         for (set, name) in [
+            (!req.clips.is_empty(), "clips"),
             (req.sidecar, "sidecar"),
             (req.animation == Some(true), "animation"),
             (req.mesh.is_some(), "mesh"),
@@ -810,6 +870,7 @@ impl Runtime {
         req: &p::ExportRequest,
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
+        no_clips(req)?;
         if req.sidecar {
             let m = "the sidecar goes with glb; other formats have none";
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/sidecar"));
@@ -1210,6 +1271,7 @@ impl Runtime {
             background: req.background,
             transparent: req.transparent,
             ground: req.ground.unwrap_or(false),
+            ground_color: req.ground_color,
             ao: req.ao.unwrap_or(high_quality && !bounce && drawn.is_none()),
             reflections: req.reflections.unwrap_or(high_quality),
             bounce,

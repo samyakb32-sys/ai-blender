@@ -373,6 +373,52 @@
       },
       "type": "object"
     },
+    "Clip": {
+      "anyOf": [
+        {
+          "description": "First and last frame.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/ClipOf"
+        }
+      ],
+      "description": "A stretch of the timeline."
+    },
+    "ClipOf": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "format": "double",
+          "type": "number"
+        },
+        "nodes": {
+          "description": "Only the motion of these nodes and those below them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "to": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "CloudKind": {
       "enum": [
         "heaps",
@@ -674,7 +720,7 @@
           ]
         },
         "erase": {
-          "description": "Frame from which it is wiped away.",
+          "description": "Frame from which it is wiped away, from its start to its end: it takes 12 frames.",
           "format": "int64",
           "type": [
             "integer",
@@ -1175,6 +1221,18 @@
         "to"
       ],
       "type": "object"
+    },
+    "Floor": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "A height, or `false` for none."
     },
     "Focus": {
       "additionalProperties": false,
@@ -4499,6 +4557,19 @@
             "ground": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "ground_color": {
+              "description": "Of the floor, and of the earth under the sky.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
                 "null"
               ]
             },
@@ -11361,6 +11432,19 @@
                 "null"
               ]
             },
+            "ground_color": {
+              "description": "Colour of that floor, and of the earth below the horizon of `preset: \"sky\"`, linear RGB\n0..1: grass `[0.1, 0.16, 0.05]`, sea `[0.02, 0.08, 0.12]`, a pale blue\n`[0.6, 0.75, 0.9]` for things that float in the sky. Default grey.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "haze": {
               "anyOf": [
                 {
@@ -11505,8 +11589,15 @@
                 "null"
               ]
             },
+            "clips": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Clip"
+              },
+              "description": "glb: animations with names, for games that start each by itself:\n`{\"idle\": [0, 120], \"open\": {\"from\": 130, \"to\": 160, \"nodes\": [\"chest\"]}}`, in frames.\nWithout it there is one, `default`, with everything.",
+              "type": "object"
+            },
             "detail": {
-              "description": "With `solid`: cells along the longest side, 16 to 500. Default 200.",
+              "description": "With `solid`: build it anew of cells, so many along the longest side, 16 to 500. Default\n200 where some part is not closed.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -11542,7 +11633,7 @@
               ]
             },
             "nodes": {
-              "description": "stl, 3mf, obj, ply: only these nodes and what is below them.",
+              "description": "Only these nodes and what is below them, without lights and cameras.",
               "items": {
                 "type": "string"
               },
@@ -11573,7 +11664,7 @@
             },
             "solid": {
               "default": false,
-              "description": "stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps\ngo, sheets (cloth, hair, leaves) become thin walls, hollows are filled.",
+              "description": "stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps\ngo, sheets (cloth, hair, leaves) become thin walls, hollows are filled. Parts that are\nclosed already keep their exact shape and size.",
               "type": "boolean"
             }
           },
@@ -11587,6 +11678,17 @@
           "additionalProperties": false,
           "description": "Review the scene for problems that are hard to see: objects floating above or sunk\ninto the floor (y = 0), objects passing through each other, duplicates on top of each\nother, invisible or open meshes, default materials. Each issue names its nodes and,\nwhere the remedy is unambiguous, carries the ops that fix it.",
           "properties": {
+            "floor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Floor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Height of the floor, default 0; `false` where there is none, as for things in the air."
+            },
             "frame": {
               "description": "Check the pose at this frame; default the rest pose.",
               "format": "int64",
@@ -12527,6 +12629,19 @@
             "null"
           ]
         },
+        "ground_color": {
+          "description": "Of the floor, and of the earth under the sky.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "haze": {
           "anyOf": [
             {
@@ -13211,7 +13326,7 @@
           "type": "array"
         }
       ],
-      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
+      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length, as far as the mesh\n  goes). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest. Bones that it\n  only sees through the air and another part of the mesh do not count, so a hand held before\n  the belly does not pull it along.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
     },
     "SmokeSource": {
       "additionalProperties": false,

@@ -678,15 +678,21 @@ pub fn fine_maps(
         // Half of the picture's diagonal at one metre.
         let t = (cam.vertical_fov_deg.to_radians() * 0.5).tan() * wide;
         balls.push((eye + ahead * away, step(away * t * 1.3)));
-        for part in [36.0, 6.0] {
+        // Something small before an endless sea: even steps from one to the other.
+        let first = (away * t * 1.3).max(reach / 1000.0);
+        let even = (reach / first).cbrt();
+        let sizes = match first * 36.0 * 6.0 < reach {
+            true => [first * even, first * even * even],
+            false => [reach / 36.0, reach / 6.0],
+        };
+        for r in sizes.map(step) {
             // The ball around the pyramid that is seen, eye and all.
-            let r = step(reach / part);
             balls.push((eye + ahead * (r / t.max(1.0)), r));
         }
     }
     balls.retain(|(c, r)| {
         let outside = *c - c.clamp(all.min, all.max);
-        *r < reach / 3.0 && *r > reach / 1000.0 && outside.length() < *r
+        *r < reach / 3.0 && *r > reach / 5000.0 && outside.length() < *r
     });
     balls.sort_by(|a, b| a.1.total_cmp(&b.1));
     balls.dedup_by(|b, a| b.1 < a.1 * 1.5 && b.0.distance(a.0) < a.1 * 0.3);

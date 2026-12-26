@@ -40,7 +40,7 @@ fn a_printer_gets_millimetres_that_stand_on_the_plate() {
     let out = &v["outputs"][0];
     assert_eq!(
         out["shape"],
-        json!({"size_mm":[80.0,40.0,20.0],"triangles":12,"closed":true,"volume_cm3":64.0}),
+        json!({"size_mm":[80.0,20.0,40.0],"triangles":12,"closed":true,"volume_cm3":64.0}),
         "{out}"
     );
     assert!(out.get("warnings").is_none(), "{out}");
@@ -125,7 +125,7 @@ fn a_bent_skin_is_written_as_it_stands() {
         json!([{"op":"character.create","id":"mia","seed":4},{"op":"character.move","character":"mia","steps":[{"kind":"sit","seconds":2}]}]),
         json!([{"kind":"export","format":"stl","frame":0},{"kind":"export","format":"stl","frame":59}]),
     );
-    let high = |k: usize| v["outputs"][k]["shape"]["size_mm"][1].as_f64().unwrap();
+    let high = |k: usize| v["outputs"][k]["shape"]["size_mm"][2].as_f64().unwrap();
     assert!(high(0) > high(1) + 200.0, "{} {}", high(0), high(1));
 }
 

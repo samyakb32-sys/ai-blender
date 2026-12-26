@@ -932,7 +932,7 @@
           ]
         },
         "erase": {
-          "description": "Frame from which it is wiped away.",
+          "description": "Frame from which it is wiped away, from its start to its end: it takes 12 frames.",
           "format": "int64",
           "type": [
             "integer",
@@ -5200,6 +5200,19 @@
             "ground": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "ground_color": {
+              "description": "Of the floor, and of the earth under the sky.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
                 "null"
               ]
             },
@@ -12802,6 +12815,19 @@
             "null"
           ]
         },
+        "ground_color": {
+          "description": "Of the floor, and of the earth under the sky.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "haze": {
           "anyOf": [
             {
@@ -13620,7 +13646,7 @@
           "type": "array"
         }
       ],
-      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
+      "description": "Per-vertex joint influences.\n\n- `\"envelope\"`: automatic. Each joint's bone runs from the joint to its child joint (a\n  joint without one continues its parent's bone direction and length, as far as the mesh\n  goes). A vertex is\n  weighted by inverse distance to the bones (power 4), keeping the 4 nearest. Bones that it\n  only sees through the air and another part of the mesh do not count, so a hand held before\n  the belly does not pull it along.\n- an array with one entry per mesh vertex, each a list of `[joint_index, weight]`\n  pairs (at most 4 non-zero; normalised to sum 1)."
     },
     "SmokeSource": {
       "additionalProperties": false,

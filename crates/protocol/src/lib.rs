@@ -4182,7 +4182,7 @@ pub struct DrawStroke {
     /// Frame at which it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<i64>,
-    /// Frame from which it is wiped away.
+    /// Frame from which it is wiped away, from its start to its end: it takes 12 frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erase: Option<i64>,
 }
@@ -5056,8 +5056,11 @@ pub struct SkinDelete {
 /// Per-vertex joint influences.
 ///
 /// - `"envelope"`: automatic. Each joint's bone runs from the joint to its child joint (a
-///   joint without one continues its parent's bone direction and length). A vertex is
-///   weighted by inverse distance to the bones (power 4), keeping the 4 nearest.
+///   joint without one continues its parent's bone direction and length, as far as the mesh
+///   goes). A vertex is
+///   weighted by inverse distance to the bones (power 4), keeping the 4 nearest. Bones that it
+///   only sees through the air and another part of the mesh do not count, so a hand held before
+///   the belly does not pull it along.
 /// - an array with one entry per mesh vertex, each a list of `[joint_index, weight]`
 ///   pairs (at most 4 non-zero; normalised to sum 1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -5348,6 +5351,17 @@ pub struct CheckRequest {
     /// Check the pose at this frame; default the rest pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
+    /// Height of the floor, default 0; `false` where there is none, as for things in the air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<Floor>,
+}
+
+/// A height, or `false` for none.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Floor {
+    At(f64),
+    Is(bool),
 }
 
 /// What is sharp, and how much the rest is blurred. Blur grows with nearness: on a real 50 mm
@@ -5681,6 +5695,9 @@ pub struct RenderSettings {
     pub background: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<bool>,
+    /// Of the floor, and of the earth under the sky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_color: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ao: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5740,6 +5757,7 @@ impl RenderSettings {
         r.tonemap = r.tonemap.or_else(|| self.tonemap.clone());
         r.background = r.background.or(self.background.filter(|_| !r.transparent));
         r.ground = r.ground.or(self.ground);
+        r.ground_color = r.ground_color.or(self.ground_color);
         r.ao = r.ao.or(self.ao);
         r.reflections = r.reflections.or(self.reflections);
         r.bounce = r.bounce.or(self.bounce);
@@ -5954,6 +5972,10 @@ impl RenderRequest {
             let m = "background must be linear RGB with values from 0 to 1".to_owned();
             return Err(bad(&format!("/background/{i}"), m));
         }
+        if let Some(i) = self.ground_color.and_then(outside) {
+            let m = "ground_color must be linear RGB with values from 0 to 1".to_owned();
+            return Err(bad(&format!("/ground_color/{i}"), m));
+        }
         if self.panorama {
             for (wrong, name, why) in [
                 (
@@ -6129,6 +6151,11 @@ pub struct RenderRequest {
     /// as an object. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<bool>,
+    /// Colour of that floor, and of the earth below the horizon of `preset: "sky"`, linear RGB
+    /// 0..1: grass `[0.1, 0.16, 0.05]`, sea `[0.02, 0.08, 0.12]`, a pale blue
+    /// `[0.6, 0.75, 0.9]` for things that float in the sky. Default grey.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_color: Option<[f64; 3]>,
     /// Ambient occlusion: darkens creases, inside corners and the floor where objects touch
     /// it (contact shadows). A cheap stand-in for `bounce`, which does this by itself: default
     /// on with `quality: "high"` and `bounce: false`, off otherwise. Changes only the colour
@@ -6404,6 +6431,25 @@ pub enum ExportFormat {
     Svg,
 }
 
+/// A stretch of the timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Clip {
+    /// First and last frame.
+    Frames([f64; 2]),
+    Of(ClipOf),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipOf {
+    pub from: f64,
+    pub to: f64,
+    /// Only the motion of these nodes and those below them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportRequest {
@@ -6411,6 +6457,11 @@ pub struct ExportRequest {
     /// Include the animation. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<bool>,
+    /// glb: animations with names, for games that start each by itself:
+    /// `{"idle": [0, 120], "open": {"from": 130, "to": 160, "nodes": ["chest"]}}`, in frames.
+    /// Without it there is one, `default`, with everything.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub clips: std::collections::BTreeMap<String, Clip>,
     /// File path relative to the output root. Without it the artifact is kept in memory only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -6420,7 +6471,7 @@ pub struct ExportRequest {
     /// stl, 3mf, obj, ply: the moment to write. Default: the pose without keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<f64>,
-    /// stl, 3mf, obj, ply: only these nodes and what is below them.
+    /// Only these nodes and what is below them, without lights and cameras.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<String>>,
     /// svg: the mesh to draw.
@@ -6431,10 +6482,12 @@ pub struct ExportRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mm: Option<f64>,
     /// stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps
-    /// go, sheets (cloth, hair, leaves) become thin walls, hollows are filled.
+    /// go, sheets (cloth, hair, leaves) become thin walls, hollows are filled. Parts that are
+    /// closed already keep their exact shape and size.
     #[serde(default)]
     pub solid: bool,
-    /// With `solid`: cells along the longest side, 16 to 500. Default 200.
+    /// With `solid`: build it anew of cells, so many along the longest side, 16 to 500. Default
+    /// 200 where some part is not closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<u32>,
     /// GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to

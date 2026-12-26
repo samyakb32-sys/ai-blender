@@ -125,7 +125,14 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
     }
 
     overlaps(scene, &items, &selected, &mut issues);
-    support(scene, &items, &mut issues);
+    let floor = match req.floor {
+        None | Some(p::Floor::Is(true)) => Some(0.0),
+        Some(p::Floor::At(h)) if h.is_finite() => Some(h),
+        Some(_) => None,
+    };
+    if let Some(floor) = floor {
+        support(scene, &items, floor, &mut issues);
+    }
     issues.retain(|i| i.nodes.is_empty() || i.nodes.iter().any(|n| selected.contains(n.as_str())));
     for i in &mut issues {
         withhold_fix(scene, &selected, i);
@@ -182,6 +189,8 @@ pub fn check(scene: &Scene, req: &p::CheckRequest) -> Result<p::CheckReport, p::
         });
     }
 
+    issues.sort_by_key(|i| i.severity);
+    shorten(&mut issues);
     issues.sort_by_key(|i| i.severity);
     Ok(p::CheckReport {
         nodes_checked: selected.len(),
@@ -320,7 +329,8 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                 _ => None,
             };
             let nodes = vec![a.id.to_owned(), b.id.to_owned()];
-            let joined = above(scene, a.id, b.id) || above(scene, b.id, a.id);
+            let nested = above(scene, a.id, b.id) || above(scene, b.id, a.id);
+            let joined = nested || top(scene, a.id) == top(scene, b.id);
             match (exact, va, vb) {
                 (Some(v), Some(va), Some(vb)) => {
                     let small = va.min(vb);
@@ -355,7 +365,9 @@ fn overlaps(scene: &Scene, items: &[Item], selected: &BTreeSet<&str>, issues: &m
                                 a.id,
                                 b.id,
                                 share * 100.0,
-                                if joined {
+                                if joined && !nested {
+                                    " (parts of one object: taken as an intended joint)"
+                                } else if joined {
                                     " (one is the other's parent: taken as an intended joint)"
                                 } else if share > 0.02 {
                                     if fix.is_some() {
@@ -491,6 +503,40 @@ fn made_as<'a>(scene: &'a Scene, id: &'a str) -> Option<&'a str> {
     std::iter::successors(Some(id), up).find(|p| scene.nodes.get(*p).is_some_and(|n| n.one))
 }
 
+/// The outermost parent of a node, or itself.
+fn top<'a>(scene: &'a Scene, id: &'a str) -> &'a str {
+    let up = |id: &&str| scene.nodes.get(*id).and_then(|n| n.parent.as_deref());
+    std::iter::successors(Some(id), up).last().unwrap_or(id)
+}
+
+/// Of many alike the first, and how many more there are: hundreds of planks that touch say no
+/// more than ten.
+fn shorten(issues: &mut Vec<Issue>) {
+    const MOST: usize = 10;
+    let mut seen: Vec<(String, Severity, usize)> = Vec::new();
+    issues.retain(|i| {
+        let k = seen.iter().position(|s| s.0 == i.code && s.1 == i.severity);
+        let k = k.unwrap_or_else(|| {
+            seen.push((i.code.clone(), i.severity, 0));
+            seen.len() - 1
+        });
+        seen[k].2 += 1;
+        seen[k].2 <= MOST
+    });
+    for (code, severity, n) in seen.into_iter().filter(|s| s.2 > MOST) {
+        issues.push(Issue {
+            message: format!(
+                "{} more like the {MOST} above; `nodes` checks some alone",
+                n - MOST
+            ),
+            code,
+            severity,
+            nodes: vec![],
+            fix: vec![],
+        });
+    }
+}
+
 /// Whether node `a` is a parent of `b`, or a parent's parent.
 fn above(scene: &Scene, a: &str, b: &str) -> bool {
     let up = |id: &str| scene.nodes.get(id).and_then(|n| n.parent.as_deref());
@@ -518,10 +564,10 @@ fn rest_on(scene: &Scene, upper: &Item, lower: &Item) -> Option<Vec<Op>> {
     })])
 }
 
-/// A floorboard, tile or slab: flat, with its top at y = 0. It is the floor, not sunk into it.
-fn is_floor(b: &Aabb) -> bool {
+/// A floorboard, tile or slab: flat, with its top at the height of the floor. It is the floor, not sunk into it.
+fn is_floor(b: &Aabb, floor: f64) -> bool {
     let s = b.max - b.min;
-    b.max.y.abs() <= TOL && s.y < 0.5 * s.x.min(s.z)
+    (b.max.y - floor).abs() <= TOL && s.y < 0.5 * s.x.min(s.z)
 }
 
 /// Hills, a sea, a street that rises: a wide open surface that is not level. It is the ground
@@ -533,8 +579,11 @@ fn is_land(it: &Item) -> bool {
 
 /// Groups of objects that touch each other: a group touching nothing at or below the
 /// floor is floating; an object reaching below the floor is sunk into it.
-fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
-    let items: Vec<&Item> = items.iter().filter(|it| !is_floor(&it.bounds)).collect();
+fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
+    let items: Vec<&Item> = items
+        .iter()
+        .filter(|it| !is_floor(&it.bounds, floor))
+        .collect();
     let animated: BTreeSet<&str> = scene.tracks.keys().map(|(n, _)| n.as_str()).collect();
     let lifted: BTreeSet<&str> = scene
         .constraints
@@ -580,7 +629,8 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
         let low = members
             .iter()
             .map(|&i| items[i].bounds.min.y)
-            .fold(f64::INFINITY, f64::min);
+            .fold(f64::INFINITY, f64::min)
+            - floor;
         let names: Vec<String> = members.iter().map(|&i| items[i].id.to_owned()).collect();
         if members.iter().any(|&i| under(&animated, items[i].id)) {
             continue; // animated: leaving the floor may be the point
@@ -628,7 +678,7 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
                     Severity::Warning
                 },
                 message: format!(
-                    "{} {:.3} m above the floor (y = 0) and not resting on anything{}",
+                    "{} {:.3} m above the floor (y = {floor}) and not resting on anything{}",
                     plural(&names, "hangs", "touching each other hang"),
                     low,
                     if names.len() > 1 {
@@ -645,8 +695,8 @@ fn support(scene: &Scene, items: &[Item], issues: &mut Vec<Issue>) {
                 code: "BELOW_FLOOR".into(),
                 severity: Severity::Warning,
                 message: format!(
-                    "{} {:.3} m into the floor (y = 0); primitives are centred on their origin, \
-                     so a 1 m box at y = 0 is half underground",
+                    "{} {:.3} m into the floor (y = {floor}); primitives are centred on their origin, \
+                     so a 1 m box there is half underground",
                     plural(&names, "reaches", "touching each other reach"),
                     -low
                 ),

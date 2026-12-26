@@ -65,7 +65,13 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
             lean.meshes.insert(id.clone(), plain);
         }
     }
-    let glb = export_glb(&lean, GlbOptions { animation })?;
+    let glb = export_glb(
+        &lean,
+        GlbOptions {
+            animation,
+            ..Default::default()
+        },
+    )?;
     let own = |w: String| w.replace("; glTF keeps no editable", "; the file keeps no editable");
     warnings.extend(glb.warnings.into_iter().map(own));
     let broken = |e: String| ErrorInfo::new(ErrorCode::Internal, format!("export: {e}"));

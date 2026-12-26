@@ -40,6 +40,9 @@ Apply a request file (one JSON object, or JSON lines) and print one response per
 target/release/engine3d apply docs/design/turntable.json --out out/
 ```
 
+With `--out`, a picture or file without a `path` is saved under the name of its scene. `engine3d schema
+mesh.box` prints the fields of one operation, `engine3d schema render` those of an output.
+
 Run as a persistent process (one request per stdin line, one response per stdout line):
 
 ```bash
@@ -483,7 +486,9 @@ remedy is unambiguous they carry `fix`: ops ready to send back to `apply`, e.g. 
 floating group together or lifting a crate sunk into a table top to rest on it. An
 object whose height a constraint sets is listed as `info`: it hangs there on purpose. Animated
 nodes are not judged for leaving the floor, and a flat slab or board whose top is at y = 0
-counts as the floor itself. Agent suite task `tidy` measures it.
+counts as the floor itself. `"floor": 2.5` puts it at another height and `"floor": false` says there is
+none, for islands and planes in the air. Parts of one object may cross each other (`info`), and of more than
+ten alike only the first ten are listed, with a count of the rest. Agent suite task `tidy` measures it.
 
 ### Textures
 
@@ -1926,6 +1931,7 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
   picture. The light of sun and sky at 60, 30 and 10 degrees is in the range typical for
   clear days (tests in `crates/scene/src/sky.rs`).
 - Below the horizon there is grey land with the colour of the `ground: true` floor, which goes over into it.
+  `"ground_color": [0.1, 0.16, 0.05]` colours both: grass, sea, or a pale blue for things that float in the sky.
 - `"hdri":{"path":"place.hdr"}` puts a real place around the scene instead, see below.
 - Clouds are `volume.create` (see [Smoke, fire, clouds and fog](#smoke-fire-clouds-and-fog)). GLB has no sky; sun
   and moon are exported as directional lights.
@@ -2262,6 +2268,12 @@ and the MCP preview.
 - Export writes the tree of nodes, polygons as they are (not cut into triangles), corner normals,
   UVs, painted colours, materials with their pictures, skins, shape keys, keyframes, solved
   constraints, cameras and all four kinds of light. `"animation": false` leaves the motion out.
+  Meshes that no visible node shows stay out of the file.
+- `"nodes": ["chest"]` writes one part alone, with what is below it and the joints that bend it,
+  without lights and cameras.
+- `"clips"` cuts the timeline of a `glb` into animations with names, for games that start each by
+  itself: `{"idle": [0, 120], "open": {"from": 130, "to": 160, "nodes": ["chest"]}}`, in frames. Each
+  begins at second 0 and has only what moves in it. FBX and USD hold one timeline and refuse it.
 - Import reads the same from FBX (binary and text, 6.1 and later) and USD (`.usda`, `.usdc`,
   `.usd`, `.usdz`), and from USD also references between files, variants as the file has them set,
   instances, boxes, balls, cylinders, cones and capsules. Any unit and up axis is turned into
@@ -2309,9 +2321,10 @@ and the MCP preview.
 - **`solid: true` makes it printable.** Characters, trees and furniture consist of many parts that
   cross, with open edges at sleeves and leaves. This lays one closed skin round all of it: overlaps go,
   thin sheets become walls, hollows that cannot be reached from outside are filled. `detail` is the
-  number of cells along the longest side (16 to 500, default 200): 120 mm at 300 gives 0.4 mm. Parts
+  number of cells along the longest side (16 to 500, default 200): 120 mm at 300 gives 0.4 mm. Where every
+  part is closed already, and you give no `detail`, they are joined exactly instead: a bolt keeps its size. Parts
   that touch nothing stay apart from each other. A joined body has one colour.
-- The answer's `shape` tells `size_mm`, `triangles`, `closed` and, for closed shapes, `volume_cm3`;
+- The answer's `shape` tells `size_mm` (as it lies in the file: width, depth, height for a printer), `triangles`, `closed` and, for closed shapes, `volume_cm3`;
   open meshes are named in a warning.
 - Tested: Blender 4.0.2 reads STL, OBJ and PLY at the right size, finds not one faulty edge in the joined
   figure, and measures the same volume. 3MF was only checked for its structure: no slicer runs here.

@@ -1077,7 +1077,7 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
             )
             .with_id(id)
             .with_hint(if k == Kind::Mesh {
-                "Meshes are not edited in place: make one under a new ID and set it with node.update, or scale the node."
+                "All kinds share their IDs: a mesh, its material and the node that shows it need three names, such as cup_mesh, cup_mat and cup. Meshes are not edited in place: make one under a new ID and set it with node.update, or scale the node."
             } else {
                 SHARED_IDS
             }));

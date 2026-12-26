@@ -486,7 +486,16 @@ def fuzz_ops(server, rng, end):
                 gen.note(ops)
                 log.append(ops)
                 after = r["scene_hash"]
-                check_outputs(server, server.apply(scene, [], [*INSPECT, {"kind": "check"}, GLB]), request, scene)
+                checks = {"kind": "check", "floor": rng.choice([True, False, 0.5])}
+                check_outputs(server, server.apply(scene, [], [*INSPECT, checks, GLB]), request, scene)
+                if rng.random() < 0.3:  # one part alone, its motion cut in two
+                    part = {**GLB, "nodes": [gen.text("node", "node.update")]}
+                    if rng.random() < 0.5:
+                        part["clips"] = {"a": [0, 12.5], "b": {"from": rng.randint(1, 60), "to": 61}}
+                    r = server.apply(scene, [], [part])
+                    if (r["outputs"][0].get("error") or {}).get("code") == "INTERNAL":
+                        finding("part", json.dumps(r["outputs"][0]["error"]), {**request, "output": part})
+                    check_outputs(server, r, request, scene)
                 u = server.apply(scene, [{"op": "history.undo"}])
                 if u["scene_hash"] != before:
                     finding("undo", "a different hash", request)

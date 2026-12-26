@@ -1,0 +1,61 @@
+//! What the command line leaves on the disk, and what it can tell of the requests.
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+fn engine3d(args: &[&str], input: &str) -> (bool, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_engine3d"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = c.wait_with_output().unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn a_file_without_a_name_gets_that_of_its_scene() {
+    let dir = std::env::temp_dir().join(format!("engine3d-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let request = r#"{"version":1,"scene":"toy","ops":[{"op":"mesh.box","id":"b"},
+        {"op":"node.create","id":"n","mesh":"b"}],"outputs":[
+        {"kind":"export","format":"glb"},{"kind":"export","format":"glb","nodes":["n"]},
+        {"kind":"export","format":"stl"},{"kind":"export","format":"obj","path":"own.obj"}]}"#;
+    let request = request.replace('\n', " ");
+    let to = dir.to_str().unwrap();
+    let (ok, said) = engine3d(&["apply", "-", "--out", to, "--no-gpu"], &request);
+    let mut there: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    there.sort();
+    assert!(ok, "{said}");
+    assert_eq!(
+        there,
+        ["own.mtl", "own.obj", "toy.glb", "toy.stl", "toy_2.glb"],
+        "{said}"
+    );
+}
+
+#[test]
+fn the_schema_knows_outputs_too() {
+    for (name, field) in [
+        ("render", "ground_color"),
+        ("export", "clips"),
+        ("check", "floor"),
+        ("mesh.box", "size"),
+    ] {
+        let (ok, said) = engine3d(&["schema", name], "");
+        assert!(ok && said.contains(field), "{name}: {said}");
+    }
+    let (ok, said) = engine3d(&["schema", "rendr"], "");
+    assert!(
+        !ok && said.contains("render") && said.contains("mesh.box"),
+        "{said}"
+    );
+}

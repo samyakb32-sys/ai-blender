@@ -37,7 +37,7 @@ const USAGE: &str = "usage:
   engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu] [--brief]
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
   engine3d mcp [--out DIR] [--assets DIR] [--no-gpu]
-  engine3d schema [OP | --write DIR]    all of it, or one operation with its fields: schema mesh.box
+  engine3d schema [OP | --write DIR]    all of it, or one operation or output with its fields: schema mesh.box, schema render
   engine3d replay LOG
   engine3d gpu
   engine3d kernels
@@ -169,6 +169,34 @@ fn requests(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The request with a file name, after its scene, for every picture and file that has none.
+fn with_paths(req: &str, used: &mut std::collections::HashMap<String, u32>) -> Option<String> {
+    let mut v: Value = serde_json::from_str(req).ok()?;
+    let scene = v["scene"].as_str().unwrap_or("default").to_owned();
+    let mut changed = false;
+    for o in v.get_mut("outputs")?.as_array_mut()? {
+        let kind = o["kind"].as_str().unwrap_or_default().to_owned();
+        let made = matches!(kind.as_str(), "render" | "export" | "film");
+        if !made || !o.is_object() || !o["path"].is_null() || o["inline"] == true {
+            continue;
+        }
+        let end = match kind.as_str() {
+            "export" => format!(".{}", o["format"].as_str()?),
+            "film" => ".mp4".into(),
+            _ => String::new(),
+        };
+        let name = format!("{scene}{end}");
+        let n = used.entry(name.clone()).or_insert(0);
+        *n += 1;
+        o["path"] = json!(match *n {
+            1 => name,
+            n => format!("{scene}_{n}{end}"),
+        });
+        changed = true;
+    }
+    changed.then(|| v.to_string())
+}
+
 fn cmd_apply(args: Args) -> Result<bool, String> {
     let src = args.positional.first().map(String::as_str).unwrap_or("-");
     let text = if src == "-" {
@@ -180,6 +208,7 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
     } else {
         std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?
     };
+    let named = args.out.is_some();
     let rt = runtime(
         args.out.or_else(|| std::env::current_dir().ok()),
         args.assets.or_else(|| std::env::current_dir().ok()),
@@ -189,7 +218,13 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut last_scene = None;
+    let mut names = std::collections::HashMap::new();
     for req in requests(&text) {
+        // Nothing is left of a picture without a path once this program ends.
+        let req = match named {
+            true => with_paths(&req, &mut names).unwrap_or(req),
+            false => req,
+        };
         let resp = rt.apply_json(&req);
         all_ok &= resp.ok && resp.outputs.iter().all(|o| o.ok);
         last_scene = Some(resp.scene.clone());
@@ -298,12 +333,15 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
     let ops = all["$defs"]["Op"]["oneOf"].as_array();
     let named = |o: &&Value| o["properties"]["op"]["const"] == op;
     let ops = ops.ok_or("the schema has no operations")?;
-    let Some(own) = ops.iter().find(named) else {
+    let outputs = all["$defs"]["OutputRequest"]["oneOf"].as_array();
+    let kind = |o: &&Value| o["properties"]["kind"]["const"] == op;
+    let output = outputs.and_then(|o| o.iter().find(kind));
+    let Some(own) = ops.iter().find(named).or(output) else {
         let names: Vec<&str> = (ops.iter())
             .filter_map(|o| o["properties"]["op"]["const"].as_str())
             .collect();
         return Err(format!(
-            "no operation '{op}'. There are: {}",
+            "no operation '{op}'. There are: {}; and the outputs inspect, render, export, check, film",
             names.join(", ")
         ));
     };
