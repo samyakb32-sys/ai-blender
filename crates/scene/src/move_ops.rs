@@ -449,7 +449,8 @@ fn plan(
             |usual: f64| ranged(cx, &field("seconds"), s.seconds.unwrap_or(usual), 600.0, id);
         let mut to = Vec::new();
         match &s.to {
-            None => {}
+            // Names have become points by now.
+            None | Some(p::Places::Of(_)) => {}
             Some(p::Places::One(q)) => to.push(vector(cx, &field("to"), *q, 1e5)?),
             Some(p::Places::Many(all)) => {
                 if all.is_empty() || all.len() > MAX_POINTS {
@@ -461,7 +462,7 @@ fn plan(
                 }
             }
         }
-        let mut face = match s.face {
+        let mut face = match s.face.as_ref().and_then(p::Spot::point) {
             None => None,
             Some(f) => {
                 let d = flat(vector(cx, &field("face"), f, 1e5)? - at);
@@ -546,7 +547,7 @@ fn plan(
             }
             MoveKind::Sit => {
                 let over = 0.1 * leg;
-                let seat = match s.seat {
+                let seat = match s.seat.as_ref().and_then(p::Spot::point) {
                     Some(q) => {
                         let q = vector(cx, &field("seat"), q, 1e5)?;
                         let d = flat(at - q);
@@ -591,7 +592,8 @@ fn plan(
             return Err(too_long(cx, id));
         }
         yaw = face.unwrap_or(yaw);
-        let look = s.look.map(|q| vector(cx, &field("look"), q, 1e5));
+        let look = s.look.as_ref().and_then(p::Spot::point);
+        let look = look.map(|q| vector(cx, &field("look"), q, 1e5));
         out.push(Step {
             act,
             face,
@@ -1004,7 +1006,16 @@ pub fn character_move(
     let body = &found.body;
     let (at, facing, leg) = (begin.at, begin.facing, body.leg());
     let fps = frames_per_second(scene);
-    let steps = plan(cx, o, body, (at, facing), fps, ch)?;
+    let named = super::spot_ops::placed(scene, cx, o, from, (at, facing), leg)?;
+    let (o, of) = match &named {
+        None => (o, None),
+        Some((o, of)) => (o, Some(of)),
+    };
+    let asked = |e| match of {
+        Some(of) => super::spot_ops::as_asked(e, of),
+        None => e,
+    };
+    let steps = plan(cx, o, body, (at, facing), fps, ch).map_err(asked)?;
 
     let tree = floor(scene, cx, o, &found.joints)?;
     let below = |q: DVec2, near: f64| -> Option<f64> {

@@ -88,6 +88,7 @@ fn runtime(out: Option<PathBuf>, assets: Option<PathBuf>, gpu: bool) -> Runtime 
     let rt = Runtime::new(Config {
         output_root: out,
         asset_root: assets,
+        progress: Some(|m| eprintln!("{m}")),
         ..Config::default()
     });
     if gpu {

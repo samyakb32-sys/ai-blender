@@ -16,6 +16,8 @@ pub struct Group {
     pub parent: Option<usize>,
     /// Where it turns about, within its parent.
     pub at: DVec3,
+    /// How it is turned there.
+    pub turn: DQuat,
 }
 
 /// A repeating picture on a paint.
@@ -170,6 +172,7 @@ impl Kit {
                 name: String::new(),
                 parent: None,
                 at: DVec3::ZERO,
+                turn: DQuat::IDENTITY,
             }],
             seed,
             ..Kit::default()
@@ -182,10 +185,22 @@ impl Kit {
     }
 
     pub fn group(&mut self, name: impl Into<String>, parent: usize, at: [f64; 3]) -> usize {
+        self.group_turned(name, parent, at, DQuat::IDENTITY)
+    }
+
+    /// One with nothing below it, that stands turned: a lid that is open.
+    pub fn group_turned(
+        &mut self,
+        name: impl Into<String>,
+        parent: usize,
+        at: [f64; 3],
+        turn: DQuat,
+    ) -> usize {
         self.groups.push(Group {
             name: name.into(),
             parent: Some(parent),
             at: DVec3::from_array(at),
+            turn,
         });
         self.groups.len() - 1
     }
@@ -206,6 +221,11 @@ impl Kit {
             lay(&mut solid, 1, p.metres, [0.0; 2]);
         }
         self.join(group, paint, solid.transformed(&place), None);
+    }
+
+    /// Keeps the texture places it comes with.
+    pub fn add_as_is(&mut self, group: usize, paint: usize, solid: Mesh) {
+        self.join(group, paint, solid, None);
     }
 
     pub fn add_colored(

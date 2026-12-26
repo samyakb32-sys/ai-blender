@@ -180,3 +180,25 @@ fn mistakes_and_seams_are_told() {
     let r = ask(&rt, json!([spot]), json!([]));
     assert_eq!(r["warnings"], json!([]));
 }
+
+#[test]
+fn roughness_alone_keeps_the_metal_painted_before() {
+    let rt = Runtime::new(Config::default());
+    let first = json!({"op":"material.nodes","id":"mat","mesh":"m","size":64,
+        "metallic":"step(0, p.x)","roughness":"0.5 + p.y * 0.5"});
+    let r = ask(&rt, json!([cube(), first, node()]), json!([]));
+    assert_eq!(r["ok"], true, "{r}");
+    let slot = ["pbrMetallicRoughness", "metallicRoughnessTexture"];
+    let (_, before) = texture(&rt, &slot);
+    let r = ask(
+        &rt,
+        json!([{"op":"material.nodes","id":"mat","mesh":"m","size":64,"roughness":"0.2 + p.y * 0.1"}]),
+        json!([]),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let (_, after) = texture(&rt, &slot);
+    let step = after.len() / (64 * 64);
+    let part = |a: &[u8], c: usize| -> Vec<u8> { a.chunks_exact(step).map(|p| p[c]).collect() };
+    assert_eq!(part(&before, 2), part(&after, 2), "metal is kept");
+    assert_ne!(part(&before, 1), part(&after, 1), "roughness is new");
+}

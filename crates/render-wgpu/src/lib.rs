@@ -930,15 +930,18 @@ fn render(
                             pixels: f64::from(h),
                         })
                         .collect();
-                    let world = |detail| {
+                    let mut tree = gpu.tree.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut world = |detail| {
                         let sources = gi_sources(gpu, scene, &draw_ids, &draw, detail, &eyes);
-                        gi::Scene::new(sources, r as f32, most)
+                        gi::Scene::new(sources, r as f32, most, &mut tree)
                     };
                     let world = {
                         let full = world(detail);
                         // Better with less hair than not at all.
-                        let less = || (detail == Detail::All).then(|| world(Detail::Mirrors))?;
-                        full.or_else(less)
+                        match full {
+                            None if detail == Detail::All => world(Detail::Mirrors),
+                            full => full,
+                        }
                     };
                     *too_big |= world.is_none();
                     world

@@ -270,7 +270,9 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             let part = |k: usize| (sum[k] / asset.mesh.colors.len() as f64 * 255.0) as u32;
             (0.25, part(0) | part(1) << 8 | part(2) << 16)
         } else {
-            (0.0, !0)
+            // Round in truth: see `Instance::edge`.
+            let strands = matches!(tag, Some("hair" | "fur"));
+            (if strands { crate::gpu::STRANDS } else { 0.0 }, !0)
         };
         let key = (material_key(scene, mat), asset.hash.as_str());
         let [coat, sheen, under] = finish_bits(mat);
@@ -396,8 +398,13 @@ pub enum LightKind {
         cos_inner: f64,
     },
     /// A rectangle: its centre, and the way from there to its right and top edge. Shines
-    /// along `y` x `x`.
-    Area { pos: DVec3, x: DVec3, y: DVec3 },
+    /// along `y` x `x`. One `unseen` lights things without showing in shiny ones.
+    Area {
+        pos: DVec3,
+        x: DVec3,
+        y: DVec3,
+        unseen: bool,
+    },
 }
 
 impl RenderLight {
@@ -538,6 +545,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                 lumens,
                 color,
                 shadows,
+                unseen,
             } => {
                 let pos = DVec3::from_array(*position);
                 let d2 = pos.distance_squared(center).max((0.25 * radius).powi(2));
@@ -547,6 +555,7 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
                         pos,
                         x: turn * DVec3::X * (w * 0.5),
                         y: turn * DVec3::Y * (h * 0.5),
+                        unseen: *unseen,
                     },
                     color: *color,
                     intensity: lumens / (std::f64::consts::PI * w * h),
@@ -1011,9 +1020,9 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
                 u.light_inner[i][0] = cos_inner as f32;
                 pos.as_vec3().extend(2.0).to_array()
             }
-            LightKind::Area { pos, x, y } => {
+            LightKind::Area { pos, x, y, unseen } => {
                 u.light_axis[i] = x.as_vec3().extend(0.0).to_array();
-                u.light_inner[i] = y.as_vec3().extend(0.0).to_array();
+                u.light_inner[i] = y.as_vec3().extend(f32::from(unseen)).to_array();
                 pos.as_vec3().extend(3.0).to_array()
             }
         };

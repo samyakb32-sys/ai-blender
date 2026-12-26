@@ -563,6 +563,7 @@ fn arriving(l: &gi::Lighting, light: &RenderLight, k: usize, x: Vec3) -> (Vec3, 
         pos,
         x: right,
         y: up,
+        ..
     } = light.kind
     {
         let to = pos.as_vec3() - x;

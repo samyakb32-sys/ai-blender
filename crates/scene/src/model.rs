@@ -604,6 +604,9 @@ pub enum Light {
         lumens: f64,
         color: [f64; 3],
         shadows: bool,
+        /// Shiny things do not show it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unseen: bool,
     },
 }
 

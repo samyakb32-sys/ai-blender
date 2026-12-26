@@ -257,3 +257,24 @@ fn other_files_have_the_changes_over_time_too() {
     let (_, warnings) = file(&rt, "s", "glb");
     assert!(warnings.to_string().contains("m.coat"), "{warnings}");
 }
+
+#[test]
+fn a_spot_can_be_turned_towards_places() {
+    let rt = new();
+    let spot = json!({"op":"light.spot","id":"spot","position":[0,4,0],"direction":[0,-1,0],"lumens":100,"angle_deg":40});
+    let keys =
+        json!({"op":"value.animate","id":"spot","keys":{"target":[[0,[0,0,0]],[10,[4,0,0]]]}});
+    good(&rt, "s", json!([spot, keys]), json!([]));
+    let half = 0.5f64.sqrt();
+    let turned = |f: i64| -> Vec<f64> {
+        let v = at(&rt, "s", f)["values"]["spot"]["direction"].clone();
+        let v: Vec<f64> = serde_json::from_value(v).unwrap();
+        let long = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        v.iter().map(|x| x / long).collect()
+    };
+    near(&json!(turned(0)), &[0.0, -1.0, 0.0]);
+    near(&json!(turned(10)), &[half, -half, 0.0]);
+    let bad = json!([{"op":"value.animate","id":"spot","keys":{"target":[[0,[0,4,0]]]}}]);
+    let v = ask(&rt, "s", bad, json!([]));
+    assert_eq!(v["ok"], false, "{v}");
+}

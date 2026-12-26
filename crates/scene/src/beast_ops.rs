@@ -130,7 +130,8 @@ fn plan(
             |usual: f64| ranged(cx, &field("seconds"), s.seconds.unwrap_or(usual), 600.0, id);
         let mut to = Vec::new();
         match &s.to {
-            None => {}
+            // Names have become points by now.
+            None | Some(p::Places::Of(_)) => {}
             Some(p::Places::One(q)) => to.push(vector(cx, &field("to"), *q, 1e5)?),
             Some(p::Places::Many(all)) => {
                 if all.is_empty() || all.len() > MAX_POINTS {
@@ -142,7 +143,7 @@ fn plan(
                 }
             }
         }
-        let face = match s.face {
+        let face = match s.face.as_ref().and_then(p::Spot::point) {
             None => None,
             Some(f) => {
                 let d = flat(vector(cx, &field("face"), f, 1e5)? - at);
@@ -237,7 +238,8 @@ fn plan(
         if time * fps > MAX_FRAMES as f64 {
             return Err(too_long(cx, id));
         }
-        let look = s.look.map(|q| vector(cx, &field("look"), q, 1e5));
+        let look = s.look.as_ref().and_then(p::Spot::point);
+        let look = look.map(|q| vector(cx, &field("look"), q, 1e5));
         out.push(Step {
             act,
             face,
@@ -388,8 +390,12 @@ pub(super) fn animal_move(
     let at = DVec3::new(sum.x, level, sum.z);
 
     let fps = frames_per_second(scene);
-    let steps = plan(cx, o, &beast, (at, facing), fps)?;
     let tall = beast.tall();
+    let steps = match super::spot_ops::placed(scene, cx, o, from, (at, facing), tall)? {
+        None => plan(cx, o, &beast, (at, facing), fps)?,
+        Some((o, of)) => plan(cx, &o, &beast, (at, facing), fps)
+            .map_err(|e| super::spot_ops::as_asked(e, &of))?,
+    };
     let tree = floor(scene, cx, o, &joints)?;
     let below = |q: DVec2, near: f64| -> Option<f64> {
         let top = near + 0.8 * tall;

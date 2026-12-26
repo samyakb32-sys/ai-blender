@@ -150,6 +150,8 @@ been recorded yet.
   is no ratio.
 - [Stage 6](results/stage6/summary.md): the first headless Blender (4.0.2) baseline, on `box_glb`, `edit100`,
   `plate20` and `skin120`.
+- [Speed against Blender 5.3](speed_vs_blender/README.md): opening, quick pictures, path tracing, falling blocks and
+  cloth in one running session each, where engine3d is faster and where it is not.
 
 ## Constraint tasks
 

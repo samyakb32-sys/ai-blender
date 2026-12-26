@@ -169,3 +169,73 @@ fn hair_skin_and_eyes_have_pictures_that_files_hold_once() {
     assert_eq!(v["error"]["code"], "DUPLICATE_ID", "{v}");
     assert_eq!(v["error"]["op_index"], 1, "{v}");
 }
+
+/// Named things instead of points: it finds the front of the chair, the seat and the faces.
+#[test]
+fn a_person_finds_things_by_name() {
+    let rt = rt();
+    let v = run(
+        &rt,
+        json!([
+            {"op":"model.create","id":"chair","kind":"chair","at":[3,0,1],"facing_deg":90},
+            {"op":"model.create","id":"desk","kind":"table","at":[0,0,-3]},
+            {"op":"character.create","id":"ann","sex":"female","height":1.7,"at":[0,0,0]},
+            {"op":"character.create","id":"bob","sex":"male","height":1.8,"at":[6,0,1],"facing_deg":-90},
+            {"op":"character.create","id":"cat","sex":"female","height":1.6,"at":[0,0,3]},
+            {"op":"character.move","character":"ann","steps":[
+                {"kind":"stand","seconds":0.5,"look":"bob"},
+                {"kind":"sit","seat":"chair","look":"bob","seconds":2}]},
+            {"op":"character.move","character":"cat","steps":[
+                {"kind":"walk","to":"desk"},{"kind":"stand","face":"bob"}]}
+        ]),
+        json!([]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(
+        v["warnings"].as_array().is_none_or(Vec::is_empty),
+        "{}",
+        v["warnings"]
+    );
+    let said = v["notes"].to_string();
+    assert!(said.contains("frames stand 0-15, walk 15-"), "{said}");
+    // From behind the chair, round it, onto it.
+    let way: Vec<[f64; 3]> = (0..400)
+        .step_by(5)
+        .map(|f| spot(&rt, "ann_hips", f))
+        .collect();
+    let low = way.iter().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+    assert!(
+        (low[0] - 3.0).abs() < 0.2 && (low[2] - 1.0).abs() < 0.08,
+        "{low:?}"
+    );
+    assert!(low[1] < 0.7, "{low:?}");
+    let through =
+        |q: &&[f64; 3]| q[1] > 0.8 && (q[0] - 2.85).abs() < 0.2 && (q[2] - 1.0).abs() < 0.2;
+    assert_eq!(way.iter().find(through), None);
+    // Up to the table, not into it.
+    let end = spot(&rt, "cat_hips", 400);
+    assert!(
+        end[0].abs() < 0.1 && end[2] > -2.6 && end[2] < -1.8,
+        "{end:?}"
+    );
+    let v = run(
+        &rt,
+        json!([{"op":"character.move","character":"bob","steps":[
+            {"kind":"sit","seat":"chair"},{"kind":"stand","look":"charlie"}]}]),
+        json!([]),
+    );
+    assert_eq!(v["error"]["code"], "UNKNOWN_NODE", "{v}");
+    assert_eq!(v["error"]["path"], "/ops/0/steps/1/look");
+    let v = run(
+        &rt,
+        json!([{"op":"character.move","character":"bob","steps":[
+            {"kind":"sit","seat":"desk"},{"kind":"walk","speed":90}]}]),
+        json!([]),
+    );
+    assert!(
+        v["error"]["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/ops/0/steps/")),
+        "{v}"
+    );
+}

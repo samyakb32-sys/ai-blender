@@ -2,13 +2,14 @@
 
 use super::skin_ops::normalise;
 use super::MAX_TRACK_KEYS;
-use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, unknown, Changes, Ctx};
+use super::{finite, finite3, new_id, new_id_at, require, set_trs, suggest, Changes, Ctx};
 use crate::model::{
     Finish, Kind, Material, MeshAsset, Moves, Node, Scene, Skin, TextureAsset, Track, Trs,
     MAX_JOINTS, TICKS_PER_FRAME,
 };
 use crate::ops::{attach, AssetLoader};
 use base64::Engine as _;
+use copy_ops::{Tree, Way};
 use engine3d_geometry::bevel::{bevel, BevelError};
 use engine3d_geometry::csg::{self, BoolOp, CsgError};
 use engine3d_geometry::{select, Mesh};
@@ -27,6 +28,8 @@ pub(super) mod bake_ops;
 mod beast_ops;
 #[path = "break_ops.rs"]
 pub(super) mod break_ops;
+#[path = "copy_ops.rs"]
+pub(super) mod copy_ops;
 #[path = "decal_ops.rs"]
 pub(super) mod decal_ops;
 #[path = "draw_ops.rs"]
@@ -71,6 +74,8 @@ pub(super) mod shape_ops;
 pub(super) mod soft_ops;
 #[path = "speak_ops.rs"]
 pub(super) mod speak_ops;
+#[path = "spot_ops.rs"]
+mod spot_ops;
 #[path = "stand_ops.rs"]
 pub mod stand_ops;
 #[path = "svg_ops.rs"]
@@ -742,68 +747,43 @@ pub(super) fn mesh_boolean(
 }
 
 /// A node that can be copied by itself: without children or a skin.
-fn single_node(scene: &Scene, cx: &Ctx, id: &str, what: &str) -> Result<Arc<Node>, ErrorInfo> {
-    let src = scene
-        .nodes
-        .get(id)
-        .cloned()
-        .ok_or_else(|| unknown(scene, cx, "id", id, Kind::Node))?;
-    if !src.children.is_empty() {
-        let m = format!("node '{id}' has children; {what} copy single nodes");
-        return Err(cx.err(ErrorCode::HasChildren, "id", m).with_id(id));
-    }
-    if src.skin.is_some() {
-        let m = format!(
-            "node '{id}' is skinned; a skinned mesh follows its joints, so copies would overlap"
-        );
-        return Err(cx
-            .err(ErrorCode::InvalidValue, "id", m)
-            .with_id(id)
-            .with_hint("Pattern the joints' root node instead, or build one skin per copy."));
-    }
-    Ok(src)
-}
-
 pub(super) fn node_pattern(
     scene: &mut Scene,
     cx: &Ctx,
     o: &p::NodePattern,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    let src = single_node(scene, cx, &o.id, "patterns")?;
+    let tree = Tree::of(scene, cx, &o.id)?;
     if let Pattern::Formula(of) = &o.pattern {
-        return node_swarm(scene, cx, o, of, &src, ch);
+        return node_swarm(scene, cx, o, of, &tree, ch);
     }
     let mats = pattern_matrices(cx, "pattern", &o.pattern)?;
+    tree.room_for(cx, "pattern", mats.len())?;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
-    let t = DVec3::from_array(src.local.translation);
-    let r = DQuat::from_array(src.local.rotation);
     let mut all = vec![o.id.clone()];
+    let mut first = None;
     for (i, m) in mats.iter().enumerate() {
         if i == 0 && *m == DMat4::IDENTITY {
             continue; // the original
         }
+        let way = Way {
+            at: *m,
+            turn: m.to_scale_rotation_translation().1,
+            scale: DVec3::ONE,
+            flip: None,
+        };
         if i == 0 && matches!(o.pattern, Pattern::Path { .. }) {
-            // The original goes to the beginning of the path.
-            let (_, pr, _) = m.to_scale_rotation_translation();
-            let mut n = (*src).clone();
-            n.local.translation = finite3(cx, "pattern", m.transform_point3(t).to_array())?;
-            n.local.rotation = (pr * r).normalize().to_array();
-            scene.nodes.insert(o.id.clone(), Arc::new(n));
-            ch.update(&o.id);
+            // The original goes to the beginning of the path, once the others are made.
+            first = Some(way);
             continue;
         }
         let id = format!("{prefix}_{i}");
-        new_id_at(scene, cx, "prefix", &id)?;
-        let (_, pr, _) = m.to_scale_rotation_translation();
-        let mut n = (*src).clone();
-        n.local.translation = finite3(cx, "pattern", m.transform_point3(t).to_array())?;
-        n.local.rotation = (pr * r).normalize().to_array();
-        n.children = Vec::new();
-        scene.nodes.insert(id.clone(), Arc::new(n));
-        attach(scene, &id, src.parent.as_deref());
-        ch.create(&id);
+        tree.copy(scene, cx, ("prefix", &id), &way, ch)?;
         all.push(id);
+    }
+    if let Some(way) = first {
+        tree.shift(scene, cx, "pattern", &way)?;
+        ch.update(&o.id);
     }
     if let Some(on) = &o.on {
         stand_ops::settle(scene, cx, &all, on, Some(0.0), ch)?;
@@ -818,7 +798,7 @@ fn node_swarm(
     cx: &Ctx,
     o: &p::NodePattern,
     of: &p::FormulaPattern,
-    src: &Arc<Node>,
+    tree: &Tree,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let play = of.from.is_some() || of.to.is_some();
@@ -836,34 +816,40 @@ fn node_swarm(
     let fps = physics_ops::frames_per_second(scene);
     let swarm = formula_ops::swarm(cx, &o.id, "pattern", of, shown, fps)?;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
-    let t = DVec3::from_array(src.local.translation);
-    let r = DQuat::from_array(src.local.rotation);
-    let s = DVec3::from_array(src.local.scale);
+    tree.room_for(cx, "pattern/count", of.count as usize)?;
+    let old = tree.root.local;
+    let t = DVec3::from_array(old.translation);
+    let r = DQuat::from_array(old.rotation);
+    let s = DVec3::from_array(old.scale);
     let mut all = Vec::new();
+    let mut first = None;
     for i in 0..of.count as usize {
         let id = if i == 0 {
             o.id.clone()
         } else {
             format!("{prefix}_{i}")
         };
-        let mut n = (**src).clone();
-        n.local.translation = (t + swarm.at[0][i]).to_array();
-        n.local.rotation = (swarm.turn[0][i] * r).normalize().to_array();
-        n.local.scale = (s * swarm.scale[0][i]).to_array();
+        let place = Trs {
+            translation: (t + swarm.at[0][i]).to_array(),
+            rotation: (swarm.turn[0][i] * r).normalize().to_array(),
+            scale: (s * swarm.scale[0][i]).to_array(),
+        };
+        let way = Way::between(&old, &place);
         if i == 0 {
-            scene.nodes.insert(id.clone(), Arc::new(n));
-            ch.update(&id);
+            first = Some(way);
         } else {
-            new_id_at(scene, cx, "prefix", &id)?;
-            n.children = Vec::new();
-            scene.nodes.insert(id.clone(), Arc::new(n));
-            attach(scene, &id, src.parent.as_deref());
-            ch.create(&id);
-        }
-        if play {
-            swarm.play(scene, (&id, i), from, (t, r, s));
+            tree.copy(scene, cx, ("prefix", &id), &way, ch)?;
         }
         all.push(id);
+    }
+    if let Some(way) = first {
+        tree.shift(scene, cx, "pattern", &way)?;
+        ch.update(&o.id);
+    }
+    for (i, id) in all.iter().enumerate() {
+        if play {
+            swarm.play(scene, (id, i), from, (t, r, s));
+        }
     }
     if let Some(on) = &o.on {
         stand_ops::settle(scene, cx, &all, on, Some(0.0), ch)?;

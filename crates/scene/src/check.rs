@@ -667,7 +667,48 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
             ops.sort_by(|a, b| a.name().cmp(b.name()));
             ops
         };
-        if low > TOL {
+        // Let down it would end in what stands below, and is too wide to lie on it, or a lamp: a
+        // ceiling, not a cup over a table.
+        let glows = members.iter().any(|&i| {
+            let m = scene.nodes[items[i].id].material.as_ref();
+            let m = m.and_then(|m| scene.materials.get(m));
+            m.is_some_and(|m| m.emissive.iter().any(|e| *e > 0.0))
+        });
+        let over = |dy: f64| {
+            let mut blocked = false;
+            for &i in members {
+                let mut b = items[i].bounds;
+                (b.min.y, b.max.y) = (b.min.y + dy, b.max.y + dy);
+                for o in (0..n).filter(|k| !members.contains(k)) {
+                    let o = &items[o].bounds;
+                    if overlap(&b, o).min_element() <= TOL {
+                        continue;
+                    }
+                    let held = b.min.x >= o.min.x - TOL
+                        && b.max.x <= o.max.x + TOL
+                        && b.min.z >= o.min.z - TOL
+                        && b.max.z <= o.max.z + TOL;
+                    if held && !glows {
+                        return false;
+                    }
+                    blocked = true;
+                }
+            }
+            blocked
+        };
+        if low > TOL && over(-low) {
+            issues.push(Issue {
+                code: "FLOATING".into(),
+                severity: Severity::Info,
+                message: format!(
+                    "{} {:.3} m above the floor (y = {floor}) over other things, without touching any: fine for a ceiling or a lamp",
+                    plural(&names, "hangs", "touching each other hang"),
+                    low,
+                ),
+                fix: vec![],
+                nodes: names,
+            });
+        } else if low > TOL {
             // Constraints set every member's height: it hangs there on purpose.
             let held = members.iter().all(|&i| under(&lifted, items[i].id));
             issues.push(Issue {

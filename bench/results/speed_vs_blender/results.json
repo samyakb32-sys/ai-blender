@@ -1,0 +1,281 @@
+{
+ "kitchen: open the scene": {
+  "ours": {
+   "ready": 0.1791,
+   "times": [
+    1.2285,
+    0.0941,
+    0.0942,
+    0.099,
+    0.1062
+   ]
+  },
+  "blender": {
+   "ready": 0.1736,
+   "times": [
+    4.5541,
+    5.1818,
+    5.1751,
+    5.1302
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "kitchen: first quick picture": {
+  "ours": {
+   "ready": 0.1791,
+   "times": [
+    1.2285,
+    0.0941,
+    0.0942,
+    0.099,
+    0.1062
+   ]
+  },
+  "blender": {
+   "ready": 0.1736,
+   "times": [
+    4.5541,
+    5.1818,
+    5.1751,
+    5.1302
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "kitchen: change one thing, quick picture": {
+  "ours": {
+   "ready": 0.1791,
+   "times": [
+    1.2285,
+    0.0941,
+    0.0942,
+    0.099,
+    0.1062
+   ]
+  },
+  "blender": {
+   "ready": 0.1736,
+   "times": [
+    4.5541,
+    5.1818,
+    5.1751,
+    5.1302
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "kitchen: the same with bounced light and traced shadows (`high`; Eevee as above)": {
+  "ours": {
+   "ready": 0.1772,
+   "times": [
+    3.1087,
+    1.9009,
+    1.8881
+   ]
+  },
+  "blender": {
+   "ready": 0.1736,
+   "times": [
+    4.5541,
+    5.1818,
+    5.1751,
+    5.1302
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "kitchen: change one thing, path traced, 32 samples, noise removed": {
+  "ours": {
+   "ready": 0.1767,
+   "times": [
+    8.9614,
+    7.6587,
+    7.5906
+   ]
+  },
+  "blender": {
+   "ready": 0.1742,
+   "times": [
+    9.5027,
+    9.2727,
+    9.3086
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "2000 objects: open the scene": {
+  "ours": {
+   "ready": 0.0121,
+   "times": [
+    2.3076,
+    1.0422,
+    1.0471,
+    1.0277,
+    1.039
+   ]
+  },
+  "blender": {
+   "ready": 0.2131,
+   "times": [
+    12.9194,
+    11.563,
+    11.4848,
+    11.4996
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "2000 objects: first quick picture": {
+  "ours": {
+   "ready": 0.0121,
+   "times": [
+    2.3076,
+    1.0422,
+    1.0471,
+    1.0277,
+    1.039
+   ]
+  },
+  "blender": {
+   "ready": 0.2131,
+   "times": [
+    12.9194,
+    11.563,
+    11.4848,
+    11.4996
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "2000 objects: change one thing, quick picture": {
+  "ours": {
+   "ready": 0.0121,
+   "times": [
+    2.3076,
+    1.0422,
+    1.0471,
+    1.0277,
+    1.039
+   ]
+  },
+  "blender": {
+   "ready": 0.2131,
+   "times": [
+    12.9194,
+    11.563,
+    11.4848,
+    11.4996
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "2000 objects: the same with bounced light and traced shadows (`high`; Eevee as above)": {
+  "ours": {
+   "ready": 0.0127,
+   "times": [
+    8.5138,
+    6.9125,
+    6.9496
+   ]
+  },
+  "blender": {
+   "ready": 0.2131,
+   "times": [
+    12.9194,
+    11.563,
+    11.4848,
+    11.4996
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "2000 objects: change one thing, path traced, 32 samples, noise removed": {
+  "ours": {
+   "ready": 0.0126,
+   "times": [
+    14.8717,
+    13.4899,
+    13.5031
+   ]
+  },
+  "blender": {
+   "ready": 0.2279,
+   "times": [
+    6.3666,
+    6.1001,
+    6.1004
+   ],
+   "version": "5.3.1"
+  }
+ },
+ "tower of 39 blocks, 60 frames": {
+  "ours": {
+   "times": [
+    0.094,
+    0.0927,
+    0.0943,
+    0.0936,
+    0.0925
+   ]
+  },
+  "blender": {
+   "times": [
+    0.18,
+    0.1802,
+    0.1823,
+    0.1765,
+    0.1754
+   ],
+   "ends": [
+    28,
+    28,
+    28,
+    28,
+    28
+   ]
+  }
+ },
+ "cloth 60 x 60, 60 frames, folds touch": {
+  "ours": {
+   "times": [
+    5.2397,
+    5.2768,
+    5.3147
+   ]
+  },
+  "blender": {
+   "times": [
+    12.6332,
+    12.4051,
+    12.3644
+   ],
+   "ends": [
+    0.359,
+    0.359,
+    0.359
+   ]
+  }
+ },
+ "cloth 60 x 60, 60 frames, folds pass through each other in Blender": {
+  "ours": {
+   "times": [
+    5.2397,
+    5.2768,
+    5.3147
+   ]
+  },
+  "blender": {
+   "times": [
+    4.0064,
+    3.9758,
+    3.9726
+   ],
+   "ends": [
+    0.126,
+    0.126,
+    0.126
+   ]
+  }
+ }
+}

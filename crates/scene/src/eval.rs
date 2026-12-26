@@ -267,9 +267,22 @@ pub fn inspect(
     hash: &str,
     req: &p::InspectRequest,
 ) -> Result<p::InspectReport, p::ErrorInfo> {
+    let mut spelled: Vec<String> = Vec::new();
     if let Some(ids) = &req.nodes {
+        for name in ids {
+            let some = crate::ops::meant(scene, name);
+            let some = if some.is_empty() {
+                vec![name.clone()]
+            } else {
+                some
+            };
+            spelled.extend(some);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        spelled.retain(|id| seen.insert(id.clone()));
         for (i, id) in ids.iter().enumerate() {
-            if !scene.nodes.contains_key(id) {
+            let some = crate::ops::meant(scene, id);
+            if !some.iter().any(|n| scene.nodes.contains_key(n)) {
                 let mut e =
                     p::ErrorInfo::new(p::ErrorCode::UnknownNode, format!("no node named '{id}'"))
                         .with_path(format!("/nodes/{i}"))
@@ -284,7 +297,7 @@ pub fn inspect(
         None => Vec::new(),
     };
     let only = req.heights.as_ref().map(|_| Vec::new());
-    let wanted = req.nodes.as_ref().or(only.as_ref());
+    let wanted = req.nodes.as_ref().map(|_| &spelled).or(only.as_ref());
     let ids: Vec<&str> = match wanted {
         Some(ids) => ids.iter().map(String::as_str).collect(),
         None => scene.nodes_in_order(),

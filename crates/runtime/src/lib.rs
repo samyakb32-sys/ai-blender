@@ -48,6 +48,8 @@ pub struct Config {
     pub max_render_size: u32,
     /// Most images one render output may produce.
     pub max_images_per_request: usize,
+    /// Told every few seconds how far a film is.
+    pub progress: Option<fn(&str)>,
 }
 
 impl Default for Config {
@@ -60,6 +62,7 @@ impl Default for Config {
             max_artifact_bytes: 512 << 20,
             max_render_size: 8192,
             max_images_per_request: 1024,
+            progress: None,
         }
     }
 }

@@ -1314,5 +1314,30 @@ pub fn room(k: &mut Kit, o: &Look, notes: &mut Notes) {
     own.door(k, &p, "door", trim, brass, q, 0.0, door);
     skirting(k, [w / 2.0 - 0.008, -d / 2.0], [w / 2.0 - 0.008, q - 0.52]);
     skirting(k, [w / 2.0 - 0.008, q + 0.52], [w / 2.0 - 0.008, d / 2.0]);
-    notes.moves.push(format!("the floor is y = 0; no ceiling, and open at the front (+Z); on the side of -X a window {ww:.2} m wide and {wh:.2} m high from y = {y0:.2} m, centred at z = 0; `{{}}_door` on the side of +X opens into the room by turning about Y to -90 degrees"));
+    if o.ceiling {
+        let g = k.group("ceiling", 0, [0.0, h, 0.0]);
+        let white = k.paint(Paint::new("ceiling", [0.80, 0.79, 0.77], 0.9));
+        let lid = block([w + 2.0 * t, 0.12, d + 2.0 * t], 0.0);
+        k.add(g, white, lid, at(0.0, 0.06, 0.0));
+    }
+    if o.front {
+        let g = k.group("front", 0, [0.0, 0.0, d / 2.0]);
+        k.add(
+            g,
+            wall,
+            block([w + 2.0 * t, h, t], 0.0),
+            at(0.0, h / 2.0, t / 2.0),
+        );
+        let base = block([w, 0.10, 0.016], 0.004);
+        k.add(g, trim, base, at(0.0, 0.05, -0.008));
+    }
+    let above = match o.ceiling {
+        true => "its ceiling is `{}_ceiling`",
+        false => "no ceiling",
+    };
+    let ahead = match o.front {
+        true => "its front wall is `{}_front`: hide it to look in from +Z",
+        false => "open at the front (+Z)",
+    };
+    notes.moves.push(format!("the floor is y = 0; {above}, and {ahead}; on the side of -X a window {ww:.2} m wide and {wh:.2} m high from y = {y0:.2} m, centred at z = 0; `{{}}_door` on the side of +X opens into the room by turning about Y to -90 degrees"));
 }

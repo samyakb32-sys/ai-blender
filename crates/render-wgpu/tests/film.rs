@@ -362,3 +362,92 @@ fn words_are_heard_when_they_are_said() {
     let e = r.error.expect("no such voice");
     assert!(e.path.unwrap().ends_with("/voice"), "{}", e.message);
 }
+
+#[test]
+fn a_draft_is_small_and_held_but_as_long_as_the_real_one() {
+    let Some(rt) = stage() else { return };
+    let shots = json!([{"camera":"near","from":0,"to":29},{"color":[0,0,1],"seconds":0.5}]);
+    let real = film(&rt, json!({"size":[96,64],"shots":shots}));
+    let draft = film(
+        &rt,
+        json!({"size":[96,64],"shots":shots,"draft":true,"look":{"quality":"high","motion_blur":0.5}}),
+    );
+    let (a, b) = (real.film.clone().unwrap(), draft.film.clone().unwrap());
+    assert_eq!((a.seconds, a.pictures), (b.seconds, b.pictures));
+    // A third of the thirty pictures, at half the width.
+    assert_eq!(draft.render.as_ref().unwrap().images, 10);
+    let sheet = |o: &engine3d_protocol::OutputResult| {
+        let a = o.artifacts.iter().find(|a| a.mime == "image/png").unwrap();
+        let png = rt.artifact(&a.id).unwrap().bytes.to_vec();
+        u32::from_be_bytes(png[16..20].try_into().unwrap())
+    };
+    assert!(
+        sheet(&draft) <= sheet(&real),
+        "{} {}",
+        sheet(&draft),
+        sheet(&real)
+    );
+}
+
+#[test]
+fn titles_stand_where_they_are_told() {
+    let Some(rt) = stage() else { return };
+    // Where the words are on a black picture: left, right, top, bottom as shares of it.
+    let seen = |title: Value| {
+        let r = film(
+            &rt,
+            json!({"size":[320,180],"shots":[{"color":[0,0,0],"seconds":0.2,"titles":[title]}]}),
+        );
+        assert!(r.error.is_none(), "{:?}", r.error);
+        let a = r.artifacts.iter().find(|a| a.mime == "image/png").unwrap();
+        let png = rt.artifact(&a.id).unwrap().bytes.to_vec();
+        let mut d = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut px = vec![0; d.output_buffer_size().unwrap()];
+        let i = d.next_frame(&mut px).unwrap();
+        let n = i.color_type.samples();
+        let mut b = [1.0f64, 0.0, 1.0, 0.0];
+        for (k, c) in px[..i.buffer_size()].chunks_exact(n).enumerate() {
+            // The sheet shows a lone shot three times, side by side.
+            let wide = i.width as usize / 3;
+            if c[0] > 100 && k % (i.width as usize) < wide {
+                let x = (k % i.width as usize) as f64 / wide as f64;
+                let y = (k / i.width as usize) as f64 / f64::from(i.height);
+                b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
+            }
+        }
+        b
+    };
+    let t = |more: Value| {
+        let mut t = json!({"text":"Hello","fade":0,"size":0.12});
+        t.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        t
+    };
+    let b = seen(t(json!({"at":[0.1,0.8],"align":"left"})));
+    assert!(
+        (b[0] - 0.1).abs() < 0.03 && (0.7..0.9).contains(&b[2]) && b[3] < 0.95,
+        "{b:?}"
+    );
+    let b = seen(t(json!({"at":[0.9,0.2],"align":"right"})));
+    assert!((b[1] - 0.9).abs() < 0.03 && b[3] < 0.35, "{b:?}");
+    let b = seen(t(json!({"at":[0.3,0.5]})));
+    assert!(((b[0] + b[1]) / 2.0 - 0.3).abs() < 0.03, "{b:?}");
+    let b = seen(t(json!({"place":"bottom","align":"left"})));
+    assert!((b[0] - 0.06).abs() < 0.03 && b[2] > 0.7, "{b:?}");
+    for (title, path) in [
+        (json!({"at":[1.2,0.5]}), "/at"),
+        (json!({"at":[0.99,0.5],"align":"left"}), "/at"),
+        (json!({"at":[0.5,0.5],"place":"top"}), "/at"),
+        (json!({"align":"up"}), "/align"),
+    ] {
+        let r = film(
+            &rt,
+            json!({"shots":[{"color":[0,0,0],"titles":[t(title)]}]}),
+        );
+        let e = r.error.unwrap();
+        assert!(e.path.as_ref().unwrap().ends_with(path), "{e:?}");
+    }
+}

@@ -18,7 +18,7 @@ struct Frame {
     camera_pos: vec4<f32>,
     // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
     // w = 2: spot light at xyz (cone in light_axis, light_inner; there y: 1 for a fire, 2 for the moon);
-    // w = 3: area light with its centre at xyz (sides in light_axis, light_inner)
+    // w = 3: area light with its centre at xyz (sides in light_axis, light_inner; w there: 1 for one not mirrored)
     light_dir: array<vec4<f32>, 16>,
     // rgb: colour * lux (point: candela, area: cd/m2) * exposure; w: point light range (0:
     // unlimited), or an area light's layer in gi_panels + 1 (0: none)
@@ -395,13 +395,14 @@ fn environment(d: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 // Analytic fit of the split-sum DFG term (Karis, "Physically Based Shading on Mobile").
-fn env_brdf(f0: vec3<f32>, rough: f32, n_dot_v: f32) -> vec3<f32> {
+// `edge`: what is left of white light mirrored at a flat angle.
+fn env_brdf(f0: vec3<f32>, edge: f32, rough: f32, n_dot_v: f32) -> vec3<f32> {
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
     let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
     let r = rough * c0 + c1;
     let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
-    return f0 * ab.x + ab.y;
+    return f0 * ab.x + edge * ab.y;
 }
 
 // Shade::at in clouds.rs.
@@ -922,6 +923,8 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let clear = f32(in.object_id >> 24u) / 255.0;
     let dielectric = select(0.04, f32((in.object_id >> 17u) & 127u) / 255.0, clear > 0.0);
     let f0 = mix(vec3<f32>(dielectric), s.base.rgb, s.metallic);
+    // Strips of hair stand for round hairs, which are never seen edge-on: `Instance::edge`.
+    let edge = select(1.0, 0.15, in.ground > 0.05 && in.ground < 0.15);
     let diffuse_color = s.base.rgb * (1.0 - s.metallic) * (1.0 - clear);
 
     // Traced reflections and glass, which hold the area lights if the surface is smooth.
@@ -984,12 +987,13 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             let f = f0 + (1.0 - f0) * total.y / max(total.x, 1e-4);
             var share = panel_share(i, in.world_pos, turn);
             var got = (1.0 - f) * solid_color * share;
-            if (!mirrors_panels) {
+            let mirrored = frame.light_inner[i].w < 0.5;
+            if (!mirrors_panels && mirrored) {
                 let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
                 got = got + f * total.x * panel_share(i, in.world_pos, m * turn);
             }
             got = got * below + sheen * (sheen_e * share * (1.0 - coat_f));
-            if (coat > 0.0 && !coat_mirrors) {
+            if (coat > 0.0 && !coat_mirrors && mirrored) {
                 let at = vec2<f32>(coat_rough, sqrt(1.0 - min(coat_v, 1.0))) * 31.0;
                 let c = area_look_up(at, 0);
                 let total = area_look_up(at, 32);
@@ -1067,11 +1071,11 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         let n_dot_h = max(dot(n, h), 0.0);
         let v_dot_h = max(dot(v, h), 0.0);
         let grazing = pow(1.0 - v_dot_h, 5.0);
-        let f = f0 + (1.0 - f0) * grazing;
+        let f = f0 + (max(vec3<f32>(edge), f0) - f0) * grazing;
         // In a mirror the flames themselves are seen, not the lamp in them.
         let mark = select(0.0, frame.light_inner[i].y, ld.w < 1.5 && (in.object_id >> 16u) > 0u);
         let flames = mark == 1.0 || (mark == 2.0 && max(f0.r, max(f0.g, f0.b)) > 0.5);
-        let spec = highlight(a2, n_dot_h, n_dot_l, n_dot_v) * f * select(1.0, 0.0, flames && s.rough < 0.08);
+        let spec = highlight(select(a2, max(a2, 0.1), edge < 1.0), n_dot_h, n_dot_l, n_dot_v) * f * select(1.0, 0.0, flames && s.rough < 0.08);
         let diff = (1.0 - f) * solid_color / PI;
         var shade = atten;
         if (ld.w < 0.5) {
@@ -1133,7 +1137,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     }
     let spec_occ = clamp(pow(n_dot_v + s.occlusion, exp2(-16.0 * s.rough - 1.0)) - 1.0 + s.occlusion, 0.0, 1.0);
     var ambient = solid_color * irradiance * s.occlusion
-                + prefiltered * env_brdf(f0, s.rough, n_dot_v) * spec_occ;
+                + prefiltered * env_brdf(f0, edge, s.rough, n_dot_v) * spec_occ;
     if (under) {
         ambient = ambient + diffuse_color * p.rgb * ((1.0 - f0) * s.occlusion);
     }
@@ -1146,7 +1150,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         if (p.a > 0.0 && !under && clear == 0.0) {
             seen = p.rgb;
         }
-        ambient = ambient + coat * seen * env_brdf(vec3<f32>(0.04), coat_rough, coat_v) * spec_occ;
+        ambient = ambient + coat * seen * env_brdf(vec3<f32>(0.04), 1.0, coat_rough, coat_v) * spec_occ;
     }
 
     var o: Shaded;
@@ -1181,7 +1185,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     }
     if (on_photo) {
         open = open + (diffuse_color * environment(n, 1.0)
-            + environment(r, s.rough) * env_brdf(f0, s.rough, n_dot_v)) * frame.env.x;
+            + environment(r, s.rough) * env_brdf(f0, edge, s.rough, n_dot_v)) * frame.env.x;
         o.hdr = o.hdr / max(open, vec3<f32>(1e-6));
     }
     if (in.ground > 0.5) {

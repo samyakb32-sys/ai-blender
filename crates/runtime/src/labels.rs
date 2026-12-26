@@ -1,7 +1,7 @@
 //! Labels that point at things, drawn on the finished picture.
 
 use crate::titles::{blur, draw, laid_out, stored};
-use engine3d_geometry::Aabb;
+use engine3d_geometry::{text::Align, Aabb};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use engine3d_scene::model::Camera;
 use engine3d_scene::{Pose, Scene};
@@ -323,7 +323,7 @@ impl Plan {
                     return Err(bad(at("/side"), m));
                 }
             });
-            let (outlines, letter) = laid_out(&l.text, letter, w * 0.32, h * 0.5)
+            let (outlines, letter) = laid_out(&l.text, letter, w * 0.32, h * 0.5, Align::Center)
                 .map_err(|(field, m)| bad(at(field), m))?;
             let all = || outlines.iter().flatten();
             let lo = all().fold(DVec2::MAX, |m, q| m.min(*q));

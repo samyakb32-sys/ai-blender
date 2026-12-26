@@ -124,6 +124,8 @@ pub enum Op {
     NodeDelete(NodeDelete),
     #[serde(rename = "node.make_unique")]
     NodeMakeUnique(NodeMakeUnique),
+    #[serde(rename = "node.copy")]
+    NodeCopy(NodeCopy),
     #[serde(rename = "node.pattern")]
     NodePattern(NodePattern),
     #[serde(rename = "node.scatter")]
@@ -277,6 +279,7 @@ impl Op {
             Op::MeshDelete(_) => "mesh.delete",
             Op::RenderSettings(_) => "render.settings",
             Op::SceneImport(_) => "scene.import",
+            Op::NodeCopy(_) => "node.copy",
             Op::NodePattern(_) => "node.pattern",
             Op::NodeScatter(_) => "node.scatter",
             Op::PhysicsSimulate(_) => "physics.simulate",
@@ -2296,8 +2299,58 @@ pub struct NodeMove {
     pub steers: Option<Vec<String>>,
 }
 
-/// Copy a node into a pattern. Copies share its mesh and material, have the same
-/// parent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).
+/// Copy a node with everything below it: a table with its plates, a car, a person, a lamp with
+/// its light. The copy shares meshes and materials, moves the same way over time, and hangs on
+/// the same parent. Its parts are named after it: a `cup` with `cup_handle` copied `to`
+/// `mug` has `mug_handle`; a part `spoon` becomes `mug_spoon`. A copied person or animal is one of its
+/// own (`character.move` and all). For rows, rings and grids: `node.pattern`; for many here and
+/// there: `node.scatter`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeCopy {
+    #[serde(alias = "node", alias = "from", alias = "source")]
+    pub id: String,
+    /// The ID of the copy.
+    #[serde(alias = "new_id", alias = "as", alias = "name")]
+    pub to: String,
+    /// How far from the node (or from its mirror image) the copy is.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "offset",
+        alias = "move"
+    )]
+    pub by: Option<Vec3>,
+    /// The copy as in a mirror: a left shoe from a right one, the other wing. The mirror stands
+    /// across this axis, at `plane`; it mirrors all below as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Axis>,
+    /// Where the mirror stands on its axis, seen from the node's parent. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<f64>,
+    /// Where the copy is, seen from its parent. Default: where the node is.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "at",
+        alias = "position"
+    )]
+    pub translation: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Quat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_axis_angle_deg: Option<Quat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+    /// Stands the copy on this node, or on the highest of several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
+}
+
+/// Copy a node, with all below it, into a pattern. Copies share meshes and materials, move as
+/// it does, have the same parent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodePattern {
@@ -2373,10 +2426,14 @@ pub struct MaterialCreate {
     pub ior: Option<f64>,
     /// A layer of clear lacquer on top, 0..1: car paint, varnished wood, glazed pottery, wet
     /// things. Default 0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "clearcoat")]
     pub coat: Option<f64>,
     /// How rough that layer is, 0..1, default 0.03.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "clearcoat_roughness"
+    )]
     pub coat_roughness: Option<f64>,
     /// Linear colour of the soft light at the edges of cloth: velvet, satin, felt, fuzz.
     /// Default black: none.
@@ -3087,9 +3144,13 @@ pub struct MaterialUpdate {
     pub transmission: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ior: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "clearcoat")]
     pub coat: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "clearcoat_roughness"
+    )]
     pub coat_roughness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheen: Option<Vec3>,
@@ -3204,6 +3265,10 @@ pub struct NodeCreate {
     /// seen from above. The y in `translation` is then how far above it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Names>,
+    /// Makes it a group of these nodes, and what is below them: `["table", "chair_*"]`. They stay
+    /// where they are in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<Names>,
 }
 
 /// Value that may be explicitly cleared with JSON `null`.
@@ -3486,6 +3551,10 @@ pub struct LightArea {
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    /// Whether shiny things show its bright shape. Default true; false for a light that only
+    /// brightens, without a white patch in a table top, a screen or glasses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflections: Option<bool>,
 }
 
 /// Persistent constraint: keep `node` resting on top of `target`. The node's bounding box
@@ -3960,6 +4029,52 @@ pub enum ModelKind {
     Shop,
     Barn,
     Room,
+    #[serde(alias = "bar")]
+    Counter,
+    Kitchen,
+    #[serde(alias = "refrigerator")]
+    Fridge,
+    #[serde(alias = "oven")]
+    Stove,
+    WashingMachine,
+    #[serde(alias = "basin")]
+    Washbasin,
+    Toilet,
+    #[serde(alias = "bath")]
+    Bathtub,
+    #[serde(alias = "tv")]
+    Television,
+    Laptop,
+    #[serde(alias = "smartphone")]
+    Phone,
+    #[serde(alias = "mug")]
+    Cup,
+    #[serde(alias = "tumbler")]
+    Glass,
+    Bottle,
+    Plate,
+    Bowl,
+    Tray,
+    #[serde(alias = "flowers")]
+    Vase,
+    #[serde(alias = "plant")]
+    PottedPlant,
+    Book,
+    #[serde(alias = "picture_frame")]
+    Picture,
+    Clock,
+    #[serde(alias = "carpet")]
+    Rug,
+    #[serde(alias = "cushion")]
+    Pillow,
+    #[serde(alias = "ceiling_lamp")]
+    PendantLamp,
+    #[serde(alias = "trash_can")]
+    Bin,
+    Fence,
+    TrafficLight,
+    #[serde(alias = "umbrella")]
+    Parasol,
 }
 
 /// Where a decal is seen from, in the node's own axes.
@@ -4338,6 +4453,12 @@ pub struct ModelCreate {
     /// windows of a house are lit. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lit: Option<bool>,
+    /// A room only: true closes it above. The ceiling is a node of its own, `{id}_ceiling`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<bool>,
+    /// A room only: true gives it its fourth wall, at +Z: `{id}_front`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_wall: Option<bool>,
     /// Which books stand on a shelf, which windows are lit. Default: from the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -4512,6 +4633,7 @@ pub enum ShoeKind {
 #[serde(deny_unknown_fields)]
 pub struct CharacterMove {
     /// The skinned mesh node, its hips joint, or a group that holds either.
+    #[serde(alias = "id")]
     pub character: String,
     /// One after the other.
     pub steps: Vec<MoveStep>,
@@ -4540,6 +4662,7 @@ pub struct CharacterMove {
 #[serde(deny_unknown_fields)]
 pub struct CharacterPlay {
     /// The skinned mesh node, its hips joint, or a group that holds either.
+    #[serde(alias = "id")]
     pub character: String,
     /// File under the asset root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4585,6 +4708,7 @@ pub struct CharacterPlay {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CharacterSpeak {
+    #[serde(alias = "id")]
     pub character: String,
     /// The words, in English or Hindi (Devanagari). Other languages: as they sound, in Latin
     /// letters, or only the recording.
@@ -4663,6 +4787,7 @@ pub struct JointsSwing {
 #[serde(deny_unknown_fields)]
 pub struct CharacterHold {
     /// The skinned mesh node, its hips joint, or a group that holds either.
+    #[serde(alias = "id")]
     pub character: String,
     /// The thing: a node, with all below it.
     pub node: String,
@@ -4793,6 +4918,26 @@ pub enum MoveArms {
 pub enum Places {
     One(Vec3),
     Many(Vec<Vec3>),
+    /// Up to a thing: the name of its node.
+    Of(String),
+}
+
+/// A point `[x,y,z]`, or the name of a node: where that is when the steps begin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Spot {
+    At(Vec3),
+    Of(String),
+}
+
+impl Spot {
+    /// `None` for a name.
+    pub fn point(&self) -> Option<Vec3> {
+        match self {
+            Spot::At(q) => Some(*q),
+            Spot::Of(_) => None,
+        }
+    }
 }
 
 /// One thing a character does.
@@ -4801,7 +4946,7 @@ pub enum Places {
 pub struct MoveStep {
     pub kind: MoveKind,
     /// Walk, run, jump: a point on the ground `[x,y,z]`, or a list of them to go through in a
-    /// smooth curve.
+    /// smooth curve. Or the name of a node to go up to: `"to":"table"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Places>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4813,19 +4958,21 @@ pub struct MoveStep {
     /// Of a jump, in metres. Default a third of the leg, more for a long one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
-    /// Stand, jump, sit: turn towards this point first.
+    /// Stand, jump, sit: turn towards this point or node first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub face: Option<Vec3>,
-    /// Point the head looks at.
+    pub face: Option<Spot>,
+    /// Point or node the head looks at; of a person the face.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub look: Option<Vec3>,
+    pub look: Option<Spot>,
     /// Default `swing`: as they go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arms: Option<MoveArms>,
-    /// Middle of the top of what it sits on. Walk to just in front of it first; it turns its
-    /// back to it. Default: right behind it, at the height of a chair.
+    /// What it sits on. The name of a chair, bench or sofa: `"seat":"chair"`; it walks there by
+    /// itself, round to the front (+Z of the node). Or the middle of the top as a point: walk to
+    /// just in front of that first; it turns its back to it. Default: right behind it, at the
+    /// height of a chair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seat: Option<Vec3>,
+    pub seat: Option<Spot>,
 }
 
 /// Perspective camera aimed at the centre of some nodes and pulled back until every
@@ -5346,7 +5493,7 @@ impl OutputRequest {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InspectRequest {
-    /// Nodes to report; default all nodes.
+    /// Nodes to report, such as `["table", "chair_*"]`; default all nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<String>>,
     /// Evaluate animation at this frame; default: rest pose (no tracks applied).
@@ -6330,6 +6477,11 @@ pub struct FilmRequest {
     /// `render.settings`, which fills in the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<RenderSettings>,
+    /// A quick look before the real one: half the size, every third picture held for three, and
+    /// `quality: "standard"` without bounced light or motion blur, whatever the looks say.
+    /// Lengths, cuts, titles and sound are the real ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     /// Also give the sound by itself, as a `.wav`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wav: bool,
@@ -6388,6 +6540,14 @@ pub struct FilmTitle {
     /// `middle` (default), `top` or `bottom` (subtitles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
+    /// Anywhere instead: shares of the picture from its left and top edge, `[0.07, 0.8]`. The
+    /// words begin there with `align: "left"`, are around it with `center` and end there with
+    /// `right`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// `left`, `center` (default) or `right`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
     /// Height of a capital letter as a share of the picture's height: default 0.1, at the top or
     /// bottom 0.045.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7240,6 +7400,7 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "node.move" => {
             r#"{"op":"node.move","id":"car","path":[[0,0,0],[20,0,5],[40,0,0]],"speed":10,"wheels":["wheel_fl","wheel_fr"]}"#
         }
+        "node.copy" => r#"{"op":"node.copy","id":"cup","to":"mug","by":[0.3,0,0]}"#,
         "node.fade" => r#"{"op":"node.fade","node":"ghost","keys":[[0,0],[30,0.6]]}"#,
         "value.animate" => {
             r#"{"op":"value.animate","id":"lamp","keys":{"lumens":[[0,0],[30,800]],"color":[[0,[1,0.5,0.2]],[30,[1,1,1]]]},"interpolation":"smooth"}"#
@@ -7464,6 +7625,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "character.walk" | "character.run" | "character.jump" | "character.sit"
         | "character.animate" | "motion.walk" | "motion.create" | "animation.walk"
         | "node.walk" | "skin.animate" | "walk" | "run" => "character.move",
+        "node.duplicate" | "node.clone" | "node.mirror" | "node.instance" | "node.array_copy"
+        | "group.copy" | "group.duplicate" | "object.duplicate" | "object.copy" | "duplicate"
+        | "copy" | "clone" | "character.copy" | "model.copy" | "node.symmetrize" => "node.copy",
         "joints.simulate" | "joints.sway" | "hair.swing" | "hair.simulate" | "character.hair"
         | "character.swing" | "bones.swing" | "spring_bones" | "node.swing" | "chain.simulate"
         | "constraint.spring" | "joints.spring" | "rope.simulate" => "joints.swing",

@@ -79,6 +79,9 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+/// `emissive[3]` of hair.
+pub const STRANDS: f32 = 0.1;
+
 /// [`Vertex::color`] of white.
 pub const WHITE: f32 = 16_777_215.0;
 
@@ -252,6 +255,15 @@ impl Instance {
     pub fn shines(&self) -> [f32; 3] {
         let share = |k: usize| (self.tint >> (8 * k) & 255) as f32 / 255.0;
         [0, 1, 2].map(|k| self.emissive[k] * share(k))
+    }
+
+    /// Share of white light it mirrors at its very edge: strips of hair stand for round hairs.
+    pub fn edge(&self) -> f32 {
+        if (self.emissive[3] - STRANDS).abs() < 0.05 {
+            0.15
+        } else {
+            1.0
+        }
     }
 
     /// Share of light that goes through, as the shader sees it.
@@ -433,6 +445,8 @@ pub struct KeptSky {
 pub struct Gpu {
     /// The last one used.
     sky: Option<Arc<KeptSky>>,
+    /// The ray tree of the last traced scene.
+    pub tree: std::sync::Mutex<Option<crate::gi::Tree>>,
     pub adapter: AdapterSummary,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -1100,6 +1114,7 @@ impl Gpu {
         let area_table = float_image(&device, &queue, [n, n * 2], &crate::area::table());
         let gpu = Gpu {
             sky: None,
+            tree: Default::default(),
             adapter: AdapterSummary {
                 name: info.name.clone(),
                 backend: format!("{:?}", info.backend),

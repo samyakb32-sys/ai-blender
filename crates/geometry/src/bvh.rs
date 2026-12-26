@@ -4,10 +4,12 @@
 //! flattened to four children per node, so that a ray tests four boxes or triangles at
 //! once. Rays are single precision, like the vertices the GPU draws.
 
-use glam::{Vec3, Vec4};
+use std::sync::Arc;
+
+use glam::{Affine3A, Vec3, Vec4};
 
 /// A triangle as Möller-Trumbore wants it: one corner and two edges.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Tri {
     pub v0: Vec3,
     pub e1: Vec3,
@@ -15,6 +17,14 @@ pub struct Tri {
 }
 
 impl Tri {
+    pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Tri {
+        Tri {
+            v0: a,
+            e1: b - a,
+            e2: c - a,
+        }
+    }
+
     fn bounds(&self) -> (Vec3, Vec3) {
         let (b, c) = (self.v0 + self.e1, self.v0 + self.e2);
         (self.v0.min(b).min(c), self.v0.max(b).max(c))
@@ -42,8 +52,8 @@ pub struct Hit {
 
 /// Four boxes, one coordinate per vector. Unused ones are inside out: no ray meets them.
 struct Wide {
-    min: [Vec4; 3],
-    max: [Vec4; 3],
+    /// Least and greatest.
+    sides: [[Vec4; 3]; 2],
     /// Index of a node, or of a leaf with [`IS_LEAF`] set.
     child: [u32; 4],
 }
@@ -53,8 +63,7 @@ const IS_LEAF: u32 = 1 << 31;
 impl Default for Wide {
     fn default() -> Wide {
         Wide {
-            min: [Vec4::INFINITY; 3],
-            max: [Vec4::NEG_INFINITY; 3],
+            sides: [[Vec4::INFINITY; 3], [Vec4::NEG_INFINITY; 3]],
             child: [IS_LEAF; 4],
         }
     }
@@ -66,12 +75,28 @@ struct Leaf {
     v0: [Vec4; 3],
     e1: [Vec4; 3],
     e2: [Vec4; 3],
+    /// [`UNUSED`] where there is none.
     id: [u32; 4],
 }
+
+const UNUSED: u32 = u32::MAX;
 
 pub struct Bvh {
     nodes: Vec<Wide>,
     leaves: Vec<Leaf>,
+    /// Surface of all boxes when it was built.
+    built: f32,
+}
+
+impl Leaf {
+    fn new(t: [Tri; LEAF], id: [u32; LEAF]) -> Leaf {
+        Leaf {
+            v0: turned(t.map(|t| t.v0)),
+            e1: turned(t.map(|t| t.e1)),
+            e2: turned(t.map(|t| t.e2)),
+            id,
+        }
+    }
 }
 
 /// Four vectors, one coordinate each per result.
@@ -123,8 +148,8 @@ fn enclose(items: &[Item]) -> (Vec3, Vec3) {
 }
 
 /// Reorder `items` and return where the second half starts, or `None` for a leaf.
-fn split(items: &mut [Item]) -> Option<usize> {
-    if items.len() <= LEAF {
+fn split(items: &mut [Item], leaf: usize) -> Option<usize> {
+    if items.len() <= leaf {
         return None;
     }
     let (lo, hi) = items.iter().fold(
@@ -188,13 +213,13 @@ fn split(items: &mut [Item]) -> Option<usize> {
 
 /// Build the subtree of `items` (which start at `offset` in the final order) into `nodes`,
 /// its root being the existing node `at`. Subtrees of at most `defer` triangles are left
-/// for later and listed in `tasks` as (node, start, length).
+/// for later and listed in `tasks` as (node, start, length). Leaves hold up to `leaf` of them.
 fn build(
     nodes: &mut Vec<Node>,
     at: usize,
     items: &mut [Item],
     offset: usize,
-    defer: usize,
+    (defer, leaf): (usize, usize),
     tasks: &mut Vec<(usize, usize, usize)>,
 ) {
     let mut stack = vec![(at, 0, items.len())];
@@ -211,7 +236,7 @@ fn build(
             first: (offset + start) as u32,
             count: len as u32,
         };
-        if let Some(mid) = split(part) {
+        if let Some(mid) = split(part, leaf) {
             let first = nodes.len();
             node.first = first as u32;
             node.count = 0;
@@ -223,18 +248,213 @@ fn build(
     }
 }
 
-impl Bvh {
-    pub fn new(input: &[Tri]) -> Bvh {
-        let mut items: Vec<Item> = input
+/// The binary tree with four children per node, and the surface of all its boxes; `leaf` puts
+/// what a leaf holds away and tells where.
+fn widen(binary: &[Node], mut leaf: impl FnMut(&Node) -> u32) -> (Vec<Wide>, f32) {
+    let mut nodes = Vec::with_capacity(binary.len() / 4 + 1);
+    let mut sum = 0.0;
+    // A place in `nodes` and the binary node it stands for.
+    let mut stack = vec![(0, 0u32)];
+    nodes.push(Wide::default());
+    while let Some((at, root)) = stack.pop() {
+        let mut kids = vec![root];
+        // Open the biggest until there are four.
+        while kids.len() < 4 {
+            let inner = kids.iter().enumerate();
+            let inner = inner.filter(|(_, k)| binary[**k as usize].count == 0);
+            let size = |k: u32| area(binary[k as usize].min, binary[k as usize].max);
+            let Some((i, _)) = inner.max_by(|a, b| size(*a.1).total_cmp(&size(*b.1))) else {
+                break;
+            };
+            let first = binary[kids[i] as usize].first;
+            kids[i] = first;
+            kids.push(first + 1);
+        }
+        let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
+        for (i, &k) in kids.iter().enumerate() {
+            let n = &binary[k as usize];
+            (min[i], max[i]) = (n.min, n.max);
+            sum += area(n.min, n.max);
+            nodes[at].child[i] = if n.count == 0 {
+                let to = nodes.len();
+                nodes.push(Wide::default());
+                stack.push((to, k));
+                to as u32
+            } else {
+                IS_LEAF | leaf(n)
+            };
+        }
+        nodes[at].sides = [turned(min), turned(max)];
+    }
+    (nodes, sum)
+}
+
+/// A ray as boxes want it.
+struct Way {
+    from: [Vec4; 3],
+    inv: [Vec4; 3],
+    /// Per axis: 1 when it runs backwards, so that it meets the far side of a box first.
+    back: [usize; 3],
+}
+
+impl Way {
+    fn new(org: Vec3, dir: Vec3) -> Way {
+        // No component is zero: that would make 0 * infinity of a ray along a box's side.
+        let safe = |d: f32| {
+            if d.abs() < 1e-30 {
+                1e-30f32.copysign(d)
+            } else {
+                d
+            }
+        };
+        Way {
+            from: [0, 1, 2].map(|k| Vec4::splat(org[k])),
+            inv: [0, 1, 2].map(|k| Vec4::splat(1.0 / safe(dir[k]))),
+            back: [0, 1, 2].map(|k| usize::from(safe(dir[k]).is_sign_negative())),
+        }
+    }
+}
+
+/// Room for what is still to be looked at: a node or leaf, and where the ray meets its box.
+type Stack = [(u32, f32); 192];
+
+impl Wide {
+    /// Puts the children the ray meets on the stack, the nearest on top.
+    #[inline(always)]
+    fn open(&self, way: &Way, limit: f32, stack: &mut Stack, top: &mut usize) {
+        let side = |k: usize, far: usize| {
+            (self.sides[(way.back[k] ^ far) & 1][k] - way.from[k]) * way.inv[k]
+        };
+        let near = side(0, 0).max(side(1, 0)).max(side(2, 0)).max(Vec4::ZERO);
+        let far = side(0, 1).min(side(1, 1)).min(side(2, 1)) * 1.000_001;
+        let mut lanes = near.cmple(far.min(Vec4::splat(limit))).bitmask();
+        let near = near.to_array();
+        let first = *top;
+        while lanes != 0 {
+            let i = lanes.trailing_zeros() as usize;
+            lanes &= lanes - 1;
+            if *top == stack.len() {
+                break;
+            }
+            let mut j = *top;
+            while j > first && stack[j - 1].1 < near[i] {
+                stack[j] = stack[j - 1];
+                j -= 1;
+            }
+            stack[j] = (self.child[i], near[i]);
+            *top += 1;
+        }
+    }
+}
+
+/// One mesh in one place: the tree of the mesh, how to get into its space, and the number of
+/// its first triangle among all.
+pub struct Copy {
+    pub tree: Arc<Bvh>,
+    pub into: Affine3A,
+    pub first: u32,
+    /// Its box in the world.
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// Trees of meshes that stand in many places, each kept once, under one tree of their boxes;
+/// and a tree of all other triangles.
+pub struct Grove {
+    pub loose: Arc<Bvh>,
+    copies: Vec<Copy>,
+    top: Vec<Wide>,
+}
+
+impl Grove {
+    pub fn new(loose: Arc<Bvh>, copies: Vec<Copy>) -> Grove {
+        let mut items: Vec<Item> = copies
             .iter()
             .enumerate()
-            .map(|(i, t)| {
-                let (min, max) = t.bounds();
+            .map(|(i, c)| {
+                // Rays go astray a little on their way into the mesh's own space.
+                let more = (c.min.abs().max(c.max.abs())) * 1e-6;
                 Item {
-                    min,
-                    max,
+                    min: c.min - more,
+                    max: c.max + more,
                     id: i as u32,
                 }
+            })
+            .collect();
+        let mut top = Vec::new();
+        if !items.is_empty() {
+            let mut nodes = vec![Node {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                first: 0,
+                count: 0,
+            }];
+            build(&mut nodes, 0, &mut items, 0, (0, 1), &mut Vec::new());
+            top = widen(&nodes, |n| items[n.first as usize].id).0;
+        }
+        Grove { loose, copies, top }
+    }
+
+    /// See [`Bvh::trace`].
+    pub fn trace(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        any: bool,
+        accept: impl Fn(&Hit) -> bool,
+    ) -> Option<Hit> {
+        let mut best = self.loose.trace(org, dir, max, any, &accept);
+        if self.top.is_empty() || any && best.is_some() {
+            return best;
+        }
+        let mut limit = best.map_or(max, |h| h.t);
+        let way = Way::new(org, dir);
+        let mut stack: Stack = [(0, 0.0); 192];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let (at, near) = stack[top];
+            if near > limit {
+                continue;
+            }
+            if at & IS_LEAF == 0 {
+                self.top[at as usize].open(&way, limit, &mut stack, &mut top);
+                continue;
+            }
+            let c = &self.copies[(at & !IS_LEAF) as usize];
+            let (o, d) = (c.into.transform_point3(org), c.into.transform_vector3(dir));
+            let own = |h: &Hit| Hit {
+                tri: h.tri + c.first,
+                ..*h
+            };
+            let Some(h) = c.tree.trace(o, d, limit, any, |h| accept(&own(h))) else {
+                continue;
+            };
+            let h = own(&h);
+            if any {
+                return Some(h);
+            }
+            if h.t < limit || best.is_none_or(|b| h.tri < b.tri) {
+                limit = h.t;
+                best = Some(h);
+            }
+        }
+        best
+    }
+}
+
+impl Bvh {
+    pub fn new(input: &[Tri]) -> Bvh {
+        Bvh::of(input, 0..input.len() as u32)
+    }
+
+    /// Of some of the triangles only.
+    pub fn of(input: &[Tri], which: impl Iterator<Item = u32>) -> Bvh {
+        let mut items: Vec<Item> = which
+            .map(|id| {
+                let (min, max) = input[id as usize].bounds();
+                Item { min, max, id }
             })
             .collect();
         let empty = Node {
@@ -248,11 +468,12 @@ impl Bvh {
             return Bvh {
                 nodes: Vec::new(),
                 leaves: Vec::new(),
+                built: 0.0,
             };
         }
         // The top of the tree here, then its subtrees in parallel, then join them.
         let mut tasks = Vec::new();
-        build(&mut nodes, 0, &mut items, 0, TASK, &mut tasks);
+        build(&mut nodes, 0, &mut items, 0, (TASK, LEAF), &mut tasks);
         tasks.sort_by_key(|t| t.1);
         let mut jobs = Vec::with_capacity(tasks.len());
         let mut rest = &mut items[..];
@@ -263,7 +484,7 @@ impl Bvh {
         }
         crate::par::for_each(&mut jobs, |(_, start, part, out)| {
             out.push(empty);
-            build(out, 0, part, *start, 0, &mut Vec::new());
+            build(out, 0, part, *start, (0, LEAF), &mut Vec::new());
         });
         for (at, _, _, sub) in jobs {
             // Node 0 replaces the placeholder; the others go to the end.
@@ -284,54 +505,64 @@ impl Bvh {
 
     fn flatten(binary: &[Node], items: &[Item], input: &[Tri]) -> Bvh {
         let mut out = Bvh {
-            nodes: Vec::with_capacity(binary.len() / 4 + 1),
+            nodes: Vec::new(),
             leaves: Vec::with_capacity(binary.len() / 2 + 1),
+            built: 0.0,
         };
-        // A place in `nodes` and the binary node it stands for.
-        let mut stack = vec![(0, 0u32)];
-        out.nodes.push(Wide::default());
-        while let Some((at, root)) = stack.pop() {
-            let mut kids = vec![root];
-            // Open the biggest until there are four.
-            while kids.len() < 4 {
-                let inner = kids.iter().enumerate();
-                let inner = inner.filter(|(_, k)| binary[**k as usize].count == 0);
-                let size = |k: u32| area(binary[k as usize].min, binary[k as usize].max);
-                let Some((i, _)) = inner.max_by(|a, b| size(*a.1).total_cmp(&size(*b.1))) else {
-                    break;
-                };
-                let first = binary[kids[i] as usize].first;
-                kids[i] = first;
-                kids.push(first + 1);
+        (out.nodes, out.built) = widen(binary, |n| {
+            let (mut t, mut id) = ([Tri::default(); LEAF], [UNUSED; LEAF]);
+            let of = &items[n.first as usize..(n.first + n.count) as usize];
+            for (j, item) in of.iter().enumerate() {
+                (t[j], id[j]) = (input[item.id as usize], item.id);
             }
-            let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
-            for (i, &k) in kids.iter().enumerate() {
-                let n = &binary[k as usize];
-                (min[i], max[i]) = (n.min, n.max);
-                let child = if n.count == 0 {
-                    let to = out.nodes.len();
-                    out.nodes.push(Wide::default());
-                    stack.push((to, k));
-                    to as u32
-                } else {
-                    let (mut t, mut id) = ([Tri::default(); LEAF], [0; LEAF]);
-                    let of = &items[n.first as usize..(n.first + n.count) as usize];
-                    for (j, item) in of.iter().enumerate() {
-                        (t[j], id[j]) = (input[item.id as usize], item.id);
-                    }
-                    out.leaves.push(Leaf {
-                        v0: turned(t.map(|t| t.v0)),
-                        e1: turned(t.map(|t| t.e1)),
-                        e2: turned(t.map(|t| t.e2)),
-                        id,
-                    });
-                    IS_LEAF | (out.leaves.len() - 1) as u32
-                };
-                out.nodes[at].child[i] = child;
-            }
-            (out.nodes[at].min, out.nodes[at].max) = (turned(min), turned(max));
-        }
+            out.leaves.push(Leaf::new(t, id));
+            (out.leaves.len() - 1) as u32
+        });
         out
+    }
+
+    /// The same tree with its triangles where they are now: far quicker than a new one when
+    /// few have moved. `None` when its boxes have grown so much that a new one is better.
+    /// Rays meet the same triangles either way.
+    pub fn moved(mut self, input: &[Tri]) -> Option<Bvh> {
+        const GROWN: f32 = 1.1;
+        let mut parts: Vec<&mut [Leaf]> = self.leaves.chunks_mut(4096).collect();
+        crate::par::for_each(&mut parts, |part| {
+            for l in part.iter_mut() {
+                let of = |id: u32| input.get(id as usize).copied().unwrap_or_default();
+                *l = Leaf::new(l.id.map(of), l.id);
+            }
+        });
+        let nowhere = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let mut boxes = vec![nowhere; self.nodes.len()];
+        let mut sum = 0.0;
+        // Every node comes after the one above it.
+        for at in (0..self.nodes.len()).rev() {
+            let n = &mut self.nodes[at];
+            let (mut min, mut max) = ([Vec3::INFINITY; 4], [Vec3::NEG_INFINITY; 4]);
+            for i in 0..4 {
+                // Those of no use have no box.
+                if n.sides[0][0][i] > n.sides[1][0][i] {
+                    continue;
+                }
+                let c = n.child[i];
+                let (lo, hi) = if c & IS_LEAF == 0 {
+                    boxes[c as usize]
+                } else {
+                    let ids = self.leaves[(c & !IS_LEAF) as usize].id;
+                    let of = ids.iter().filter(|id| **id != UNUSED);
+                    of.fold(nowhere, |(lo, hi), id| {
+                        let (a, b) = input[*id as usize].bounds();
+                        (lo.min(a), hi.max(b))
+                    })
+                };
+                (min[i], max[i]) = (lo, hi);
+                sum += area(lo, hi);
+                boxes[at] = (boxes[at].0.min(lo), boxes[at].1.max(hi));
+            }
+            n.sides = [turned(min), turned(max)];
+        }
+        (sum <= self.built * GROWN).then_some(self)
     }
 
     /// The nearest triangle along the ray no further than `max`, among those `accept` takes
@@ -347,21 +578,13 @@ impl Bvh {
         if self.nodes.is_empty() {
             return None;
         }
-        // No component is zero: that would make 0 * infinity of a ray along a box's side.
-        let safe = |d: f32| {
-            if d.abs() < 1e-30 {
-                1e-30f32.copysign(d)
-            } else {
-                d
-            }
-        };
-        let inv = [0, 1, 2].map(|k| Vec4::splat(1.0 / safe(dir[k])));
-        let from = [0, 1, 2].map(|k| Vec4::splat(org[k]));
+        let way = Way::new(org, dir);
+        let from = way.from;
         let along = [0, 1, 2].map(|k| Vec4::splat(dir[k]));
         let (zero, one) = (Vec4::ZERO, Vec4::ONE);
         let mut best: Option<Hit> = None;
         let mut limit = max;
-        let mut stack = [(0u32, 0.0f32); 192];
+        let mut stack: Stack = [(0, 0.0); 192];
         let mut top = 1;
         while top > 0 {
             top -= 1;
@@ -410,30 +633,7 @@ impl Bvh {
                 }
                 continue;
             }
-            let n = &self.nodes[at as usize];
-            let a = [0, 1, 2].map(|k| (n.min[k] - from[k]) * inv[k]);
-            let b = [0, 1, 2].map(|k| (n.max[k] - from[k]) * inv[k]);
-            let near = a[0].min(b[0]).max(a[1].min(b[1])).max(a[2].min(b[2]));
-            let near = near.max(zero);
-            let far = a[0].max(b[0]).min(a[1].max(b[1])).min(a[2].max(b[2]));
-            let met = near.cmple(far * 1.000_001) & near.cmple(Vec4::splat(limit));
-            // Nearest on top.
-            let first = top;
-            let mut lanes = met.bitmask();
-            while lanes != 0 {
-                let i = lanes.trailing_zeros() as usize;
-                lanes &= lanes - 1;
-                if top == stack.len() {
-                    break;
-                }
-                let mut j = top;
-                while j > first && stack[j - 1].1 < near[i] {
-                    stack[j] = stack[j - 1];
-                    j -= 1;
-                }
-                stack[j] = (n.child[i], near[i]);
-                top += 1;
-            }
+            self.nodes[at as usize].open(&way, limit, &mut stack, &mut top);
         }
         best
     }
@@ -481,6 +681,99 @@ mod tests {
             hits += slow.is_some() as u32;
         }
         assert!(hits > 20, "{hits}");
+    }
+
+    #[test]
+    fn moved_triangles_are_found_where_they_are() {
+        let mut seed = 5;
+        let mut p = |k: f32| Vec3::new(rng(&mut seed), rng(&mut seed), rng(&mut seed)) * k;
+        let mut tris: Vec<Tri> = (0..3000)
+            .map(|_| Tri {
+                v0: p(10.0),
+                e1: p(0.6),
+                e2: p(0.6),
+            })
+            .collect();
+        let old = Bvh::new(&tris);
+        for t in &mut tris[100..130] {
+            t.v0 += p(0.8);
+        }
+        let moved = old.moved(&tris).expect("little has moved");
+        let new = Bvh::new(&tris);
+        let mut met = 0;
+        for _ in 0..3000 {
+            let (org, dir) = (p(10.0), (p(2.0) - Vec3::ONE).normalize());
+            let of = |b: &Bvh| {
+                let h = b.trace(org, dir, f32::INFINITY, false, |_| true);
+                h.map(|h| (h.tri, h.t.to_bits()))
+            };
+            assert_eq!(of(&moved), of(&new));
+            met += usize::from((100..130).contains(&of(&new).map_or(0, |h| h.0)));
+        }
+        assert!(met > 10, "{met}");
+        // All over the place: a new tree is better.
+        for t in &mut tris {
+            t.v0 = p(10.0);
+        }
+        assert!(moved.moved(&tris).is_none());
+    }
+
+    #[test]
+    fn copies_of_a_mesh_are_met_like_triangles_of_their_own() {
+        let mut seed = 9;
+        let mut p = |k: f32| Vec3::new(rng(&mut seed), rng(&mut seed), rng(&mut seed)) * k;
+        let mut tri = |k: f32| Tri {
+            v0: p(k),
+            e1: p(0.4),
+            e2: p(0.4),
+        };
+        let mesh: Vec<Tri> = (0..200).map(|_| tri(1.0)).collect();
+        let mut all: Vec<Tri> = (0..300).map(|_| tri(12.0)).collect();
+        let loose = Arc::new(Bvh::new(&all));
+        let tree = Arc::new(Bvh::new(&mesh));
+        let mut copies = Vec::new();
+        for i in 0..40 {
+            let turn = glam::Quat::from_rotation_y(i as f32) * glam::Quat::from_rotation_x(0.3);
+            // One in three as in a mirror.
+            let scale = Vec3::new(if i % 3 == 0 { -1.5 } else { 1.0 }, 1.2, 0.7);
+            let place = Affine3A::from_scale_rotation_translation(scale, turn, p(12.0));
+            let first = all.len() as u32;
+            all.extend(mesh.iter().map(|t| Tri {
+                v0: place.transform_point3(t.v0),
+                e1: place.transform_vector3(t.e1),
+                e2: place.transform_vector3(t.e2),
+            }));
+            let boxes = all[first as usize..].iter().map(Tri::bounds);
+            let (min, max) = boxes.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| {
+                (a.0.min(b.0), a.1.max(b.1))
+            });
+            copies.push(Copy {
+                tree: tree.clone(),
+                into: place.inverse(),
+                first,
+                min,
+                max,
+            });
+        }
+        let grove = Grove::new(loose, copies);
+        let flat = Bvh::new(&all);
+        let (mut met, mut off) = (0, 0);
+        for _ in 0..4000 {
+            let (org, dir) = (p(12.0), (p(2.0) - Vec3::ONE).normalize());
+            let even = |h: &Hit| !h.tri.is_multiple_of(5);
+            let a = grove.trace(org, dir, 9.0, false, even);
+            let b = flat.trace(org, dir, 9.0, false, even);
+            met += usize::from(b.is_some_and(|b| b.tri >= 300));
+            // Rays along an edge may fall to either side of it.
+            let same = match (a, b) {
+                (Some(a), Some(b)) => a.tri == b.tri && (a.t - b.t).abs() < 1e-4,
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            off += usize::from(!same);
+            let any = grove.trace(org, dir, 9.0, true, even);
+            assert_eq!(any.is_some(), a.is_some());
+        }
+        assert!(met > 300 && off < 4, "{met} {off}");
     }
 
     #[test]

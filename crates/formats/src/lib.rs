@@ -808,11 +808,16 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 lumens,
                 color,
                 shadows: _,
+                unseen,
             } => {
                 lights.push(json!({"name": id, "type": "spot", "color": color,
                     "intensity": lumens / std::f64::consts::PI,
                     "spot": {"innerConeAngle": 0.0, "outerConeAngle": std::f64::consts::FRAC_PI_2}}));
-                area = Some(json!({"size": size, "lumens": lumens}));
+                let mut a = json!({"size": size, "lumens": lumens});
+                if *unseen {
+                    a["reflections"] = json!(false);
+                }
+                area = Some(a);
                 json!({"name": id, "translation": position, "rotation": light.rotation().to_array()})
             }
         };

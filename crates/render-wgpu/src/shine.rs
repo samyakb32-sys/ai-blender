@@ -75,8 +75,11 @@ pub fn fresnel(cos: f32, eta: f32) -> f32 {
     ((s * s + p * p) * 0.5).clamp(0.0, 1.0)
 }
 
+/// What a surface mirrors looked at straight, and of white light at its very edge.
+type Facing = (Vec3, f32);
+
 /// `env_brdf` in shader.wgsl.
-fn env_brdf(f0: Vec3, rough: f32, n_dot_v: f32) -> Vec3 {
+fn env_brdf((f0, edge): Facing, rough: f32, n_dot_v: f32) -> Vec3 {
     let r = [
         1.0 - rough,
         0.0425 - 0.0275 * rough,
@@ -84,7 +87,7 @@ fn env_brdf(f0: Vec3, rough: f32, n_dot_v: f32) -> Vec3 {
         0.022 * rough - 0.04,
     ];
     let a = (r[0] * r[0]).min((-9.28 * n_dot_v).exp2()) * r[0] + r[1];
-    f0 * (-1.04 * a + r[2]) + (1.04 * a + r[3])
+    f0 * (-1.04 * a + r[2]) + edge * (1.04 * a + r[3])
 }
 
 /// How much of the light falling on a surface leaves it `r` metres on, per square metre, if it
@@ -328,6 +331,8 @@ struct Surface {
     fade: (u32, f32),
     glass: f32,
     ior: f32,
+    /// Share of white light mirrored at the very edge: little by hair, which is round.
+    edge: f32,
     /// The ray came from outside.
     front: bool,
     thin: bool,
@@ -352,6 +357,7 @@ impl Surface {
             n: self.even,
             base: Vec3::ZERO,
             metallic: 0.0,
+            edge: 1.0,
             rough: self.coat_rough,
             emission: Vec3::ZERO,
             glass: 0.0,
@@ -359,6 +365,10 @@ impl Surface {
             sheen: Vec3::ZERO,
             ..self.clone()
         }
+    }
+
+    fn facing(&self) -> Facing {
+        (self.f0(), self.edge)
     }
 
     fn f0(&self) -> Vec3 {
@@ -702,7 +712,7 @@ impl<'a> Tracer<'a> {
                     } else if s.glass > 0.0 {
                         self.glass(&s, dir, path)
                     } else {
-                        let k = env_brdf(s.f0(), s.rough, s.n.dot(-dir).max(1e-4));
+                        let k = env_brdf(s.facing(), s.rough, s.n.dot(-dir).max(1e-4));
                         self.mirrored(&s, dir, path.next(k.max_element()))
                     };
                     sum += c.min(Vec3::splat(BRIGHTEST)) / rays as f32;
@@ -1202,6 +1212,7 @@ impl<'a> Tracer<'a> {
                 * self.scene.tint(h.tri, h.u, h.v)
                 * Vec3::from_slice(&read(&maps.base, true)),
             metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
+            edge: i.edge(),
             rough: {
                 let r = i.params[1] * mr[1] * read(&maps.roughness, false)[0];
                 (r.powi(4) + bumps).sqrt().sqrt().clamp(0.03, 1.0)
@@ -1458,7 +1469,7 @@ impl<'a> Tracer<'a> {
                 return c;
             }
         }
-        let mirror = env_brdf(f0, s.rough, n_dot_v);
+        let mirror = env_brdf(s.facing(), s.rough, n_dot_v);
         let next = p.next(mirror.max_element());
         let followed = s.glass == 0.0
             && prep::is_shiny(s.metallic, s.rough)
@@ -1513,7 +1524,7 @@ impl<'a> Tracer<'a> {
             let vis = 0.5
                 / (n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt()
                     + n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt());
-            let f = f0 + (Vec3::ONE - f0) * (1.0 - v.dot(h).max(0.0)).powi(5);
+            let f = paths::schlick(s.facing(), v.dot(h));
             let k = l.light * n_dot_l;
             let mut shine = (f * (d * vis) * k).min(Vec3::splat(most));
             if smooth && self.beyond.shows(i, f0) {

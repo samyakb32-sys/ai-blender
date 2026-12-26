@@ -92,6 +92,7 @@ def _restore_area(ob, area: dict):
     # Lumens to watts as Blender's glTF importer converts them for the other lights.
     light.energy = area["lumens"] / 683.0
     ob.data = light
+    ob.visible_glossy = area.get("reflections", True)
     bpy.data.lights.remove(old)
 
 

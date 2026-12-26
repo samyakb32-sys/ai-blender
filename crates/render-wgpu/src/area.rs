@@ -63,11 +63,13 @@ pub struct Panel {
     pub front: Vec3,
     /// Radiance, exposure applied.
     pub light: Vec3,
+    /// Shiny things do not show it.
+    pub unseen: bool,
 }
 
 impl Panel {
     pub fn new(l: &RenderLight, exposure: f64) -> Option<Panel> {
-        let LightKind::Area { pos, x, y } = l.kind else {
+        let LightKind::Area { pos, x, y, unseen } = l.kind else {
             return None;
         };
         Some(Panel {
@@ -77,6 +79,7 @@ impl Panel {
             // Seen from behind, x runs right and y up.
             front: y.cross(x).normalize().as_vec3(),
             light: glam::DVec3::from_array(l.color).as_vec3() * (l.intensity * exposure) as f32,
+            unseen,
         })
     }
 
@@ -94,7 +97,7 @@ impl Panel {
     /// Distance along a ray at which it meets the front.
     pub fn hit(&self, org: Vec3, dir: Vec3) -> Option<f32> {
         let facing = dir.dot(self.front);
-        if facing >= -1e-6 {
+        if self.unseen || facing >= -1e-6 {
             return None;
         }
         let t = (self.center - org).dot(self.front) / facing;
@@ -167,10 +170,11 @@ impl Panel {
             Vec3::new(c[1], 0.0, c[3]),
         );
         let fresnel = f0 + (Vec3::ONE - f0) * (c[5] / c[4].max(1e-4));
-        (
-            self.light * fresnel * (c[4] * self.share(pos, m * frame)),
-            fresnel,
-        )
+        let share = match self.unseen {
+            true => 0.0,
+            false => self.share(pos, m * frame),
+        };
+        (self.light * fresnel * (c[4] * share), fresnel)
     }
 }
 
@@ -185,6 +189,7 @@ mod tests {
             y,
             front: y.cross(x).normalize(),
             light: Vec3::ONE,
+            unseen: false,
         }
     }
 

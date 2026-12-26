@@ -497,3 +497,38 @@ fn agx_shows_colours_as_blender_does() {
         }
     }
 }
+
+#[test]
+fn a_light_can_be_left_out_of_reflections() {
+    let Some(rt) = runtime() else { return };
+    // A mirror on the floor shows the panel above it; the matt floor around is lit by it.
+    let scene = |reflections: bool| {
+        let mut ops = floor();
+        ops.extend([
+            json!({"op":"material.create","id":"chrome","base_color":[0.9,0.9,0.9,1],"metallic":1,"roughness":0.05}),
+            json!({"op":"mesh.plane","id":"q","size":[3,3]}),
+            json!({"op":"node.create","id":"m","mesh":"q","material":"chrome","translation":[0,0.01,0]}),
+            json!({"op":"camera.look_at","id":"cam","eye":[0,3,5],"target":[0,0,0],"vertical_fov_deg":60}),
+            json!({"op":"light.area","id":"w","position":[0,3,-4],"direction":[0,-0.6,0.8],"size":[3,3],
+                   "lumens":4000,"reflections":reflections}),
+        ]);
+        ops
+    };
+    for look in [
+        json!({}),
+        json!({"quality":"high"}),
+        json!({"quality":"final","samples":16}),
+    ] {
+        let (with, without) = (
+            shot(&rt, scene(true), look.clone()),
+            shot(&rt, scene(false), look.clone()),
+        );
+        let mirror = [with.green(0.5, 0.5), without.green(0.5, 0.5)];
+        assert!(mirror[0] > mirror[1] + 60.0, "{look}: {mirror:?}");
+        let matt = [with.green(0.05, 0.6), without.green(0.05, 0.6)];
+        assert!(
+            matt[1] > 20.0 && (matt[0] - matt[1]).abs() < 12.0,
+            "{look}: {matt:?}"
+        );
+    }
+}

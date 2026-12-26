@@ -1,18 +1,16 @@
 //! Shapes from outlines, letters and raw polygons, noise, texture patterns, and scattering.
 
-use super::super::{
-    attach, finite, finite3, new_id, new_id_at, require, unit01, AssetLoader, Changes, Ctx,
-};
-use super::{in_range, insert_along, positive, single_node, MAX_PATTERN, OUT_OF_RANGE};
+use super::super::{finite, finite3, new_id, require, unit01, AssetLoader, Changes, Ctx};
+use super::copy_ops::{Tree, Way};
+use super::{in_range, insert_along, positive, MAX_PATTERN, OUT_OF_RANGE};
 use crate::eval::Pose;
-use crate::model::{Kind, Scene};
+use crate::model::{Kind, Scene, Trs};
 use engine3d_geometry::extrude::{contains, crossing, extrude, onto, tidy, Region, Rounding};
 use engine3d_geometry::noise::{self, random, Map};
 use engine3d_geometry::{sweep, text, unwrap, Face, Mesh};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::{DQuat, DVec2, DVec3};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Most points in one outline, before and after smoothing (and in all holes together).
 const MAX_OUTLINE: usize = 4000;
@@ -466,8 +464,8 @@ pub fn pattern_png(cx: &Ctx, id: &str, o: &p::TexturePattern) -> Result<Vec<u8>,
         }
         _ => Map::Color,
     };
-    let rgb = noise::picture(kind, map, &colors, repeat, o.seed.unwrap_or(0).into(), size);
-    Ok(noise::picture_png(&rgb, size))
+    let png = noise::picture(kind, map, &colors, repeat, o.seed.unwrap_or(0).into(), size);
+    Ok(Vec::clone(&png))
 }
 
 /// Ground kept free: the triangles of some nodes seen from above, by square of a grid.
@@ -583,7 +581,8 @@ pub fn node_scatter(
     o: &p::NodeScatter,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    let src = single_node(scene, cx, &o.id, "scatters")?;
+    let tree = Tree::of(scene, cx, &o.id)?;
+    let src = tree.root.clone();
     require(scene, cx, "on", &o.on, Kind::Node)?;
     let count = within(
         cx,
@@ -592,6 +591,7 @@ pub fn node_scatter(
         MAX_SCATTER.min(MAX_PATTERN as u32),
         &o.id,
     )?;
+    tree.room_for(cx, "count", count as usize)?;
     let Some(mesh) = scene.nodes[&o.on].mesh.clone() else {
         let m = format!("node '{}' has no mesh to spread over", o.on);
         return Err(invalid(cx, "on", &o.id, m));
@@ -709,12 +709,10 @@ pub fn node_scatter(
         );
     }
     // How far a large one reaches to its sides.
-    let wide = src.mesh.as_ref().map_or(0.0, |m| {
-        let by = DVec3::from_array(src.local.scale).abs().max_element() * large;
-        let far = |p: &[f64; 3]| p[0].hypot(p[2]);
-        let points = &scene.meshes[m].mesh.positions;
-        points.iter().map(far).fold(0.0, f64::max) * by
-    });
+    let points = tree.points(scene);
+    let wide = points.iter().map(|p| p.x.hypot(p.z)).fold(0.0, f64::max)
+        * DVec3::from_array(src.local.scale).abs().max_element()
+        * large;
     let views = cameras.iter().flat_map(|c| view(c, wide)).collect();
     let kept = Kept::new(scene, &pose, &avoid, views, clear);
     let to_parent = src
@@ -725,21 +723,15 @@ pub fn node_scatter(
     let base = DVec3::from_array(src.local.scale);
     let turn = DQuat::from_array(src.local.rotation);
     // How far the turned node reaches below its origin.
-    let low = src
-        .mesh
-        .as_ref()
-        .map(|m| {
-            let points = &scene.meshes[m].mesh.positions;
-            let y = |p: &[f64; 3]| (turn * (DVec3::from_array(*p) * base)).y;
-            points.iter().map(y).fold(f64::INFINITY, f64::min)
-        })
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0);
+    let low = points.iter().map(|p| (turn * (*p * base)).y);
+    let low = low.fold(f64::INFINITY, f64::min);
+    let low = if low.is_finite() { low } else { 0.0 };
     let seed = o.seed.unwrap_or(0) as u64;
     let prefix = o.prefix.clone().unwrap_or_else(|| o.id.clone());
     let cell = |p: DVec3| (p / gap).floor().to_array().map(|v| v as i64);
     let mut taken: HashMap<[i64; 3], Vec<DVec3>> = HashMap::new();
     let mut placed = 0;
+    let mut first = None;
     let mut tries = 0i64;
     while placed < count && tries < count as i64 * 30 {
         tries += 1;
@@ -782,22 +774,23 @@ pub fn node_scatter(
         let stand = DQuat::from_rotation_arc(DVec3::Y, up)
             * DQuat::from_rotation_y(spin * std::f64::consts::TAU);
         let origin = p - up * (low * size + sink);
-        let mut node = (*src).clone();
-        node.local.translation = finite3(cx, "on", to_parent.transform_point3(origin).to_array())?;
-        node.local.rotation = (parent_turn * stand * turn).normalize().to_array();
-        node.local.scale = finite3(cx, "scale", (base * size).to_array())?;
+        let place = Trs {
+            translation: finite3(cx, "on", to_parent.transform_point3(origin).to_array())?,
+            rotation: (parent_turn * stand * turn).normalize().to_array(),
+            scale: finite3(cx, "scale", (base * size).to_array())?,
+        };
+        let way = Way::between(&src.local, &place);
         if placed == 0 {
-            scene.nodes.insert(o.id.clone(), Arc::new(node));
-            ch.update(&o.id);
+            first = Some(way);
         } else {
             let id = format!("{prefix}_{placed}");
-            new_id_at(scene, cx, "prefix", &id)?;
-            node.children = Vec::new();
-            scene.nodes.insert(id.clone(), Arc::new(node));
-            attach(scene, &id, src.parent.as_deref());
-            ch.create(&id);
+            tree.copy(scene, cx, ("prefix", &id), &way, ch)?;
         }
         placed += 1;
+    }
+    if let Some(way) = first {
+        tree.shift(scene, cx, "on", &way)?;
+        ch.update(&o.id);
     }
     if placed < count {
         ch.warnings.push(format!(

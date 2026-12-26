@@ -2607,7 +2607,36 @@
         "office",
         "shop",
         "barn",
-        "room"
+        "room",
+        "counter",
+        "kitchen",
+        "fridge",
+        "stove",
+        "washing_machine",
+        "washbasin",
+        "toilet",
+        "bathtub",
+        "television",
+        "laptop",
+        "phone",
+        "cup",
+        "glass",
+        "bottle",
+        "plate",
+        "bowl",
+        "tray",
+        "vase",
+        "potted_plant",
+        "book",
+        "picture",
+        "clock",
+        "rug",
+        "pillow",
+        "pendant_lamp",
+        "bin",
+        "fence",
+        "traffic_light",
+        "parasol"
       ],
       "type": "string"
     },
@@ -3343,17 +3372,15 @@
           "description": "Default `swing`: as they go."
         },
         "face": {
-          "description": "Stand, jump, sit: turn towards this point first.",
-          "items": {
-            "format": "double",
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stand, jump, sit: turn towards this point or node first."
         },
         "height": {
           "description": "Of a jump, in metres. Default a third of the leg, more for a long one.",
@@ -3367,30 +3394,26 @@
           "$ref": "#/$defs/MoveKind"
         },
         "look": {
-          "description": "Point the head looks at.",
-          "items": {
-            "format": "double",
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Point or node the head looks at; of a person the face."
         },
         "seat": {
-          "description": "Middle of the top of what it sits on. Walk to just in front of it first; it turns its\nback to it. Default: right behind it, at the height of a chair.",
-          "items": {
-            "format": "double",
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it sits on. The name of a chair, bench or sofa: `\"seat\":\"chair\"`; it walks there by\nitself, round to the front (+Z of the node). Or the middle of the top as a point: walk to\njust in front of that first; it turns its back to it. Default: right behind it, at the\nheight of a chair."
         },
         "seconds": {
           "format": "double",
@@ -3416,7 +3439,7 @@
               "type": "null"
             }
           ],
-          "description": "Walk, run, jump: a point on the ground `[x,y,z]`, or a list of them to go through in a\nsmooth curve."
+          "description": "Walk, run, jump: a point on the ground `[x,y,z]`, or a list of them to go through in a\nsmooth curve. Or the name of a node to go up to: `\"to\":\"table\"`."
         }
       },
       "required": [
@@ -6350,6 +6373,17 @@
           "additionalProperties": false,
           "description": "A node in the transform hierarchy, optionally drawing a mesh with a material.",
           "properties": {
+            "children": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes it a group of these nodes, and what is below them: `[\"table\", \"chair_*\"]`. They stay\nwhere they are in the world."
+            },
             "id": {
               "type": "string"
             },
@@ -6681,7 +6715,134 @@
         },
         {
           "additionalProperties": false,
-          "description": "Copy a node into a pattern. Copies share its mesh and material, have the same\nparent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).",
+          "description": "Copy a node with everything below it: a table with its plates, a car, a person, a lamp with\nits light. The copy shares meshes and materials, moves the same way over time, and hangs on\nthe same parent. Its parts are named after it: a `cup` with `cup_handle` copied `to`\n`mug` has `mug_handle`; a part `spoon` becomes `mug_spoon`. A copied person or animal is one of its\nown (`character.move` and all). For rows, rings and grids: `node.pattern`; for many here and\nthere: `node.scatter`.",
+          "properties": {
+            "by": {
+              "description": "How far from the node (or from its mirror image) the copy is.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "mirror": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The copy as in a mirror: a left shoe from a right one, the other wing. The mirror stands\nacross this axis, at `plane`; it mirrors all below as well."
+            },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stands the copy on this node, or on the highest of several."
+            },
+            "op": {
+              "const": "node.copy",
+              "type": "string"
+            },
+            "plane": {
+              "description": "Where the mirror stands on its axis, seen from the node's parent. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rotation": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_axis_angle_deg": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "scale": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "The ID of the copy.",
+              "type": "string"
+            },
+            "translation": {
+              "description": "Where the copy is, seen from its parent. Default: where the node is.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Copy a node, with all below it, into a pattern. Copies share meshes and materials, move as\nit does, have the same parent, and are named `{prefix}_{i}` for `i` = 1..count (the node itself is instance 0).",
           "properties": {
             "id": {
               "type": "string"
@@ -9107,6 +9268,13 @@
               "minItems": 3,
               "type": "array"
             },
+            "reflections": {
+              "description": "Whether shiny things show its bright shape. Default true; false for a light that only\nbrightens, without a white patch in a table top, a screen or glasses.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "roll_deg": {
               "description": "Turn about the facing direction in degrees, default 0.",
               "format": "double",
@@ -9888,6 +10056,13 @@
                 "null"
               ]
             },
+            "ceiling": {
+              "description": "A room only: true closes it above. The ceiling is a node of its own, `{id}_ceiling`.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "color": {
               "description": "Linear colour of the main thing: wood of a table, cloth of a sofa, a car's paint, walls.",
               "items": {
@@ -9915,6 +10090,13 @@
               "minimum": 0,
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "front_wall": {
+              "description": "A room only: true gives it its fourth wall, at +Z: `{id}_front`.",
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -12899,6 +13081,10 @@
             "type": "array"
           },
           "type": "array"
+        },
+        {
+          "description": "Up to a thing: the name of its node.",
+          "type": "string"
         }
       ],
       "description": "A point, or several to go through."
@@ -13988,6 +14174,23 @@
           "type": "string"
         }
       ]
+    },
+    "Spot": {
+      "anyOf": [
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A point `[x,y,z]`, or the name of a node: where that is when the steps begin."
     },
     "TerrainKind": {
       "description": "What a landscape is like.",

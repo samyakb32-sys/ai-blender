@@ -6,7 +6,7 @@ use super::positive;
 use crate::model::{Kind, MeshAsset, Moves, Scene, TextureAsset};
 use engine3d_geometry::bake::{self, Kept, Texels};
 use engine3d_geometry::expr::{self, Setting};
-use engine3d_geometry::Mesh;
+use engine3d_geometry::{onto, Mesh};
 use engine3d_protocol::{self as p, ErrorInfo};
 use glam::Vec3;
 use std::collections::BTreeMap;
@@ -202,16 +202,31 @@ pub fn material_nodes(
         (None, None) => {}
         (r, m) => {
             // One picture holds both. The one not named keeps its number.
-            let had = made.textures.contains_key(SURFACE.0);
-            if had && (r.is_none() || m.is_none()) {
-                let m = "roughness and metallic share a picture: name both to change one";
-                return Err(bad(
-                    if r.is_none() { "roughness" } else { "metallic" },
-                    m.to_owned(),
-                ));
-            }
-            let r = r.map_or(Value::Same(Vec3::splat(made.roughness as f32)), |v| v.0);
-            let m = m.map_or(Value::Same(Vec3::splat(made.metallic as f32)), |v| v.0);
+            let had = made
+                .textures
+                .get(SURFACE.0)
+                .filter(|_| r.is_none() || m.is_none());
+            let had = match had.and_then(|t| scene.textures.get(t)) {
+                Some(t) => {
+                    let read = onto::Picture::read(&t.bytes);
+                    let missing = if r.is_none() { "roughness" } else { "metallic" };
+                    let why = "is in the same picture, which cannot be read: name it as well";
+                    Some(
+                        read.map_err(|_| bad(missing, format!("{missing} {why}")))?
+                            .square(n),
+                    )
+                }
+                None => None,
+            };
+            let kept = |channel: usize, all: f64| match &had {
+                Some(p) => {
+                    let v = |t: &Vec3| Vec3::splat(t[channel] * all as f32);
+                    Value::Map(p.iter().map(v).collect())
+                }
+                None => Value::Same(Vec3::splat(all as f32)),
+            };
+            let r = r.map_or_else(|| kept(1, made.roughness), |v| v.0);
+            let m = m.map_or_else(|| kept(2, made.metallic), |v| v.0);
             if let (Value::Same(r), Value::Same(m)) = (&r, &m) {
                 (made.roughness, made.metallic) = (unit(*r), unit(*m));
                 files.push((SURFACE, None));

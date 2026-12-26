@@ -46,6 +46,8 @@ struct Cut {
     pace: f64,
     from: i64,
     to: i64,
+    /// Pictures for which each is held.
+    hold: usize,
     fade_in: f64,
     fade_out: f64,
     /// How it is rendered; `None` for a plain colour.
@@ -59,6 +61,7 @@ struct Cut {
 impl Cut {
     /// The frame of the scene that picture `i` of the shot shows.
     fn time(&self, i: usize) -> f64 {
+        let i = i - i % self.hold;
         (self.from as f64 + i as f64 * self.pace).min(self.to as f64)
     }
 
@@ -99,13 +102,16 @@ impl Runtime {
         let fps = f64::from(num.max(1)) / f64::from(den.max(1));
         let look = req.look.clone().unwrap_or_default();
         let scenes = scene.render.clone().unwrap_or_default();
-        let size = req.size.or(look.size).or(scenes.size).unwrap_or([640, 360]);
+        let mut size = req.size.or(look.size).or(scenes.size).unwrap_or([640, 360]);
         let most = self.config.max_render_size;
         if size.iter().any(|n| !(16..=most).contains(n)) {
             return Err(bad(
                 "/size",
                 format!("a film is 16 to {most} pixels wide and high"),
             ));
+        }
+        if req.draft {
+            size = size.map(|n| (n / 2).max(16));
         }
         let cuts = self.cuts(scene, req, &look, size, fps, &mut result.warnings)?;
         let pictures = cuts.last().map_or(0, Cut::end);
@@ -134,6 +140,10 @@ impl Runtime {
         let mut sheet = Sheet::new(size, cuts.len());
         // The end of the last shot, which the next one melts into.
         let mut kept: Vec<Vec<u8>> = Vec::new();
+        let begun = std::time::Instant::now();
+        let mut told = 0.0;
+        let all: usize = cuts.iter().map(|c| c.n).sum();
+        let mut done = 0;
         for (k, cut) in cuts.iter().enumerate() {
             let next = cuts.get(k + 1).map_or(0, |c| c.melt);
             let mut old = std::mem::take(&mut kept).into_iter();
@@ -141,6 +151,17 @@ impl Runtime {
             for first in (0..cut.n).step_by(GO) {
                 let part = first..(first + GO).min(cut.n);
                 let made = self.part(scene, cut, part.clone(), k, size, &mut carry, result)?;
+                done += part.len();
+                let gone = begun.elapsed().as_secs_f64();
+                if let Some(tell) = self.config.progress.filter(|_| gone > told + 5.0) {
+                    told = gone;
+                    let left = gone / done as f64 * (all - done) as f64;
+                    let shots = cuts.len();
+                    tell(&format!(
+                        "film: {done} of {all} pictures, shot {} of {shots}, {gone:.0} s gone, about {left:.0} s left",
+                        k + 1
+                    ));
+                }
                 for (i, mut rgb) in part.zip(made) {
                     let at = i as f64 / fps;
                     let left = (cut.n - i) as f64 / fps;
@@ -281,6 +302,10 @@ impl Runtime {
                         r = s.fill(&r);
                     }
                     r.size = Some(size);
+                    if req.draft {
+                        r.quality = Some("standard".into());
+                        (r.samples, r.bounce, r.motion_blur) = (None, None, None);
+                    }
                     let Some(camera) = &r.camera else {
                         let m = "this shot names no camera, and the scene has no default";
                         return Err(bad(at("/camera"), m));
@@ -321,6 +346,7 @@ impl Runtime {
                 pace: frames / n as f64,
                 from: shot.from,
                 to,
+                hold: if req.draft { 3 } else { 1 },
                 fade_in: length(shot.fade_in, || at("/fade_in"))?.unwrap_or(0.0),
                 fade_out: length(shot.fade_out, || at("/fade_out"))?.unwrap_or(0.0),
                 look: request,

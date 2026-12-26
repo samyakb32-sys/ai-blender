@@ -1,7 +1,8 @@
 //! Repeatable noise, and what it shapes: terrain and texture patterns that tile.
 
-use crate::Mesh;
+use crate::{par, Mesh};
 use glam::DVec3;
+use std::sync::{Arc, Mutex};
 
 fn mix(mut h: u64) -> u64 {
     h ^= h >> 33;
@@ -22,30 +23,53 @@ pub fn random(p: [i64; 3], seed: u64) -> f64 {
     (hash(p, seed) >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// The whole part and the number of the cell.
+fn whole(v: f64) -> (f64, i64) {
+    let i = v as i64;
+    let i = if (i as f64) > v { i - 1 } else { i };
+    (i as f64, i)
+}
+
 /// Smooth noise, about -1 to 1. With `period` it repeats every that many cells per axis.
 pub fn noise(p: DVec3, seed: u64, period: Option<[i64; 3]>) -> f64 {
-    let cell = p.floor();
-    let f = p - cell;
-    let i = [cell.x as i64, cell.y as i64, cell.z as i64];
-    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    // Which two axes a direction to one of a cube's twelve edges has.
+    const EDGE: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+    // Per axis: the way from both corners, their share, and their number.
+    let mut way = [[0.0; 2]; 3];
+    let mut share = [[0.0; 2]; 3];
+    let mut key = [[0; 2]; 3];
+    for (a, v) in p.to_array().into_iter().enumerate() {
+        let (low, i) = whole(v);
+        let f = v - low;
+        let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        way[a] = [f, f - 1.0];
+        share[a] = [1.0 - s, s];
+        key[a] = [i, i.wrapping_add(1)].map(|c| {
+            let c = match period.map(|n| n[a].max(1)) {
+                Some(n) if c < 0 || c >= n => c.rem_euclid(n),
+                _ => c,
+            };
+            (c as u64).wrapping_mul(K)
+        });
+    }
+    // Corners in the same row share the first steps of their hash (see `hash`).
+    let start = mix(seed ^ K);
+    let x = key[0].map(|k| mix(start ^ k));
+    let xy = [0, 1, 2, 3].map(|c: usize| mix(x[c & 1] ^ key[1][c >> 1]));
     let mut sum = 0.0;
-    for k in 0..8 {
-        let o = [k & 1, k >> 1 & 1, k >> 2 & 1];
-        let mut c = [0, 1, 2].map(|a| i[a].wrapping_add(o[a]));
-        if let Some(n) = period {
-            c = [0, 1, 2].map(|a| c[a].rem_euclid(n[a].max(1)));
+    for z in 0..2 {
+        // In a flat picture the far side adds nothing.
+        if share[2][z] == 0.0 {
+            continue;
         }
-        let h = hash(c, seed);
-        // A direction to one of a cube's twelve edges.
-        let (a, b) = (1.0 - (h & 1) as f64 * 2.0, 1.0 - (h >> 1 & 1) as f64 * 2.0);
-        let g = [
-            DVec3::new(a, b, 0.0),
-            DVec3::new(a, 0.0, b),
-            DVec3::new(0.0, a, b),
-        ][(h >> 8) as usize % 3];
-        let o = DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
-        let w = o * s + (1.0 - o) * (1.0 - s);
-        sum += g.dot(f - o) * w.x * w.y * w.z;
+        for (c, h) in xy.iter().enumerate() {
+            let h = mix(h ^ key[2][z]);
+            let (a, b) = (1.0 - (h & 1) as f64 * 2.0, 1.0 - (h >> 1 & 1) as f64 * 2.0);
+            let (i, j) = EDGE[(h >> 8) as usize % 3];
+            let d = [way[0][c & 1], way[1][c >> 1], way[2][z]];
+            sum += (a * d[i] + b * d[j]) * share[0][c & 1] * share[1][c >> 1] * share[2][z];
+        }
     }
     sum
 }
@@ -244,8 +268,20 @@ pub(crate) fn look(p: Pattern, x: f64, y: f64, repeat: u32, seed: u64) -> [f64; 
             let q = [x * 4.0 * n, y * 4.0 * n];
             let c = q.map(|v| v as i64);
             let (mut near, mut next, mut id) = (9.0, 9.0, 0.0);
-            for k in 0..25 {
+            // From the middle outwards, so that most of the far ones need no look.
+            const ORDER: [i64; 25] = [
+                12, 7, 11, 13, 17, 6, 8, 16, 18, 2, 10, 14, 22, 1, 3, 5, 9, 15, 19, 21, 23, 0, 4,
+                20, 24,
+            ];
+            for k in ORDER {
                 let o = [c[0] + k % 5 - 2, c[1] + k / 5 - 2];
+                let off = [0, 1].map(|a| {
+                    let low = o[a] as f64 - q[a];
+                    low.max(-1.0 - low).max(0.0)
+                });
+                if off[0].max(off[1]) >= next {
+                    continue;
+                }
                 let w = [o[0].rem_euclid(4 * r), o[1].rem_euclid(4 * r)];
                 let at = |a: i64| random([w[0], w[1], a], seed);
                 let d = (o[0] as f64 + at(1) - q[0]).hypot(o[1] as f64 + at(2) - q[1]);
@@ -299,7 +335,18 @@ pub enum Map {
     Roughness(f64, f64),
 }
 
-/// A square picture of a pattern that tiles without a seam, 8-bit RGB. `colors` holds at
+/// Pictures made before, and what the last pattern looked like: agents build the same room again
+/// and again, and a colour picture is followed by the bumps of the same boards.
+#[derive(Default)]
+struct Known {
+    files: std::collections::VecDeque<(String, Arc<Vec<u8>>)>,
+    looks: Option<(String, Arc<Vec<[f64; 3]>>)>,
+}
+
+/// As many bytes of pictures are kept, at most.
+const KEPT: usize = 64 << 20;
+
+/// A square picture of a pattern that tiles without a seam, as a PNG file. `colors` holds at
 /// least two, three for a pattern with joints.
 pub fn picture(
     p: Pattern,
@@ -308,23 +355,45 @@ pub fn picture(
     repeat: u32,
     seed: u64,
     size: u32,
-) -> Vec<u8> {
-    let n = size as usize;
-    let at = |i: usize| (i as f64 + 0.5) / n as f64;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |v| v.get())
-        .min(n);
-    let rows = n.div_ceil(threads);
-    let mut looks = vec![[0.0; 3]; n * n];
-    std::thread::scope(|s| {
-        for (k, part) in looks.chunks_mut(rows * n).enumerate() {
-            s.spawn(move || {
-                for (i, o) in part.iter_mut().enumerate() {
-                    *o = look(p, at(i % n), at(k * rows + i / n), repeat, seed);
-                }
-            });
+) -> Arc<Vec<u8>> {
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let kind = format!("{p:?}/{repeat}/{seed}/{size}");
+    let key = format!("{kind}/{map:?}/{colors:?}");
+    let looks = {
+        let mut k = known();
+        let k = k.get_or_insert_with(Known::default);
+        if let Some(f) = k.files.iter().find(|f| f.0 == key) {
+            return f.1.clone();
         }
-    });
+        let same = k.looks.as_ref().filter(|l| l.0 == kind);
+        same.map(|l| l.1.clone())
+    };
+    let looks = looks.unwrap_or_else(|| Arc::new(looks_of(p, repeat, seed, size as usize)));
+    let file = Arc::new(picture_png(&drawn(p, map, colors, &looks, size), size));
+    let mut k = known();
+    let k = k.get_or_insert_with(Known::default);
+    k.looks = Some((kind, looks));
+    k.files.push_back((key, file.clone()));
+    let mut all: usize = k.files.iter().map(|f| f.1.len()).sum();
+    while all > KEPT {
+        let Some(old) = k.files.pop_front() else {
+            break;
+        };
+        all -= old.1.len();
+    }
+    file
+}
+
+/// [`look`] at every point of a picture.
+fn looks_of(p: Pattern, repeat: u32, seed: u64, n: usize) -> Vec<[f64; 3]> {
+    let at = |i: usize| (i as f64 + 0.5) / n as f64;
+    par::map(n * n, |i| look(p, at(i % n), at(i / n), repeat, seed))
+}
+
+/// The picture, 8-bit RGB.
+fn drawn(p: Pattern, map: Map, colors: &[[f64; 3]], looks: &[[f64; 3]], size: u32) -> Vec<u8> {
+    let n = size as usize;
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let srgb = |v: f64| {
         byte(if v <= 0.003_130_8 {
@@ -335,10 +404,10 @@ pub fn picture(
     };
     let main = &colors[..colors.len() - has_joints(p) as usize];
     let last = DVec3::from_array(colors[colors.len() - 1]);
-    let mut out = Vec::with_capacity(n * n * 3);
-    for (i, [t, j, _]) in looks.iter().copied().enumerate() {
+    let texels = par::map(n * n, |i| {
+        let [t, j, height] = looks[i];
         let (x, y) = (i % n, i / n);
-        out.extend(match map {
+        match map {
             Map::Color => {
                 let f = t * (main.len() - 1) as f64;
                 let k = (f as usize).min(main.len() - 1);
@@ -356,13 +425,13 @@ pub fn picture(
                 let v = DVec3::new(-dx, dy, 1.0).normalize();
                 (v * 0.5 + 0.5).to_array().map(byte)
             }
-            Map::Roughness(a, b) => [byte(b + (a - b) * looks[i][2]); 3],
-        });
-    }
-    out
+            Map::Roughness(a, b) => [byte(b + (a - b) * height); 3],
+        }
+    });
+    texels.into_flattened()
 }
 
-/// [`picture`] as a PNG file.
+/// A square picture as a PNG file.
 pub fn picture_png(rgb: &[u8], size: u32) -> Vec<u8> {
     picture_file(rgb, size, size)
 }
@@ -390,6 +459,78 @@ pub fn picture_file(rgb: &[u8], wide: u32, high: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same, step by step as one would write it down.
+    fn plainly(p: DVec3, seed: u64, period: Option<[i64; 3]>) -> f64 {
+        let cell = p.floor();
+        let f = p - cell;
+        let i = [cell.x as i64, cell.y as i64, cell.z as i64];
+        let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        let mut sum = 0.0;
+        for k in 0..8 {
+            let o = [k & 1, k >> 1 & 1, k >> 2 & 1];
+            let mut c = [0, 1, 2].map(|a| i[a].wrapping_add(o[a]));
+            if let Some(n) = period {
+                c = [0, 1, 2].map(|a| c[a].rem_euclid(n[a].max(1)));
+            }
+            let h = hash(c, seed);
+            // A direction to one of a cube's twelve edges.
+            let (a, b) = (1.0 - (h & 1) as f64 * 2.0, 1.0 - (h >> 1 & 1) as f64 * 2.0);
+            let g = [
+                DVec3::new(a, b, 0.0),
+                DVec3::new(a, 0.0, b),
+                DVec3::new(0.0, a, b),
+            ][(h >> 8) as usize % 3];
+            let o = DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
+            let w = o * s + (1.0 - o) * (1.0 - s);
+            sum += g.dot(f - o) * w.x * w.y * w.z;
+        }
+        sum
+    }
+
+    #[test]
+    fn a_picture_known_already_is_the_one_asked_for() {
+        let make = |map, seed, colors: &[[f64; 3]]| {
+            let known = picture(Pattern::Planks, map, colors, 3, seed, 64);
+            let looks = looks_of(Pattern::Planks, 3, seed, 64);
+            let fresh = picture_png(&drawn(Pattern::Planks, map, colors, &looks, 64), 64);
+            assert_eq!(*known, fresh, "{map:?} {seed}");
+        };
+        let own = default_colors(Pattern::Planks);
+        let red = [[0.5, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0; 3]];
+        for _ in 0..2 {
+            make(Map::Color, 1, &own);
+            make(Map::Normal(1.0), 1, &own);
+            make(Map::Normal(2.0), 1, &own);
+            make(Map::Color, 1, &red);
+            make(Map::Color, 2, &red);
+            make(Map::Roughness(0.2, 0.7), 1, &own);
+        }
+    }
+
+    #[test]
+    fn noise_is_to_the_bit_what_it_was() {
+        for k in 0..40_000 {
+            let r = |a: i64| random([k, a, 7], 3) - 0.5;
+            let wide = [4.0, 300.0, 1e8, 1e12][k as usize % 4];
+            let mut p = DVec3::new(r(0), r(1), r(2)) * wide;
+            // Often flat, or on the border of a cell.
+            if k % 3 == 0 {
+                p.z = p.z.round();
+            }
+            if k % 5 == 0 {
+                p = p.round();
+            }
+            if k % 7 == 0 {
+                p.y = -0.0;
+            }
+            let n = [0, 1, 2].map(|a| (random([k, a, 8], 3) * 40.0) as i64);
+            for period in [None, Some(n)] {
+                let (a, b) = (noise(p, k as u64, period), plainly(p, k as u64, period));
+                assert_eq!(a, b, "{p} {period:?}");
+            }
+        }
+    }
 
     const ALL: [Pattern; 10] = [
         Pattern::Checker,

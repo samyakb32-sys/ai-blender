@@ -218,6 +218,7 @@ pub fn apply_op_with(
         Op::MeshBoolean(o) => geo::mesh_boolean(scene, &cx, o, ch)?,
         Op::MeshImport(o) => geo::mesh_import(scene, &cx, o, ch, assets)?,
         Op::SceneImport(o) => geo::scene_import(scene, &cx, o, ch, assets)?,
+        Op::NodeCopy(o) => geo::copy_ops::node_copy(scene, &cx, o, ch)?,
         Op::NodePattern(o) => geo::node_pattern(scene, &cx, o, ch)?,
         Op::MeshShapes(o) => shape_keys::mesh_shapes(scene, &cx, o, ch)?,
         Op::ValueAnimate(o) => value_ops::value_animate(scene, &cx, o, ch)?,
@@ -396,6 +397,9 @@ pub fn apply_op_with(
             scene.nodes.insert(o.id.clone(), Arc::new(node));
             attach(scene, &o.id, o.parent.as_deref());
             ch.create(&o.id);
+            if let Some(names) = &o.children {
+                gather(scene, &cx, &o.id, names.list(), ch)?;
+            }
             if let Some(on) = &o.on {
                 let lift = o.translation.map_or(0.0, |t| t[1]);
                 let ids = [o.id.clone()];
@@ -877,6 +881,7 @@ pub fn apply_op_with(
                 lumens,
                 color: non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?,
                 shadows: o.shadows.unwrap_or(true),
+                unseen: o.reflections == Some(false),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
             if existed {
@@ -1031,6 +1036,95 @@ fn detach(scene: &mut Scene, id: &str, parent: Option<&str>) {
         }
         None => scene.roots.retain(|c| c != id),
     }
+}
+
+/// The nodes a name stands for: `chair_*` for all that start so, any other for itself.
+pub(crate) fn meant(scene: &Scene, name: &str) -> Vec<String> {
+    match name.strip_suffix('*') {
+        Some(start) if !scene.nodes.contains_key(name) => scene
+            .nodes_in_order()
+            .into_iter()
+            .filter(|id| id.starts_with(start))
+            .map(str::to_owned)
+            .collect(),
+        _ => vec![name.to_owned()],
+    }
+}
+
+/// Puts nodes below the group `id`, each where it is in the world.
+fn gather(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    names: &[String],
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let up = |scene: &Scene, id: &str| -> Vec<String> {
+        let above = |n: &String| scene.nodes[n].parent.clone();
+        std::iter::successors(scene.nodes[id].parent.clone(), above).collect()
+    };
+    let world = |scene: &Scene, id: Option<&str>| {
+        id.map_or(glam::DMat4::IDENTITY, |id| {
+            let all = up(scene, id);
+            all.iter().fold(scene.nodes[id].local.matrix(), |m, a| {
+                scene.nodes[a].local.matrix() * m
+            })
+        })
+    };
+    let mut all: Vec<(usize, String)> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let field = format!("children/{i}");
+        let mut some = meant(scene, name);
+        some.retain(|n| n != id && !all.iter().any(|a| a.1 == *n));
+        if some.is_empty() && name.ends_with('*') {
+            let m = format!(
+                "no node's name starts with '{}'",
+                name.trim_end_matches('*')
+            );
+            return Err(cx.err(ErrorCode::UnknownNode, &field, m).with_id(id));
+        }
+        for n in &some {
+            require(scene, cx, &field, n, Kind::Node)?;
+        }
+        all.extend(some.into_iter().map(|n| (i, n)));
+    }
+    let mine = up(scene, id);
+    let listed: std::collections::BTreeSet<String> = all.iter().map(|a| a.1.clone()).collect();
+    let here = world(scene, Some(id)).inverse();
+    for (i, n) in all {
+        // What is below another of them comes along with that.
+        if up(scene, &n).iter().any(|a| listed.contains(a)) {
+            continue;
+        }
+        let bad = |code, m: String| cx.err(code, &format!("children/{i}"), m).with_id(id);
+        if mine.contains(&n) {
+            let m = format!("'{n}' is above '{id}', so it cannot be below it as well");
+            return Err(bad(ErrorCode::ParentCycle, m));
+        }
+        let old = scene.nodes[&n].parent.clone();
+        let by = here * world(scene, old.as_deref());
+        if !by.abs_diff_eq(glam::DMat4::IDENTITY, 1e-12) {
+            if scene.tracks.keys().any(|k| k.0 == n) {
+                let m =
+                    format!("'{n}' moves by keys of its own, which count from what it is below");
+                return Err(bad(ErrorCode::InvalidValue, m).with_hint(
+                    "Give the group no translation, rotation or scale; move it afterwards.",
+                ));
+            }
+            let (s, r, t) = (by * scene.nodes[&n].local.matrix()).to_scale_rotation_translation();
+            let node = Arc::make_mut(scene.nodes.get_mut(&n).expect("just required"));
+            node.local = Trs {
+                translation: t.to_array(),
+                rotation: r.normalize().to_array(),
+                scale: s.to_array(),
+            };
+        }
+        detach(scene, &n, old.as_deref());
+        Arc::make_mut(scene.nodes.get_mut(&n).expect("just required")).parent = Some(id.to_owned());
+        attach(scene, &n, Some(id));
+        ch.update(&n);
+    }
+    Ok(())
 }
 
 /// True if `new_parent` is `id` or a descendant of it.

@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 glam.workspace = true
 # The same motion on every machine: replays and scene hashes depend on it.
-rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism", "parallel"] }
 
 [lints]
 workspace = true

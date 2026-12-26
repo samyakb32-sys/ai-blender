@@ -62,6 +62,15 @@ impl Picture {
         Ok(Picture { levels })
     }
 
+    /// As stored, 0 to 1, drawn anew with `n` texels a side.
+    pub fn square(&self, n: usize) -> Vec<Vec3> {
+        let fine = 1.0 / n as f32;
+        let at = |i: usize| Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) * fine;
+        (0..n * n)
+            .map(|i| self.at(at(i), fine).truncate())
+            .collect()
+    }
+
     /// Between texels, repeated, as stored: 0 to 1. `fine` is how much of the picture's side one
     /// sample stands for.
     fn at(&self, uv: Vec2, fine: f32) -> Vec4 {

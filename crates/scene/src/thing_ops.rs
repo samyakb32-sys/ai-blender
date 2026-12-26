@@ -7,7 +7,7 @@ use engine3d_geometry::noise;
 use engine3d_geometry::Aabb;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, ModelKind as M};
 use engine3d_things::{make, Kind, Look, Paint};
-use glam::{DQuat, DVec2, DVec3};
+use glam::{DMat4, DQuat, DVec2, DVec3};
 
 use super::super::{attach, finite3, new_id, new_id_at, Changes, Ctx};
 use super::person_ops::{color, seed, within};
@@ -42,6 +42,35 @@ fn kind(k: M) -> Kind {
         M::Shop => Kind::Shop,
         M::Barn => Kind::Barn,
         M::Room => Kind::Room,
+        M::Counter => Kind::Counter,
+        M::Kitchen => Kind::Kitchen,
+        M::Fridge => Kind::Fridge,
+        M::Stove => Kind::Stove,
+        M::WashingMachine => Kind::WashingMachine,
+        M::Washbasin => Kind::Washbasin,
+        M::Toilet => Kind::Toilet,
+        M::Bathtub => Kind::Bathtub,
+        M::Television => Kind::Television,
+        M::Laptop => Kind::Laptop,
+        M::Phone => Kind::Phone,
+        M::Cup => Kind::Cup,
+        M::Glass => Kind::Glass,
+        M::Bottle => Kind::Bottle,
+        M::Plate => Kind::Plate,
+        M::Bowl => Kind::Bowl,
+        M::Tray => Kind::Tray,
+        M::Vase => Kind::Vase,
+        M::PottedPlant => Kind::PottedPlant,
+        M::Book => Kind::Book,
+        M::Picture => Kind::Picture,
+        M::Clock => Kind::Clock,
+        M::Rug => Kind::Rug,
+        M::Pillow => Kind::Pillow,
+        M::PendantLamp => Kind::PendantLamp,
+        M::Bin => Kind::Bin,
+        M::Fence => Kind::Fence,
+        M::TrafficLight => Kind::TrafficLight,
+        M::Parasol => Kind::Parasol,
     }
 }
 
@@ -79,12 +108,18 @@ pub(in crate::ops) fn model_create(
     let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
     if let Some(s) = o.size {
         for (i, v) in s.iter().enumerate() {
-            within(cx, &format!("size/{i}"), Some(*v), 0.05, 500.0)?;
+            within(cx, &format!("size/{i}"), Some(*v), 0.003, 500.0)?;
         }
     }
     if let Some(f) = o.floors.filter(|f| !(1..=60).contains(f)) {
         let m = format!("floors must be 1 to 60, got {f}");
         return Err(cx.err(ErrorCode::InvalidValue, "floors", m));
+    }
+    for (field, v) in [("ceiling", o.ceiling), ("front_wall", o.front_wall)] {
+        if v.is_some() && o.kind != M::Room {
+            let m = format!("only a room has {field}");
+            return Err(cx.err(ErrorCode::InvalidValue, field, m));
+        }
     }
     let look = Look {
         kind: kind(o.kind),
@@ -93,6 +128,8 @@ pub(in crate::ops) fn model_create(
         second: color(cx, "second_color", o.second_color)?,
         floors: o.floors,
         lit: o.lit.unwrap_or(false),
+        ceiling: o.ceiling == Some(true),
+        front: o.front_wall == Some(true),
         seed: seed(o.seed, &o.id),
     };
     let (kit, notes) = make(&look);
@@ -146,9 +183,9 @@ pub(in crate::ops) fn model_create(
         if let Some(pic) = &paint.picture {
             let fine = 512;
             let mut add = |slot: &str, end: &str, map: noise::Map| -> Result<(), ErrorInfo> {
-                let rgb = noise::picture(pic.kind, map, &pic.colors, pic.repeat, look.seed, fine);
+                let png = noise::picture(pic.kind, map, &pic.colors, pic.repeat, look.seed, fine);
                 let id = own(&format!("{}_{end}", paint.name));
-                let made = TextureAsset::from_png(noise::picture_png(&rgb, fine))
+                let made = TextureAsset::from_png(Vec::clone(&png))
                     .map_err(|m| cx.err(ErrorCode::Internal, "", m))?;
                 scene.textures.insert(id.clone(), made);
                 ch.create_quietly(&id);
@@ -185,7 +222,8 @@ pub(in crate::ops) fn model_create(
         let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
         let points = kit.solids.iter().flat_map(|((g, _), s)| {
             let place = places[*g];
-            (s.positions.iter()).map(move |v| DVec3::from_array(*v) + place)
+            let turn = kit.groups[*g].turn;
+            (s.positions.iter()).map(move |v| turn * DVec3::from_array(*v) + place)
         });
         let points: Vec<DVec3> = points.collect();
         let high = points.iter().fold(0.0, |a: f64, v| a.max(v.y));
@@ -219,6 +257,7 @@ pub(in crate::ops) fn model_create(
             material: None,
             local: Trs {
                 translation: group.at.to_array(),
+                rotation: group.turn.to_array(),
                 ..Trs::default()
             },
             visible: true,
@@ -243,11 +282,8 @@ pub(in crate::ops) fn model_create(
         let mut below = Vec::new();
         for (_, paint, name) in parts.iter().filter(|p| p.0 == g) {
             let solid = &kit.solids[&(g, *paint)];
-            let b = solid.local_bounds();
-            bounds = bounds.union(&Aabb {
-                min: b.min + places[g],
-                max: b.max + places[g],
-            });
+            let place = DMat4::from_rotation_translation(group.turn, places[g]);
+            bounds = bounds.union(&solid.transformed_bounds(&place));
             let mesh = own(&format!("{name}_mesh"));
             let asset = MeshAsset::new(solid.clone());
             scene.meshes.insert(mesh.clone(), asset);
@@ -274,12 +310,16 @@ pub(in crate::ops) fn model_create(
         }
     }
     let size = bounds.max - bounds.min;
+    let fine = |v: f64| match v < 0.1 {
+        true => format!("{v:.3}"),
+        false => format!("{v:.2}"),
+    };
     let mut says = format!(
-        "{}: {:.2} m wide, {:.2} high, {:.2} deep; materials {}",
+        "{}: {} m wide, {} high, {} deep; materials {}",
         o.id,
-        size.x,
-        size.y,
-        size.z,
+        fine(size.x),
+        fine(size.y),
+        fine(size.z),
         kit.paints
             .iter()
             .map(|p| format!("`{}`", own(&format!("{}_mat", p.name))))
@@ -311,7 +351,8 @@ pub(in crate::ops) fn model_create(
         let ahead = notes.seats[0][2] + 0.55;
         let stand = placed([notes.seats[0][0], 0.0, ahead]);
         says.push_str(&format!(
-            "; to sit on it (character.move): walk to {}, then sit with seat {}",
+            "; to sit on it, character.move with {{\"kind\":\"sit\",\"seat\":\"{}\"}} walks there by itself; as points: in front {}, seat {}",
+            o.id,
             shown(stand),
             all.join(" or ")
         ));

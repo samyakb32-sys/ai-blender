@@ -77,14 +77,73 @@ impl Title {
         if t.text.chars().count() > 500 {
             return Err(("/text", "is longer than 500 letters".into()));
         }
+        let align = match t.align.as_deref() {
+            None | Some("center" | "middle") => Align::Center,
+            Some("left") => Align::Left,
+            Some("right") => Align::Right,
+            Some(a) => {
+                let m = format!("unknown align '{a}': left, center or right");
+                return Err(("/align", m));
+            }
+        };
+        if t.at.is_some() && t.place.is_some() {
+            return Err((
+                "/at",
+                "words stand at a place or at `at`: leave one out".into(),
+            ));
+        }
+        if t.at
+            .is_some_and(|a| a.iter().any(|v| !(0.0..=1.0).contains(v)))
+        {
+            let m = "must be shares of the picture from 0 to 1, from its left and top edge";
+            return Err(("/at", m.into()));
+        }
+        // Where the words begin, end or have their middle, and how wide they may get there.
+        let x = t.at.map_or(
+            match align {
+                Align::Left => 0.06,
+                Align::Center => 0.5,
+                Align::Right => 0.94,
+            },
+            |a| a[0],
+        );
+        let wide = match align {
+            Align::Left => 0.97 - x,
+            Align::Center => 2.0 * x.min(1.0 - x) - 0.12 * (1.0 - (2.0 * x - 1.0).abs()),
+            Align::Right => x - 0.03,
+        };
+        if wide < 0.05 {
+            let m = "leaves no room for the words: move it, or change align";
+            return Err(("/at", m.into()));
+        }
         let (w, h) = (w as usize, h as usize);
-        let (outlines, letter) = laid_out(&t.text, size * h as f64, w as f64 * 0.88, h as f64)?;
+        let (outlines, letter) =
+            laid_out(&t.text, size * h as f64, w as f64 * wide, h as f64, align)?;
         let all = || outlines.iter().flatten();
         let low = all().fold(f64::MAX, |m, q| m.min(q.y));
         let high = all().fold(f64::MIN, |m, q| m.max(q.y));
+        // The letters come laid out around their middle.
+        let first = all().fold(f64::MAX, |m, q| m.min(q.x));
+        let last = all().fold(f64::MIN, |m, q| m.max(q.x));
+        let begin = w as f64 * x
+            - match align {
+                Align::Left => first,
+                Align::Center => (first + last) / 2.0,
+                Align::Right => last,
+            };
         let edge = h as f64 * 0.07;
         // Rows count downwards.
         let up = match place {
+            _ if t.at.is_some() => {
+                let y = t.at.map_or(0.5, |a| a[1]) * h as f64 + (high + low) / 2.0;
+                // Whole letters, whatever was asked for.
+                let (least, most) = (high + 1.0, h as f64 - 1.0 + low);
+                if least < most {
+                    y.clamp(least, most)
+                } else {
+                    y
+                }
+            }
             "top" => edge + high,
             "bottom" => h as f64 - edge + low,
             _ => h as f64 / 2.0 + (high + low) / 2.0,
@@ -97,7 +156,7 @@ impl Title {
         let mut sum = vec![0.0f32; (w + 2) * rows];
         for line in &outlines {
             for i in 0..line.len() {
-                let at = |q: DVec2| [q.x + w as f64 / 2.0, up - q.y - top as f64];
+                let at = |q: DVec2| [q.x + begin, up - q.y - top as f64];
                 draw(
                     &mut sum,
                     w,
@@ -165,9 +224,10 @@ pub fn laid_out(
     size: f64,
     wide: f64,
     high: f64,
+    align: Align,
 ) -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
     let made = |words: &str, size: f64| -> Result<Vec<Vec<DVec2>>, Fault> {
-        let r = text(words, FONT, size, Align::Center, 1.0, 6).map_err(|e| {
+        let r = text(words, FONT, size, align, 1.0, 6).map_err(|e| {
             let m = match e {
                 TextError::Missing(c) => format!("the font has no letters for '{c}'"),
                 TextError::Blank => "there is nothing to read in it".into(),

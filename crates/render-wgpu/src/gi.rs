@@ -33,7 +33,7 @@ use engine3d_geometry::DrawMesh;
 use glam::{DMat4, DVec3, Mat3, Mat4, Vec3};
 
 use crate::area::Panel;
-use crate::bvh::{Bvh, Tri};
+use crate::bvh::{Bvh, Grove, Tri};
 use crate::gpu::Instance;
 use crate::par;
 use crate::prep::{LightKind, RenderLight};
@@ -90,6 +90,141 @@ pub struct Source {
     /// Seen in a mirror or through glass, it is worth finding the light at its very corners:
     /// not for the thousand leaves of a tree.
     pub fine: bool,
+}
+
+impl Source {
+    fn normal_matrix(&self) -> Mat3 {
+        Mat3::from_cols_array_2d(&self.instance.normal.map(|n| [n[0], n[1], n[2]]))
+    }
+
+    /// Corners in the world, and the normals there if joints bend it.
+    fn placed(&self) -> (Vec<Vec3>, Option<Vec<Vec3>>) {
+        let model = Mat4::from_cols_array_2d(&self.instance.model);
+        let mesh = &self.mesh;
+        let Some((palette, verts)) = &self.skin else {
+            let at = |p: &[f32; 3]| model.transform_point3(Vec3::from_array(*p));
+            return (mesh.positions.iter().map(at).collect(), None);
+        };
+        let normal_matrix = self.normal_matrix();
+        let blend: Vec<Mat4> = verts
+            .iter()
+            .map(|v| {
+                (0..4).fold(Mat4::ZERO, |m, k| {
+                    m + palette[v.joints[k] as usize] * v.weights[k]
+                })
+            })
+            .collect();
+        let normals = blend.iter().zip(&mesh.normals).map(|(m, n)| {
+            (normal_matrix * m.transform_vector3(Vec3::from_array(*n))).normalize_or_zero()
+        });
+        let points = blend
+            .iter()
+            .zip(&mesh.positions)
+            .map(|(m, p)| model.transform_point3(m.transform_point3(Vec3::from_array(*p))));
+        (points.collect(), Some(normals.collect()))
+    }
+}
+
+/// Triangles and the trees that find them, kept from one picture to the next: most often
+/// nothing or little has moved.
+#[derive(Clone)]
+pub struct Tree {
+    tris: Arc<Vec<Tri>>,
+    grove: Arc<Grove>,
+    /// Which triangles are not in a mesh that has a tree of its own, as runs.
+    loose: Vec<(u32, u32)>,
+    /// Meshes with trees of their own, by where they lie.
+    meshes: HashMap<usize, (Arc<DrawMesh>, Arc<Bvh>)>,
+}
+
+/// A mesh in a place: the number of its first triangle, and the box around it.
+struct Stand {
+    mesh: Arc<DrawMesh>,
+    first: u32,
+    model: Mat4,
+    bounds: (Vec3, Vec3),
+    /// Bent by joints, or its place cannot be undone: no tree but its own fits it.
+    own: bool,
+}
+
+/// A mesh gets a tree of its own when it stands in so many places at least, and this many
+/// triangles at least are saved.
+const COPIES: usize = 4;
+const SAVED: usize = 50_000;
+
+impl Tree {
+    fn new(tris: Vec<Tri>, stands: &[Stand], old: Option<Tree>) -> Tree {
+        if let Some(old) = &old {
+            if *old.tris == tris {
+                return old.clone();
+            }
+        }
+        let mut places: HashMap<usize, usize> = HashMap::new();
+        for s in stands.iter().filter(|s| !s.own) {
+            *places.entry(Arc::as_ptr(&s.mesh) as usize).or_default() += 1;
+        }
+        let shared = |s: &Stand| {
+            let n = places
+                .get(&(Arc::as_ptr(&s.mesh) as usize))
+                .copied()
+                .unwrap_or(0);
+            !s.own && n >= COPIES && (n - 1) * (s.mesh.indices.len() / 3) >= SAVED
+        };
+        let mut loose: Vec<(u32, u32)> = Vec::new();
+        let mut meshes = HashMap::new();
+        let mut copies = Vec::new();
+        for (i, s) in stands.iter().enumerate() {
+            let end = stands.get(i + 1).map_or(tris.len() as u32, |n| n.first);
+            if !shared(s) {
+                match loose.last_mut().filter(|l| l.1 == s.first) {
+                    Some(l) => l.1 = end,
+                    None => loose.push((s.first, end)),
+                }
+                continue;
+            }
+            let which = Arc::as_ptr(&s.mesh) as usize;
+            let known = || old.as_ref()?.meshes.get(&which).cloned();
+            let (_, tree) = meshes.entry(which).or_insert_with(|| {
+                known().unwrap_or_else(|| {
+                    let at = |i: u32| Vec3::from_array(s.mesh.positions[i as usize]);
+                    let own: Vec<Tri> = (s.mesh.indices.chunks_exact(3))
+                        .map(|t| Tri::new(at(t[0]), at(t[1]), at(t[2])))
+                        .collect();
+                    (s.mesh.clone(), Arc::new(Bvh::new(&own)))
+                })
+            });
+            copies.push(crate::bvh::Copy {
+                tree: tree.clone(),
+                into: glam::Affine3A::from_mat4(s.model).inverse(),
+                first: s.first,
+                min: s.bounds.0,
+                max: s.bounds.1,
+            });
+        }
+        let all = || loose.iter().flat_map(|l| l.0..l.1);
+        let same = old.filter(|o| o.loose == loose && o.tris.len() == tris.len());
+        let kept = same.and_then(|old| {
+            let moved = all().filter(|&i| old.tris[i as usize] != tris[i as usize]);
+            let moved = moved.count();
+            if moved == 0 {
+                return Some(old.grove.loose.clone());
+            }
+            if moved > all().count() / 8 {
+                return None;
+            }
+            // Nobody else has it any more: changed where it is.
+            let grove = Arc::try_unwrap(old.grove).ok()?;
+            let tree = Arc::try_unwrap(grove.loose).ok()?;
+            tree.moved(&tris).map(Arc::new)
+        });
+        let own = kept.unwrap_or_else(|| Arc::new(Bvh::of(&tris, all())));
+        Tree {
+            grove: Arc::new(Grove::new(own, copies)),
+            tris: Arc::new(tris),
+            loose,
+            meshes,
+        }
+    }
 }
 
 /// The textures of a material, for surfaces seen in reflections and glass.
@@ -304,8 +439,8 @@ impl Lighting<'_> {
 }
 
 pub struct Scene {
-    bvh: Bvh,
-    pub tris: Vec<Tri>,
+    grove: Arc<Grove>,
+    pub tris: Arc<Vec<Tri>>,
     /// Per triangle: its object, first patch and divisions per side.
     info: Vec<(u32, u32, u32)>,
     pub objects: Vec<Object>,
@@ -751,7 +886,13 @@ struct Fan {
 
 impl Scene {
     /// `None` when there are more triangles than `most`.
-    pub fn new(mut sources: Vec<Source>, radius: f32, most: usize) -> Option<Scene> {
+    /// `kept`: the tree of the last scene, used again as far as it fits, and this one's after.
+    pub fn new(
+        mut sources: Vec<Source>,
+        radius: f32,
+        most: usize,
+        kept: &mut Option<Tree>,
+    ) -> Option<Scene> {
         // Glass first: a ray inside one that stands on a table leaves the glass before it
         // meets the table, though both are at the same distance.
         sources.sort_by_key(|s| !s.instance.is_clear());
@@ -761,7 +902,13 @@ impl Scene {
         }
         let mut tris = Vec::with_capacity(total);
         let mut objects: Vec<Object> = Vec::with_capacity(sources.len());
-        for source in sources {
+        let mut stands: Vec<Stand> = Vec::with_capacity(sources.len());
+        // Where all corners are, on several threads.
+        let placed = par::map(sources.len(), |i| sources[i].placed());
+        // The same mesh in many places is looked at once.
+        let mut loose_ones: HashMap<(*const DrawMesh, bool), bool> = HashMap::new();
+        let mut closed_ones: HashMap<*const DrawMesh, bool> = HashMap::new();
+        for (source, (points, normals)) in sources.into_iter().zip(placed) {
             let inst = &source.instance;
             let ground = inst.emissive[3] > 0.5;
             let cutoff = (inst.params[3] >= 0.0).then_some(inst.params[3]);
@@ -769,45 +916,9 @@ impl Scene {
                 continue;
             }
             let model = Mat4::from_cols_array_2d(&inst.model);
-            let n = inst.normal;
-            let normal_matrix = Mat3::from_cols(
-                Vec3::from_slice(&n[0]),
-                Vec3::from_slice(&n[1]),
-                Vec3::from_slice(&n[2]),
-            );
+            let normal_matrix = source.normal_matrix();
             let clear = inst.is_clear();
             let mesh = &source.mesh;
-            let mut normals = None;
-            let points: Vec<Vec3> = if let Some((palette, verts)) = &source.skin {
-                let blend: Vec<Mat4> = verts
-                    .iter()
-                    .map(|v| {
-                        (0..4).fold(Mat4::ZERO, |m, k| {
-                            m + palette[v.joints[k] as usize] * v.weights[k]
-                        })
-                    })
-                    .collect();
-                normals = Some(
-                    blend
-                        .iter()
-                        .zip(&mesh.normals)
-                        .map(|(m, n)| {
-                            (normal_matrix * m.transform_vector3(Vec3::from_array(*n)))
-                                .normalize_or_zero()
-                        })
-                        .collect(),
-                );
-                blend
-                    .iter()
-                    .zip(&mesh.positions)
-                    .map(|(m, p)| model.transform_point3(m.transform_point3(Vec3::from_array(*p))))
-                    .collect()
-            } else {
-                mesh.positions
-                    .iter()
-                    .map(|p| model.transform_point3(Vec3::from_array(*p)))
-                    .collect()
-            };
             let first_tri = tris.len() as u32;
             tris.extend(mesh.indices.chunks_exact(3).map(|t| {
                 let v0 = points[t[0] as usize];
@@ -817,12 +928,23 @@ impl Scene {
                     e2: points[t[2] as usize] - v0,
                 }
             }));
-            let thin = inst.transmission() > 0.0 && !is_closed(mesh);
-            let loose = is_loose(mesh, cutoff.is_some());
+            let which = Arc::as_ptr(mesh);
+            let thin = inst.transmission() > 0.0
+                && !*closed_ones.entry(which).or_insert_with(|| is_closed(mesh));
+            let loose = *loose_ones
+                .entry((which, cutoff.is_some()))
+                .or_insert_with(|| is_loose(mesh, cutoff.is_some()));
             let bounds = points.iter().fold(
                 (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                 |(lo, hi), p| (lo.min(*p), hi.max(*p)),
             );
+            stands.push(Stand {
+                mesh: mesh.clone(),
+                first: first_tri,
+                model,
+                bounds,
+                own: source.skin.is_some() || model.determinant().abs() < 1e-12,
+            });
             objects.push(Object {
                 clear,
                 blends: inst.blends(),
@@ -864,9 +986,11 @@ impl Scene {
                 patch_tri.extend(std::iter::repeat_n(t as u32, (n * n) as usize));
             }
         }
+        let tree = Tree::new(tris, &stands, kept.take());
+        *kept = (tree.tris.len() <= MAX_TRIANGLES).then(|| tree.clone());
         Some(Scene {
-            bvh: Bvh::new(&tris),
-            tris,
+            grove: tree.grove,
+            tris: tree.tris,
             info,
             objects,
             patch_tri,
@@ -931,7 +1055,7 @@ impl Scene {
         any: bool,
         glass: bool,
     ) -> Option<crate::bvh::Hit> {
-        self.bvh.trace(org, dir, max, any, |h| {
+        self.grove.trace(org, dir, max, any, |h| {
             let o = self.object(h.tri);
             (glass || !o.clear) && self.solid(o, h)
         })
@@ -944,7 +1068,7 @@ impl Scene {
         dir: Vec3,
         skip: impl Fn(&crate::bvh::Hit) -> bool,
     ) -> Option<crate::bvh::Hit> {
-        self.bvh.trace(org, dir, f32::INFINITY, false, |h| {
+        self.grove.trace(org, dir, f32::INFINITY, false, |h| {
             !skip(h) && self.solid(self.object(h.tri), h)
         })
     }
@@ -958,7 +1082,7 @@ impl Scene {
         object: u32,
     ) -> Option<crate::bvh::Hit> {
         let own = |h: &crate::bvh::Hit| self.index(h.tri) == object;
-        self.bvh.trace(org, dir, max, false, own)
+        self.grove.trace(org, dir, max, false, own)
     }
 
     /// Where a ray meets one object within `max`, farther than `after`.
@@ -969,7 +1093,7 @@ impl Scene {
         (after, max): (f32, f32),
         object: u32,
     ) -> Option<crate::bvh::Hit> {
-        self.bvh.trace(org, dir, max, false, |h| {
+        self.grove.trace(org, dir, max, false, |h| {
             h.t > after && self.index(h.tri) == object && self.solid(self.object(h.tri), h)
         })
     }
@@ -986,7 +1110,7 @@ impl Scene {
         // Metres in glass times what it takes: from where it is entered to where it is left.
         let taken = std::cell::Cell::new(Vec3::ZERO);
         let met = [const { std::cell::Cell::new(0) }; 4];
-        let blocked = self.bvh.trace(org, dir, max, true, |h| {
+        let blocked = self.grove.trace(org, dir, max, true, |h| {
             let o = self.object(h.tri);
             if !o.clear {
                 return self.solid(o, h);
@@ -1650,13 +1774,19 @@ impl Scene {
                 }
             }
             lit.extend(new);
+            // Where paths carry the light most of the way, half will do.
+            let rays = if views.is_empty() {
+                CELL_RAYS / 2
+            } else {
+                CELL_RAYS
+            };
             par::for_each(&mut cells[first..], |c| {
-                c.hits = vec![MISS; CELL_RAYS];
+                c.hits = vec![MISS; rays];
                 // Points spread over the cell, each casting a share of the rays.
                 let n = c.points.len().min(CELL_POINTS);
-                let share = if n >= 4 { CELL_RAYS / 4 } else { CELL_RAYS };
+                let share = if n >= 4 { rays / 4 } else { rays };
                 for (k, hits) in c.hits.chunks_mut(share).enumerate() {
-                    let (p, normal) = c.points[k * c.points.len() * share / CELL_RAYS];
+                    let (p, normal) = c.points[k * c.points.len() * share / rays];
                     let turn = hash2((p.x * 977.0 + p.y * 431.0 + p.z * 199.0).to_bits());
                     let f = self.fan(p, normal, normal, turn, l.around, hits);
                     c.sky += f.sky * l.env;
@@ -1848,7 +1978,7 @@ impl Scene {
             let o = self.object(h.tri);
             !o.clear && !o.blends && !o.loose
         };
-        d < self.radius * 1e-5 || self.bvh.trace(from, way / d, d, true, wall).is_none()
+        d < self.radius * 1e-5 || self.grove.trace(from, way / d, d, true, wall).is_none()
     }
 
     /// Reflected share of light and emitted light at a point, both scaled by how solid the
@@ -2310,6 +2440,7 @@ mod tests {
             ],
             1.0,
             MAX_TRIANGLES,
+            &mut None,
         )
         .unwrap();
         let exact = emission * share / (1.0 - albedo);
@@ -2355,7 +2486,7 @@ mod tests {
             if blocked {
                 sources.push(source(screen.clone(), [0.0; 3], [0.0; 3]));
             }
-            let scene = Scene::new(sources, 3.0, MAX_TRIANGLES).unwrap();
+            let scene = Scene::new(sources, 3.0, MAX_TRIANGLES, &mut None).unwrap();
             // Straight down on a spot half a metre from the screen: no wall in view.
             let eye = DVec3::new(-1.0, 0.4, 0.0);
             let view = scene.view(
@@ -2406,6 +2537,7 @@ mod tests {
             ],
             5.6,
             MAX_TRIANGLES,
+            &mut None,
         )
         .unwrap();
         let view = scene.view(
@@ -2431,7 +2563,7 @@ mod tests {
             weights: [0.75, 0.25, 0.0, 0.0],
         };
         s.skin = Some((vec![joint], vec![vertex; 6]));
-        let scene = Scene::new(vec![s], 1.0, MAX_TRIANGLES).unwrap();
+        let scene = Scene::new(vec![s], 1.0, MAX_TRIANGLES, &mut None).unwrap();
         let hit = |org, dir| scene.trace(org, dir, 10.0, false, false);
         assert!(hit(Vec3::new(0.5, 0.5, 3.0), Vec3::NEG_Z).is_none());
         let h = hit(Vec3::new(3.0, 2.5, -0.5), Vec3::NEG_X).unwrap();
@@ -2442,7 +2574,13 @@ mod tests {
     #[test]
     fn every_patch_has_its_centre_inside_it() {
         let t = quad(Vec3::ZERO, Vec3::X * 3.0, Vec3::Y * 2.0);
-        let scene = Scene::new(vec![source(t, [1.0; 3], [0.0; 3])], 1.0, MAX_TRIANGLES).unwrap();
+        let scene = Scene::new(
+            vec![source(t, [1.0; 3], [0.0; 3])],
+            1.0,
+            MAX_TRIANGLES,
+            &mut None,
+        )
+        .unwrap();
         assert!(scene.patch_tri.len() > 10_000);
         for p in 0..scene.patch_tri.len() as u32 {
             let (tri, u, v) = scene.patch_center(p);

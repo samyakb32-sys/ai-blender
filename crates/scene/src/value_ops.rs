@@ -35,6 +35,40 @@ pub(super) fn value_animate(
     }
     for (name, list) in &o.keys {
         let at = format!("keys/{name}");
+        // Where it points at, for one that stays where it is.
+        let aimed = light
+            .as_ref()
+            .and_then(|l| l.aim())
+            .filter(|_| name == "target");
+        if let Some((from, _)) = aimed {
+            let slot = |f: &str| (o.id.clone(), f.to_owned());
+            if o.keys.contains_key("position") || scene.values.contains_key(&slot("position")) {
+                let m = format!("'{}' moves; give direction instead of target", o.id);
+                return Err(bad(&at, m));
+            }
+            let mut keys = list.clone();
+            for (i, k) in keys.iter_mut().enumerate() {
+                if let Level::Some(v) = &mut k.1 {
+                    for (v, f) in v.iter_mut().zip(from) {
+                        *v -= f;
+                    }
+                    if v.iter().all(|v| v.abs() < 1e-9) {
+                        let m = "the target is where the light is".to_owned();
+                        return Err(bad(&format!("{at}/{i}/1"), m));
+                    }
+                }
+            }
+            let turned = p::ValueAnimate {
+                keys: [("direction".to_owned(), keys)].into(),
+                flicker: None,
+                ..o.clone()
+            };
+            value_animate(scene, cx, &turned, ch).map_err(|mut e| {
+                e.path = e.path.map(|p| p.replace("keys/direction", "keys/target"));
+                e
+            })?;
+            continue;
+        }
         let Some(field) = fields.iter().find(|f| f.name == name) else {
             let what = if light.is_some() { "light" } else { "material" };
             let m = format!("the {what} '{}' has no '{name}' that can change", o.id);

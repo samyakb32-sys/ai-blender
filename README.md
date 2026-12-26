@@ -208,7 +208,7 @@ width level; `roll_deg` turns it. A bigger light is softer, not brighter: `lumen
 800) is its whole output. `constraint.look_at` with `light` keeps it aimed at a node.
 
 - The camera does not see the light itself, but mirrors and glossy surfaces show it in its
-  true shape. For a panel that can be seen, put a plane with an `emissive` material just
+  true shape; `"reflections":false` leaves it out of them. For a panel that can be seen, put a plane with an `emissive` material just
   behind it.
 - Unshadowed light is exact for matte surfaces and closely fitted for glossy ones (linearly
   transformed cosines). With a bulb as the yardstick, brightness over a floor
@@ -660,7 +660,7 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - **Outlines, letters, raw meshes.**
 
   ![A brick café with a glowing sign, windows, pots, hills and trees](docs/images/cafe.jpg)
-  *`examples/cafe.jsonl`: one request. The front wall is one outline with two window holes; all
+  *`examples/cafe_front.jsonl`: one request. The front wall is one outline with two window holes; all
   textures are patterns; the trees are one mesh scattered 140 times. Quality high.*
 
   - `mesh.extrude`: pulls an `outline` (with `holes`) into a solid of `depth`. `axis` says which
@@ -755,6 +755,11 @@ Tags survive bevels, booleans and glTF round trips. Inspect reports, per mesh,
 - Patterns: `linear` (`count`, `step`), `grid` (`count:[x,y,z]`, `spacing`, `centered`) and
   `radial` (`count`, `axis`, `center`, `total_deg`). They apply to boolean tools and to
   nodes: `node.pattern` replaces a node with copies named `{prefix}_{i}`.
+- `node.copy`: a node with everything below it, once more: `{"id":"set","to":"set_l","translation":[-2.75,0,0]}`.
+  Copies of its parts are named after it. Takes `by` (moved from where the first one is) or
+  `translation`, a turn, `scale`, `on`, and `mirror:"x"` for the other side. Meshes, materials and movement
+  come along; characters keep moving. To make a group of things that are there:
+  `node.create` with `children:["table","chair_*"]`; they stay where they are.
 - `node.scatter`, `node.break`: spreads up to 5000 copies at random `on` another node: `count`, `seed`,
   `scale` range, `min_distance`, `max_slope_deg` (60), `align` to the surface, `sink`.
 - `mesh.import`: one mesh from OBJ, STL, PLY, 3MF or glTF/GLB (`path` under the asset root, or
@@ -980,16 +985,22 @@ keyframes:
  "wheels":["taxi_wheel_*"],"steers":["taxi_wheel_f*"]}
 ```
 
+![A café terrace: a woman walks to a chair and sits down](docs/images/terrace.jpg)
+*`examples/terrace.jsonl`: one table is laid, grouped and copied twice; the guest is told `"seat":"chair_b"`*
+
 - `kind`: `chair`, `armchair`, `sofa`, `stool`, `bench`, `table`, `round_table`, `desk`, `bed`,
   `bookcase`, `cabinet`, `wardrobe`, `table_lamp`, `floor_lamp`, `street_lamp`; `car`, `van`, `truck`,
   `bus`, `sailboat`; `house`, `apartments`, `office`, `shop`, `barn`, and `room` (a floor and three
-  walls to furnish).
+  walls to furnish; `ceiling` and `front_wall` close it). For the household: `counter`, `kitchen`, `fridge`, `stove`,
+  `washing_machine`, `washbasin`, `toilet`, `bathtub`, `television`, `laptop`, `phone`, `cup`, `glass`,
+  `bottle`, `plate`, `bowl`, `tray`, `vase`, `potted_plant`, `book`, `picture`, `clock`, `rug`, `pillow`,
+  `pendant_lamp`, `bin`, and outside `fence`, `traffic_light`, `parasol`.
 - Optional: `at` (the middle of its foot), `facing_deg`, `size` [width, height, depth], `color`,
   `second_color`, `floors`, `lit` (lamps, headlights, some of the windows), `seed` (which books, which
   windows). They stand on y = 0 and face +Z.
 - What moves is a node of its own at its hinge or hub: wheels, doors, drawers, a sail. The notes in the
   answer give their names and how far they go, the size it came to, the materials to repaint with
-  `material.update`, and for seats where to stop and the `seat` for `character.move`.
+  `material.update`. To sit on one: `character.move` with `{"kind":"sit","seat":"sofa"}`.
 - `check` takes each for one object, so its joints are no mistakes.
 - Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
   curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
@@ -1131,6 +1142,9 @@ triangles to one mesh of 5,000, a person from 9 parts and 151,226 to one of 8,00
   fails, `joints` names the feet and hands. It must stand upright along +Y in the pose it was built in.
 - Kinds: `stand`, `walk`, `run`, `jump`, `sit`. `to` is a point on the ground, or a list of points
   to go through in a curve. Without `to`, `walk` and `run` go straight ahead for `seconds`.
+- Things can be named instead of measured: `"seat":"chair"` walks round to the front of a chair, bench or
+  sofa and sits down on it, `"to":"table"` goes up to it, `"look":"tom"` and `"face":"tom"` turn to his
+  face. The names mean where those things are when the steps begin; someone who walks away is not followed.
 - `arms`: `swing` (default), `wave`, `cheer`, `carry`. `look` turns the head to a point.
 - A foot on the ground stays where it is. Step length, speed and the height of a jump follow from the
   length of the legs, so a small character takes small steps; `speed` and `height` change them.
@@ -1939,7 +1953,9 @@ One `film` output joins shots into one `.mp4` (AV1 pictures, Opus sound):
   one shot. Exposure is chosen once per shot, so it does not flicker.
 - Titles have a soft shadow, break long lines by themselves and stay inside the picture. The
   built-in fonts have Latin, Greek, Cyrillic, Arabic, Hebrew and the main Indian scripts, but not
-  e.g. Chinese.
+  e.g. Chinese. `at:[0.7,0.2]` puts one anywhere (shares of the width and height), with `align`.
+- `"draft":true` makes a quick version to judge cuts and titles by: half the size, every third picture, `standard`. While a
+  film is being made, a line about how far it is goes to stderr every five seconds.
 - A sound is one of `make`, `tune` and `file` (.wav, .mp3, .ogg under the asset root).
   - `make`, once: step, thud, knock, clang, glass, crash, pop, click, beep, bell, whoosh, splash,
     boom; going on: wind, rain, fire, water, engine, night, birds. They are worked out from
@@ -2428,7 +2444,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in
@@ -2557,6 +2573,22 @@ Caveats:
 - `skin120` gets no ratio. Blender took 16.3 s cold and 15.8 s warm, against engine3d's 1.40 s
   and 1.29 s. But Blender renders with Workbench on llvmpipe, a different renderer, and it fails the
   1e-6 joint-pose check: its importer does not slerp quaternion keys.
+
+Against today's Blender (5.3.1, its own package from PyPI), each in one running session on 4 cores without a graphics
+card ([method, caveats, all numbers](bench/speed_vs_blender/README.md)):
+
+| Job | engine3d | Blender | |
+|---|---:|---:|---|
+| Kitchen: change one thing, quick picture (Eevee) | 0.10 s | 5.18 s | 54x faster |
+| 2000 objects: change one thing, quick picture | 1.04 s | 11.5 s | 11x faster |
+| Kitchen, path traced, 32 samples, noise removed (Cycles) | 7.6 s | 9.3 s | 1.2x faster |
+| 2000 objects, the same | 13.5 s | 6.1 s | **2.2x slower** |
+| 39 blocks falling, 60 frames | 0.09 s | 0.18 s | 1.9x faster |
+| Cloth that never passes through itself, 60 frames | 5.3 s | 12.4 s | 2.3x faster |
+| Cloth, where Blender's may pass through itself | 5.3 s | 4.0 s | **1.3x slower** |
+
+With a graphics card these would look different, Eevee's most of all; that is not measured. For rough path traced
+pictures of a few samples Cycles' trained noise remover does better than the filter here.
 
 ## Requirements and licences
 

@@ -13,7 +13,8 @@ use glam::{DMat4, DVec3, Vec3};
 
 use super::caustics::Caustics;
 use super::{
-    env_brdf, sheen_light, sheen_share, Crossed, Inside, Path, Surface, Tracer, BRIGHTEST, ROUGH,
+    env_brdf, sheen_light, sheen_share, Crossed, Facing, Inside, Path, Surface, Tracer, BRIGHTEST,
+    ROUGH,
 };
 use crate::gi::{Around, Scene};
 use crate::par;
@@ -189,6 +190,22 @@ fn scramble(x: u32, seed: u32) -> u32 {
     x.reverse_bits()
 }
 
+/// As a number from 0 up to 1.
+fn part(v: u32) -> f32 {
+    (v >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// The second row of Sobol's matrices: column `k` for each set digit `k` of `i`, all of them
+/// taken together by halves (Ahmed 2024).
+fn second(i: u32) -> u32 {
+    let mut v = i ^ i >> 16;
+    v ^= (v & 0xff00_ff00) >> 8;
+    v ^= (v & 0xf0f0_f0f0) >> 4;
+    v ^= (v & 0xcccc_cccc) >> 2;
+    v ^= (v & 0xaaaa_aaaa) >> 1;
+    v.reverse_bits()
+}
+
 impl Dice {
     pub fn new(pixel: u32, i: u32) -> Dice {
         Dice {
@@ -209,25 +226,25 @@ impl Dice {
     }
 
     pub fn two(&mut self) -> (f32, f32) {
-        self.seed = mix(self.seed.wrapping_add(0x9e37_79b9));
-        let i = scramble(self.i, self.seed);
-        // The second row of Sobol's matrices: each column from the one before.
-        let (mut y, mut column, mut k) = (0u32, 1u32 << 31, i);
-        while k > 0 {
-            if k & 1 == 1 {
-                y ^= column;
-            }
-            column ^= column >> 1;
-            k >>= 1;
-        }
-        let x = scramble(i.reverse_bits(), mix(self.seed ^ 0xa511_e9b3));
-        let y = scramble(y, mix(self.seed ^ 0x63d8_3595));
-        let part = |v: u32| (v >> 8) as f32 / (1u32 << 24) as f32;
-        (part(x), part(y))
+        let i = self.next();
+        (self.first(i), {
+            let y = scramble(second(i), mix(self.seed ^ 0x63d8_3595));
+            part(y)
+        })
     }
 
     pub fn one(&mut self) -> f32 {
-        self.two().0
+        let i = self.next();
+        self.first(i)
+    }
+
+    fn next(&mut self) -> u32 {
+        self.seed = mix(self.seed.wrapping_add(0x9e37_79b9));
+        scramble(self.i, self.seed)
+    }
+
+    fn first(&self, i: u32) -> f32 {
+        part(scramble(i.reverse_bits(), mix(self.seed ^ 0xa511_e9b3)))
     }
 }
 
@@ -368,7 +385,7 @@ struct Lobes {
     sheen: Vec3,
     sheen_rough: f32,
     /// Colour of the mirror image from straight ahead, how rough, and how much of it.
-    f0: Vec3,
+    f0: Facing,
     rough: f32,
     gloss: f32,
     gloss_chance: f32,
@@ -396,13 +413,13 @@ fn facets(a: f32, n_dot_h: f32, n_dot_v: f32, n_dot_l: f32, v_dot_h: f32) -> (f3
     (chance, one, both)
 }
 
-fn schlick(f0: Vec3, c: f32) -> Vec3 {
-    f0 + (Vec3::ONE - f0) * (1.0 - c).clamp(0.0, 1.0).powi(5)
+pub(super) fn schlick((f0, edge): Facing, c: f32) -> Vec3 {
+    f0 + (Vec3::splat(edge).max(f0) - f0) * (1.0 - c).clamp(0.0, 1.0).powi(5)
 }
 
 /// Light one way of `gloss` sends from `l` to `v`, times the cosine, and how likely it is to be
 /// chosen.
-fn glossy(n: Vec3, v: Vec3, l: Vec3, rough: f32, f0: Vec3) -> (Vec3, f32) {
+fn glossy(n: Vec3, v: Vec3, l: Vec3, rough: f32, f0: Facing) -> (Vec3, f32) {
     let (nv, nl) = (n.dot(v).max(1e-4), n.dot(l));
     if nl <= 1e-5 {
         return (Vec3::ZERO, 0.0);
@@ -413,7 +430,13 @@ fn glossy(n: Vec3, v: Vec3, l: Vec3, rough: f32, f0: Vec3) -> (Vec3, f32) {
 }
 
 /// A direction a rough mirror sends light from to `v` (Heitz 2018), its weight and chance.
-fn gloss(n: Vec3, v: Vec3, rough: f32, f0: Vec3, (x, y): (f32, f32)) -> Option<(Vec3, Vec3, f32)> {
+fn gloss(
+    n: Vec3,
+    v: Vec3,
+    rough: f32,
+    f0: Facing,
+    (x, y): (f32, f32),
+) -> Option<(Vec3, Vec3, f32)> {
     let a = rough * rough;
     let (t, b) = n.any_orthonormal_pair();
     let own = Vec3::new(v.dot(t), v.dot(b), v.dot(n).max(1e-4));
@@ -567,7 +590,7 @@ impl Tracer<'_> {
     fn lobes(&self, s: &Surface, v: Vec3, p: &Path) -> Lobes {
         let nv = s.n.dot(v).clamp(1e-4, 1.0);
         let coat = if s.coat > 0.0 {
-            s.coat * schlick(Vec3::splat(0.04), s.even.dot(v)).x
+            s.coat * schlick((Vec3::splat(0.04), 1.0), s.even.dot(v)).x
         } else {
             0.0
         };
@@ -578,7 +601,7 @@ impl Tracer<'_> {
             sheen_all = s.sheen.max_element() * e * left;
             left *= 1.0 - s.sheen.max_element() * e;
         }
-        let f0 = s.f0();
+        let f0 = s.facing();
         let mirror = env_brdf(f0, s.rough, nv);
         let matt =
             s.base * ((1.0 - s.metallic) * (1.0 - s.glass)) * (Vec3::ONE - mirror).max(Vec3::ZERO);
@@ -629,7 +652,7 @@ impl Tracer<'_> {
             sum += f * b.gloss / (chance + b.gloss_chance * c);
         }
         if b.lacquer_chance > 0.0 && b.lacquer_rough >= MIRROR {
-            let (f, c) = glossy(s.even, b.v, l, b.lacquer_rough, Vec3::splat(0.04));
+            let (f, c) = glossy(s.even, b.v, l, b.lacquer_rough, (Vec3::splat(0.04), 1.0));
             sum += f * b.lacquer / (chance + b.lacquer_chance * c);
         }
         sum
@@ -652,11 +675,11 @@ impl Tracer<'_> {
                     c += b.sheen * sheen_share(b.sheen_rough, s.n.dot(b.v).max(1e-4)) * e;
                 }
                 if b.rough >= ROUGH {
-                    c += l.mirrored(s.pos, s.n, b.v, b.rough, b.f0).0 * b.gloss;
+                    c += l.mirrored(s.pos, s.n, b.v, b.rough, b.f0.0).0 * b.gloss;
                 }
                 if b.lacquer > 0.0 && b.lacquer_rough >= ROUGH {
-                    let f0 = Vec3::splat(0.04);
-                    let (shine, _) = l.mirrored(s.pos, s.even, b.v, b.lacquer_rough, f0);
+                    let f0 = (Vec3::splat(0.04), 1.0);
+                    let (shine, _) = l.mirrored(s.pos, s.even, b.v, b.lacquer_rough, f0.0);
                     c += shine * b.lacquer;
                 }
                 c
@@ -673,13 +696,13 @@ impl Tracer<'_> {
                     let k = sheen_light(b.sheen_rough, s.n.dot(h).clamp(0.0, 1.0), nl, nv);
                     c += b.sheen * (k * nl);
                 }
-                if !(self.beyond.shows(i, b.f0) && b.rough < ROUGH) {
+                if !(self.beyond.shows(i, b.f0.0) && b.rough < ROUGH) {
                     c += glossy(s.n, b.v, l.dir, b.rough, b.f0).0 * b.gloss;
                 }
                 if b.lacquer > 0.0
                     && !(self.beyond.shows(i, Vec3::splat(0.04)) && b.lacquer_rough < ROUGH)
                 {
-                    let f0 = Vec3::splat(0.04);
+                    let f0 = (Vec3::splat(0.04), 1.0);
                     c += glossy(s.even, b.v, l.dir, b.lacquer_rough, f0).0 * b.lacquer;
                 }
                 c * l.light
@@ -1026,7 +1049,7 @@ impl Tracer<'_> {
                 let shiny = lacquer || take(&mut u, b.gloss_chance);
                 if shiny {
                     let (n, rough, f0, much, chance) = if lacquer {
-                        let f0 = Vec3::splat(0.04);
+                        let f0 = (Vec3::splat(0.04), 1.0);
                         (s.even, b.lacquer_rough, f0, b.lacquer, b.lacquer_chance)
                     } else {
                         (s.n, b.rough, b.f0, b.gloss, b.gloss_chance)
@@ -1137,6 +1160,21 @@ pub fn blurred(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn the_second_numbers_are_sobols() {
+        for i in (0..2000u32).chain((0..2000).map(mix)) {
+            // Each column from the one before.
+            let (mut y, mut column) = (0u32, 1u32 << 31);
+            for k in 0..32 {
+                if i >> k & 1 == 1 {
+                    y ^= column;
+                }
+                column ^= column >> 1;
+            }
+            assert_eq!(second(i), y);
+        }
+    }
 
     /// A picture of matt surfaces of these colours in this light, by paths that each bring
     /// ten times the light one time in ten.

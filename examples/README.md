@@ -20,7 +20,7 @@ is printed per request.
 | `painted_fox.jsonl` | A fox whose colours are part of its sculpt (`color` and `paint` on parts), two suns that both cast shadows, berries counted through a glass jar (`pixels_through_glass`), and `render.settings` that later renders use; then `mesh.delete`. Needs a GPU or lavapipe |
 | `smooth_shapes.jsonl` | `mesh.lathe`, `mesh.tube`, `mesh.sculpt` and `mesh.subdivide`: vases, cables and an animal |
 | `bevel_after_boolean.jsonl` | Round edges on a part after its holes are cut, the rims of the holes included |
-| `cafe.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
+| `cafe_front.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; one rejected request |
@@ -58,6 +58,7 @@ is printed per request.
 | `finishes.jsonl` | A lacquered toy car, a velvet cushion, a jade rabbit and a burning wax candle on a varnished table (`coat`, `sheen`, `subsurface`), exported as GLB, FBX and USDZ; light travelling 3 m under a surface is rejected. PNG |
 | `animals.jsonl` | Six ready-made animals (`animal.create`) gallop, trot, walk and sit in a meadow, as a GIF; a dog sits, a cat lies and a horse stands, exported as GLB; close portraits of all six; a horse that should sit is rejected |
 | `models.jsonl` | `model.create`: a street at dusk (house, shop, flats, towers, lamps) with a taxi that drives by, as a GIF; a furnished room with someone on the sofa, exported as GLB and checked; a tower without floors is rejected |
+| `terrace.jsonl` | A café terrace: one table laid with cup, juice and flowers, grouped and copied to both sides with `node.copy`; a guest walks to a chair named in `seat` and sits down; a copy under a name in use is rejected. PNG, GIF |
 | `logos.jsonl` | `model.svg`: a badge from an SVG file and two icons written in the request, as solids in their colours, also as a GLB; an empty drawing is rejected |
 | `drawings.jsonl` | `drawing.create`: a lesson that draws itself on a blackboard with a piece of chalk at its tip, as GIF and GLB; a pencil sketch, a marker face from an SVG, a brush drawing and a neon sign; a line of one point is rejected |
 | `labels.jsonl` | `labels`: a torch comes apart and every piece gets its name on a card with a line to it, as picture and GIF; a label for a node that is not there is rejected |

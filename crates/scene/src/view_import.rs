@@ -313,6 +313,7 @@ pub fn light(doc: &Document, node: usize, world: &DMat4) -> Option<Light> {
                 lumens: fine(lumens, MAX_VALUE),
                 color,
                 shadows,
+                unseen: false,
             };
             // How far it is turned from where it would stand by itself.
             let own = light.rotation() * DVec3::Y;

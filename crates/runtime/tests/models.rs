@@ -4,7 +4,7 @@
 use engine3d_runtime::{Config, Runtime};
 use serde_json::{json, Value};
 
-const KINDS: [(&str, [f64; 3]); 26] = [
+const KINDS: [(&str, [f64; 3]); 55] = [
     ("chair", [0.45, 0.88, 0.5]),
     ("armchair", [0.95, 0.85, 0.9]),
     ("sofa", [2.0, 0.85, 0.9]),
@@ -31,6 +31,35 @@ const KINDS: [(&str, [f64; 3]); 26] = [
     ("shop", [8.0, 7.4, 9.0]),
     ("barn", [9.0, 8.2, 13.0]),
     ("room", [5.0, 2.7, 4.0]),
+    ("counter", [2.4, 1.05, 0.65]),
+    ("kitchen", [2.4, 2.2, 0.62]),
+    ("fridge", [0.6, 1.85, 0.65]),
+    ("stove", [0.6, 0.9, 0.6]),
+    ("washing_machine", [0.6, 0.85, 0.6]),
+    ("washbasin", [0.56, 0.86, 0.46]),
+    ("toilet", [0.38, 0.8, 0.68]),
+    ("bathtub", [1.7, 0.6, 0.76]),
+    ("television", [1.24, 0.78, 0.24]),
+    ("laptop", [0.32, 0.225, 0.31]),
+    ("phone", [0.072, 0.0085, 0.15]),
+    ("cup", [0.115, 0.092, 0.084]),
+    ("glass", [0.078, 0.12, 0.078]),
+    ("bottle", [0.075, 0.3, 0.075]),
+    ("plate", [0.26, 0.024, 0.26]),
+    ("bowl", [0.16, 0.07, 0.16]),
+    ("tray", [0.44, 0.045, 0.32]),
+    ("vase", [0.3, 0.48, 0.3]),
+    ("potted_plant", [0.62, 0.95, 0.62]),
+    ("book", [0.15, 0.03, 0.22]),
+    ("picture", [0.7, 0.5, 0.03]),
+    ("clock", [0.32, 0.32, 0.05]),
+    ("rug", [2.0, 0.014, 1.4]),
+    ("pillow", [0.45, 0.16, 0.45]),
+    ("pendant_lamp", [0.42, 1.2, 0.42]),
+    ("bin", [0.3, 0.42, 0.3]),
+    ("fence", [2.4, 1.0, 0.09]),
+    ("traffic_light", [0.36, 3.4, 0.4]),
+    ("parasol", [2.6, 2.5, 2.6]),
 ];
 
 fn run(rt: &Runtime, scene: &str, ops: Value, outputs: Value) -> Value {
@@ -228,4 +257,42 @@ fn what_cannot_be_made_is_refused() {
     assert_eq!(v["error"]["code"], "DUPLICATE_ID", "{v}");
     let v = run(&rt, "c", json!([{"op":"car.create","id":"h"}]), json!([]));
     assert!(v["error"].to_string().contains("model.create"), "{v}");
+}
+
+#[test]
+fn a_room_can_be_closed_and_a_lamp_hangs_in_it() {
+    let rt = Runtime::new(Config::default());
+    let v = run(
+        &rt,
+        "r",
+        json!([{"op":"model.create","id":"den","kind":"room","ceiling":true,"front_wall":true},
+               {"op":"model.create","id":"table","kind":"table"},
+               {"op":"model.create","id":"lamp","kind":"pendant_lamp","at":[0,1.5,0]}]),
+        json!([{"kind":"check"},{"kind":"inspect","nodes":["den_*"]}]),
+    );
+    assert_eq!(v["ok"], true, "{v}");
+    let nodes = v["outputs"][1]["inspect"]["nodes"].to_string();
+    assert!(
+        nodes.contains("den_ceiling") && nodes.contains("den_front"),
+        "{nodes}"
+    );
+    // A lamp above a table is no mistake to put right.
+    for i in v["outputs"][0]["check"]["issues"].as_array().unwrap() {
+        if i["code"] == "FLOATING" && i["nodes"].to_string().contains("lamp") {
+            assert_eq!(i["severity"], "info", "{i}");
+            assert!(
+                i.get("fix")
+                    .is_none_or(|f| f.as_array().is_none_or(Vec::is_empty)),
+                "{i}"
+            );
+        }
+    }
+    // Only rooms have them.
+    let v = run(
+        &rt,
+        "t",
+        json!([{"op":"model.create","id":"t","kind":"table","ceiling":true}]),
+        json!([]),
+    );
+    assert_eq!(v["ok"], false, "{v}");
 }
