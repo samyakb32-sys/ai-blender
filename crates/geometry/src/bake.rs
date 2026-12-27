@@ -331,6 +331,11 @@ impl Texels {
         Some((t, s.p, [right, up, s.n]))
     }
 
+    /// Triangle and the weights of its second and third corner.
+    pub(crate) fn on(&self, i: usize) -> Option<(u32, f32, f32)> {
+        Some(self.at[i]).filter(|a| a.0 != NONE)
+    }
+
     fn corners(&self, t: u32) -> [Vec3; 3] {
         let i = t as usize * 3;
         [0, 1, 2].map(|k| Vec3::from_array(self.draw.positions[self.draw.indices[i + k] as usize]))
@@ -501,10 +506,27 @@ pub fn paint(
     size: usize,
     on: Option<&Texels>,
 ) -> Vec<Vec<Vec3>> {
+    paint_over(program, outputs, size, on, None, &[])
+}
+
+/// The same where other things stand around, for `cavity`, and with a map for each further
+/// value that formulas can name.
+pub fn paint_over(
+    program: &Program,
+    outputs: usize,
+    size: usize,
+    on: Option<&Texels>,
+    around: Option<&Bvh>,
+    more: &[&[Vec3]],
+) -> Vec<Vec<Vec3>> {
     let probes: Vec<Vec<f32>> = match on {
         Some(t) if !program.probes.is_empty() => {
-            let bvh = rays(t);
-            program.probes.iter().map(|p| t.probe(&bvh, *p)).collect()
+            let own = rays(t);
+            let of = |p: &Probe| match (p, around) {
+                (Probe::Cavity(_), Some(all)) => t.probe(all, *p),
+                _ => t.probe(&own, *p),
+            };
+            program.probes.iter().map(of).collect()
         }
         _ => Vec::new(),
     };
@@ -522,7 +544,7 @@ pub fn paint(
     }
     par::for_each(&mut parts, |(from, part)| {
         let mut room = Vec::new();
-        let mut vars = vec![vec![DVec3::ZERO; BATCH]; 3];
+        let mut vars = vec![vec![DVec3::ZERO; BATCH]; 3 + more.len()];
         let mut seen = vec![vec![0.0; BATCH]; probes.len()];
         let mut place = [0; BATCH];
         let all = part.first().map_or(0, |p| p.len());
@@ -548,6 +570,9 @@ pub fn paint(
                 };
                 if let Some((p, normal, uv)) = known {
                     (vars[0][n], vars[1][n], vars[2][n]) = (p, normal, uv);
+                    for (v, map) in vars[3..].iter_mut().zip(more) {
+                        v[n] = map[t].as_dvec3();
+                    }
                     for (s, all) in seen.iter_mut().zip(&probes) {
                         s[n] = f64::from(all[t]);
                     }

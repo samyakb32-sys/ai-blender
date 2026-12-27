@@ -174,6 +174,8 @@ START = [
     {"op": "node.move", "id": "taxi", "path": [[15, 0, 0], [15, 0, 9]], "to": 9, "wheels": ["taxi_wheel_*"], "steers": ["taxi_wheel_f*"]},
     {"op": "character.move", "character": "rex", "steps": [{"kind": "trot", "to": [[12, 0, 1], [13, 0, 1]]}, {"kind": "jump", "to": [13, 0, 2]}, {"kind": "lie", "seconds": 0.5}, {"kind": "gallop", "seconds": 0.5}]},
     {"op": "node.bake", "id": "taxi_low", "node": "taxi", "triangles": 500, "size": 64, "keep": True, "frame": 3},
+    {"op": "node.paint", "node": "taxi", "size": 64, "let": {"far": "length(p - vec3(15, 0, 0))"}, "layers": [{"kind": "wear", "amount": 0.4, "color": "#b0b0b0"}, {"kind": "mud", "scale": 0.1, "where": "far < 2"}, {"kind": "band", "from": [15, 0.5, 0], "to": [15, 0.7, 0], "soft": 0.2, "color": "mix(old, #ff0000, 0.5)", "roughness": 0.3}, {"kind": "stroke", "points": [[14, 1, 0], [15, 1.4, 0.5], [16, 1, 0]], "width": 0.1, "soft": 0.5, "toward": [0, -1, 0], "emissive": "vec3(1)", "height": 0.001}]},
+    {"op": "node.paint", "node": "eve", "size": 64, "frame": 2, "only": ["eve_shoes", "eve_bot*"], "layers": [{"kind": "splatter", "seed": 4, "opacity": 0.9}, {"kind": "scratches"}, {"kind": "streaks", "only": "eve_shoes"}]},
     {"op": "node.bake", "id": "eve_low", "node": "eve", "triangles": 2000, "size": 64, "occlusion": False},
     {"op": "character.speak", "character": "eve", "text": "Hello there, 42 birds! क्या हाल है?", "from": 3, "seconds": 2, "strength": 0.8, "still": False, "seed": 3},
     {"op": "character.speak", "character": "rex", "text": "Woof, Dr. Smith.", "from": 1},

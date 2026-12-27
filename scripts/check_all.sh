@@ -79,6 +79,7 @@ else skip example_videos "ffmpeg not installed"; fi
 run example_labels example examples/labels.jsonl UNKNOWN_NODE
 run example_decals example examples/decals.jsonl INVALID_VALUE
 run example_bake example examples/bake.jsonl INVALID_VALUE
+run example_paint example examples/paint.jsonl INVALID_VALUE
 run example_scans example examples/scans.jsonl INVALID_VALUE examples/assets
 run example_layers example examples/layers.jsonl INVALID_VALUE
 run example_cutout example examples/cutout.jsonl INVALID_VALUE

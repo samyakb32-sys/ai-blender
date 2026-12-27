@@ -3,7 +3,7 @@
 use super::super::{new_id, require, set_material_fields, Changes, Ctx, Look};
 use super::physics_ops::invalid;
 use super::positive;
-use crate::model::{Kind, MeshAsset, Moves, Scene, TextureAsset};
+use crate::model::{Kind, MeshAsset, Moves, Node, Scene, Skin, TextureAsset};
 use engine3d_geometry::bake::{self, Kept, Texels};
 use engine3d_geometry::expr::{self, Setting};
 use engine3d_geometry::{onto, Mesh};
@@ -13,18 +13,57 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The texture slots, the end of each texture's name, and what goes in.
-type Slot = (&'static str, &'static str);
-const COLOR: Slot = ("base_color", "color");
-const SURFACE: Slot = ("metallic_roughness", "surface");
-const GLOW: Slot = ("emissive", "glow");
-const BUMPS: Slot = ("normal", "normal");
+pub(super) type Slot = (&'static str, &'static str);
+pub(super) const COLOR: Slot = ("base_color", "color");
+pub(super) const SURFACE: Slot = ("metallic_roughness", "surface");
+pub(super) const GLOW: Slot = ("emissive", "glow");
+pub(super) const BUMPS: Slot = ("normal", "normal");
 
 /// The mesh with other UVs. Its points, motion and shapes stay.
-fn with_uvs(old: &MeshAsset, mesh: Mesh) -> MeshAsset {
+pub(super) fn with_uvs(old: &MeshAsset, mesh: Mesh) -> MeshAsset {
     match (&old.moves, &old.shapes) {
         (Some(m), _) => MeshAsset::moving(mesh, Moves::clone(m)),
         (_, Some(s)) => MeshAsset::shaped(mesh, BTreeMap::clone(s)),
         _ => MeshAsset::new(mesh),
+    }
+}
+
+/// The mesh has other UVs now and with them another hash: what bends it by joints goes on
+/// bending it. `was` is the hash it had.
+pub(super) fn keep_skins(scene: &mut Scene, mesh: &str, was: &str, ch: &mut Changes) {
+    let Some(now) = scene.meshes.get(mesh).map(|m| m.hash.clone()) else {
+        return;
+    };
+    let fits = |id: &String| scene.skins.get(id).is_some_and(|s| s.mesh_hash == was);
+    let mut worn: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (id, n) in &scene.nodes {
+        if let (Some(m), Some(s)) = (&n.mesh, &n.skin) {
+            if m == mesh && fits(s) {
+                worn.entry(s.clone()).or_default().push(id.clone());
+            }
+        }
+    }
+    for (id, nodes) in worn {
+        let mut skin = Skin::clone(&scene.skins[&id]);
+        skin.mesh_hash.clone_from(&now);
+        let users = scene.nodes.values();
+        if users.filter(|n| n.skin.as_ref() == Some(&id)).count() == nodes.len() {
+            scene.skins.insert(id.clone(), Arc::new(skin));
+            ch.update(&id);
+            continue;
+        }
+        // Others wear it on the mesh as it was.
+        let mut own = format!("{mesh}_skin");
+        while scene.kind_of(&own).is_some() {
+            own.push('_');
+        }
+        ch.create_quietly(&own);
+        scene.skins.insert(own.clone(), Arc::new(skin));
+        for n in nodes {
+            let mut node = Node::clone(&scene.nodes[&n]);
+            node.skin = Some(own.clone());
+            scene.nodes.insert(n, Arc::new(node));
+        }
     }
 }
 
@@ -312,7 +351,9 @@ pub fn material_nodes(
                     o.id
                 ));
             }
+            let was = scene.meshes[&id].hash.clone();
             scene.meshes.insert(id.clone(), asset);
+            keep_skins(scene, &id, &was, ch);
             ch.update(&id);
         }
     }

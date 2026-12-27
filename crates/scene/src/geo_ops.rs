@@ -62,6 +62,8 @@ pub(super) mod move_ops;
 pub(super) mod node_ops;
 #[path = "ocean_ops.rs"]
 pub mod ocean_ops;
+#[path = "paint_ops.rs"]
+pub(super) mod paint_ops;
 #[path = "particle_ops.rs"]
 pub(super) mod particle_ops;
 #[path = "person_ops.rs"]

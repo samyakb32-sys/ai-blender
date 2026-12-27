@@ -10402,6 +10402,69 @@
         },
         {
           "additionalProperties": false,
+          "description": "Paints over a finished thing and all below it: worn edges, rust, dirt in the corners, mud from\nbelow, dust, moss or snow on top, stripes, brush strokes. What was there stays below, bumps and\npictures too. Used again it adds on top. Each part gets a material `{part}_paint` with pictures\n`{part}_paint_color`, `_surface`, `_normal`, `_glow`, so it shows in every file format. Glass,\nhair and see-through things are left as they are.",
+          "properties": {
+            "frame": {
+              "description": "Frame at whose pose it is painted, default none: at rest. The paint moves along after.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "layers": {
+              "description": "From the lowest to the topmost, 1 to 12.",
+              "items": {
+                "$ref": "#/$defs/PaintLayer"
+              },
+              "type": "array"
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps for the formulas of all layers, as in `material.nodes`.",
+              "type": "object"
+            },
+            "node": {
+              "description": "A node with a mesh, or a group: `model.create`, a character, an import.",
+              "type": "string"
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these parts, by the names of nodes or materials, `*` at the end for all that start so;\neach layer can have an `only` of its own."
+            },
+            "op": {
+              "const": "node.paint",
+              "type": "string"
+            },
+            "size": {
+              "description": "Side of the pictures of the largest part in pixels, 64 to 2048; smaller parts get smaller\nones. Default 1024.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "layers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A logo, icon or drawing (SVG) as solids in its own colours, centred on `at`, readable from +Z.\nMakes a group `id` with, for each colour, a node such as `{id}_ff8800`, its mesh\n`{id}_ff8800_mesh` and material `{id}_ff8800_mat`. Fills, strokes, holes, clips and text are\ntaken; a gradient becomes its mean colour. What lies over something else is let into it.",
           "properties": {
             "at": {
@@ -14137,6 +14200,259 @@
         "concrete"
       ],
       "type": "string"
+    },
+    "PaintKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "scratches",
+            "rust",
+            "moss",
+            "snow"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "fill",
+          "description": "Everywhere, or where `where` says.",
+          "type": "string"
+        },
+        {
+          "const": "wear",
+          "description": "Paint rubbed off at the edges: bare metal, or give the `color` of bare wood and `metallic` 0.",
+          "type": "string"
+        },
+        {
+          "const": "dirt",
+          "description": "Dark in the corners.",
+          "type": "string"
+        },
+        {
+          "const": "dust",
+          "description": "On all that faces up.",
+          "type": "string"
+        },
+        {
+          "const": "mud",
+          "description": "Thick at the foot, thrown up in drops above.",
+          "type": "string"
+        },
+        {
+          "const": "streaks",
+          "description": "Run down by the rain.",
+          "type": "string"
+        },
+        {
+          "const": "splatter",
+          "description": "Drops of paint.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "Between two planes: a stripe right round.",
+          "type": "string"
+        },
+        {
+          "const": "stroke",
+          "description": "Along points, with a brush or a spray can.",
+          "type": "string"
+        }
+      ]
+    },
+    "PaintLayer": {
+      "additionalProperties": false,
+      "description": "One coat of paint. Colours, roughness and so on have fitting values for each kind; each can be\na number, `\"#rrggbb\"` or a formula of `p` (place in the world, metres), `n` (normal, `n.y` is 1\non top), `old` (the colour below), `edge(metres)`, `cavity(metres)`, `noise(p / size)`.",
+      "properties": {
+        "amount": {
+          "description": "How much of the surface it takes, 0 to 1, default 0.5.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "emissive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Glow, any brightness."
+        },
+        "from": {
+          "description": "A band: it lies between the planes through these two points of the world, square to the\nline from one to the other.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "height": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far it stands out, in metres; below 0 it is cut in."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaintKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `fill`."
+        },
+        "metallic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Names"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only these parts, by the names of nodes or materials, `*` at the end for all that start so.\nDefault all; `wear` and `rust` leave out what is called glass, window, tyre or light."
+        },
+        "opacity": {
+          "description": "How well it hides what is below, 0 to 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "A stroke: points of the world on or near the surface, 1 to 65. One point makes a dot.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "roughness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "description": "Size of its patches in metres. Default a twentieth of the whole thing.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Another number, another pattern. Default 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "soft": {
+          "description": "How soft the border of a stroke or band is: 0 (default) a brush or tape, 1 a spray can.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "to": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "toward": {
+          "description": "A stroke only: the way the painter looks. The stroke lands on all that faces them there,\nhowever far; the points may then float before it.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Formula"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only where this formula is 1, not where it is 0: `\"p.y < 0.6\"`, `\"n.z > 0.5\"`."
+        },
+        "width": {
+          "description": "Width of the stroke in metres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "PartRadius": {
       "anyOf": [

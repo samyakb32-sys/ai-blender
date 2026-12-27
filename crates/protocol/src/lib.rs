@@ -180,6 +180,8 @@ pub enum Op {
     NodeDecal(NodeDecal),
     #[serde(rename = "node.bake")]
     NodeBake(NodeBake),
+    #[serde(rename = "node.paint")]
+    NodePaint(NodePaint),
     #[serde(rename = "model.svg")]
     ModelSvg(ModelSvg),
     #[serde(rename = "drawing.create")]
@@ -325,6 +327,7 @@ impl Op {
             Op::CameraLookAt(_) => "camera.look_at",
             Op::NodeDecal(_) => "node.decal",
             Op::NodeBake(_) => "node.bake",
+            Op::NodePaint(_) => "node.paint",
             Op::ModelSvg(_) => "model.svg",
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
@@ -4319,6 +4322,128 @@ pub struct NodeDecal {
     /// Frame at whose pose it is put on, default none: at rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<u32>,
+}
+
+/// Paints over a finished thing and all below it: worn edges, rust, dirt in the corners, mud from
+/// below, dust, moss or snow on top, stripes, brush strokes. What was there stays below, bumps and
+/// pictures too. Used again it adds on top. Each part gets a material `{part}_paint` with pictures
+/// `{part}_paint_color`, `_surface`, `_normal`, `_glow`, so it shows in every file format. Glass,
+/// hair and see-through things are left as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodePaint {
+    /// A node with a mesh, or a group: `model.create`, a character, an import.
+    #[serde(alias = "id")]
+    pub node: String,
+    /// From the lowest to the topmost, 1 to 12.
+    pub layers: Vec<PaintLayer>,
+    /// Only these parts, by the names of nodes or materials, `*` at the end for all that start so;
+    /// each layer can have an `only` of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    /// Named steps for the formulas of all layers, as in `material.nodes`.
+    #[serde(
+        default,
+        rename = "let",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lets: std::collections::BTreeMap<String, Formula>,
+    /// Side of the pictures of the largest part in pixels, 64 to 2048; smaller parts get smaller
+    /// ones. Default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// Frame at whose pose it is painted, default none: at rest. The paint moves along after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+}
+
+/// One coat of paint. Colours, roughness and so on have fitting values for each kind; each can be
+/// a number, `"#rrggbb"` or a formula of `p` (place in the world, metres), `n` (normal, `n.y` is 1
+/// on top), `old` (the colour below), `edge(metres)`, `cavity(metres)`, `noise(p / size)`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaintLayer {
+    /// Default `fill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PaintKind>,
+    /// How much of the surface it takes, 0 to 1, default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+    /// How well it hides what is below, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<Formula>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<Formula>,
+    /// Glow, any brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Formula>,
+    /// How far it stands out, in metres; below 0 it is cut in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Formula>,
+    /// Size of its patches in metres. Default a twentieth of the whole thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Another number, another pattern. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Only these parts, by the names of nodes or materials, `*` at the end for all that start so.
+    /// Default all; `wear` and `rust` leave out what is called glass, window, tyre or light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    /// Only where this formula is 1, not where it is 0: `"p.y < 0.6"`, `"n.z > 0.5"`.
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub only_where: Option<Formula>,
+    /// A band: it lies between the planes through these two points of the world, square to the
+    /// line from one to the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec3>,
+    /// A stroke: points of the world on or near the surface, 1 to 65. One point makes a dot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<Vec3>>,
+    /// Width of the stroke in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// How soft the border of a stroke or band is: 0 (default) a brush or tape, 1 a spray can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<f64>,
+    /// A stroke only: the way the painter looks. The stroke lands on all that faces them there,
+    /// however far; the points may then float before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toward: Option<Vec3>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PaintKind {
+    /// Everywhere, or where `where` says.
+    #[default]
+    Fill,
+    /// Paint rubbed off at the edges: bare metal, or give the `color` of bare wood and `metallic` 0.
+    Wear,
+    Scratches,
+    Rust,
+    /// Dark in the corners.
+    Dirt,
+    /// On all that faces up.
+    Dust,
+    /// Thick at the foot, thrown up in drops above.
+    Mud,
+    Moss,
+    Snow,
+    /// Run down by the rain.
+    Streaks,
+    /// Drops of paint.
+    Splatter,
+    /// Between two planes: a stripe right round.
+    Band,
+    /// Along points, with a brush or a spray can.
+    Stroke,
 }
 
 /// Many parts and materials become one light mesh with one material, as games and the web want
@@ -8406,6 +8531,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         }
         "node.decal" => {
             r#"{"op":"node.decal","id":"label","node":"bottle","path":"label.png","width":0.12,"wrap":true}"#
+        }
+        "node.paint" => {
+            r##"{"op":"node.paint","node":"van","layers":[{"kind":"wear","amount":0.4},{"kind":"mud"},{"kind":"band","from":[0,0.8,0],"to":[0,0.9,0],"color":"#d02020"}]}"##
         }
         "node.bake" => {
             r#"{"op":"node.bake","id":"car_light","node":"car","triangles":5000,"size":1024}"#

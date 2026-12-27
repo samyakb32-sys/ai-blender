@@ -275,6 +275,62 @@ impl<'a> Rays<'a> {
     }
 }
 
+/// What a surface looked like where the texels of its new atlas lie.
+pub struct Under {
+    pub color: Vec<Vec3>,
+    /// Roughness, metal.
+    pub surface: Vec<Vec3>,
+    pub glow: Vec<Vec3>,
+    /// As a normal map of the new atlas, -1 to 1.
+    pub normal: Vec<Vec3>,
+}
+
+/// `corners` are those of the drawn triangles with their old UVs, `of` the paint of each.
+pub fn under(on: &Texels, corners: &[Corner], paints: &[Paint], of: &[u32]) -> Under {
+    let mut pieces: Vec<Piece> = (paints.iter())
+        .map(|p| Piece {
+            paint: p.clone(),
+            loose: false,
+            corners: Vec::new(),
+        })
+        .collect();
+    let mut place = Vec::new();
+    for (q, p) in corners.chunks_exact(3).zip(of) {
+        let all = &mut pieces[*p as usize].corners;
+        place.push((*p, all.len() as u32));
+        all.extend_from_slice(q);
+    }
+    let rays = Rays {
+        pieces: &pieces,
+        of: place,
+        bvh: Bvh::new(&[]),
+    };
+    let texel = on.texel();
+    let all = par::map(on.size * on.size, |i| {
+        let (tri, u, v) = on.on(i)?;
+        let h = Hit { tri, u, v, t: 0.0 };
+        let (_, _, [right, up, out]) = on.place(i)?;
+        let look = rays.look(&h, texel, rays.face(&h).normalize_or(out));
+        let n = Vec3::new(
+            look.normal.dot(right),
+            look.normal.dot(up),
+            look.normal.dot(out),
+        );
+        Some((look, n))
+    });
+    let map = |f: fn(&(Look, Vec3)) -> Vec3| -> Vec<Vec3> {
+        all.iter()
+            .map(|a| a.as_ref().map_or(Vec3::ZERO, f))
+            .collect()
+    };
+    Under {
+        color: map(|a| a.0.color),
+        surface: map(|a| Vec3::new(a.0.rough, a.0.metal, 0.0)),
+        glow: map(|a| a.0.glow),
+        normal: map(|a| a.1),
+    }
+}
+
 /// The parts that no one can see: `keep` says for each triangle whether light gets to it from
 /// further than `near`.
 pub fn seen(pieces: &[Piece], near: f32) -> Vec<Vec<bool>> {

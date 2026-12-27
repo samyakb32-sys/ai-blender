@@ -624,6 +624,39 @@ What Blender does with a graph of shader nodes takes one op with a few formulas 
 - The same `id` again replaces the maps named and keeps the others.
 - A mistake is told with its place: `/ops/3/let/rust`, "no 'rusty' here", and what there is.
 
+### Paint on finished things: rust, mud, moss, stripes
+
+![A rusty muddy van, a car with stripes and a sprayed line, stone urns with moss and with snow](docs/images/paint.jpg)
+
+*`examples/paint.jsonl`: a ready-made van left outside for years, a car with stripes, two copies of one stone urn.*
+
+`node.paint` paints over anything that is there, and over all below it: what Blender does with Texture Paint and edge and
+dirt masks. Each layer needs one word:
+
+```json
+{"op":"node.paint","node":"van","size":2048,"layers":[{"kind":"wear","amount":0.3},{"kind":"rust","amount":0.2},{"kind":"dirt"},{"kind":"mud"},{"kind":"dust"}]}
+```
+
+- Kinds that find their own place: `wear` (bare metal at the edges; for bare wood give `color` and `metallic` 0),
+  `scratches`, `rust`, `dirt` (in corners, also where two parts meet), `dust` (on top), `mud` (from below), `moss`, `snow`,
+  `streaks` (rain), `splatter`. `amount` 0 to 1 is how much of the surface, `scale` the size of the patches in metres,
+  `seed` another pattern.
+- Kinds for a drawing: `band` between two planes (`from`, `to`), a stripe right round; `stroke` along `points` of the world
+  with a `width`, `soft` 0 for a brush and 1 for a spray can. With `toward` (the way the painter looks) the points may
+  float in front and the stroke lands on what is behind them. `fill` is everywhere.
+- Every layer can change `color`, `roughness`, `metallic`, `emissive` and `height` (metres), each a number, a colour or a
+  formula as in [materials by formula](#materials-by-formula); `old` is the colour below, `p` the place in the world.
+  `where` keeps a layer to a part of the thing (`"p.y < 0.6"`), `only` to some parts or materials.
+- What was there stays below: pictures, bumps, several materials. Paint again to add on top. People go on walking, cars
+  driving, and each part's pictures go along in every file format.
+- Left as they are: glass, hair, leaves cut out by pictures, liquids, looks that change over time, and parts that no paint
+  reaches. `wear` and `rust` leave out what is called glass, window, tyre or light unless the layer names it in `only`.
+
+The largest part gets pictures of `size` texels a side (1024), smaller ones smaller. A van with five layers takes about 5 s
+on four cores. Lacquer has no picture of its own: on painted parts it becomes the smoothness of the colour, a little less
+glossy at flat angles. Moss and snow are colour and bumps, they do not make the thing thicker. A copy that is painted
+gets pictures of its own.
+
 ### Render statistics
 
 Each render output's result carries `render`: the adapter, image and view counts, mesh and
@@ -2708,7 +2741,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

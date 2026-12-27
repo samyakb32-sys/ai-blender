@@ -226,12 +226,19 @@ fn spots(part: &Mesh, points: &[(DVec3, DVec3)]) -> Vec<Spot> {
 }
 
 /// Pictures decoded once each.
-struct Pictures<'a> {
+pub(super) struct Pictures<'a> {
     scene: &'a Scene,
     read: BTreeMap<String, Option<Arc<Picture>>>,
 }
 
-impl Pictures<'_> {
+impl<'a> Pictures<'a> {
+    pub(super) fn new(scene: &'a Scene) -> Self {
+        Pictures {
+            scene,
+            read: BTreeMap::new(),
+        }
+    }
+
     fn get(&mut self, m: &Material, slot: &str) -> Option<Arc<Picture>> {
         let id = m.textures.get(slot)?;
         let scene = self.scene;
@@ -242,7 +249,7 @@ impl Pictures<'_> {
         read.clone()
     }
 
-    fn paint(&mut self, m: &Material) -> Paint {
+    pub(super) fn paint(&mut self, m: &Material) -> Paint {
         let picture = self.get(m, "base_color");
         let kind = if m.transmission > 0.5 || m.blends() && picture.is_none() {
             onto::Kind::Glass
@@ -269,7 +276,7 @@ impl Pictures<'_> {
 }
 
 /// The corners of a part's triangles as they are drawn, in the order of its faces.
-fn corners(mesh: &Mesh) -> Vec<Corner> {
+pub(super) fn corners(mesh: &Mesh) -> Vec<Corner> {
     let d = mesh.to_draw_mesh();
     let corner = |&i: &u32| {
         let i = i as usize;
@@ -284,7 +291,7 @@ fn corners(mesh: &Mesh) -> Vec<Corner> {
 }
 
 /// With the coordinates in the pictures.
-fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
+pub(super) fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
     if !place.is_plain() {
         for c in &mut all {
             c.uv = DVec2::from_array(place.at(c.uv.as_dvec2().to_array())).as_vec2();
@@ -293,7 +300,7 @@ fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
     all
 }
 
-fn is_hair(mesh: &Mesh) -> bool {
+pub(super) fn is_hair(mesh: &Mesh) -> bool {
     let tag = mesh.faces.first().and_then(|f| f.tag.as_deref());
     matches!(tag, Some("hair" | "fur"))
 }
@@ -440,10 +447,7 @@ pub(in crate::ops) fn node_bake(
     }
     let still = joints.iter().all(|j| *j == o.node);
 
-    let mut pictures = Pictures {
-        scene,
-        read: BTreeMap::new(),
-    };
+    let mut pictures = Pictures::new(scene);
     let mut pieces: Vec<Piece> = parts
         .iter()
         .map(|p| {
