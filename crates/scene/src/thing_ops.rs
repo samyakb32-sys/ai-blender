@@ -1,6 +1,6 @@
 //! `model.create`: ready-made furniture, vehicles and buildings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use engine3d_geometry::noise;
@@ -12,10 +12,11 @@ use engine3d_things::plan::{self, DoorAsk, RoomAsk, WindowAsk};
 use engine3d_things::{make, Kind, Look, Paint};
 use glam::{DMat4, DQuat, DVec2, DVec3};
 
-use super::super::{attach, finite3, new_id, new_id_at, Changes, Ctx};
+use super::super::{attach, constraint_ops, detach, finite3, new_id, new_id_at, Changes, Ctx};
 use super::person_ops::{color, seed, within};
 use super::stand_ops;
 use crate::model::{Finish, Light, Material, MeshAsset, Node, Scene, TextureAsset, Trs};
+use crate::Pose;
 
 fn kind(k: M) -> Kind {
     match k {
@@ -263,14 +264,154 @@ fn places(kit: &Kit) -> Vec<DVec3> {
     places
 }
 
+/// Takes out a model with all that was made for it, before another takes its place.
+fn take_out(scene: &mut Scene, id: &str, ch: &mut Changes) {
+    let own = |s: &str| s.strip_prefix(id).is_some_and(|r| r.starts_with('_'));
+    let parent = scene.nodes[id].parent.clone();
+    detach(scene, id, parent.as_deref());
+    let mut below = vec![id.to_owned()];
+    while let Some(id) = below.pop() {
+        let Some(n) = scene.nodes.remove(&id) else {
+            continue;
+        };
+        ch.delete(&id);
+        below.extend(n.children.iter().filter(|c| own(c)).cloned());
+        for m in n.mesh.iter().filter(|m| own(m)) {
+            if scene.meshes.remove(m).is_some() {
+                ch.delete(m);
+            }
+        }
+        for m in n.material.iter().chain(n.materials.values()) {
+            let Some(material) = scene.materials.get(m).filter(|_| own(m)).cloned() else {
+                continue;
+            };
+            scene.materials.remove(m);
+            ch.delete(m);
+            for t in material.textures.values().filter(|t| own(t)) {
+                if scene.textures.remove(t).is_some() {
+                    ch.delete(t);
+                }
+            }
+        }
+    }
+    let light = format!("{id}_light");
+    if scene.lights.remove(&light).is_some() {
+        ch.delete(&light);
+    }
+}
+
+/// Gives the model that took the place of an `old` one what that had from outside: its parent,
+/// what hung on it, its movement. What others share with the old one stays.
+fn put_back(
+    scene: &mut Scene,
+    cx: &Ctx,
+    id: &str,
+    old: &Scene,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let was = &old.nodes[id];
+    let mut root = Node::clone(&scene.nodes[id]);
+    (root.parent, root.visible) = (was.parent.clone(), was.visible);
+    root.local.scale = was.local.scale;
+    scene.nodes.insert(id.to_owned(), Arc::new(root));
+    detach(scene, id, None);
+    attach(scene, id, was.parent.as_deref());
+    // What hung on a part that is gone hangs on the whole.
+    let lost: Vec<String> = (scene.nodes.iter())
+        .filter(|(_, n)| {
+            n.parent
+                .as_ref()
+                .is_some_and(|p| !scene.nodes.contains_key(p))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let world = |s: &Scene, n: &str| Pose::evaluate_nodes(s, None, &[n]).world[n];
+    for child in (old.nodes.values()).flat_map(|n| &n.children) {
+        let Some(node) = scene.nodes.get(child).cloned() else {
+            continue;
+        };
+        let parent = node.parent.clone().filter(|_| !lost.contains(child));
+        if parent.is_none() && node.parent.is_some() {
+            let place = world(scene, id).inverse() * world(old, child);
+            let (scale, turn, at) = place.to_scale_rotation_translation();
+            let mut node = Node::clone(&node);
+            node.parent = Some(id.to_owned());
+            node.local.translation = at.to_array();
+            node.local.rotation = turn.to_array();
+            node.local.scale = scale.to_array();
+            scene.nodes.insert(child.clone(), Arc::new(node));
+            attach(scene, child, Some(id));
+            ch.update(child);
+        } else if let Some(p) = parent {
+            if !scene.nodes[&p].children.contains(child) {
+                attach(scene, child, Some(&p));
+            }
+        }
+    }
+    let gone: Vec<String> = (old.nodes.keys())
+        .filter(|n| !scene.nodes.contains_key(*n))
+        .cloned()
+        .collect();
+    constraint_ops::check_delete(old, cx, &gone)?;
+    let mut gone: BTreeSet<String> = gone.into_iter().collect();
+    gone.extend((old.lights.keys().filter(|l| !scene.lights.contains_key(*l))).cloned());
+    scene.tracks.retain(|(n, _), _| !gone.contains(n));
+    scene.shape_tracks.retain(|(n, _), _| !gone.contains(n));
+    scene.fades.retain(|n, _| !gone.contains(n));
+    for n in scene.nodes.clone().values() {
+        if let Some(m) = n.mesh.as_ref().filter(|m| !scene.meshes.contains_key(*m)) {
+            scene.meshes.insert(m.clone(), old.meshes[m].clone());
+            ch.create(m);
+        }
+        for m in n.material.iter().chain(n.materials.values()) {
+            if scene.materials.contains_key(m) {
+                continue;
+            }
+            let material = old.materials[m].clone();
+            for t in material.textures.values() {
+                if !scene.textures.contains_key(t) {
+                    scene.textures.insert(t.clone(), old.textures[t].clone());
+                    ch.create(t);
+                }
+            }
+            scene.materials.insert(m.clone(), material);
+            ch.create(m);
+        }
+    }
+    let materials = &scene.materials;
+    let lights = &scene.lights;
+    scene.values.retain(|(n, _), _| {
+        materials.contains_key(n)
+            || lights.contains_key(n)
+            || !(old.materials.contains_key(n) || old.lights.contains_key(n))
+    });
+    Ok(())
+}
+
 pub(in crate::ops) fn model_create(
     scene: &mut Scene,
     cx: &Ctx,
     o: &p::ModelCreate,
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
-    new_id(scene, cx, &o.id)?;
+    let old = (o.replace == Some(true) && scene.nodes.contains_key(&o.id)).then(|| scene.clone());
+    let was = old.as_ref().map(|s| s.nodes[&o.id].local);
+    if old.is_some() {
+        take_out(scene, &o.id, ch);
+    }
+    new_id(scene, cx, &o.id).map_err(|e| {
+        e.with_hint(format!(
+            "To change '{}', to switch it on for one, pass \"replace\": true.",
+            o.id
+        ))
+    })?;
     let mut at = finite3(cx, "at", o.at.unwrap_or_default())?;
+    if let (Some(w), None) = (was, o.at) {
+        at = w.translation;
+        if o.on.is_some() {
+            at[1] = 0.0;
+        }
+    }
     let turn = within(cx, "facing_deg", o.facing_deg, -3600.0, 3600.0)?.unwrap_or(0.0);
     if let Some(s) = o.size {
         for (i, v) in s.iter().enumerate() {
@@ -302,6 +443,9 @@ pub(in crate::ops) fn model_create(
     let own = |s: &str| format!("{}_{s}", o.id);
     let lamp = notes.light.filter(|_| look.lit);
     let mut q = DQuat::from_rotation_y(turn.to_radians());
+    if let (Some(w), None) = (was, o.facing_deg) {
+        q = DQuat::from_array(w.rotation);
+    }
     let places = places(&kit);
     if let Some(on) = &o.on {
         let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
@@ -336,6 +480,11 @@ pub(in crate::ops) fn model_create(
     let more: Vec<String> = lamp.iter().map(|_| "light".to_owned()).collect();
     let put = (DVec3::from_array(at), q);
     let bounds = assemble(scene, cx, &o.id, &kit, &more, put, ch)?;
+    let mut world = DMat4::from_rotation_translation(put.1, put.0);
+    if let Some(old) = &old {
+        put_back(scene, cx, &o.id, old, ch)?;
+        world = Pose::evaluate_nodes(scene, None, &[&o.id]).world[&o.id];
+    }
     let size = bounds.max - bounds.min;
     let fine = |v: f64| match v < 0.1 {
         true => format!("{v:.3}"),
@@ -370,7 +519,7 @@ pub(in crate::ops) fn model_create(
         says.push_str("; ");
         says.push_str(&m.replace("{}", &o.id));
     }
-    let placed = |spot: [f64; 3]| DVec3::from_array(at) + q * DVec3::from_array(spot);
+    let placed = |spot: [f64; 3]| world.transform_point3(DVec3::from_array(spot));
     if !notes.seats.is_empty() {
         let shown = |v: DVec3| format!("[{:.2},{:.2},{:.2}]", v.x, v.y, v.z);
         // Someone who sits down there stops in front of it first.

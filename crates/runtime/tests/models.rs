@@ -296,3 +296,53 @@ fn a_room_can_be_closed_and_a_lamp_hangs_in_it() {
     );
     assert_eq!(v["ok"], false, "{v}");
 }
+
+#[test]
+fn a_model_can_be_replaced_where_it_stands() {
+    let rt = Runtime::new(Config::default());
+    let first = json!([
+        {"op":"node.create","id":"room"},
+        {"op":"model.create","id":"desk","kind":"desk"},
+        {"op":"model.create","id":"lamp","kind":"table_lamp","at":[0.4,0,0],"on":"desk","facing_deg":30},
+        {"op":"mesh.box","id":"tag","size":[0.02,0.02,0.02]},
+        {"op":"node.create","id":"label","parent":"lamp","mesh":"tag","translation":[0,0.5,0]},
+        {"op":"node.create","id":"other","mesh":"tag","material":"lamp_shade_mat"},
+        {"op":"track.set","node":"lamp","path":"translation","keys":[[0,[0.4,0.75,0]],[30,[0,0.75,0]]]}
+    ]);
+    let v = run(&rt, "s", first, json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+    let ask = json!([{"kind":"inspect","nodes":["lamp","label","other"],"frame":0}]);
+    let was = run(&rt, "s", json!([]), ask.clone());
+    // Without the word it is an error that says how.
+    let twice = json!([{"op":"model.create","id":"lamp","kind":"table_lamp","lit":true}]);
+    let v = run(&rt, "s", twice, json!([]));
+    assert!(
+        v["error"]["hint"].as_str().unwrap().contains("replace"),
+        "{v}"
+    );
+    let on =
+        json!([{"op":"model.create","id":"lamp","kind":"table_lamp","lit":true,"replace":true}]);
+    let v = run(&rt, "s", on, ask);
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["created"].to_string().contains("lamp_light"), "{v}");
+    // What hung on it, and its movement, are where they were.
+    let nodes = |v: &Value| v["outputs"][0]["inspect"]["nodes"].clone();
+    for id in ["lamp", "label"] {
+        let of = |v: &Value| {
+            let all = nodes(v);
+            let all = all.as_array().unwrap_or_else(|| panic!("{v}"));
+            let one = all.iter().find(|n| n["id"] == id).unwrap();
+            (one["world_translation"].clone(), one["parent"].clone())
+        };
+        assert_eq!(of(&v), of(&was), "{id}");
+        assert!(!of(&v).0.is_null(), "{v}");
+    }
+    // And off again, with another colour: the light goes.
+    let off = json!([{"op":"model.create","id":"lamp","kind":"table_lamp","color":"#224466","replace":true}]);
+    let v = run(&rt, "s", off, json!([{"kind":"check"}]));
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["deleted"].to_string().contains("lamp_light"), "{v}");
+    // Undone, it is as it was.
+    let v = run(&rt, "s", json!([{"op":"history.undo"}]), json!([]));
+    assert_eq!(v["ok"], true, "{v}");
+}

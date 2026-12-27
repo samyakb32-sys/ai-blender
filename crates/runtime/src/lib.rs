@@ -77,6 +77,24 @@ impl Default for Config {
     }
 }
 
+/// Something a renderer keeps from one picture of a clip to the next.
+#[derive(Clone, Default)]
+pub struct Past(Arc<std::sync::Mutex<Kept>>);
+
+type Kept = Option<Box<dyn std::any::Any + Send>>;
+
+impl Past {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl std::fmt::Debug for Past {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Past")
+    }
+}
+
 /// A render job after validation.
 #[derive(Debug, Clone)]
 pub struct RenderJob {
@@ -97,6 +115,8 @@ pub struct RenderJob {
     pub haze: Option<Haze>,
     /// Fixed exposure; `None` lets the renderer choose and report it.
     pub exposure_ev100: Option<f64>,
+    /// No pictures: only the exposure it would choose.
+    pub only_exposure: bool,
     /// Where lights change over time: the scene with all of them at their brightest, and the
     /// same with a sun that goes up or down as it is now. The exposure is chosen by these.
     pub brightest: Option<[Arc<Scene>; 2]>,
@@ -120,6 +140,8 @@ pub struct RenderJob {
     pub reflections: bool,
     /// Traced bounced light.
     pub bounce: bool,
+    /// Where the renderer keeps what makes pictures of one clip alike. None for single pictures.
+    pub past: Option<Past>,
     /// Halo around bright emissive materials.
     pub glow: bool,
     /// Depth of field.
@@ -1106,7 +1128,7 @@ impl Runtime {
         let other = req.frames.is_some() || req.passes.is_some();
         let (moving, clip) = self.clip_frames([&req.gif, &req.apng, &req.video], other, size)?;
         let frames = moving.or(req.frames.clone()).unwrap_or_else(|| vec![0]);
-        let out = self.pictures(scene, req, &frames, &[], &mut None, result)?;
+        let out = self.pictures(scene, req, &frames, &[], &mut Default::default(), result)?;
         result.render = Some(out.stats);
         result.warnings.extend(out.warnings);
         if let Some(clip) = clip {
@@ -1437,7 +1459,8 @@ impl Runtime {
                 }
             }),
             haze: req.haze.map(|h| h.look()),
-            exposure_ev100: req.exposure_ev100,
+            exposure_ev100: (req.exposure_ev100.as_ref()).map(|e| e.at(time(0))),
+            only_exposure: false,
             brightest: None,
             high_quality,
             samples: whole.then(|| req.samples.unwrap_or(64)),
@@ -1454,7 +1477,12 @@ impl Runtime {
             motion_blur: req.motion_blur.unwrap_or(0.0),
             drawn,
             grade: req.grade.as_ref().and_then(grade_of),
+            past: None,
         };
+        let apart = |j: usize| (job.time(j) - job.time(j - 1)).abs();
+        if last.clip || frames.len() > 1 && (1..frames.len()).all(|j| apart(j) <= 4.0) {
+            job.past = Some(last.past.clone());
+        }
         job.clouds = job.clouds.map(|c| c.at(job.time(0)));
         let drifts = job.clouds.is_some_and(|c| c.wind != [0.0; 2]) && job.frames.len() > 1;
         if drifts {
@@ -1479,6 +1507,12 @@ impl Runtime {
                 None => None,
             }
         };
+        let keyed = match &req.exposure_ev100 {
+            Some(e @ p::Exposure::Keys(_)) => {
+                Some((0..frames.len()).map(|j| e.at(time(j))).collect::<Vec<_>>())
+            }
+            _ => None,
+        };
         if let Some(evs) = &evs {
             if job.cameras.len() > 1 {
                 return self.one_by_one(scene, req, &job.cameras, frames, times, result);
@@ -1488,6 +1522,7 @@ impl Runtime {
             job.ao &= !job.bounce;
             job.exposure_ev100 = Some(evs[0]);
         }
+        let evs = keyed.or(evs);
         let steady = evs.as_ref().is_none_or(|e| e.iter().all(|v| *v == e[0]));
         if !steady && views.is_empty() {
             views.resize_with(frames.len(), Default::default);
@@ -1538,6 +1573,7 @@ impl Runtime {
             all.images = tagged.into_iter().map(|(_, i)| i).collect();
             all
         };
+        out.stats.ms += std::mem::take(&mut last.ms);
         if let Some(l) = &req.labels {
             let times: Vec<f64> = (0..frames.len()).map(time).collect();
             Self::label(scene, l, &times, &mut out, result)?;
@@ -1563,7 +1599,7 @@ impl Runtime {
                 cameras: None,
                 ..req.clone()
             };
-            let out = self.pictures(scene, &one, frames, times, &mut None, result)?;
+            let out = self.pictures(scene, &one, frames, times, &mut Default::default(), result)?;
             all = Some(match all {
                 None => out,
                 Some(mut a) => {
@@ -1649,7 +1685,14 @@ impl Runtime {
                     warnings: vec![],
                     ..result.clone()
                 };
-                let one = self.pictures(&with, &six, &[*frame], &[time], &mut None, &mut notes)?;
+                let one = self.pictures(
+                    &with,
+                    &six,
+                    &[*frame],
+                    &[time],
+                    &mut Default::default(),
+                    &mut notes,
+                )?;
                 for w in notes.warnings {
                     if !result.warnings.contains(&w) {
                         result.warnings.push(w);

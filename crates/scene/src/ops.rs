@@ -611,7 +611,7 @@ pub fn apply_op_with(
                     return Err(unknown(scene, &cx, "camera", c, Kind::Camera));
                 }
             }
-            scene.render = (*o != p::RenderSettings::default()).then(|| Arc::new(o.clone()));
+            scene.render = (**o != p::RenderSettings::default()).then(|| Arc::new((**o).clone()));
         }
         Op::NodeDelete(o) => {
             let cur = scene

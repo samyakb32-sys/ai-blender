@@ -150,7 +150,7 @@ impl Runtime {
             let next = cuts.get(k + 1).map_or(0, |c| c.melt);
             let mut old = std::mem::take(&mut kept).into_iter();
             let mut carry = Carry::default();
-            let mut plates = Kept::default();
+            let mut plates = Kept::for_clip(true);
             for first in (0..cut.n).step_by(GO) {
                 let part = first..(first + GO).min(cut.n);
                 let mut made = self.part(scene, cut, part.clone(), k, size, &mut carry, result)?;
@@ -402,7 +402,8 @@ impl Runtime {
             return Ok(part.map(|_| one.clone()).collect());
         };
         let mut look = look.clone();
-        look.exposure_ev100 = look.exposure_ev100.or(carry.exposure);
+        let chosen = carry.exposure.map(p::Exposure::One);
+        look.exposure_ev100 = look.exposure_ev100.or(chosen);
         let shown: Vec<f64> = part.map(|i| cut.time(i)).collect();
         // A still is rendered once.
         let mut times = shown.clone();
@@ -412,6 +413,7 @@ impl Runtime {
             return Ok(vec![rgb.clone(); shown.len()]);
         }
         let frames: Vec<i64> = times.iter().map(|t| t.round() as i64).collect();
+        carry.meter.clip = cut.from != cut.to;
         let mut own = OutputResult {
             warnings: vec![],
             ..result.clone()
@@ -419,7 +421,7 @@ impl Runtime {
         let out = self
             .pictures(scene, &look, &frames, &times, &mut carry.meter, &mut own)
             .map_err(|e| self.in_look(e, k))?;
-        if carry.meter.is_none() {
+        if carry.meter.seen.is_none() {
             carry.exposure = Some(out.stats.exposure_ev100);
         }
         for w in own.warnings.into_iter().chain(out.warnings) {

@@ -1095,6 +1095,33 @@
         }
       ]
     },
+    "Exposure": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A value, or keys `[[frame, value], ...]` for one that changes in a clip, as when walking from\na sunny street into a dark hall."
+    },
     "Face": {
       "description": "A face of a bounding box along one axis.",
       "enum": [
@@ -6118,10 +6145,13 @@
               "description": "`cartoon`, `ink` or `pencil`."
             },
             "exposure_ev100": {
-              "format": "double",
-              "type": [
-                "number",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exposure"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "focus": {
@@ -10881,6 +10911,13 @@
               "const": "model.create",
               "type": "string"
             },
+            "replace": {
+              "description": "Takes the place of the model with this ID, to switch a lamp on or change a colour, size or\nkind: say all that is wanted anew. It stands where that stood unless `at` or `facing_deg`\nsay otherwise, and keeps its movement, its parent and what hangs on it.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "second_color": {
               "description": "Linear colour of the other thing: a chair's seat, handles, a bed's cover, a roof.",
               "items": {
@@ -13539,12 +13576,15 @@
               "description": "Looks drawn instead of photographed: `\"cartoon\"`, `\"ink\"`, `\"pencil\"`, or an object with\n`style`, `lines` (width in pixels), `line_color` and `bands`. Changes only the colour\npass."
             },
             "exposure_ev100": {
-              "description": "Camera exposure as EV100. Default: chosen from the strongest light so a white\nsurface facing it is near full brightness. The value used is reported in\n`render.exposure_ev100`; pass it back to match exposure across requests.",
-              "format": "double",
-              "type": [
-                "number",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exposure"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Camera exposure as EV100. Default: chosen from the strongest light so a white\nsurface facing it is near full brightness; indoors by day it is measured, and follows a\ncamera that moves. The value used is reported in `render.exposure_ev100`; pass it back to\nmatch exposure across requests, or keys to change it in a clip."
             },
             "focus": {
               "anyOf": [
@@ -14903,10 +14943,13 @@
           "description": "`cartoon`, `ink` or `pencil`."
         },
         "exposure_ev100": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exposure"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "focus": {

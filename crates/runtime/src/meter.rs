@@ -118,8 +118,17 @@ fn indoors(scene: &Scene, time: f64, eyes: &[DVec3]) -> Vec<bool> {
         .collect()
 }
 
-/// Where a camera last was and looked, and the exposure there: one that stands still keeps it.
-pub type Last = Option<([DVec3; 2], f64)>;
+/// What the pictures of a clip have from those before them.
+#[derive(Default)]
+pub struct Last {
+    /// Where the camera was and looked, and the exposure there: one that stands still keeps it.
+    pub seen: Option<([DVec3; 2], f64)>,
+    pub past: crate::Past,
+    /// More are to come, even if only one is asked for now.
+    pub clip: bool,
+    /// Time spent on measuring.
+    pub ms: f64,
+}
 
 /// The exposure at each picture of `job` if its camera is indoors at any of them, by day: what
 /// was asked for, or what is measured. `eyes`: where the camera is at each.
@@ -164,11 +173,16 @@ pub fn read(
     }
     let mut evs = Vec::new();
     for (k, inside) in keys.iter().zip(inside) {
-        let ev = match last {
+        let ev = match &last.seen {
             Some((at, ev)) if *at == eyes[*k] => *ev,
-            _ => measure(renderer, &scene(*k), job, *k, inside)?,
+            _ => {
+                let start = std::time::Instant::now();
+                let ev = measure(renderer, &scene(*k), job, *k, inside)?;
+                last.ms += (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
+                ev
+            }
         };
-        *last = Some((eyes[*k], ev));
+        last.seen = Some((eyes[*k], ev));
         evs.push(ev);
     }
     let all = (0..n).map(|j| {
@@ -212,9 +226,14 @@ fn measure(
         drawn: None,
         grade: None,
         progress: None,
+        past: None,
         ..job.clone()
     };
-    let outdoors = renderer.render(scene, &small)?.stats.exposure_ev100;
+    let only = RenderJob {
+        only_exposure: true,
+        ..small.clone()
+    };
+    let outdoors = renderer.render(scene, &only)?.stats.exposure_ev100;
     if !inside {
         return Ok(outdoors);
     }

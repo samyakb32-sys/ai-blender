@@ -610,6 +610,12 @@ fn render(
         instances: draw_ids.len(),
         ..Default::default()
     };
+    if job.only_exposure {
+        return Ok(RenderOutput {
+            stats,
+            ..RenderOutput::default()
+        });
+    }
     let aspect = w as f64 / h as f64;
     let bands = match job.drawn {
         Some(d) if d.style == DrawnStyle::Cartoon => d.bands,
@@ -1036,24 +1042,61 @@ fn render(
                             .iter()
                             .map(|cam| {
                                 let vp = cam.projection(aspect) * cam.view();
-                                world.view(vp, size, around, true)
+                                world.view(vp, size, around, Some(0))
                             })
                             .collect();
                         (Vec::new(), world.around(&views, &lighting))
                     }
                     Some(world) if job.bounce || glass => {
-                        let views: Vec<_> = cameras
+                        let clips: Vec<glam::DMat4> = cameras
                             .iter()
-                            .map(|cam| {
-                                let vp = cam.projection(aspect) * cam.view();
-                                world.view(vp, [w, h], around, job.bounce)
-                            })
+                            .map(|cam| cam.projection(aspect) * cam.view())
                             .collect();
+                        let views = |with: Option<u32>| -> Vec<gi::View> {
+                            let one = |c: &glam::DMat4| world.view(*c, [w, h], around, with);
+                            clips.iter().map(one).collect()
+                        };
                         let (images, near_light) = if job.bounce {
-                            world.solve(&views, &lighting, !shiny.is_empty())
+                            let mut held = job.past.as_ref().map(|p| p.lock());
+                            let mut memory = Memory::default();
+                            let memory = match held.as_mut() {
+                                Some(m) => m
+                                    .get_or_insert_with(|| Box::new(Memory::default()))
+                                    .downcast_mut::<Memory>()
+                                    .expect("only this renderer keeps something there"),
+                                None => &mut memory,
+                            };
+                            memory.forget(&job.cameras, time);
+                            // The first picture of a clip has nothing to go by: more rays for it.
+                            let fresh = job.past.is_some() && memory.pictures == 0;
+                            let everywhere = !shiny.is_empty();
+                            let mut out = None;
+                            for _ in 0..if fresh { FIRST_GOES } else { 1 } {
+                                let views = views(Some(memory.pictures));
+                                let old: Vec<_> =
+                                    (job.cameras.iter()).map(|c| memory.views.get(c)).collect();
+                                let (images, near, found) =
+                                    world.solve(&views, &lighting, everywhere, &old);
+                                if job.past.is_some() {
+                                    let all = job.cameras.iter().zip(views).zip(&clips).zip(found);
+                                    for (((name, view), clip), found) in all {
+                                        let one = gi::Held::new(
+                                            view,
+                                            *clip,
+                                            found,
+                                            exposure as f32,
+                                            time,
+                                        );
+                                        memory.views.insert(name.clone(), one);
+                                    }
+                                    memory.pictures += 1;
+                                }
+                                out = Some((images, near));
+                            }
+                            out.expect("at least one go")
                         } else {
                             (
-                                world.glass_shadows(&views, &lighting),
+                                world.glass_shadows(&views(None), &lighting),
                                 gi::Around::default(),
                             )
                         };
@@ -1396,6 +1439,28 @@ enum Detail {
     Mirrors,
     /// The camera sees it: every hair, and every leaf that is not smaller than a pixel.
     All,
+}
+
+/// Goes at the light of a clip's first picture; each later one adds its own.
+const FIRST_GOES: usize = 4;
+
+/// Frames between two pictures at most for one to go by the other.
+const NEXT: f64 = 4.0;
+
+/// Bounced light of the last picture of a clip, for each camera.
+#[derive(Default)]
+struct Memory {
+    views: BTreeMap<String, gi::Held>,
+    /// How many there were: each gets other rays.
+    pictures: u32,
+}
+
+impl Memory {
+    /// What is too long ago says nothing about the picture at `time`.
+    fn forget(&mut self, cameras: &[String], time: f64) {
+        self.views
+            .retain(|c, v| cameras.contains(c) && (time - v.time).abs() <= NEXT);
+    }
 }
 
 /// Everything drawn in a frame, for tracing light.

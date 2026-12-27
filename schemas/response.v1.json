@@ -1428,6 +1428,33 @@
       ],
       "type": "object"
     },
+    "Exposure": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A value, or keys `[[frame, value], ...]` for one that changes in a clip, as when walking from\na sunny street into a dark hall."
+    },
     "Face": {
       "description": "A face of a bounding box along one axis.",
       "enum": [
@@ -6106,10 +6133,13 @@
               "description": "`cartoon`, `ink` or `pencil`."
             },
             "exposure_ev100": {
-              "format": "double",
-              "type": [
-                "number",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exposure"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "focus": {
@@ -10869,6 +10899,13 @@
               "const": "model.create",
               "type": "string"
             },
+            "replace": {
+              "description": "Takes the place of the model with this ID, to switch a lamp on or change a colour, size or\nkind: say all that is wanted anew. It stands where that stood unless `at` or `facing_deg`\nsay otherwise, and keeps its movement, its parent and what hangs on it.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "second_color": {
               "description": "Linear colour of the other thing: a chair's seat, handles, a bed's cover, a roof.",
               "items": {
@@ -14278,10 +14315,13 @@
           "description": "`cartoon`, `ink` or `pencil`."
         },
         "exposure_ev100": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exposure"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "focus": {

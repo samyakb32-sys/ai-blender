@@ -169,6 +169,7 @@ START = [
     {"op": "texture.create", "id": "drawn", "svg": SVG, "pixels": 64},
     {"op": "model.create", "id": "taxi", "kind": "car", "at": [15, 0, 0], "facing_deg": 20, "size": [1.8, 1.4, 4.2], "color": [0.8, 0.4, 0.02], "second_color": [0.5, 0.5, 0.5], "lit": True, "seed": 5},
     {"op": "model.create", "id": "home", "kind": "house", "at": [30, 0, 0], "floors": 2, "lit": True},
+    {"op": "model.create", "id": "taxi", "kind": "van", "lit": False, "replace": True},
     {"op": "house.create", "id": "villa", "at": [60, 0, 0], "facing_deg": 15, "rooms": [{"name": "hall", "from": [0, 0], "to": [4, 6], "floor": "tiles"}, {"name": "den", "corners": [[4, 0], [8, 0], [8, 6], [4, 6]], "wall_color": [0.5, 0.4, 0.3]}, {"name": "loft", "from": [0, 0], "to": [8, 6], "storey": 1}], "doors": [{"between": ["hall", "outside"], "side": "front", "kind": "double", "wide": 1.6, "open_deg": 30}, {"name": "gap", "between": ["hall", "den"], "at": [4, 3], "kind": "open"}], "windows": [{"room": "den", "side": "front", "count": 2, "wide": 1.2, "high": 1.3, "sill": 0.9}], "stairs": [{"path": [[1, 5], [1, 1]], "wide": 0.9}], "room_height": 2.5, "outside": "boards", "roof": "gable", "roof_deg": 40, "lamps": True, "seed": 3},
     {"op": "node.move", "id": "taxi", "path": [[15, 0, 0], [15, 0, 9]], "to": 9, "wheels": ["taxi_wheel_*"], "steers": ["taxi_wheel_f*"]},
     {"op": "character.move", "character": "rex", "steps": [{"kind": "trot", "to": [[12, 0, 1], [13, 0, 1]]}, {"kind": "jump", "to": [13, 0, 2]}, {"kind": "lie", "seconds": 0.5}, {"kind": "gallop", "seconds": 0.5}]},
@@ -785,6 +786,8 @@ def fuzz_films(server, rng, end):
         cut = {"kind": "render", "size": [32, 32], "camera": "cc", "transparent": True, "inline": True}
         cut["passes"] = rng.sample(["color", "object_id", "depth", "base_color", "normal", "surface"], rng.randint(1, 4))
         cut |= {k: v for k, v in {"ground": True, "quality": rng.choice(["high", "final"]), "samples": 4, "drawn": "cartoon", "grade": "noir"}.items() if rng.random() < 0.4}
+        if rng.random() < 0.3:
+            cut["exposure_ev100"] = rng.choice([9, [[0, 12], [5, 8.5]], [[3, 8]], [], [[4, 1], [2, 3]], [[0, 1e9]]])
         if rng.random() < 0.3:
             clip = {"from": rng.randint(0, 3), "to": rng.randint(3, 9), "step": rng.randint(1, 4)}
             cut |= {rng.choice(["gif", "apng", "video"]): clip, "size": [64, 64]}

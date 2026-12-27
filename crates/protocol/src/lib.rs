@@ -111,7 +111,7 @@ pub enum Op {
     #[serde(rename = "mesh.delete")]
     MeshDelete(MeshDelete),
     #[serde(rename = "render.settings")]
-    RenderSettings(RenderSettings),
+    RenderSettings(Box<RenderSettings>),
     #[serde(rename = "scene.import")]
     SceneImport(SceneImport),
     #[serde(rename = "texture.create")]
@@ -1531,6 +1531,7 @@ pub struct MeshModify {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeScatter {
+    #[serde(alias = "node")]
     pub id: String,
     /// The node to spread over.
     pub on: String,
@@ -3069,6 +3070,40 @@ pub struct MeshParticles {
     pub seed: Option<u32>,
 }
 
+/// A value, or keys `[[frame, value], ...]` for one that changes in a clip, as when walking from
+/// a sunny street into a dark hall.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Exposure {
+    One(f64),
+    Keys(Vec<(f64, f64)>),
+}
+
+impl Exposure {
+    pub fn keys(&self) -> Vec<(f64, f64)> {
+        match self {
+            Exposure::One(v) => vec![(0.0, *v)],
+            Exposure::Keys(k) => k.clone(),
+        }
+    }
+
+    /// The value at `frame`: gently from key to key, as an eye gets used to the light.
+    pub fn at(&self, frame: f64) -> f64 {
+        let keys = self.keys();
+        let next = keys.partition_point(|k| k.0 <= frame);
+        let (Some(a), b) = (keys.get(next.saturating_sub(1)), keys.get(next)) else {
+            return 0.0;
+        };
+        match b.filter(|_| next > 0) {
+            None => a.1,
+            Some(b) => {
+                let t = (frame - a.0) / (b.0 - a.0);
+                a.1 + (b.1 - a.1) * t * t * (3.0 - 2.0 * t)
+            }
+        }
+    }
+}
+
 /// A number, a linear RGB colour, or a formula such as
 /// `"mix(#b0b4b8, #6b2f14, smoothstep(0.4, 0.6, noise(p * 8)))"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -4584,6 +4619,11 @@ pub struct ModelCreate {
     /// windows of a house are lit. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lit: Option<bool>,
+    /// Takes the place of the model with this ID, to switch a lamp on or change a colour, size or
+    /// kind: say all that is wanted anew. It stands where that stood unless `at` or `facing_deg`
+    /// say otherwise, and keeps its movement, its parent and what hangs on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
     /// A room only: true closes it above. The ceiling is a node of its own, `{id}_ceiling`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<bool>,
@@ -6439,7 +6479,7 @@ pub struct RenderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri: Option<Hdri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exposure_ev100: Option<f64>,
+    pub exposure_ev100: Option<Exposure>,
     /// `standard`, `high` or `final`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
@@ -6512,7 +6552,7 @@ impl RenderSettings {
         let sky = r.hdri.is_none() && r.preset.as_deref().is_none_or(|p| p == "sky");
         r.clouds = r.clouds.or(self.clouds.filter(|_| sky));
         r.haze = r.haze.or(self.haze);
-        r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100);
+        r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100.clone());
         r.quality = r.quality.or_else(|| self.quality.clone());
         let whole = r.quality.as_deref() == Some("final");
         r.samples = r.samples.or(self.samples.filter(|_| whole));
@@ -6736,12 +6776,16 @@ impl RenderRequest {
                 return Err(bad("/hdri/lux", m));
             }
         }
-        if self
-            .exposure_ev100
-            .is_some_and(|v| !(-10.0..=30.0).contains(&v))
-        {
-            let m = "exposure_ev100 must be between -10 and 30".to_owned();
-            return Err(bad("/exposure_ev100", m));
+        if let Some(e) = &self.exposure_ev100 {
+            let keys = e.keys();
+            if keys.is_empty() || keys.iter().any(|k| !(-10.0..=30.0).contains(&k.1)) {
+                let m = "exposure_ev100 must be between -10 and 30, or keys [[frame, value], ...]";
+                return Err(bad("/exposure_ev100", m.to_owned()));
+            }
+            if keys.len() > 1000 || keys.windows(2).any(|k| k[0].0 >= k[1].0) {
+                let m = "the frames of exposure_ev100 must rise from key to key (up to 1000)";
+                return Err(bad("/exposure_ev100", m.to_owned()));
+            }
         }
         let outside = |b: [f64; 3]| b.iter().position(|c| !(0.0..=1.0).contains(c));
         if let Some(i) = self.background.and_then(outside) {
@@ -6895,10 +6939,11 @@ pub struct RenderRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub haze: Option<Haze>,
     /// Camera exposure as EV100. Default: chosen from the strongest light so a white
-    /// surface facing it is near full brightness. The value used is reported in
-    /// `render.exposure_ev100`; pass it back to match exposure across requests.
+    /// surface facing it is near full brightness; indoors by day it is measured, and follows a
+    /// camera that moves. The value used is reported in `render.exposure_ev100`; pass it back to
+    /// match exposure across requests, or keys to change it in a clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exposure_ev100: Option<f64>,
+    pub exposure_ev100: Option<Exposure>,
     /// `standard` (default): 4x MSAA, 3x3 shadow filter; the speed the benchmarks report.
     /// `high`: also 2x2 supersampling (16 samples per pixel on edges) and a soft 16-tap
     /// shadow filter, for final images; costs about 4x the pixel work. Stats

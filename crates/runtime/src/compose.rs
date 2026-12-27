@@ -290,7 +290,19 @@ pub struct Kept {
     /// The exposure each request chose.
     exposure: BTreeMap<String, f64>,
     meters: BTreeMap<String, crate::meter::Last>,
+    /// Pictures of a clip, each but a little later than the one before.
+    moving: bool,
     plates: Plates,
+}
+
+impl Kept {
+    /// For the pictures of a clip, or for single ones.
+    pub fn for_clip(moving: bool) -> Kept {
+        Kept {
+            moving,
+            ..Kept::default()
+        }
+    }
 }
 
 /// What a request showed at a time.
@@ -398,7 +410,7 @@ impl Runtime {
         let teller = tell.map(|t| Teller::new(t, "compose", frames.len()));
         let internal = |m: String| ErrorInfo::new(ErrorCode::Internal, m);
         let video = clip.as_ref().is_some_and(|c| c.name == "video");
-        let mut kept = Kept::default();
+        let mut kept = Kept::for_clip(clip.is_some());
         // Alpha is only for pictures that need it, and all of a moving one are alike.
         let mut raw: Vec<Vec<u8>> = Vec::new();
         let mut done: Vec<Vec<u8>> = Vec::new();
@@ -1171,19 +1183,22 @@ impl Runtime {
             let less = hidden.map(|h| without_nodes(scene, h));
             let scene = less.as_ref().unwrap_or(scene);
             let mut request = request.clone();
-            request.exposure_ev100 = request.exposure_ev100.or(kept.exposure.get(&name).copied());
+            let chosen = kept.exposure.get(&name).copied().map(p::Exposure::One);
+            request.exposure_ev100 = request.exposure_ev100.or(chosen);
             let frames: Vec<i64> = times.iter().map(|t| t.round() as i64).collect();
             let mut own = OutputResult {
                 warnings: vec![],
                 ..result.clone()
             };
             let ids = request.passes.is_some();
-            let mut meter = kept.meters.remove(&name).flatten();
+            let mut meter = kept.meters.remove(&name).unwrap_or_default();
+            meter.clip = kept.moving;
             let out = self
                 .pictures(scene, &request, &frames, &times, &mut meter, &mut own)
                 .map_err(|e| in_look(e, path))?;
+            let measured = meter.seen.is_some();
             kept.meters.insert(name.clone(), meter);
-            if !ids && meter.is_none() {
+            if !ids && !measured {
                 kept.exposure.insert(name.clone(), out.stats.exposure_ev100);
             }
             for w in own.warnings.into_iter().chain(out.warnings) {

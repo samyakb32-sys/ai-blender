@@ -347,6 +347,9 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 
 ![A lantern throws stars on the wall and floor](docs/images/lantern.jpg)
 
+  Beside Cycles, the faint glow that such a shut-in lamp leaves around its stars is too strong at `high`
+  and too weak at `final`; the stars themselves are right.
+
 - `alpha_blend` takes the alpha of a picture or formula as it is, with soft edges; `alpha_cutoff`
   makes it holes instead.
 - `attenuation_color` is what is left of white light after `attenuation_distance` metres of glass or
@@ -849,7 +852,8 @@ integer ticks (960 per frame) at a rational frame rate (30/1 by default).
   `smooth` (one flowing curve through all keys, never past them), `ease_in`, `ease_out`,
   `ease_in_out`, `bounce`, `elastic`, `overshoot`. `repeat` plays the keys several times.
 - Exposure is set once for the whole clip, so a lamp that goes on is seen to go on. Only a sinking
-  sun lets it follow in part, as eyes do. `exposure_ev100` fixes it.
+  sun lets it follow in part, as eyes do. `exposure_ev100` fixes it, and keys change it on the way, as from
+  a sunny street into a dark hall: `"exposure_ev100":[[0,14.5],[40,14.5],[70,8]]` (`[frame, value]`).
 - `inspect` with a `frame` lists the numbers of that frame under `values`.
 - Files: brightness, colour and place of lights and `base_color`, `emissive`, `metallic`, `roughness`,
   `opacity` and `transmission` of materials are in GLB (`KHR_animation_pointer`), USD and FBX, and come
@@ -1003,6 +1007,9 @@ keyframes:
 - What moves is a node of its own at its hinge or hub: wheels, doors, drawers, a sail. The notes in the
   answer give their names and how far they go, the size it came to, the materials to repaint with
   `material.update`. To sit on one: `character.move` with `{"kind":"sit","seat":"sofa"}`.
+- `"replace":true` puts it in the place of the one with this ID: a lamp switched on (`"lit":true`), a car in
+  another colour, a sofa instead of a chair. It stands where that stood, and keeps its movement, its parent and
+  what hangs on it. Say all that is wanted anew.
 - `check` takes each for one object, so its joints are no mistakes.
 - Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
   curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
@@ -1040,6 +1047,9 @@ keyframes:
   the first floor.
 - **Inside it is as bright as in a photo**: by day the camera measures its brightness indoors
   (`exposure_ev100` is in the answer, and yours is used if you give one), and `bounce` is on by itself there.
+- **Films of rooms do not flicker**: in a clip, bounced light is carried on from picture to picture where nothing
+  changed, and made anew where something did, such as a lamp switched on. Single pictures do not depend on
+  what was rendered before. The first picture of a clip takes longer (18 s instead of 8 in a furnished room).
 - Not covered: round walls, balconies, dormers, sloping ceilings, pipes and sockets. At `standard` corners and
   door frames show soft blotches; `final` is cleaner (this living room at 900x600: about half a minute).
 
