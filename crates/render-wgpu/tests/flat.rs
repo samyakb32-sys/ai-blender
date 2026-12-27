@@ -208,3 +208,36 @@ fn everything_around() {
         assert_eq!(o["error"]["path"], path, "{o}");
     }
 }
+
+/// A roof above a plan is cut away: it throws no shadow and takes no light, but a wall that is
+/// cut through does.
+#[test]
+fn what_is_cut_away_throws_no_shadow() {
+    let Some(rt) = runtime() else { return };
+    let base = |roof: bool| {
+        let mut ops = [
+            box_of("floor", [6.0, 0.2, 6.0], [0.0, -0.1, 0.0], [0.6; 3]),
+            box_of("wall", [0.2, 3.0, 4.0], [-1.5, 1.5, 0.0], [0.6; 3]),
+        ]
+        .concat();
+        if roof {
+            ops.extend(box_of("roof", [7.0, 0.2, 7.0], [0.0, 3.2, 0.0], [0.6; 3]));
+        }
+        ops.extend([
+            json!({"op":"light.sun","id":"sun","elevation_deg":50,"azimuth_deg":-90}),
+            json!({"op":"camera.frame","id":"plan","view":"top","cut":1.4,"nodes":["floor"]}),
+            json!({"op":"camera.frame","id":"above","view":"top","nodes":["floor"]}),
+        ]);
+        Value::Array(ops)
+    };
+    let look = |cameras: Value| json!({"cameras":cameras,"size":[96,96],"ground":false});
+    let open = pictures(&rt, "open", base(false), look(json!(["plan"])));
+    let shut = pictures(&rt, "shut", base(true), look(json!(["plan"])));
+    assert!(off(&open[0], &shut[0]) < 0.5, "{}", off(&open[0], &shut[0]));
+    // Lit on one side of the wall, dark on the other.
+    let (lit, dark) = (shut[0].at(0.12, 0.5)[0], shut[0].at(0.4, 0.5)[0]);
+    assert!(lit > dark + 40 || dark > lit + 40, "{lit} {dark}");
+    // A camera that cuts nothing still sees the roof, also beside one that does.
+    let both = pictures(&rt, "shut", json!([]), look(json!(["above", "plan"])));
+    assert!(off(&both[0], &both[1]) > 5.0);
+}

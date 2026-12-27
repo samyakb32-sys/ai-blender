@@ -75,6 +75,22 @@ fn kind(k: M) -> Kind {
         M::Fence => Kind::Fence,
         M::TrafficLight => Kind::TrafficLight,
         M::Parasol => Kind::Parasol,
+        M::Curtains => Kind::Curtains,
+        M::Blanket => Kind::Blanket,
+        M::Basket => Kind::Basket,
+        M::WallShelf => Kind::WallShelf,
+        M::CoatRack => Kind::CoatRack,
+        M::Boots => Kind::Boots,
+        M::Teddy => Kind::Teddy,
+        M::ToyBlocks => Kind::ToyBlocks,
+        M::Fireplace => Kind::Fireplace,
+        M::Monitor => Kind::Monitor,
+        M::Candle => Kind::Candle,
+        M::Crate => Kind::Crate,
+        M::Barrel => Kind::Barrel,
+        M::Chest => Kind::Chest,
+        M::TrafficCone => Kind::TrafficCone,
+        M::Ladder => Kind::Ladder,
     }
 }
 

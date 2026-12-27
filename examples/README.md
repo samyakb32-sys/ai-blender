@@ -67,6 +67,7 @@ is printed per request.
 | `compose.jsonl` | `compose`: a magazine cover whose title stands behind the car, a grey picture with only the car in colour, a moving one with a host cut out of a green screen, a street inside of letters with a name plate made of grouped layers, and vehicles that a post hides; `only` with a node that is not there is rejected |
 | `labels.jsonl` | `labels`: a torch comes apart and every piece gets its name on a card with a line to it, as picture and GIF; a label for a node that is not there is rejected |
 | `decals.jsonl` | `node.decal`: stripes and numbers on a car, an emblem on a T-shirt that walks and a flag that blows, a stencil on a crate, a label round a bottle; aiming past the crate is rejected |
+| `home_things.jsonl` | Sixteen kinds that make a house lived in (`fireplace`, `curtains`, `wall_shelf`, `teddy`, `chest` ...), a plan with the names of the rooms lying in them, and an unknown kind that is rejected |
 | `paint.jsonl` | `node.paint`: a van with worn edges, rust, rain streaks, mud and dust; a car with stripes and a sprayed line; two copies of one stone urn, one with moss, one with snow; a band without an end is rejected |
 | `bake.jsonl` | `node.bake`: a car and a walking, talking person, each beside its double baked into one light mesh with one set of pictures; the person as GLB; pictures too large are rejected |
 | `scans.jsonl` | `mesh.import` of a coloured PLY scan and of a 3MF print file in inches with parts made of parts; a cloud of points without faces is rejected (needs `--assets examples/assets`) |

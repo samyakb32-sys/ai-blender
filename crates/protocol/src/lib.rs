@@ -4244,6 +4244,33 @@ pub enum ModelKind {
     TrafficLight,
     #[serde(alias = "umbrella")]
     Parasol,
+    #[serde(alias = "curtain")]
+    Curtains,
+    #[serde(alias = "throw")]
+    Blanket,
+    Basket,
+    #[serde(alias = "shelf")]
+    WallShelf,
+    #[serde(alias = "coats")]
+    CoatRack,
+    #[serde(alias = "shoes")]
+    Boots,
+    #[serde(alias = "teddy_bear")]
+    Teddy,
+    #[serde(alias = "toys")]
+    ToyBlocks,
+    Fireplace,
+    #[serde(alias = "computer_screen")]
+    Monitor,
+    Candle,
+    #[serde(alias = "box")]
+    Crate,
+    Barrel,
+    #[serde(alias = "treasure_chest")]
+    Chest,
+    #[serde(alias = "cone")]
+    TrafficCone,
+    Ladder,
 }
 
 /// Where a decal is seen from, in the node's own axes.
@@ -4875,10 +4902,10 @@ pub struct HouseDoor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<HouseSide>,
     /// Default 0.9, a double door 1.6.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "width", skip_serializing_if = "Option::is_none")]
     pub wide: Option<f64>,
     /// Default 2.05.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "height", skip_serializing_if = "Option::is_none")]
     pub high: Option<f64>,
     /// Default `panels`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4907,10 +4934,10 @@ pub struct HouseWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storey: Option<u32>,
     /// Default 1.3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "width", skip_serializing_if = "Option::is_none")]
     pub wide: Option<f64>,
     /// Default up to 2.1 m above the floor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "height", skip_serializing_if = "Option::is_none")]
     pub high: Option<f64>,
     /// Its lower edge above the floor, default 0.9; 0 for one down to the floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4929,7 +4956,7 @@ pub struct HouseStair {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storey: Option<u32>,
     /// Default 0.9.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "width", skip_serializing_if = "Option::is_none")]
     pub wide: Option<f64>,
 }
 
@@ -6251,7 +6278,8 @@ pub struct Label {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<[f64; 3]>,
     /// `left`, `right`, `top` or `bottom` of the things; default `auto`: the nearer of left and
-    /// right, or above and below things that stand in a line.
+    /// right, or above and below things that stand in a line. `on`: right there, without a line,
+    /// and moving along: names of rooms on a plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<String>,
     /// First and last frame at which it is seen; it fades in and out.

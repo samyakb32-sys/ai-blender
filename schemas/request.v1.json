@@ -2440,7 +2440,7 @@
           ]
         },
         "side": {
-          "description": "`left`, `right`, `top` or `bottom` of the things; default `auto`: the nearer of left and\nright, or above and below things that stand in a line.",
+          "description": "`left`, `right`, `top` or `bottom` of the things; default `auto`: the nearer of left and\nright, or above and below things that stand in a line. `on`: right there, without a line,\nand moving along: names of rooms on a plan.",
           "type": [
             "string",
             "null"
@@ -3243,7 +3243,23 @@
         "bin",
         "fence",
         "traffic_light",
-        "parasol"
+        "parasol",
+        "curtains",
+        "blanket",
+        "basket",
+        "wall_shelf",
+        "coat_rack",
+        "boots",
+        "teddy",
+        "toy_blocks",
+        "fireplace",
+        "monitor",
+        "candle",
+        "crate",
+        "barrel",
+        "chest",
+        "traffic_cone",
+        "ladder"
       ],
       "type": "string"
     },

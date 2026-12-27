@@ -48,6 +48,8 @@ enum Side {
     Right,
     Top,
     Bottom,
+    /// On its place, without a line.
+    On,
 }
 
 impl Side {
@@ -58,6 +60,7 @@ impl Side {
             Side::Right => DVec2::NEG_X,
             Side::Top => DVec2::Y,
             Side::Bottom => DVec2::NEG_Y,
+            Side::On => DVec2::ZERO,
         }
     }
 
@@ -321,8 +324,9 @@ impl Plan {
                 Some("right") => Some(Side::Right),
                 Some("top") => Some(Side::Top),
                 Some("bottom") => Some(Side::Bottom),
+                Some("on") => Some(Side::On),
                 Some(s) => {
-                    let m = format!("unknown side '{s}': left, right, top, bottom or auto");
+                    let m = format!("unknown side '{s}': left, right, top, bottom, on or auto");
                     return Err(bad(at("/side"), m));
                 }
             });
@@ -408,8 +412,18 @@ impl Plan {
         ends: (DVec2, DVec2),
     ) -> bool {
         let page = DVec2::new(self.size[0] as f64, self.size[1] as f64);
-        let seen: Vec<usize> = (0..means.len()).filter(|i| means[*i].is_some()).collect();
         let at = |i: usize| means[i].unwrap_or_default();
+        let mut seen: Vec<usize> = (0..means.len()).filter(|i| means[*i].is_some()).collect();
+        for i in &seen {
+            if wants[*i] == Some(Side::On) {
+                self.items[*i].side = Side::On;
+                self.items[*i].middle = at(*i);
+            }
+        }
+        seen.retain(|i| wants[*i] != Some(Side::On));
+        if seen.is_empty() {
+            return true;
+        }
         let lo = seen.iter().fold(DVec2::MAX, |m, i| m.min(at(*i)));
         let hi = seen.iter().fold(DVec2::MIN, |m, i| m.max(at(*i)));
         let gap = self.letter * 0.7;
@@ -424,7 +438,7 @@ impl Plan {
             && hi.x - lo.x > (3.0 * (hi.y - lo.y)).max(0.35 * page.x)
             && ends.1.y - ends.0.y + 2.0 * (tallest + off + margin) < page.y
             && long < 1.7 * room.x;
-        let rows = match wants.iter().flatten().next() {
+        let rows = match wants.iter().flatten().find(|s| **s != Side::On) {
             Some(side) => side.row(),
             None => flat,
         };
@@ -451,6 +465,8 @@ impl Plan {
         for (k, i) in free.iter().enumerate() {
             let first = match (rows, narrow) {
                 (true, _) => k % 2 == 0,
+                // Alone: on the side that is nearer.
+                _ if seen.len() == 1 => at(*i).x <= page.x * 0.5,
                 // One below the other: of every two the one further left goes left.
                 (false, true) => {
                     let two = free.get(k ^ 1).map(|j| at(*j).x);
@@ -497,6 +513,7 @@ impl Plan {
                 Side::Bottom => (ends.1.y + off)
                     .min(page.y - margin - deepest)
                     .max(page.y * 0.5),
+                Side::On => continue,
             };
             match side {
                 Side::Top => between.0 = edge + gap,
@@ -544,7 +561,7 @@ impl Plan {
         let thin = (self.letter * 0.13).max(1.2);
         let under = self.card.unwrap_or_else(|| other(self.line));
         // All lines first, so that none runs over words.
-        for (item, at, seen) in &shown {
+        for (item, at, seen) in shown.iter().filter(|s| s.0.side != Side::On) {
             let inward = item.side.inward();
             let from = item.middle + inward * item.half;
             let bend = from + inward * self.letter * 0.9;
@@ -561,16 +578,20 @@ impl Plan {
             paper.fill(&line(thin * 2.4, dot + thin), under, seen * 0.75);
             paper.fill(&line(thin, dot), self.line, *seen);
         }
-        for (item, _, seen) in &shown {
+        for (item, at, seen) in &shown {
+            let middle = match item.side {
+                Side::On => *at,
+                _ => item.middle,
+            };
             let words: Vec<Vec<DVec2>> = (item.words.iter())
-                .map(|o| o.iter().map(|q| *q + item.middle).collect())
+                .map(|o| o.iter().map(|q| *q + middle).collect())
                 .collect();
             match self.card {
                 Some(card) => {
                     let corner = self.letter * 0.45;
-                    let rim = round(item.middle, item.half + thin * 0.5, corner + thin * 0.5);
+                    let rim = round(middle, item.half + thin * 0.5, corner + thin * 0.5);
                     paper.fill(&[rim], self.line, seen * 0.55);
-                    let face = round(item.middle, item.half - thin * 0.2, corner);
+                    let face = round(middle, item.half - thin * 0.2, corner);
                     paper.fill(&[face], card, *seen);
                 }
                 None => paper.glow(&words, self.letter * 0.16, other(self.color), seen * 0.8),

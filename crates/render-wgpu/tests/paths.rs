@@ -201,6 +201,54 @@ fn a_glass_ball_gathers_light_on_the_floor() {
     assert!(s < e + 25.0, "none under a solid ball: {s}");
 }
 
+/// Sunlight goes straight on behind a window, however large: the shadow of a thin bar is as sharp
+/// and as dark as without the glass (which here mirrors nothing back into it).
+#[test]
+fn sun_through_a_window_stays_sharp() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let seen = |scene: &str, glass: bool| {
+        let mut ops = vec![
+            grey("wall", 0.5),
+            json!({"op": "material.create", "id": "clear", "base_color": [1, 1, 1, 1], "roughness": 0,
+                "transmission": 1, "ior": 1}),
+            json!({"op": "mesh.box", "id": "slab", "size": [8, 0.1, 8]}),
+            json!({"op": "node.create", "id": "floor", "mesh": "slab", "material": "wall", "translation": [0, -0.05, 0]}),
+            json!({"op": "mesh.box", "id": "stick", "size": [0.06, 0.06, 6]}),
+            json!({"op": "node.create", "id": "bar", "mesh": "stick", "material": "wall", "translation": [0, 0.9, 0]}),
+            json!({"op": "light.sun", "id": "sun", "elevation_deg": 60, "azimuth_deg": 90}),
+            json!({"op": "camera.look_at", "id": "cam", "eye": [-0.5, 0.8, 0.8], "target": [-0.5, 0, 0], "vertical_fov_deg": 40}),
+        ];
+        if glass {
+            ops.push(json!({"op": "mesh.box", "id": "pane", "size": [7, 0.01, 7]}));
+            ops.push(json!({"op": "node.create", "id": "window", "mesh": "pane", "material": "clear", "translation": [0, 1.2, 0]}));
+        }
+        apply(&rt, json!({"version": 1, "scene": scene, "ops": ops}));
+        let look = json!({"exposure_ev100": 14, "samples": 32});
+        let png = render(&rt, scene, picture("final", look)).1.remove(0);
+        let row: Vec<f64> = (0..160)
+            .map(|x| mean(&png, [x, 55, x + 1, 65])[1])
+            .collect();
+        let (low, high) = (
+            row.iter().copied().fold(f64::MAX, f64::min),
+            mean(&png, [5, 55, 30, 65])[1],
+        );
+        (low, high)
+    };
+    let (dark, lit) = seen("open", false);
+    let (behind, through) = seen("shut", true);
+    assert!(lit > dark + 60.0, "a shadow: {dark} on {lit}");
+    assert!(
+        (through - lit).abs() < 15.0,
+        "{through} behind glass, {lit} without"
+    );
+    assert!(
+        (behind - dark).abs() < 15.0,
+        "{behind} behind glass, {dark} without"
+    );
+}
+
 #[test]
 fn a_lens_blurs_what_is_behind_and_textures_stay_sharp() {
     let Some(rt) = runtime_with(1, Config::default()) else {

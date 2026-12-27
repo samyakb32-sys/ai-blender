@@ -31,6 +31,7 @@ mod film;
 mod labels;
 mod meter;
 mod moving;
+mod opened;
 mod plate;
 pub mod progress;
 mod titles;
@@ -1259,6 +1260,9 @@ impl Runtime {
                 return Err(e);
             }
         }
+        let at: Vec<f64> = (0..frames.len()).map(time).collect();
+        let left = opened::without_cut_away(scene, &cameras, &at);
+        let scene = left.as_ref().unwrap_or(scene);
         let size = req.size.unwrap_or(usual_size(req));
         let max = self.config.max_render_size;
         if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {

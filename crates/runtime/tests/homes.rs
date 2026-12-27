@@ -72,6 +72,23 @@ fn a_plan_becomes_a_house_with_named_parts() {
         assert!((wall["max"][i].as_f64().unwrap() - (edge - 0.06)).abs() < 1e-6);
     }
     assert_eq!(warnings(&rt, "s"), Vec::<String>::new());
+    // Every room has a place of its own, that things can be put at.
+    let r = run(
+        &rt,
+        "s",
+        json!([
+            {"op":"model.create","id":"desk","kind":"desk"},
+            {"op":"node.update","id":"desk","parent":"home_study"}]),
+        json!([{"kind":"inspect","nodes":["home_study","home_bath","desk_wood"]}]),
+    );
+    let all = r["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+    let spot = |id: &str| {
+        let n = all.iter().find(|n| n["id"] == id).unwrap();
+        let b = &n["world_bounds"];
+        [0, 2].map(|k| (b["min"][k].as_f64().unwrap() + b["max"][k].as_f64().unwrap()) / 2.0)
+    };
+    let [x, z] = spot("desk_wood");
+    assert!((x - 9.5).abs() < 0.1 && (z - 3.5).abs() < 0.1, "{x} {z}");
     // The name is taken now.
     let r = run(&rt, "s", json!([two_storeys()]), json!([]));
     assert_eq!(r["error"]["path"], "/ops/0/id", "{r:#}");

@@ -15,7 +15,7 @@ const OAK: [f64; 3] = [0.40, 0.23, 0.10];
 const DARK: [f64; 3] = [0.02, 0.02, 0.022];
 const LEAF: [f64; 3] = [0.045, 0.16, 0.035];
 
-fn dims(o: &Look, usual: [f64; 3]) -> [f64; 3] {
+pub(crate) fn dims(o: &Look, usual: [f64; 3]) -> [f64; 3] {
     o.size.unwrap_or(usual)
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn clear(name: &'static str, c: [f64; 3]) -> Paint {
 }
 
 /// A flat picture facing +Z, filled once by a texture.
-fn sheet(k: &mut Kit, group: usize, paint: usize, [w, h]: [f64; 2], place: DMat4) {
+pub(crate) fn sheet(k: &mut Kit, group: usize, paint: usize, [w, h]: [f64; 2], place: DMat4) {
     let (x, y) = (w / 2.0, h / 2.0);
     let m = Mesh {
         positions: vec![[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]],
@@ -48,7 +48,7 @@ fn sheet(k: &mut Kit, group: usize, paint: usize, [w, h]: [f64; 2], place: DMat4
     k.add_as_is(group, paint, m.transformed(&place));
 }
 
-fn screen(o: &Look) -> Paint {
+pub(crate) fn screen(o: &Look) -> Paint {
     let on = if o.lit { [0.35, 0.55, 0.95] } else { [0.0; 3] };
     Paint {
         coat: 0.6,
@@ -1621,7 +1621,7 @@ pub fn rug(k: &mut Kit, o: &Look) {
 }
 
 /// Lies flat.
-pub fn pillow(k: &mut Kit, o: &Look) {
+pub fn pillow(k: &mut Kit, o: &Look, notes: &mut Notes) {
     let [w, h, d] = dims(o, [0.45, 0.16, 0.45]);
     let cloth = k.paint(Paint::cloth("cloth", o.color.unwrap_or([0.62, 0.36, 0.12])));
     let seam = k.paint(Paint::cloth(
@@ -1639,6 +1639,10 @@ pub fn pillow(k: &mut Kit, o: &Look) {
         })
         .collect();
     k.add(0, seam, pipe(&line, h * 0.028, false, 8), DMat4::IDENTITY);
+    notes.moves.push(format!(
+        "leans on a back rest behind it: node.update {{id:\"{{}}\", rotation_euler_deg:[72,0,0]}}, {:.2} m higher",
+        d * 0.45
+    ));
 }
 
 /// Its cord ends at the ceiling, at y = height.

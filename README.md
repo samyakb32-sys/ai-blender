@@ -563,7 +563,8 @@ Images become textures with `texture.create`, then go in material slots:
   has no perspective: near and far things come out in the same size. With `vertical_fov_deg` or
   `"ortho":false` it is the same view with perspective.
 - `cut` opens things up: a plan from above shows only what is below that height, a section from the
-  front only what is behind that z. Walls and other solids are open where they are cut.
+  front only what is behind that z. Walls and other solids are open where they are cut, and what is
+  wholly cut away, such as a roof, throws no shadow into the picture.
 - `ortho_height` on `camera.look_at` is the height of the picture in metres; `camera.move` zooms with it. Where
   such a camera stands along its line of sight does not matter, unless `near` is given.
 - Everything a picture can have works without perspective too: glass, mirrors, smoke, blur, outlines.
@@ -1033,7 +1034,9 @@ keyframes:
   walls to furnish; `ceiling` and `front_wall` close it). For the household: `counter`, `kitchen`, `fridge`, `stove`,
   `washing_machine`, `washbasin`, `toilet`, `bathtub`, `television`, `laptop`, `phone`, `cup`, `glass`,
   `bottle`, `plate`, `bowl`, `tray`, `vase`, `potted_plant`, `book`, `picture`, `clock`, `rug`, `pillow`,
-  `pendant_lamp`, `bin`, and outside `fence`, `traffic_light`, `parasol`.
+  `pendant_lamp`, `bin`, and outside `fence`, `traffic_light`, `parasol`. To make a place lived in: `curtains`,
+  `blanket` (folded), `basket`, `wall_shelf`, `coat_rack` (with coats, scarf and hat), `boots`, `teddy`,
+  `toy_blocks`, `fireplace`, `monitor`, `candle`, `crate`, `barrel`, `chest` (opens), `traffic_cone`, `ladder`.
 - Optional: `at` (the middle of its foot), `facing_deg`, `size` [width, height, depth], `color`,
   `second_color`, `floors`, `lit` (lamps, headlights, some of the windows), `seed` (which books, which
   windows). They stand on y = 0 and face +Z.
@@ -1051,6 +1054,9 @@ keyframes:
 
 ![A brick house from the street, its ground floor from above with named rooms, the furnished living room, and a woman on the stairs](docs/images/house.jpg)
 *`examples/floor_plan.jsonl`: one `house.create`, furnished with `model.create`; nothing in it is modelled by hand*
+
+![A living room with a fire, a teddy bear in an armchair and toys on the rug; the plan of the house with the names of its rooms; a crate, a barrel, an open chest, a traffic cone and a ladder](docs/images/home_things.jpg)
+*`examples/home_things.jsonl`: the same with things that make it lived in, and a plan with names*
 
 ```json
 {"op":"house.create","id":"home","outside":"bricks","rooms":[
@@ -1076,6 +1082,14 @@ keyframes:
 - It is a group of parts to hide when you look in: `home_roof`, `home_ceiling_1`, `home_floor_1`, `home_ceiling_0`
   (`node.update visible:false`). Walls are `home_living_wall`, floors `home_living_floor`, with materials of the
   same names. Doors turn about their hinges: `home_front_door`, `home_kitchen_door`.
+- **Plans with names**: every room is an empty node on the floor in its middle, `home_living`: `parent` for its
+  furniture, and a place for its name. What the plan cuts away throws no shadow into it:
+
+  ```json
+  {"op":"camera.frame","id":"plan","view":"top","cut":1.4}
+  {"kind":"render","camera":"plan","preset":"sky","quality":"high","path":"plan","labels":{"size":0.02,"items":[{"node":"home_living","text":"Living room\n24.6 m²","side":"on"}]}}
+  ```
+
 - People walk in and climb: `character.move` with `"on":"home"`. Put furniture at its height: 2.85 m on
   the first floor.
 - **Inside it is as bright as in a photo**: by day the camera measures its brightness indoors
@@ -1083,6 +1097,7 @@ keyframes:
 - **Films of rooms do not flicker**: in a clip, bounced light is carried on from picture to picture where nothing
   changed, and made anew where something did, such as a lamp switched on. Single pictures do not depend on
   what was rendered before. The first picture of a clip takes longer (18 s instead of 8 in a furnished room).
+- **Sun through windows** draws the panes and their bars on the floor, at every quality.
 - Not covered: round walls, balconies, dormers, sloping ceilings, pipes and sockets. At `standard` corners and
   door frames show soft blotches; `final` is cleaner (this living room at 900x600: about half a minute).
 
@@ -1148,7 +1163,7 @@ keyframes:
 
 - `labels` goes with pictures, GIFs, videos, `render.settings` and the `look` of a film or shot. No camera
   work, no text objects: the cards stand clear of the things and of each other, beside them or, for things in
-  a line, above and below; `side` puts one `left`, `right`, `top` or `bottom`.
+  a line, above and below; `side` puts one `left`, `right`, `top` or `bottom`; `on` lays it right on its place, without a line.
 - A label points at the middle of what the camera sees of `node`, or exactly `at` a place (in the node's own
   axes, or in the world without `node`). In moving pictures the words stand still and the line follows.
 - `from` and `to` are the frames at which it is seen; it fades in and out.

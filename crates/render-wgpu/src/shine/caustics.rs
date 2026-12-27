@@ -138,7 +138,8 @@ impl Tracer<'_> {
             let mirror = m.params[0] > 0.6 && m.params[1] < 0.25;
             let (lo, hi) = o.bounds();
             let radius = (hi - lo).length() * 0.5;
-            if (glass || mirror) && radius < LARGE && radius > 0.0 && !o.ground {
+            let large = radius >= LARGE || radius <= 0.0;
+            if (mirror || glass && !scene.plates(i)) && !large && !o.ground {
                 found.push((i, (lo + hi) * 0.5, radius));
             }
         }

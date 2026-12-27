@@ -8,6 +8,7 @@ pub mod home;
 mod household;
 pub mod kit;
 pub mod plan;
+mod props;
 mod vehicles;
 
 pub use kit::{Group, Kit, Paint, Picture};
@@ -69,6 +70,22 @@ pub enum Kind {
     Fence,
     TrafficLight,
     Parasol,
+    Curtains,
+    Blanket,
+    Basket,
+    WallShelf,
+    CoatRack,
+    Boots,
+    Teddy,
+    ToyBlocks,
+    Fireplace,
+    Monitor,
+    Candle,
+    Crate,
+    Barrel,
+    Chest,
+    TrafficCone,
+    Ladder,
 }
 
 /// What was asked for. `None` is as usual for the kind.
@@ -152,6 +169,22 @@ fn usual(kind: Kind) -> Option<[f64; 3]> {
         Kind::Fence => [2.4, 1.0, 0.09],
         Kind::TrafficLight => [0.36, 3.4, 0.4],
         Kind::Parasol => [2.6, 2.5, 2.6],
+        Kind::Curtains => [2.0, 2.3, 0.14],
+        Kind::Blanket => [0.52, 0.1, 0.4],
+        Kind::Basket => [0.42, 0.34, 0.42],
+        Kind::WallShelf => [0.9, 0.2, 0.22],
+        Kind::CoatRack => [0.62, 1.8, 0.62],
+        Kind::Boots => [0.27, 0.32, 0.29],
+        Kind::Teddy => [0.27, 0.35, 0.25],
+        Kind::ToyBlocks => [0.34, 0.16, 0.24],
+        Kind::Fireplace => [1.5, 1.15, 0.46],
+        Kind::Monitor => [0.62, 0.46, 0.2],
+        Kind::Candle => [0.11, 0.2, 0.11],
+        Kind::Crate => [0.6, 0.6, 0.6],
+        Kind::Barrel => [0.62, 0.88, 0.62],
+        Kind::Chest => [0.8, 0.55, 0.5],
+        Kind::TrafficCone => [0.36, 0.7, 0.36],
+        Kind::Ladder => [0.46, 2.6, 0.07],
         Kind::Car | Kind::Van | Kind::Truck | Kind::Bus | Kind::Sailboat => return None,
     })
 }
@@ -238,12 +271,28 @@ fn shaped(o: &Look) -> (Kit, Notes) {
         Kind::Picture => household::picture(&mut k, o, n),
         Kind::Clock => household::clock(&mut k, o, n),
         Kind::Rug => household::rug(&mut k, o),
-        Kind::Pillow => household::pillow(&mut k, o),
+        Kind::Pillow => household::pillow(&mut k, o, n),
         Kind::PendantLamp => household::pendant_lamp(&mut k, o, n),
         Kind::Bin => household::bin(&mut k, o, n),
         Kind::Fence => household::fence(&mut k, o, n),
         Kind::TrafficLight => household::traffic_light(&mut k, o, n),
         Kind::Parasol => household::parasol(&mut k, o),
+        Kind::Curtains => props::curtains(&mut k, o, n),
+        Kind::Blanket => props::blanket(&mut k, o, n),
+        Kind::Basket => props::basket(&mut k, o),
+        Kind::WallShelf => props::wall_shelf(&mut k, o, n),
+        Kind::CoatRack => props::coat_rack(&mut k, o, n),
+        Kind::Boots => props::boots(&mut k, o, n),
+        Kind::Teddy => props::teddy(&mut k, o, n),
+        Kind::ToyBlocks => props::toy_blocks(&mut k, o),
+        Kind::Fireplace => props::fireplace(&mut k, o, n),
+        Kind::Monitor => props::monitor(&mut k, o, n),
+        Kind::Candle => props::candle(&mut k, o, n),
+        Kind::Crate => props::crate_(&mut k, o),
+        Kind::Barrel => props::barrel(&mut k, o),
+        Kind::Chest => props::chest(&mut k, o, n),
+        Kind::TrafficCone => props::traffic_cone(&mut k, o),
+        Kind::Ladder => props::ladder(&mut k, o, n),
     }
     (k, notes)
 }
@@ -309,6 +358,22 @@ mod tests {
             Kind::Fence,
             Kind::TrafficLight,
             Kind::Parasol,
+            Kind::Curtains,
+            Kind::Blanket,
+            Kind::Basket,
+            Kind::WallShelf,
+            Kind::CoatRack,
+            Kind::Boots,
+            Kind::Teddy,
+            Kind::ToyBlocks,
+            Kind::Fireplace,
+            Kind::Monitor,
+            Kind::Candle,
+            Kind::Crate,
+            Kind::Barrel,
+            Kind::Chest,
+            Kind::TrafficCone,
+            Kind::Ladder,
         ];
         let sizes = [
             None,

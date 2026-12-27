@@ -351,6 +351,7 @@ pub fn build(ask: &HomeAsk) -> Result<Home, Wrong> {
             pitched(&mut home.kit, &p, &lines, top, kind, ask.roof_deg);
         }
     }
+    home.places();
     home.tell(ask, &flights, each);
     Ok(home)
 }
@@ -1347,6 +1348,24 @@ fn pitched(k: &mut Kit, p: &Paints, lines: &[Vec<DVec2>], top: f64, kind: Roof, 
 }
 
 impl Home {
+    /// An empty group in the middle of every room, unless something else has its name.
+    fn places(&mut self) {
+        let floors: Vec<usize> = (0..self.plan.outlines.len())
+            .filter_map(|s| {
+                let name = format!("floor_{s}");
+                self.kit.groups.iter().position(|g| g.name == name)
+            })
+            .collect();
+        for r in &self.plan.rooms {
+            let taken = self.kit.groups.iter().any(|g| g.name == r.name)
+                || self.kit.paints.iter().any(|p| p.name == r.name);
+            if let (false, Some(g)) = (taken, floors.get(r.storey)) {
+                self.kit
+                    .group(r.name.clone(), *g, [r.middle.x, 0.0, -r.middle.y]);
+            }
+        }
+    }
+
     fn tell(&mut self, ask: &HomeAsk, flights: &[Flight], each: f64) {
         let plan = &self.plan;
         let shown = |p: DVec2, y: f64| format!("[{:.2}, {y:.2}, {:.2}]", p.x + 0.0, -p.y + 0.0);
@@ -1355,10 +1374,11 @@ impl Home {
             let (lo, hi) = bounds(&r.inner);
             let s = hi - lo;
             rooms.push(format!(
-                "{} {:.2} x {:.2} m, middle {}",
+                "{} {:.2} x {:.2} m, {:.1} m2, middle {}",
                 r.name,
                 s.x,
                 s.y,
+                area2(&r.inner).abs() / 2.0,
                 shown(r.middle, each * r.storey as f64)
             ));
         }
@@ -1366,6 +1386,7 @@ impl Home {
             "free floor of the rooms (x, z), in the house's own places: {}",
             rooms.join("; ")
         ));
+        self.says.push("each room is an empty node `{}_ROOM` on the floor in its middle: `parent` for its furniture, and its name on a plan: render labels {node:\"{}_ROOM\", text, side:\"on\"}".into());
         let doors: Vec<String> = (plan.openings.iter())
             .filter(|o| o.leaf.is_some())
             .map(|o| {
@@ -1419,7 +1440,7 @@ impl Home {
             ),
         };
         self.says.push(format!(
-            "to look in from above hide {hide} (node.update visible:false)"
+            "to look in from above: camera.frame {{id, view:\"top\", cut:1.4}}, or hide {hide} (node.update visible:false)"
         ));
         let ways: Vec<(usize, usize)> = flights.iter().map(|f| (f.rooms[0], f.rooms[1])).collect();
         let shut = plan.shut(&ways);

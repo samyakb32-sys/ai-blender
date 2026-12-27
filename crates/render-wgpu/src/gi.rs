@@ -1296,6 +1296,40 @@ impl Scene {
         })
     }
 
+    /// Whether an object is made of flat thin plates, such as the glass of windows: light goes
+    /// straight on behind them.
+    pub fn plates(&self, object: usize) -> bool {
+        // Ways the plates face; walls of a house and the frames' edges need few.
+        const WAYS: usize = 6;
+        let first = self.objects[object].first_tri as usize;
+        let end = self
+            .objects
+            .get(object + 1)
+            .map_or(self.tris.len(), |o| o.first_tri as usize);
+        let tris = &self.tris[first..end];
+        let Some(from) = tris.first().map(|t| t.v0) else {
+            return false;
+        };
+        let mut ways: Vec<(Vec3, f32)> = Vec::new();
+        let (mut area, mut volume) = (0.0, 0.0);
+        for t in tris {
+            let across = t.e1.cross(t.e2) * 0.5;
+            let a = across.length();
+            area += a;
+            volume += (t.v0 - from).dot(across) / 3.0;
+            let n = across / a.max(1e-20);
+            if let Some(w) = ways.iter_mut().find(|w| w.0.dot(n).abs() > 0.9999) {
+                w.1 += a;
+            } else if ways.len() < 64 {
+                ways.push((n, a));
+            }
+        }
+        ways.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let flat: f32 = ways.iter().take(WAYS).map(|w| w.1).sum();
+        let thick = 2.0 * volume.abs() / area.max(1e-20);
+        flat > area * 0.9 && thick < 0.04 && thick < (area * 0.5).sqrt() * 0.08
+    }
+
     /// Colour of white light after the glass between two points; `None` if something solid is
     /// in the way.
     pub fn passes(&self, org: Vec3, dir: Vec3, max: f32) -> Option<Vec3> {

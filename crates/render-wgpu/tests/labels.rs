@@ -98,6 +98,36 @@ fn a_card_stands_beside_its_thing_and_a_line_leads_to_it() {
 }
 
 #[test]
+fn a_name_lies_on_its_place_and_goes_along() {
+    let Some(rt) = stage() else { return };
+    let on = json!({"items":[{"text":"A","node":"one","side":"on"},{"text":"Two","node":"two"}],
+        "line":[0,1,0],"color":[0,0,0]});
+    let out = render(&rt, json!({"labels":on,"frames":[0,20]}));
+    assert!(out.ok && out.warnings.is_empty(), "{out:?}");
+    // The box is at x -1 of 8 m away: left of the middle, first above it, then below.
+    let middle = |k: usize| {
+        let img = pixels(&rt, &out, k);
+        let left: Vec<usize> = (0..W * H)
+            .filter(|i| i % W < W / 2 && white(img[*i]))
+            .collect();
+        assert!(!left.is_empty());
+        // No line leads to it: what is green is the rim of its card.
+        let x = left.iter().map(|i| i % W);
+        let (x0, x1) = (x.clone().min().unwrap(), x.max().unwrap());
+        let green = |i: usize| img[i][1] > 180 && img[i][0] < 120;
+        let far = |i: usize| i % W + 4 < x0 || (i % W > x1 + 4 && i % W < W / 2);
+        assert!(!(0..W * H).any(|i| green(i) && far(i)));
+        let y = |f: fn(usize, usize) -> usize| left.iter().map(|i| i / W).reduce(f).unwrap();
+        (y(usize::min) + y(usize::max)) / 2
+    };
+    let (first, last) = (middle(0), middle(1));
+    let step = H as f64 / (2.0 * 8.0 * 15f64.to_radians().tan());
+    let want = [-1.0, 1.0].map(|d| H as f64 / 2.0 + d * step);
+    assert!((first as f64 - want[0]).abs() < 4.0, "{first} {want:?}");
+    assert!((last as f64 - want[1]).abs() < 4.0, "{last} {want:?}");
+}
+
+#[test]
 fn words_stand_still_while_the_line_follows() {
     let Some(rt) = stage() else { return };
     let green = json!({"items":[{"text":"One","node":"one"},{"text":"Two","node":"two","from":15}],"line":[0,1,0]});
