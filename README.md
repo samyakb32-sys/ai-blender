@@ -1966,6 +1966,9 @@ keyframes take them. They are not pushed back.
 *`examples/compose.jsonl`: three `compose` outputs. Left, nine layers: the car hides part of its own title. Bottom right:
 the woman was rendered before a green wall, which `key` takes out.*
 
+![A street with a van, a car and a bus seen inside the letters ROADS; below, a tilted name plate](docs/images/letters.jpg)
+*The same example: a view with a `mask` of letters, and a name plate made of `layers`*
+
 `compose` lays layers over one another: what Blender's compositor and a picture editor do after the render.
 
 ```json
@@ -1988,16 +1991,23 @@ the woman was rendered before a green wall, which `key` takes out.*
   the thing with its shadow on the photo's floor. `camera.track` finds the camera (next section); choose the sun to
   match the shadows in the photo.
   Where its shadow falls on one that is already in the photo, that place gets darker than it would really be.
+  `ground_shadow: {"strength":0.7,"color":[0.05,0.07,0.15]}` fits its shadows to those of the photo.
 - `key` takes a colour out: green and blue screens, also unevenly lit ones, with their light on the edges; or white
   paper behind a product (only what hangs together with the rim, so white parts of the thing stay). `true` finds the
   colour by itself.
 - `blend`: `multiply`, `screen`, `overlay`, `soft_light`, `hard_light`, `darken`, `lighten`, `add`, `difference`, `color`.
   `mask`: a picture, a gradient, an oval, or only `soft` edges. `blur`, `outline` (stickers), `shadow` (or a glow),
   `grade` per layer and for the whole.
-- Layers move: `"keys":[{"frame":0,"at":[-0.3,0.8]},{"frame":14,"at":[0.3,0.8]}]` with `ease`; `from`, `to` and `fade` say
+- `layers` in a layer make a group: a picture of its own, `wide` and `high` its size, in which shares count from its own
+  edges and which cuts off what reaches over them. It moves, turns, fades and throws its shadow as one: name plates, cards.
+  As a `mask`, `{"layers":[{"text":"SEA","letters":0.8}]}` shows a view or a clip inside of letters.
+- `text` breaks where it is too wide, or gets smaller with `one_line`; a warning says so. `baseline: true` puts the line on
+  which letters stand at `at`, so that words beside each other line up; `line_spacing` moves lines apart.
+- Layers move: `"keys":[{"frame":0,"at":[-0.3,0.8]},{"frame":14,"at":[0.3,0.8]}]` with `ease`, also per key; `from`, `to` and `fade` say
   when they are seen. With `gif`, `apng` or `video` that is a moving picture.
 - The shots of a `film` take the same `layers`, under their titles: logos, a second view in the corner, a host in front
-  of a green screen. There frames count from the start of the shot.
+  of a green screen. There frames count from the start of the shot. For layers with sound make a film whose shot is
+  `{"color":[0,0,0],"seconds":4,"layers":[...]}`.
 - What no layer covers is see-through in a PNG. `only` does not know blur: with `focus` or `motion_blur` its edges stay
   sharp.
 
@@ -2033,7 +2043,12 @@ Editor does, in one step. What stands in the scene then stays in its place in th
 - One photo works too, with `rect`, or with `horizon` or `upright` lines and `vertical_fov_deg`. Without a hint it is
   taken as held level, with a warning.
 - `marks` are places in the picture, as shares from its top left corner: each becomes an empty node there, on the floor
-  or on what is seen (a wall, a table top). Put things on them with `parent`.
+  or on what is seen (a wall, a table top). Put things on them with `parent`. With `"marks_on":"floor"` all are on the
+  floor, whatever was found near them.
+- `sun: {"foot":[0.31,0.7],"top":[0.31,0.4],"tip":[0.5,0.74]}`, a pole or a person and where the shadow of its upper end
+  is, makes the light `sun` that throws shadows the same way.
+- Without `rect` the origin is on the floor under what the camera looks at, so the camera itself starts a few metres off
+  at +Z; `inspect` with `"nodes":["shot"]` and a `frame` says where it is.
 - A camera on a tripod that only turns is recognised.
 - The answer says the lens, how far the camera went, how many points were followed and by how many pixels they are off
   (0.1 is good, over 1.5 comes with a warning).
@@ -2041,7 +2056,11 @@ Editor does, in one step. What stands in the scene then stays in its place in th
   to 2 cm on the floor and 6 cm on a wall, and the tilt of a tripod to 0.6 degrees; mostly it is far closer. Real films have blur, noise,
   lens distortion and moving people, and were not available to test with. Lens distortion is not corrected. One shot at
   a time, up to 600 pictures; most of what is seen must stand still.
-- Things stand in front of all that is in the film. For something in front of them cut it out with `mask` or `key`.
+- Things stand in front of all that is in the film. For something in front of them, such as a lamp post, put a plain box
+  where it is and name it in `without`: it is not seen, but hides what is behind it and throws its shadow on new things
+  (not on the floor, where the film has it already). Or cut it out with `mask` or `key`.
+- Outdoors, bounced light costs more than it shows: `"look":{"bounce":false}` made three pictures of one clip in 25 s
+  instead of 54 s.
 
 ## Videos of your own
 

@@ -211,6 +211,7 @@ fn measure(
         motion_blur: 0.0,
         drawn: None,
         grade: None,
+        progress: None,
         ..job.clone()
     };
     let outdoors = renderer.render(scene, &small)?.stats.exposure_ev100;

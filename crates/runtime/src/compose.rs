@@ -1,13 +1,15 @@
 //! Pictures laid over one another: views of the scene, files, words and colours.
 
 use crate::plate::{finished, outside, Pic, Place, Plate, Px};
-use crate::titles::{laid_out, stored};
+use crate::progress::Teller;
+use crate::titles::{stored, Words};
 use crate::{clips, merge_stats, moving, RootLoader, Runtime};
 use engine3d_geometry::text::{Align, FONT};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
 use engine3d_scene::ops::{eased, suggest, with_below, FilmPart};
 use engine3d_scene::{model::Film, AssetLoader, Kind, Scene};
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 const MOST_LAYERS: usize = 64;
@@ -103,16 +105,23 @@ enum Source {
         ids: Box<p::RenderRequest>,
         fine: u32,
         frame: Option<i64>,
+        /// How much darker shadows on the ground are, and their colour.
+        shade: Option<(f32, Option<[f32; 3]>)>,
+        /// The ground's shadows are taken from a render without what `without` names: a stand-in
+        /// for something in a photo has its shadow there already.
+        bare: bool,
     },
     Stills(Stills),
     /// Drawn once.
     Drawn(Arc<Plate>),
+    /// Several layers as one.
+    Group(Box<Stack>),
 }
 
 /// Something that changes from key to key.
 struct Way<const N: usize> {
-    keys: Vec<(i64, [f64; N])>,
-    ease: p::Ease,
+    /// Each with how one gets there.
+    keys: Vec<(i64, [f64; N], p::Ease)>,
 }
 
 impl<const N: usize> Way<N> {
@@ -121,17 +130,17 @@ impl<const N: usize> Way<N> {
         still: [f64; N],
         of: impl Fn(&p::LayerKey) -> Option<[f64; N]>,
     ) -> Self {
+        let ease = layer.ease.unwrap_or(p::Ease::EaseInOut);
         let mut keys: Vec<_> = layer
             .keys
             .iter()
-            .filter_map(|k| Some((k.frame, of(k)?)))
+            .filter_map(|k| Some((k.frame, of(k)?, k.ease.unwrap_or(ease))))
             .collect();
         keys.sort_by_key(|k| k.0);
         if keys.is_empty() {
-            keys.push((0, still));
+            keys.push((0, still, ease));
         }
-        let ease = layer.ease.unwrap_or(p::Ease::EaseInOut);
-        Self { keys, ease }
+        Self { keys }
     }
 
     fn at(&self, frame: i64) -> [f64; N] {
@@ -147,7 +156,7 @@ impl<const N: usize> Way<N> {
             return a.1;
         }
         let u = (frame - a.0) as f64 / (b.0 - a.0) as f64;
-        let u = eased(self.ease, u);
+        let u = eased(b.2, u);
         std::array::from_fn(|k| a.1[k] + (b.1[k] - a.1[k]) * u)
     }
 
@@ -158,6 +167,7 @@ impl<const N: usize> Way<N> {
 
 enum Hole {
     Stills(Stills),
+    Layers(Box<Stack>),
     Gradient(p::Gradient),
     Oval,
     /// Only softer edges.
@@ -193,6 +203,24 @@ struct Sheet {
 }
 
 impl Sheet {
+    /// What its plate at a moment depends on.
+    fn state(&self, m: Moment, fps: f64) -> u64 {
+        let own = match &self.source {
+            Source::View { frame, .. } => frame.map_or(m.time, |f| f as f64).to_bits(),
+            Source::Stills(p) => p.which(m, fps) as u64,
+            Source::Drawn(_) => 0,
+            Source::Group(g) => g.state(m),
+        };
+        let hole = match &self.hole {
+            Some((Hole::Stills(p), ..)) => p.which(m, fps) as u64,
+            Some((Hole::Layers(g), ..)) => g.state(m),
+            _ => 0,
+        };
+        let mut h = DefaultHasher::new();
+        [own, hole].hash(&mut h);
+        h.finish()
+    }
+
     /// How much of it is seen then.
     fn seen(&self, frame: i64) -> f64 {
         let (after, before) = (
@@ -217,6 +245,39 @@ pub struct Stack {
     pub smooth: bool,
     /// The whole picture's colours.
     grade: Option<crate::Grade>,
+    /// What to say about it.
+    pub notes: Vec<String>,
+}
+
+impl Stack {
+    /// Everything on which its picture at a moment depends, as a number.
+    fn state(&self, m: Moment) -> u64 {
+        let mut h = DefaultHasher::new();
+        for s in &self.sheets {
+            let seen = s.seen(m.at);
+            seen.to_bits().hash(&mut h);
+            if seen > 0.0 {
+                let ([x, y], [a], [b]) = (s.at.at(m.at), s.scale.at(m.at), s.turn.at(m.at));
+                [x, y, a, b].map(f64::to_bits).hash(&mut h);
+                s.state(m, self.fps).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// All views in it that are seen at a moment, those of groups too.
+    fn each_view<'a>(&'a self, m: Moment, tell: &mut impl FnMut(&'a Sheet)) {
+        for s in self.sheets.iter().filter(|s| s.seen(m.at) > 0.0) {
+            match &s.source {
+                Source::View { .. } => tell(s),
+                Source::Group(g) => g.each_view(m, tell),
+                _ => {}
+            }
+            if let Some((Hole::Layers(g), ..)) = &s.hole {
+                g.each_view(m, tell);
+            }
+        }
+    }
 }
 
 /// A plate and its shadow.
@@ -225,13 +286,23 @@ type Made = Arc<(Plate, Option<Plate>)>;
 /// What is kept from one go to the next.
 #[derive(Default)]
 pub struct Kept {
-    /// What a request showed at a time.
-    views: BTreeMap<(String, u64), View>,
+    views: Views,
     /// The exposure each request chose.
     exposure: BTreeMap<String, f64>,
     meters: BTreeMap<String, crate::meter::Last>,
-    /// The last plate of each layer, and of what it was made.
-    plates: Vec<Option<(u64, Made)>>,
+    plates: Plates,
+}
+
+/// What a request showed at a time.
+type Views = BTreeMap<(String, u64), View>;
+
+/// What is kept of the layers of a picture.
+#[derive(Default)]
+struct Plates {
+    /// The last plate of each, and of what it was made.
+    own: Vec<Option<(u64, Made)>>,
+    /// The same for the layers in it, and in its mask.
+    within: Vec<[Plates; 2]>,
 }
 
 #[derive(Clone)]
@@ -322,6 +393,9 @@ impl Runtime {
         }
         let mut stack = self.stack(scene, &req.layers, size, "", false)?;
         stack.grade = self.graded(req.grade.as_ref(), "/grade")?;
+        result.warnings.append(&mut stack.notes);
+        let tell = self.config.progress.filter(|_| frames.len() > 1);
+        let teller = tell.map(|t| Teller::new(t, "compose", frames.len()));
         let internal = |m: String| ErrorInfo::new(ErrorCode::Internal, m);
         let video = clip.as_ref().is_some_and(|c| c.name == "video");
         let mut kept = Kept::default();
@@ -337,6 +411,9 @@ impl Runtime {
                 })
                 .collect();
             let made = self.lay(scene, &stack, &moments, None, &mut kept, result)?;
+            if let Some(t) = &teller {
+                t.made(part.len(), "");
+            }
             for mut rgba in made {
                 if video {
                     for px in rgba.as_chunks_mut::<4>().0 {
@@ -512,12 +589,17 @@ impl Runtime {
             let m = format!("a picture has 1 to {MOST_LAYERS} layers");
             return Err(bad(format!("{path}/layers"), m));
         }
+        if path.matches("/layers/").count() > 5 {
+            return Err(bad(path, "layers go into each other five deep at most"));
+        }
         let (num, den) = scene.fps;
         let mut smooth = false;
+        let mut notes = Vec::new();
         let mut sheets = Vec::with_capacity(layers.len());
         for (i, l) in layers.iter().enumerate() {
             smooth |= l.gradient.is_some() || l.blur.is_some() || l.shadow.is_some();
-            sheets.push(self.sheet(scene, l, size, format!("{path}/layers/{i}"), draft)?);
+            let at = format!("{path}/layers/{i}");
+            sheets.push(self.sheet(scene, l, size, at, draft, &mut notes)?);
         }
         Ok(Stack {
             sheets,
@@ -525,6 +607,7 @@ impl Runtime {
             fps: f64::from(num.max(1)) / f64::from(den.max(1)),
             smooth,
             grade: None,
+            notes,
         })
     }
 
@@ -535,6 +618,7 @@ impl Runtime {
         size: [u32; 2],
         path: String,
         draft: bool,
+        notes: &mut Vec<String>,
     ) -> Result<Sheet, ErrorInfo> {
         let at = |f: &str| format!("{path}{f}");
         let (w, h) = (f64::from(size[0]), f64::from(size[1]));
@@ -548,6 +632,7 @@ impl Runtime {
             ("texture", l.texture.is_some()),
             ("text", l.text.is_some()),
             ("gradient", l.gradient.is_some()),
+            ("layers", !l.layers.is_empty()),
             ("color", l.color.is_some() && l.text.is_none()),
         ];
         let mut some = shown.iter().filter(|s| s.1).map(|s| s.0);
@@ -557,10 +642,11 @@ impl Runtime {
                 "a layer shows one thing, this one {}",
                 if n == 0 { "nothing" } else { "several" }
             );
-            return Err(bad(path, m)
-                .with_hint("Give one of camera, picture, texture, text, gradient and color."));
+            return Err(bad(path, m).with_hint(
+                "Give one of camera, picture, texture, text, layers, gradient and color.",
+            ));
         };
-        let own: [(&str, bool, &str); 10] = [
+        let own: [(&str, bool, &str); 14] = [
             ("look", l.look.is_some(), "camera"),
             ("transparent", l.transparent, "camera"),
             ("only", l.only.is_some(), "camera"),
@@ -569,6 +655,10 @@ impl Runtime {
             ("letters", l.letters.is_some(), "text"),
             ("align", l.align.is_some(), "text"),
             ("font", l.font.is_some(), "text"),
+            ("one_line", l.one_line, "text"),
+            ("line_spacing", l.line_spacing.is_some(), "text"),
+            ("baseline", l.baseline, "text"),
+            ("ground_shadow", l.ground_shadow.is_some(), "camera"),
             ("fit", l.fit.is_some(), "picture"),
             ("start", l.start.is_some(), "picture"),
         ];
@@ -664,6 +754,15 @@ impl Runtime {
                     need,
                     (l.start.unwrap_or(0.0), l.from.unwrap_or(0)),
                 )?;
+                let svg = |p: &&String| p.to_ascii_lowercase().ends_with(".svg");
+                if let Some(name) = l.picture.as_ref().filter(svg) {
+                    let words = self.file(name, &at("/picture"));
+                    if words.is_ok_and(|b| engine3d_import::svg::has_words(&b)) {
+                        notes.push(format!(
+                            "{path}: the words in {name} are written in the built-in font; turn them into paths to keep their own, or use a text layer with \"font\""
+                        ));
+                    }
+                }
                 let first = s.pic(0);
                 let (pw, ph) = (first.w as f64 * left[0], first.h as f64 * left[1]);
                 match (wide, high) {
@@ -674,10 +773,18 @@ impl Runtime {
                 Source::Stills(s)
             }
             "text" => {
-                let (plate, natural, by) = self.words(l, [w, h], wide, more, &path)?;
+                let (plate, natural, by) = self.words(l, [w, h], wide, more, &path, notes)?;
                 shift = by;
                 span = natural;
                 Source::Drawn(Arc::new(plate))
+            }
+            "layers" => {
+                let most = f64::from(self.config.max_render_size).min(MOST_SIDE);
+                let by = (most / span[0].max(span[1])).min(more);
+                let inner = span.map(|v| (v * by).round().max(1.0) as u32);
+                let mut stack = self.stack(scene, &l.layers, inner, &path, draft)?;
+                notes.append(&mut stack.notes);
+                Source::Group(Box::new(stack))
             }
             _ => {
                 let by = (MOST_SIDE / span[0].max(span[1])).min(1.0);
@@ -727,10 +834,11 @@ impl Runtime {
                     m.texture.is_some(),
                     m.gradient.is_some(),
                     m.oval,
+                    !m.layers.is_empty(),
                 ];
                 let n = n.iter().filter(|v| **v).count();
                 if n > 1 || (n == 0 && m.soft.is_none()) {
-                    let m = "a mask is one of picture, texture, gradient and oval, or only soft";
+                    let m = "a mask is one of picture, texture, layers, gradient and oval, or only soft";
                     return Err(bad(at("/mask"), m));
                 }
                 let soft = within("/mask/soft", m.soft, 0.0, 0.5)?.unwrap_or(0.0);
@@ -741,6 +849,12 @@ impl Runtime {
                     Hole::Oval
                 } else if n == 0 {
                     Hole::Box
+                } else if !m.layers.is_empty() {
+                    let by = (MOST_SIDE / span[0].max(span[1])).min(more);
+                    let inner = span.map(|v| (v * by).round().max(1.0) as u32);
+                    let mut stack = self.stack(scene, &m.layers, inner, &at("/mask"), draft)?;
+                    notes.append(&mut stack.notes);
+                    Hole::Layers(Box::new(stack))
                 } else {
                     let (a, b) = (m.picture.as_deref(), m.texture.as_deref());
                     Hole::Stills(self.stills(scene, a, b, &at("/mask"), span, (0.0, 0))?)
@@ -846,6 +960,23 @@ impl Runtime {
             (look.samples, look.bounce, look.motion_blur) = (None, None, None);
         }
         look.check_look().map_err(|e| in_look(e, path))?;
+        let shade = match &l.ground_shadow {
+            None => None,
+            Some(s) => {
+                let at = |f: &str| format!("{path}/ground_shadow{f}");
+                if !l.transparent || look.ground != Some(true) {
+                    let hint = "\"transparent\":true,\"look\":{\"ground\":true}";
+                    let m =
+                        "is about shadows on what is below: it goes with transparent and ground";
+                    return Err(bad(at(""), m).with_hint(hint));
+                }
+                let much = s.strength.unwrap_or(1.0);
+                if !(0.0..=10.0).contains(&much) {
+                    return Err(bad(at("/strength"), "must be 0 to 10"));
+                }
+                Some((much as f32, color(s.color, || at("/color"))?.map(coded)))
+            }
+        };
         let nodes = |names: &Option<p::Names>, field: &str| {
             let Some(names) = names else { return Ok(None) };
             let mut all = HashSet::new();
@@ -875,10 +1006,12 @@ impl Runtime {
         Ok(Source::View {
             only: nodes(&l.only, "only")?,
             without: nodes(&l.without, "without")?,
+            bare: l.without.is_some() && l.transparent && look.ground == Some(true),
             look: Box::new(look),
             ids: Box::new(ids),
             fine,
             frame: l.frame,
+            shade,
         })
     }
 
@@ -891,6 +1024,7 @@ impl Runtime {
         wide: Option<f64>,
         more: f64,
         path: &str,
+        notes: &mut Vec<String>,
     ) -> Result<(Plate, [f64; 2], [f64; 2]), ErrorInfo> {
         let words = l.text.as_deref().unwrap_or_default();
         if words.chars().count() > 2000 {
@@ -911,9 +1045,35 @@ impl Runtime {
             _ => Align::Center,
         };
         let more = more.min(MOST_SIDE / w.max(h)).max(1.0);
-        let room = [wide.unwrap_or(0.9) * w * more, h * more * 1.1];
-        let (lines, _) = laid_out(words, letters * h * more, room[0], room[1], align, font)
-            .map_err(|(field, m)| bad(format!("{path}{field}"), m))?;
+        let line = l.line_spacing.unwrap_or(1.0);
+        if !(0.2..=5.0).contains(&line) {
+            return Err(bad(format!("{path}/line_spacing"), "must be 0.2 to 5"));
+        }
+        let laid = Words {
+            text: words,
+            size: letters * h * more,
+            wide: wide.unwrap_or(0.9) * w * more,
+            high: h * more * 1.1,
+            align,
+            font,
+            line,
+            whole: l.one_line,
+        };
+        let laid = laid.laid();
+        let laid = laid.map_err(|(field, m)| bad(format!("{path}{field}"), m))?;
+        let start: String = words.chars().take(24).collect();
+        let [asked, got] = laid.lines;
+        let small = laid.size / (h * more);
+        if small < letters * 0.97 {
+            notes.push(format!(
+                "{path}: \"{start}\" did not fit, so its letters are {small:.3} high instead of {letters}"
+            ));
+        } else if got > asked {
+            notes.push(format!(
+                "{path}: \"{start}\" was broken into {got} lines; \"one_line\":true makes its letters smaller instead, \"wide\" gives it more room"
+            ));
+        }
+        let lines = &laid.outlines;
         let all = || lines.iter().flatten();
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
         for q in all() {
@@ -930,7 +1090,7 @@ impl Runtime {
             (ph as f64 - (hi[1] - lo[1])) / 2.0,
         ];
         let mut sum = vec![0.0f32; (pw + 2) * ph];
-        for line in &lines {
+        for line in lines {
             for (i, a) in line.iter().enumerate() {
                 let b = line[(i + 1) % line.len()];
                 let on = |q: glam::DVec2| [q.x - lo[0] + spare[0], hi[1] - q.y + spare[1]];
@@ -953,7 +1113,11 @@ impl Runtime {
             Align::Center => 0.0,
             Align::Right => -size[0] / 2.0,
         };
-        Ok((Plate::of(pw, ph, px), size, [shift, 0.0]))
+        let down = match l.baseline {
+            true => (ph as f64 / 2.0 - (hi[1] - laid.base + spare[1])) / more,
+            false => 0.0,
+        };
+        Ok((Plate::of(pw, ph, px), size, [shift, down]))
     }
 
     /// All views that `stack` shows at these moments, each rendered once.
@@ -965,39 +1129,47 @@ impl Runtime {
         kept: &mut Kept,
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
-        type Want<'a> = (&'a p::RenderRequest, &'a str, Vec<f64>);
+        type Hidden<'a> = Option<&'a HashSet<String>>;
+        type Want<'a> = (&'a p::RenderRequest, &'a str, Vec<f64>, Hidden<'a>);
         let mut wanted: BTreeMap<String, Want> = BTreeMap::new();
         let mut used = HashSet::new();
-        for s in &stack.sheets {
-            let Source::View {
-                look,
-                only,
-                without,
-                ids,
-                frame,
-                ..
-            } = &s.source
-            else {
-                continue;
-            };
-            let cut = only.is_some() || without.is_some();
-            for r in [Some(look), cut.then_some(ids)].into_iter().flatten() {
-                let name = name_of(r);
-                for m in moments {
+        for m in moments {
+            stack.each_view(*m, &mut |s| {
+                let Source::View {
+                    look,
+                    only,
+                    without,
+                    ids,
+                    frame,
+                    shade,
+                    bare,
+                    ..
+                } = &s.source
+                else {
+                    return;
+                };
+                let cut = only.is_some() || without.is_some() || shade.is_some();
+                let hidden = without.as_ref().filter(|_| *bare);
+                let all = [
+                    Some((look, None)),
+                    cut.then_some((ids, None)),
+                    hidden.map(|h| (look, Some(h))),
+                ];
+                for (r, hidden) in all.into_iter().flatten() {
                     let time = frame.map_or(m.time, |f| f as f64);
-                    if s.seen(m.at) <= 0.0 || !used.insert((name.clone(), time.to_bits())) {
+                    let key = (name_without(r, hidden), time.to_bits());
+                    if !used.insert(key.clone()) || kept.views.contains_key(&key) {
                         continue;
                     }
-                    if kept.views.contains_key(&(name.clone(), time.to_bits())) {
-                        continue;
-                    }
-                    let all = wanted.entry(name.clone());
-                    all.or_insert((r, &s.path, vec![])).2.push(time);
+                    let all = wanted.entry(key.0);
+                    all.or_insert((r, &s.path, vec![], hidden)).2.push(time);
                 }
-            }
+            });
         }
         kept.views.retain(|k, _| used.contains(k));
-        for (name, (request, path, times)) in wanted {
+        for (name, (request, path, times, hidden)) in wanted {
+            let less = hidden.map(|h| without_nodes(scene, h));
+            let scene = less.as_ref().unwrap_or(scene);
             let mut request = request.clone();
             request.exposure_ev100 = request.exposure_ev100.or(kept.exposure.get(&name).copied());
             let frames: Vec<i64> = times.iter().map(|t| t.round() as i64).collect();
@@ -1055,7 +1227,22 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<Vec<Vec<u8>>, ErrorInfo> {
         self.views(scene, stack, moments, kept, result)?;
-        kept.plates.resize_with(stack.sheets.len(), || None);
+        self.laid(stack, moments, under, &kept.views, &mut kept.plates)
+    }
+
+    /// The same when all views are there.
+    fn laid(
+        &self,
+        stack: &Stack,
+        moments: &[Moment],
+        under: Option<&[Vec<u8>]>,
+        views: &Views,
+        plates: &mut Plates,
+    ) -> Result<Vec<Vec<u8>>, ErrorInfo> {
+        plates.own.resize_with(stack.sheets.len(), || None);
+        plates
+            .within
+            .resize_with(stack.sheets.len(), Default::default);
         let (w, h) = (stack.size[0] as usize, stack.size[1] as usize);
         let mut out = Vec::with_capacity(moments.len());
         for (i, m) in moments.iter().enumerate() {
@@ -1075,7 +1262,7 @@ impl Runtime {
                 if much <= 0.0 || scale <= 0.0 {
                     continue;
                 }
-                let made = self.plate(s, stack, *m, k, kept, scale)?;
+                let made = self.plate(stack, *m, k, views, plates, scale)?;
                 let (plate, shadow) = &*made;
                 let turn = s.turn.at(m.at)[0].to_radians();
                 let spot = s.at.at(m.at);
@@ -1125,22 +1312,22 @@ impl Runtime {
     /// Layer `k` at a moment, ready to be laid down.
     fn plate(
         &self,
-        s: &Sheet,
         stack: &Stack,
         m: Moment,
         k: usize,
-        kept: &mut Kept,
+        views: &Views,
+        plates: &mut Plates,
         scale: f64,
     ) -> Result<Made, ErrorInfo> {
-        let mut still = match &s.source {
-            Source::View { frame, .. } => frame.map_or(m.time, |f| f as f64).to_bits(),
-            Source::Stills(p) => p.which(m, stack.fps) as u64,
-            Source::Drawn(_) => 0,
+        let s = &stack.sheets[k];
+        let still = s.state(m, stack.fps);
+        // The picture that several layers make.
+        let group = |g: &Stack, plates: &mut Plates| -> Result<Pic, ErrorInfo> {
+            let made = self.laid(g, &[m], None, views, plates)?.pop();
+            let [w, h] = g.size.map(|v| v as usize);
+            Ok(Pic::new(w, h, made.unwrap_or_default()))
         };
-        if let Some((Hole::Stills(p), ..)) = &s.hole {
-            still = still.wrapping_mul(1009) ^ p.which(m, stack.fps) as u64;
-        }
-        if let Some((of, made)) = kept.plates[k].take() {
+        if let Some((of, made)) = plates.own[k].take() {
             if of == still {
                 // It may be shown smaller than before.
                 let mut made = made;
@@ -1150,7 +1337,7 @@ impl Runtime {
                 if let Some(d) = &mut all.1 {
                     d.ready(less);
                 }
-                kept.plates[k] = Some((still, made.clone()));
+                plates.own[k] = Some((still, made.clone()));
                 return Ok(made);
             }
         }
@@ -1165,22 +1352,42 @@ impl Runtime {
                         ids,
                         fine,
                         frame,
+                        shade,
+                        bare,
                     } => {
                         let time = frame.map_or(m.time, |f| f as f64).to_bits();
-                        let get = |r: &p::RenderRequest| {
-                            let v = kept.views.get(&(name_of(r), time));
+                        let hidden = without.as_ref().filter(|_| *bare);
+                        let get = |r: &p::RenderRequest, hidden: Option<&HashSet<String>>| {
+                            let v = views.get(&(name_without(r, hidden), time));
                             v.ok_or_else(|| {
                                 ErrorInfo::new(ErrorCode::Internal, "a view was not rendered")
                             })
                         };
-                        let mut pic = (*get(look)?.pic).clone();
+                        let mut pic = (*get(look, None)?.pic).clone();
+                        if let Some(h) = hidden {
+                            let some =
+                                part_of(get(ids, None)?, *fine as usize, &None, &None, false);
+                            pic.on_ground_as(&get(look, Some(h))?.pic, &some);
+                        }
+                        if let Some((much, color)) = shade {
+                            let some =
+                                part_of(get(ids, None)?, *fine as usize, &None, &None, false);
+                            pic.shade(&some, *much, *color);
+                        }
                         if only.is_some() || without.is_some() {
-                            let part = part_of(get(ids)?, *fine as usize, only, without);
+                            let part = part_of(
+                                get(ids, None)?,
+                                *fine as usize,
+                                only,
+                                without,
+                                only.is_none(),
+                            );
                             pic.cut_out(&part);
                         }
                         pic
                     }
                     Source::Stills(all) => Arc::unwrap_or_clone(all.at(m, stack.fps)),
+                    Source::Group(g) => group(g, &mut plates.within[k][0])?,
                     Source::Drawn(_) => unreachable!("drawn above"),
                 };
                 if let Some(g) = &s.grade {
@@ -1210,7 +1417,12 @@ impl Runtime {
             plate = plate.blurred(s.blur * fine, !matches!(s.source, Source::Drawn(_)));
         }
         if s.hole.is_some() || s.corners > 0.0 {
-            hole(s, &mut plate, own, |p| p.at(m, stack.fps));
+            let mask = match &s.hole {
+                Some((Hole::Stills(p), ..)) => Some(p.at(m, stack.fps)),
+                Some((Hole::Layers(g), ..)) => Some(Arc::new(group(g, &mut plates.within[k][1])?)),
+                _ => None,
+            };
+            hole(s, &mut plate, own, mask);
         }
         if let Some((width, c)) = s.outline.filter(|o| o.0 > 0.0) {
             plate = plate.outlined(width * fine, c);
@@ -1222,7 +1434,7 @@ impl Runtime {
             d.ready(less);
         }
         let made = Arc::new((plate, dark));
-        kept.plates[k] = Some((still, made.clone()));
+        plates.own[k] = Some((still, made.clone()));
         Ok(made)
     }
 }
@@ -1245,6 +1457,22 @@ pub fn opaque(rgba: &[u8]) -> Vec<u8> {
 /// Requests that look the same are the same.
 fn name_of(r: &p::RenderRequest) -> String {
     serde_json::to_string(r).unwrap_or_default()
+}
+
+fn name_without(r: &p::RenderRequest, hidden: Option<&HashSet<String>>) -> String {
+    let mut names: Vec<&String> = hidden.into_iter().flatten().collect();
+    names.sort();
+    names.iter().fold(name_of(r), |all, n| all + "|" + n)
+}
+
+fn without_nodes(scene: &Scene, hidden: &HashSet<String>) -> Scene {
+    let mut less = scene.clone();
+    for id in hidden {
+        if let Some(n) = less.nodes.get_mut(id) {
+            Arc::make_mut(n).visible = false;
+        }
+    }
+    less
 }
 
 /// The size at which a picture of `w` x `h` is seen before `scale`.
@@ -1272,20 +1500,20 @@ fn covering(p: &Pic, [w, h]: [f64; 2]) -> Pic {
     p.cropped([x, y, x, y])
 }
 
-/// How much of each pixel the nodes cover that are meant.
+/// How much of each pixel the nodes cover that are meant, with or without where `nothing` is.
 fn part_of(
     ids: &View,
     fine: usize,
     only: &Option<HashSet<String>>,
     without: &Option<HashSet<String>>,
+    nothing: bool,
 ) -> Vec<f32> {
     let meant = |n: &String| {
         only.as_ref().is_none_or(|o| o.contains(n))
             && !without.as_ref().is_some_and(|w| w.contains(n))
     };
     let mut there = vec![false; 1 << 16];
-    // Nothing at all belongs to what is left without some nodes.
-    there[0] = only.is_none();
+    there[0] = nothing;
     for (id, name) in ids.names.iter() {
         if let Some(t) = there.get_mut(*id as usize) {
             *t = meant(name);
@@ -1312,7 +1540,7 @@ fn part_of(
 
 /// Leaves of a plate what its mask and its round corners let through. `own` is its size without
 /// what a blur has added.
-fn hole(s: &Sheet, plate: &mut Plate, own: [f64; 2], now: impl Fn(&Stills) -> Arc<Pic>) {
+fn hole(s: &Sheet, plate: &mut Plate, own: [f64; 2], mask: Option<Arc<Pic>>) {
     let (w, h) = (own[0] as usize, own[1] as usize);
     let short = own[0].min(own[1]);
     // Pixels need not be square.
@@ -1348,7 +1576,7 @@ fn hole(s: &Sheet, plate: &mut Plate, own: [f64; 2], now: impl Fn(&Stills) -> Ar
         }
     };
     let map = match hole {
-        Hole::Stills(p) => Some(now(p).as_mask(w, h)),
+        Hole::Stills(_) | Hole::Layers(_) => mask.map(|p| p.as_mask(w, h)),
         Hole::Gradient(g) => {
             let one = |i: usize| {
                 let c = shade(g, own, (i % w) as f64 + 0.5, (i / w) as f64 + 0.5);

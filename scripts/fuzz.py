@@ -185,6 +185,7 @@ START = [
     {"op": "camera.track", "id": "cu", "texture": "drawn", "vertical_fov_deg": 40, "horizon": [[0.1, 0.4], [0.9, 0.42]], "length": {"from": [0.3, 0.8], "to": [0.6, 0.9], "metres": 1}},
     {"op": "camera.track", "id": "cv", "texture": "drawn", "upright": [[[0.1, 0.2], [0.12, 0.9]], [[0.9, 0.2], [0.88, 0.9]]], "marks": {"ml": [0.5, 0.9]}},
     {"op": "camera.track", "id": "cw", "texture": "drawn", "frame": 0},
+    {"op": "camera.track", "id": "cx", "texture": "drawn", "vertical_fov_deg": 40, "horizon": [[0.1, 0.3], [0.9, 0.3]], "marks": {"mk_on": [0.5, 0.9]}, "marks_on": "floor", "sun": {"id": "cl", "foot": [0.4, 0.8], "top": [0.4, 0.5], "tip": [0.6, 0.75]}},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
 ]  # fmt: skip
@@ -408,12 +409,14 @@ class Gen:
             return {
                 k: self.value(v, k, name, depth + 1)
                 for k, v in s.get("properties", {}).items()
-                if k in need or self.r.random() < 0.35
+                if k in need or (depth < 14 and self.r.random() < 0.35)
             }
         if t == "array":
             if "prefixItems" in s:
                 return [self.value(x, field, name, depth + 1) for x in s["prefixItems"]]
-            low = s.get("minItems", 1)
+            low = s.get("minItems", 0 if depth > 14 else 1)
+            if depth > 14 and low == 0:
+                return []
             n = self.r.randint(low, min(s.get("maxItems", 4), max(4, low)))
             return [self.value(s["items"], field, name, depth + 1) for _ in range(n)]
         if t == "number":
@@ -723,15 +726,18 @@ def fuzz_films(server, rng, end):
         rgb = lambda: [rng.random() for _ in "rgb"]
         drawing = {"colors": [rgb(), [*rgb(), 0.2]], "angle": share(0, 360), "round": rng.random() < 0.5}
         views = [{"camera": "cc"}, {"camera": "cc", "only": "*"}, {"camera": "cc", "transparent": True, "key": True}]
-        what = rng.choice([*views, {"text": "Hi a\nb", "letters": share(0.01, 1)}, {"color": rgb()}, {"gradient": drawing}])
+        words = {"text": "Hi a\nb", "letters": share(0.01, 1), "baseline": True, "one_line": rng.random() < 0.5, "line_spacing": share(0.3, 4)}
+        inner = lambda: [bent_layer() for _ in range(rng.randint(0, 2))] if rng.random() < 0.6 else [words]
+        shaded = {"camera": "cc", "transparent": True, "look": {"ground": True}, "ground_shadow": {"strength": share(0, 9), "color": rgb()}}
+        what = rng.choice([*views, shaded, {"layers": inner()}, words, {"color": rgb()}, {"gradient": drawing}])
         more = {
             "at": [share(-0.5, 1.5), share()], "wide": share(0.01, 2), "high": share(0.01, 2), "crop": [0.1, 0, share(0, 0.8), 0.3],
             "scale": share(0.01, 3), "turn": share(-400, 400), "mirror": True, "opacity": share(), "corners": share(0, 0.5),
             "blend": rng.choice(["multiply", "screen", "soft_light", "overlay", "color", "add"]), "blur": share(0, 0.2),
-            "mask": rng.choice([{"oval": True, "soft": 0.2}, {"soft": 0.4}, {"gradient": drawing, "invert": True}]),
+            "mask": rng.choice([{"oval": True, "soft": 0.2}, {"soft": 0.4}, {"gradient": drawing, "invert": True}, {"layers": [words]}]),
             "outline": {"width": share(0, 0.1)}, "shadow": rng.choice([True, {"by": [0.1, -0.1], "blur": share(0, 0.2)}]),
             "from": rng.randint(-2, 3), "to": rng.randint(3, 9), "fade": rng.randint(0, 4), "ease": rng.choice(["smooth", "bounce", "elastic"]),
-            "keys": [{"frame": 0, "scale": share(0, 2)}, {"frame": 5, "at": [share(), share()], "turn": 90, "opacity": share()}],
+            "keys": [{"frame": 0, "scale": share(0, 2)}, {"frame": 5, "at": [share(), share()], "turn": 90, "opacity": share(), "ease": "bounce"}],
         }
         more = {k: v for k, v in more.items() if rng.random() < 0.25}
         if rng.random() < 0.15:

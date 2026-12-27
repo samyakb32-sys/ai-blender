@@ -268,7 +268,20 @@ pub fn inspect(
     req: &p::InspectRequest,
 ) -> Result<p::InspectReport, p::ErrorInfo> {
     let mut spelled: Vec<String> = Vec::new();
+    // Cameras and lights may be named too.
+    let named = |id: &str| {
+        let is = |name: &String| match name.strip_suffix('*') {
+            Some(start) => id.starts_with(start),
+            None => id == name,
+        };
+        req.nodes.iter().flatten().any(is)
+    };
     if let Some(ids) = &req.nodes {
+        let others = || scene.cameras.keys().chain(scene.lights.keys());
+        let other = |name: &str| match name.strip_suffix('*') {
+            Some(start) => others().any(|k| k.starts_with(start)),
+            None => others().any(|k| k == name),
+        };
         for name in ids {
             let some = crate::ops::meant(scene, name);
             let some = if some.is_empty() {
@@ -276,13 +289,14 @@ pub fn inspect(
             } else {
                 some
             };
-            spelled.extend(some);
+            let some = some.into_iter();
+            spelled.extend(some.filter(|n| scene.nodes.contains_key(n) || !other(name)));
         }
         let mut seen = std::collections::BTreeSet::new();
         spelled.retain(|id| seen.insert(id.clone()));
         for (i, id) in ids.iter().enumerate() {
             let some = crate::ops::meant(scene, id);
-            if !some.iter().any(|n| scene.nodes.contains_key(n)) {
+            if !some.iter().any(|n| scene.nodes.contains_key(n)) && !other(id) {
                 let mut e =
                     p::ErrorInfo::new(p::ErrorCode::UnknownNode, format!("no node named '{id}'"))
                         .with_path(format!("/nodes/{i}"))
@@ -431,10 +445,11 @@ pub fn inspect(
         },
         nodes,
         world_bounds: to_bounds(&total),
-        cameras: if wanted.is_none() {
+        cameras: {
             solved
                 .cameras
                 .iter()
+                .filter(|(id, _)| wanted.is_none() || named(id))
                 .map(|(id, c)| {
                     let driven = scene
                         .constraints
@@ -460,17 +475,12 @@ pub fn inspect(
                     }
                 })
                 .collect()
-        } else {
-            Vec::new()
         },
-        lights: if wanted.is_none() {
-            solved
-                .lights
-                .iter()
+        lights: {
+            let some = solved.lights.iter();
+            some.filter(|(id, _)| wanted.is_none() || named(id))
                 .map(|(id, l)| light_report(id, l))
                 .collect()
-        } else {
-            Vec::new()
         },
         volumes: scene
             .volumes

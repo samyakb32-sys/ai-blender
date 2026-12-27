@@ -4016,14 +4016,44 @@ pub struct CameraTrack {
     /// A length that is known, instead of `height`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<TrackLength>,
-    /// The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are
-    /// about. Default: the film's first.
+    /// The scene's frame whose picture `rect`, `horizon`, `upright`, `length`, `marks` and
+    /// `sun` are about. Default: the film's first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
     /// Makes an empty node at each of these places of the picture, on the floor or on what is
     /// seen there: `{"spot": [0.4, 0.8]}`. Put things there with `parent` or `at`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub marks: std::collections::BTreeMap<String, [f64; 2]>,
+    /// `floor`: all `marks` are places on the floor, whatever was found near them; `seen`: on what
+    /// is seen there. Default: what the points that could be followed near each say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks_on: Option<MarksOn>,
+    /// Finds the sun from something upright and its shadow on the floor, and makes a light like
+    /// `light.sun`, so that new things are lit from the same side and throw shadows the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun: Option<TrackSun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarksOn {
+    Floor,
+    Seen,
+}
+
+/// Something upright, such as a pole or a person, and its shadow: places in the picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSun {
+    /// The light to make or to replace. Default `sun`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Where it stands on the floor.
+    pub foot: [f64; 2],
+    /// Its upper end.
+    pub top: [f64; 2],
+    /// Where the shadow of that end is on the floor.
+    pub tip: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -5817,7 +5847,8 @@ impl OutputRequest {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InspectRequest {
-    /// Nodes to report, such as `["table", "chair_*"]`; default all nodes.
+    /// Nodes to report, such as `["table", "chair_*"]`; default all nodes. Cameras and lights can
+    /// be named too: with `frame`, where they are then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<String>>,
     /// Evaluate animation at this frame; default: rest pose (no tracks applied).
@@ -6932,11 +6963,18 @@ pub struct Layer {
     /// what is below. To put things into a photo.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// With `transparent` and `ground`: how the shadows on the ground look, to match those that
+    /// are in the photo or film already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_shadow: Option<GroundShadow>,
     /// With `camera`: these nodes and what is below them, cut out of the picture:
     /// `["car", "wheel_*"]`. Once more over words, they stand in front of the words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Names>,
-    /// With `camera`: the picture without the places where these nodes are seen.
+    /// With `camera`: the picture without the places where these nodes are seen. With
+    /// `transparent` they hide what is behind them without being seen: a box that stands where a
+    /// wall or a lamp post is in the photo or film. On new things their shadows fall, on the
+    /// ground they do not: there the photo has them already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub without: Option<Names>,
     /// With `camera`: always this frame of the scene.
@@ -6967,6 +7005,21 @@ pub struct Layer {
     /// A TrueType or OpenType font file under the asset root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
+    /// Lines of `text` are never broken: words too long for `wide` get smaller instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_line: bool,
+    /// Distance of the lines of `text`, 1 (default) as the font has it: 0.7 is close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_spacing: Option<f64>,
+    /// `at` is then on the line on which the first line of `text` stands, not in the middle of the
+    /// words: so words beside each other stand on one line, and do not jump when they change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub baseline: bool,
+    /// Several layers as one, to move, fade, mask or turn them together: a picture of its own
+    /// (all of it, or as large as `wide` and `high` say) in which their shares count, so that what
+    /// sticks out of it is cut off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
     /// Colour of the words (default white), or of the whole layer: linear RGB 0..1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[f64; 3]>,
@@ -7045,6 +7098,18 @@ pub struct Layer {
     pub ease: Option<Ease>,
 }
 
+/// Shadows that things put into a photo throw on its ground.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroundShadow {
+    /// 0 is none, 1 (default) as computed, 2 much darker, up to 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Linear RGB 0..1, default black: shadows under a blue sky are a little blue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+}
+
 /// Where a layer is at a frame. What a key leaves out goes on from the keys that have it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -7058,6 +7123,9 @@ pub struct LayerKey {
     pub turn: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
+    /// How it gets here from the key before, instead of the layer's `ease`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -7122,7 +7190,7 @@ pub struct KeyLook {
     pub spill: Option<f64>,
 }
 
-/// Which part of a layer is seen: one of `picture`, `texture`, `gradient` and `oval`.
+/// Which part of a layer is seen: one of `picture`, `texture`, `layers`, `gradient` and `oval`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mask {
@@ -7133,6 +7201,10 @@ pub struct Mask {
     /// The same with a texture of the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
+    /// Seen where these layers are, in shares of this one: `[{"text": "SEA", "letters": 0.7}]`
+    /// over a film shows it inside the letters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
     /// Seen where it is white: `{"colors": [[0,0,0],[1,1,1]]}` fades it in downwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gradient: Option<Gradient>,
@@ -7729,10 +7801,10 @@ pub struct InspectReport {
     /// World bounds of all visible mesh nodes reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_bounds: Option<Bounds>,
-    /// Every camera, when no `nodes` filter was given (as solved at this pose).
+    /// Every camera, or with a `nodes` filter those named in it (as solved at this pose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cameras: Vec<CameraReport>,
-    /// Every light, when no `nodes` filter was given (as solved at this pose).
+    /// Every light, or with a `nodes` filter those named in it (as solved at this pose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<LightReport>,
     /// Every volume, when no `nodes` filter was given.

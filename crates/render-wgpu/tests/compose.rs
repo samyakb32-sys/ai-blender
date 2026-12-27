@@ -552,3 +552,204 @@ fn wrong_layers_are_refused_where_they_are_wrong() {
         assert_eq!(e.path.as_deref(), Some(&format!("/outputs/0{path}")[..]));
     }
 }
+
+#[test]
+fn layers_go_together_as_one() {
+    let Some(rt) = rt() else { return };
+    let size = json!([200, 100]);
+    let black = json!({"color":[0,0,0]});
+    // Half as wide and high as the picture, in its middle: places in it count from its own edges.
+    let mut group = json!({"wide":0.5,"high":0.5,"layers":[
+        {"color":[1,0,0]},
+        {"color":[0,1,0],"at":[0,0.5],"wide":0.5}]});
+    let s = seen(&rt, json!({"size":size,"layers":[black, group]}));
+    assert!(near(s.at(48, 50), &[0, 0, 0], 1), "{:?}", s.at(48, 50));
+    assert!(near(s.at(60, 50), &[0, 255, 0], 1));
+    assert!(near(s.at(80, 50), &[255, 0, 0], 1) && near(s.at(148, 28), &[255, 0, 0], 1));
+    assert!(near(s.at(100, 22), &[0, 0, 0], 1) && near(s.at(152, 50), &[0, 0, 0], 1));
+    // Half seen as one, nothing of one shines through the other.
+    group["opacity"] = json!(0.5);
+    let s = seen(&rt, json!({"size":size,"layers":[black, group]}));
+    let (a, b) = (s.at(60, 50), s.at(80, 50));
+    assert!(near(&a[..1], &[0], 1) && a[1] > 100 && near(&b[1..], &[0, 0], 1));
+    // A group moves as one.
+    let moves = json!({"layers":[{"color":[1,1,1],"wide":0.2,"high":0.5}],
+        "keys":[{"frame":0,"at":[0.2,0.5]},{"frame":10,"at":[0.8,0.5]}],"ease":"linear"});
+    let r = compose(
+        &rt,
+        json!({"size":size,"layers":[black, moves],"frames":[0,5,10]}),
+    );
+    assert!(r.ok, "{:?}", r.error);
+    for (a, x) in r.artifacts.iter().zip([40, 100, 160]) {
+        let s = read(&rt.artifact(&a.id).unwrap().bytes);
+        assert!(
+            s.at(x, 50)[0] > 250 && s.at((x + 80) % 200, 50)[0] < 5,
+            "{x}"
+        );
+    }
+    // A picture inside of letters.
+    let words = json!({"layers":[{"text":"HHH","letters":0.8}]});
+    let view = json!({"camera":"cam","mask":words});
+    let s = seen(&rt, json!({"size":size,"layers":[{"color":[1,1,1]}, view]}));
+    let plain = seen(&rt, json!({"size":size,"layers":[{"camera":"cam"}]}));
+    let (mut inside, mut outside) = (0, 0);
+    for x in 0..200 {
+        inside += usize::from(s.at(x, 50) == plain.at(x, 50));
+        outside += usize::from(near(s.at(x, 50), &[255, 255, 255], 0));
+    }
+    assert!(inside > 60 && outside > 40, "{inside} {outside}");
+    // Six in each other are too many, and a mistake deep inside is said where it is.
+    let mut deep = json!({"color":[1,1,1]});
+    for _ in 0..6 {
+        deep = json!({"layers":[deep]});
+    }
+    let e = compose(&rt, json!({"size":size,"layers":[deep]})).error;
+    assert!(e.unwrap().message.contains("five"));
+    let wrong = json!({"layers":[black, {"picture":"nothing.png"}]});
+    let e = compose(&rt, json!({"size":size,"layers":[black, wrong]}))
+        .error
+        .unwrap();
+    assert_eq!(
+        e.path.as_deref(),
+        Some("/outputs/0/layers/1/layers/1/picture")
+    );
+}
+
+#[test]
+fn words_stand_on_one_line() {
+    let Some(rt) = rt() else { return };
+    let size = json!([400, 100]);
+    let rows = |words: &str, more: Value| {
+        let mut l = json!({"text":words,"letters":0.4,"at":[0.5,0.6]});
+        l.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let r = compose(&rt, json!({"size":size,"layers":[{"color":[0,0,0]}, l]}));
+        assert!(r.ok, "{:?}", r.error);
+        let s = read(&rt.artifact(&r.artifacts[0].id).unwrap().bytes);
+        let lit = |y: &usize| (0..400).any(|x| s.at(x, *y)[0] > 128);
+        let rows: Vec<usize> = (0..100).filter(lit).collect();
+        (rows[0], *rows.last().unwrap(), r.warnings)
+    };
+    // By their middle they stand differently, by their line they do not.
+    let base = json!({"baseline":true});
+    let (x, h) = (rows("xx", base.clone()), rows("HH", base.clone()));
+    assert!(
+        x.1.abs_diff(h.1) <= 1 && x.1.abs_diff(59) <= 1,
+        "{x:?} {h:?}"
+    );
+    assert!(rows("xgx", base).1 > h.1 + 4);
+    assert!(rows("xx", json!({})).1 + 3 < rows("HH", json!({})).1);
+    // Broken by itself, or made smaller where one line is asked for; both are said.
+    let long = "wide words that are far too long";
+    let broken = rows(long, json!({}));
+    let one = rows(long, json!({"one_line":true}));
+    assert!(
+        broken.1 - broken.0 > one.1 - one.0 + 10,
+        "{broken:?} {one:?}"
+    );
+    assert!(
+        broken.2.len() == 1 && one.2.len() == 1,
+        "{broken:?} {one:?}"
+    );
+    assert!(one.2[0].contains("smaller") || one.2[0].contains("instead"));
+    let lines = |far: f64| rows("H\nH", json!({"letters":0.25,"line_spacing":far}));
+    let tight = lines(0.8);
+    let loose = lines(1.2);
+    assert!(
+        tight.1 - tight.0 + 8 < loose.1 - loose.0,
+        "{tight:?} {loose:?}"
+    );
+}
+
+#[test]
+fn stand_ins_hide_and_shadows_are_tuned() {
+    let Some(rt) = rt() else { return };
+    let ops = json!([
+        {"op":"mesh.box","id":"post_m","size":[0.4,2,0.4]},
+        {"op":"node.update","id":"wall","visible":false},
+        {"op":"node.create","id":"post","mesh":"post_m","translation":[0,0.5,1.2]},
+        {"op":"light.sun","id":"sun","elevation_deg":45,"azimuth_deg":20}]);
+    let r = rt.apply_value(json!({"version":1,"scene":"s","ops":ops,"outputs":[]}));
+    assert!(r.ok, "{:?}", r.error);
+    let look = json!({"ground":true});
+    let shot = |more: Value| {
+        let mut l = json!({"camera":"cam","transparent":true,"without":"post","look":look});
+        l.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        seen(
+            &rt,
+            json!({"size":[160,90],"layers":[{"color":[1,1,1]}, l]}),
+        )
+    };
+    let s = shot(json!({}));
+    // The post is a hole in the ball, with clean edges: white, red or shadow, nothing of the post.
+    assert!(
+        near(s.at(80, 45), &[255, 255, 255], 1),
+        "{:?}",
+        s.at(80, 45)
+    );
+    let red = |s: &Seen, x: usize| s.at(x, 45)[0] > s.at(x, 45)[1].saturating_add(40);
+    assert!((60..100).filter(|x| red(&s, *x)).count() > 8);
+    // The ball's shadow is there, that of the post is not: the photo has it already.
+    assert!(s.at(66, 58)[0] < 200 || s.at(94, 58)[0] < 200);
+    assert!(
+        near(s.at(68, 66), &[255, 255, 255], 1),
+        "{:?}",
+        s.at(68, 66)
+    );
+    // Its shadows: darker, and blue.
+    let (weak, strong) = (
+        json!({"strength":0.3}),
+        json!({"strength":3,"color":[0,0,1]}),
+    );
+    let weak = shot(json!({"ground_shadow":weak}));
+    let strong = shot(json!({"ground_shadow":strong}));
+    let mut dark = 0;
+    for i in 58 * 160..69 * 160 {
+        let at = |s: &Seen| s.at(i % 160, i / 160).to_vec();
+        let (a, b, c) = (at(&s), at(&weak), at(&strong));
+        if a[0] < 200 && a[0].abs_diff(a[1]) < 6 {
+            dark += 1;
+            assert!(
+                b[0] > a[0] && c[0] < a[0] && c[2] > 200,
+                "{a:?} {b:?} {c:?}"
+            );
+        }
+    }
+    assert!(dark > 15, "{dark}");
+    let l = json!({"camera":"cam","ground_shadow":{"strength":2}});
+    let e = compose(&rt, json!({"size":[32,32],"layers":[l]}))
+        .error
+        .unwrap();
+    assert!(e.path.unwrap().contains("ground_shadow"));
+}
+
+#[test]
+fn nothing_is_seen_through_the_wheels_of_a_car() {
+    let Some(rt) = rt() else { return };
+    for (kind, long) in [("car", 4.5), ("van", 5.2), ("bus", 11.0), ("truck", 8.2)] {
+        let ops = json!([
+            {"op":"model.create","id":kind,"kind":kind,"at":[0,0,0],"facing_deg":90},
+            {"op":"camera.look_at","id":"side","eye":[0,1,20],"target":[0,1,0],"vertical_fov_deg":14}]);
+        let own = json!({"version":1,"scene":kind,"ops":ops,"outputs":[{"kind":"compose",
+            "size":[960,240],"layers":[{"camera":"side","transparent":true}]}]});
+        let r = rt.apply_value(own).outputs.into_iter().next().unwrap();
+        assert!(r.ok, "{:?}", r.error);
+        let s = read(&rt.artifact(&r.artifacts[0].id).unwrap().bytes);
+        // Pixels to the metre where the near side is; from the axles up to the doors.
+        let by = 120.0 / (18.8 * 7f64.to_radians().tan());
+        let row = |y: f64| (120.0 + (1.0 - y) * by) as usize;
+        let half = (long / 2.0 - 0.5) * by;
+        let mut open = 0;
+        for y in row(0.75)..row(0.42) {
+            for x in (480.0 - half) as usize..(480.0 + half) as usize {
+                open += usize::from(s.at(x, y)[3] < 128);
+            }
+        }
+        println!("{kind}: {open}");
+        // Below the bed of a truck one does see through.
+        assert!(open == 0 || kind == "truck", "{kind}: {open}");
+    }
+}

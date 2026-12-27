@@ -47,6 +47,23 @@ fn rows(w: usize, h: usize, f: impl Fn(usize, &mut Vec<Px>) + Sync) -> Vec<Px> {
     par::map(h, of).concat()
 }
 
+/// Pixels at most two away from pixel `i` that are `meant`, and how much each counts.
+fn around(
+    i: usize,
+    w: usize,
+    h: usize,
+    meant: impl Fn(usize) -> bool,
+) -> impl Iterator<Item = (usize, f32)> {
+    let (x, y) = (i % w, i / w);
+    let rows = y.saturating_sub(2)..(y + 3).min(h);
+    let all = rows.flat_map(move |b| (x.saturating_sub(2)..(x + 3).min(w)).map(move |a| (a, b)));
+    all.filter(move |(a, b)| (*a, *b) != (x, y) && meant(b * w + a))
+        .map(move |(a, b)| {
+            let far = (x.abs_diff(a).pow(2) + y.abs_diff(b).pow(2)) as f32;
+            (b * w + a, 1.0 / (far * far))
+        })
+}
+
 impl Pic {
     /// From RGB or RGBA pixels.
     pub fn new(w: usize, h: usize, pixels: Vec<u8>) -> Self {
@@ -232,31 +249,94 @@ impl Pic {
     pub fn cut_out(&mut self, part: &[f32]) {
         let (w, h) = (self.w, self.h);
         let from = self.px().to_vec();
+        // Whole, but right beside what goes: there may be a little of that in it.
+        let beside = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            (x > 0 && part[i - 1] < 0.005)
+                || (x + 1 < w && part[i + 1] < 0.005)
+                || (y > 0 && part[i - w] < 0.005)
+                || (y + 1 < h && part[i + w] < 0.005)
+        };
         each(self.px_mut(), |i, p| {
             let a = part[i];
-            if a > 0.0 && a < 0.995 {
-                let (x, y) = (i % w, i / w);
-                let (mut sum, mut n) = ([0.0f32; 3], 0.0);
-                for j in y.saturating_sub(2)..(y + 3).min(h) {
-                    for i in x.saturating_sub(2)..(x + 3).min(w) {
-                        if part[j * w + i] >= 0.995 {
-                            let far = (x.abs_diff(i).pow(2) + y.abs_diff(j).pow(2)) as f32;
-                            let much = 1.0 / (far * far);
-                            let c = from[j * w + i];
-                            for (s, v) in sum.iter_mut().zip(c) {
-                                *s += f32::from(v) * much;
-                            }
-                            n += much;
-                        }
+            let mut own = f32::from(p[3]);
+            if a > 0.0 && (a < 0.995 || beside(i)) {
+                let near = around(i, w, h, |j| part[j] >= 0.995 && !beside(j));
+                let (mut sum, mut solid, mut n) = ([0.0f32; 3], 0.0, 0.0);
+                for (j, much) in near {
+                    let c = from[j].map(f32::from);
+                    for (s, v) in sum.iter_mut().zip(c) {
+                        *s += v * c[3] * much;
+                    }
+                    solid += c[3] * much;
+                    n += much;
+                }
+                if solid > 0.0 {
+                    for (v, s) in p.iter_mut().zip(sum) {
+                        *v = (s / solid).round() as u8;
                     }
                 }
                 if n > 0.0 {
-                    for (v, s) in p.iter_mut().zip(sum) {
-                        *v = (s / n).round() as u8;
-                    }
+                    own = solid / n;
                 }
             }
-            p[3] = (f32::from(p[3]) * a).round() as u8;
+            p[3] = (own * a).round() as u8;
+        });
+    }
+
+    /// Where nothing but ground is seen (`some` is how much of each pixel is a thing), what
+    /// `other` has there.
+    pub fn on_ground_as(&mut self, other: &Pic, some: &[f32]) {
+        if (self.w, self.h) != (other.w, other.h) {
+            return;
+        }
+        let from = other.px();
+        each(self.px_mut(), |i, p| {
+            if some[i] <= 0.0 {
+                *p = from[i];
+            }
+        });
+    }
+
+    /// Makes shadows on nothing darker (`much` > 1) or lighter, and colours them. `some` is how
+    /// much of each pixel is a thing.
+    pub fn shade(&mut self, some: &[f32], much: f32, color: Option<[f32; 3]>) {
+        let (w, h) = (self.w, self.h);
+        let from = self.px().to_vec();
+        each(self.px_mut(), |i, p| {
+            let free = 1.0 - some[i];
+            let a = f32::from(p[3]) / 255.0;
+            if free <= 0.0 || a <= 0.0 {
+                return;
+            }
+            let dark = if some[i] > 0.0 {
+                // Half a thing: the shadow is that beside it.
+                let (mut sum, mut n) = (0.0, 0.0);
+                for (j, much) in around(i, w, h, |j| some[j] <= 0.0) {
+                    sum += f32::from(from[j][3]) / 255.0 * much;
+                    n += much;
+                }
+                sum / f32::max(n, 1e-6)
+            } else {
+                a
+            };
+            // Right beside a thing it may be a little of that: a shadow is black.
+            if some[i] <= 0.0 && p[..3].iter().any(|v| *v > 40) {
+                return;
+            }
+            let new = 1.0 - (1.0 - dark).powf(much);
+            let all = (a + free * (new - dark)).clamp(0.0, 1.0);
+            // What a shadow holds itself is next to nothing.
+            let part = free * new / all.max(1e-6);
+            let own = match (some[i] > 0.0, color) {
+                (true, _) => a / all.max(1e-6),
+                (_, None) => 1.0,
+                (_, Some(_)) => 0.0,
+            };
+            for (v, c) in p.iter_mut().zip(color.unwrap_or_default()) {
+                *v = (f32::from(*v) * own + c * 255.0 * part).min(255.0).round() as u8;
+            }
+            p[3] = (all * 255.0).round() as u8;
         });
     }
 

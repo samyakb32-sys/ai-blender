@@ -128,6 +128,11 @@ fn open(bytes: &[u8]) -> Result<(usvg::Tree, bool), String> {
     Ok((tree, pictures))
 }
 
+/// Whether a drawing holds words, which are written in the built-in font.
+pub fn has_words(bytes: &[u8]) -> bool {
+    bytes.windows(5).any(|w| w == b"<text")
+}
+
 /// A picture (PNG, sRGB with alpha) of a drawing, `longest` pixels on its longer side.
 pub fn picture(bytes: &[u8], longest: u32) -> Result<Vec<u8>, String> {
     let (tree, _) = open(bytes)?;

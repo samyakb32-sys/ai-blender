@@ -73,7 +73,7 @@ constraints design, with the owner-approved changes in
 
 Outputs: `inspect` (nodes, world bounds, topology, cameras, lights), `check` (scene problems with
 ready-to-apply fix ops), `render` (PNGs plus per-object `visible_pixels`, `pixels_through_glass`,
-`projected_bounds`, `clipped`), `labels` on pictures and films (cards that name things, with lines that follow them), `compose` (views, photos, words and colours as layers: cut-outs, masks, blending, green screens), `film` (shots joined to one .mp4 with dissolves, titles, slow
+`projected_bounds`, `clipped`), `labels` on pictures and films (cards that name things, with lines that follow them), `compose` (views, photos, words and colours as layers, also grouped: cut-outs, stand-ins, masks, pictures inside letters, blending, green screens), `film` (shots joined to one .mp4 with dissolves, titles, slow
 motion, music, noises and footsteps timed by the motion), `export` (GLB/FBX/USDZ/USDA/STL/3MF/OBJ/PLY, optional Blender sidecar).
 
 Conventions: metres, Y up, 30 fps, linear RGBA colours, primitives centred on their origin.

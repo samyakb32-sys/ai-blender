@@ -341,8 +341,34 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
         let names: Vec<&str> = (ops.iter())
             .filter_map(|o| o["properties"]["op"]["const"].as_str())
             .collect();
+        let verb = op.rsplit('.').next().unwrap_or(op);
+        let what = op.split('.').next().unwrap_or(op);
+        let same = match what {
+            "person" | "human" | "people" | "man" | "woman" | "child" => "character",
+            "car" | "chair" | "furniture" | "building" | "asset" | "prefab" => "model",
+            "object" | "group" | "empty" => "node",
+            "modifier" => "mesh",
+            "sun" | "lamp" => "light",
+            "video" | "picture" | "image" => "texture",
+            _ => what,
+        };
+        let near = engine3d_runtime::suggest(op, names.iter().copied());
+        let own = names.iter().filter(|n| n.split('.').next() == Some(same));
+        let mut best: Vec<&str> = own.copied().collect();
+        // The same thing done to it first.
+        best.sort_by_key(|n| !n.ends_with(verb));
+        best.extend(
+            near.iter()
+                .map(String::as_str)
+                .filter(|n| !n.starts_with(same)),
+        );
+        best.truncate(8);
+        let best = match best.is_empty() {
+            true => String::new(),
+            false => format!(" Did you mean {}?", best.join(", ")),
+        };
         return Err(format!(
-            "no operation '{op}'. There are: {}; and the outputs inspect, render, export, check, film, compose",
+            "no operation '{op}'.{best} There are: {}; and the outputs inspect, render, export, check, film, compose",
             names.join(", ")
         ));
     };

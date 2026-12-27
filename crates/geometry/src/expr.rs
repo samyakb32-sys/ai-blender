@@ -1152,6 +1152,29 @@ impl Builder<'_> {
             "vec3" if args.len() == 1 && !self.kinds[args[0] as usize].wide => {
                 self.one(|a| DVec3::splat(a.x), args[0], Some(true), still)
             }
+            // Put together from what there is, as in GLSL.
+            "vec3" if args.len() == 1 => Ok(args[0]),
+            "vec3" if args.len() == 2 => {
+                let wide = [0, 1].map(|k| self.kinds[args[k] as usize].wide);
+                let two = |b: &mut Self, a: u32| -> Result<[u32; 2], Trouble> {
+                    let one = |k: usize| [Some(k), None, None];
+                    Ok([b.pick(a, one(0), false)?, b.pick(a, one(1), false)?])
+                };
+                match wide {
+                    [true, false] => {
+                        let [x, y] = two(self, args[0])?;
+                        self.pack([x, y, args[1]])
+                    }
+                    [false, true] => {
+                        let [y, z] = two(self, args[1])?;
+                        self.pack([args[0], y, z])
+                    }
+                    _ => Err("vec3 takes three numbers, or two of a point and a number: \
+                              vec3(uv, 0)"
+                        .to_owned()
+                        .into()),
+                }
+            }
             "vec3" | "rgb" | "hsv" => {
                 count(3, 3, &format!("{name}(a, b, c)"))?;
                 let v = self.pack([args[0], args[1], args[2]])?;
@@ -1308,6 +1331,8 @@ mod tests {
             ("uv.x != 0.5 ? 5 : 6", 6.0),
             ("uv == vec3(0.5, 0.25, 0)", 1.0),
             ("uv == vec3(0.5, 0.2, 0)", 0.0),
+            ("vec3(uv, 7) == vec3(0.5, 0.25, 7)", 1.0),
+            ("vec3(7, uv) == vec3(7, 0.5, 0.25)", 1.0),
             ("smoothstep(0, 1, t)", 0.5),
             ("smoothstep(1, 0, 0.25)", 0.84375),
             ("mix(2, 4, t)", 3.0),

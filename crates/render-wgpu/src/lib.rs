@@ -807,6 +807,9 @@ fn render(
             let mut passing: Vec<String> = Vec::new();
             let mut passing_materials = gpu::Passing::default();
             for (fi, &frame) in job.frames.iter().enumerate() {
+                if let Some(t) = &job.progress {
+                    t.next();
+                }
                 let time = job.time(fi);
                 let moved = job.moved.get(fi);
                 let cameras: Vec<&engine3d_scene::Camera> = cameras

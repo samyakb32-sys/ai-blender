@@ -451,3 +451,18 @@ fn titles_stand_where_they_are_told() {
         assert!(e.path.as_ref().unwrap().ends_with(path), "{e:?}");
     }
 }
+
+#[test]
+fn a_quiet_film_is_told() {
+    let Some(rt) = stage() else { return };
+    for (volume, quiet) in [(0.02, true), (1.0, false)] {
+        let r = film(
+            &rt,
+            json!({"shots":[{"color":[0,0,1],"seconds":0.6}],
+                "sound":[{"make":"beep","volume":volume},{"make":"thud","at":0.2,"volume":volume}]}),
+        );
+        assert!(r.ok, "{:?}", r.error);
+        let told = r.warnings.iter().any(|w| w.contains("is quiet"));
+        assert_eq!(told, quiet, "{:?} {:?}", r.warnings, r.film);
+    }
+}

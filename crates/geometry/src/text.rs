@@ -47,8 +47,7 @@ struct Outline {
 }
 
 impl Outline {
-    fn curve(&mut self, f: impl Fn(DVec2, f64) -> DVec2) {
-        let steps = self.steps;
+    fn curve(&mut self, steps: u32, f: impl Fn(DVec2, f64) -> DVec2) {
         let Some(line) = self.lines.last_mut() else {
             return;
         };
@@ -74,11 +73,12 @@ impl OutlineBuilder for Outline {
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let (b, c) = (at(x1, y1), at(x, y));
-        self.curve(|a, t| a.lerp(b, t).lerp(b.lerp(c, t), t));
+        self.curve(self.steps, |a, t| a.lerp(b, t).lerp(b.lerp(c, t), t));
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         let (b, c, d) = (at(x1, y1), at(x2, y2), at(x, y));
-        self.curve(|a, t| {
+        // One of these goes as far round as two of the others.
+        self.curve(self.steps * 2, |a, t| {
             let m = b.lerp(c, t);
             let (l, r) = (a.lerp(b, t).lerp(m, t), m.lerp(c.lerp(d, t), t));
             l.lerp(r, t)
@@ -264,6 +264,18 @@ pub fn text(
     line: f64,
     steps: u32,
 ) -> Result<Vec<Region>, TextError> {
+    placed(text, font, size, align, line, steps).map(|t| t.0)
+}
+
+/// The same, and where the first line begins: on its baseline, at the left edge of all.
+pub fn placed(
+    text: &str,
+    font: &[u8],
+    size: f64,
+    align: Align,
+    line: f64,
+    steps: u32,
+) -> Result<(Vec<Region>, DVec2), TextError> {
     let face = Face::parse(font, 0).map_err(|e| TextError::BadFont(e.to_string()))?;
     // Fonts often leave their capital height out: measure one.
     let capital = face
@@ -339,7 +351,7 @@ pub fn text(
             *p -= mid;
         }
     }
-    Ok(out)
+    Ok((out, -mid))
 }
 
 #[cfg(test)]

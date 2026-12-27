@@ -2,6 +2,7 @@
 
 use crate::compose::{opaque, Kept, Moment, Stack};
 use crate::labels::Plan;
+use crate::progress::Teller;
 use crate::titles::{stored, Title};
 use crate::{clips, moving, video, RootLoader, Runtime};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, OutputResult};
@@ -143,10 +144,8 @@ impl Runtime {
         let mut sheet = Sheet::new(size, cuts.len());
         // The end of the last shot, which the next one melts into.
         let mut kept: Vec<Vec<u8>> = Vec::new();
-        let begun = std::time::Instant::now();
-        let mut told = 0.0;
         let all: usize = cuts.iter().map(|c| c.n).sum();
-        let mut done = 0;
+        let teller = self.config.progress.map(|t| Teller::new(t, "film", all));
         for (k, cut) in cuts.iter().enumerate() {
             let next = cuts.get(k + 1).map_or(0, |c| c.melt);
             let mut old = std::mem::take(&mut kept).into_iter();
@@ -166,16 +165,8 @@ impl Runtime {
                     let laid = self.lay(scene, layers, &when, Some(&made), &mut plates, result)?;
                     made = laid.iter().map(|p| opaque(p)).collect();
                 }
-                done += part.len();
-                let gone = begun.elapsed().as_secs_f64();
-                if let Some(tell) = self.config.progress.filter(|_| gone > told + 5.0) {
-                    told = gone;
-                    let left = gone / done as f64 * (all - done) as f64;
-                    let shots = cuts.len();
-                    tell(&format!(
-                        "film: {done} of {all} pictures, shot {} of {shots}, {gone:.0} s gone, about {left:.0} s left",
-                        k + 1
-                    ));
+                if let Some(t) = &teller {
+                    t.made(part.len(), &format!(", shot {} of {}", k + 1, cuts.len()));
                 }
                 for (i, mut rgb) in part.zip(made) {
                     let at = i as f64 / fps;
@@ -345,7 +336,9 @@ impl Runtime {
                 None
             } else {
                 let path = format!("/shots/{k}");
-                Some(self.stack(scene, &shot.layers, size, &path, req.draft)?)
+                let mut all = self.stack(scene, &shot.layers, size, &path, req.draft)?;
+                warnings.append(&mut all.notes);
+                Some(all)
             };
             let mut request = request;
             let labels = request.as_mut().and_then(|r| r.labels.take());
@@ -603,6 +596,13 @@ impl Runtime {
             let part = samples(c.start as f64 / fps)..samples(c.end() as f64 / fps).min(whole);
             let db = level_db(&[&out[0][part.clone()], &out[1][part]]);
             shot.sound_db = Some((db * 10.0).round() / 10.0).filter(|d| *d > -100.0);
+        }
+        let loudest = report.shots.iter().filter_map(|s| s.sound_db);
+        let loudest = loudest.fold(f64::MIN, f64::max);
+        if (-100.0..-27.0).contains(&loudest) {
+            warnings.push(format!(
+                "the film is quiet: {loudest} dB in its loudest shot, where films usually have -23 to -14; raise `volume` (2 is 6 dB more). What comes from a `node` gets weaker the further it is from the camera"
+            ));
         }
         Ok(out)
     }

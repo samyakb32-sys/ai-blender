@@ -643,6 +643,25 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
         if low < -TOL && members.iter().any(|&i| is_land(items[i])) {
             continue; // it stands on the land
         }
+        // Round letters reach a little below the line on which the others stand.
+        let letters = |i: &usize| {
+            let it = &items[*i];
+            let tall = it.bounds.max.y - it.bounds.min.y;
+            it.bounds.min.y - floor > -0.03 * tall
+                && scene.nodes[it.id].mesh.as_ref().is_some_and(|m| {
+                    let tags = &scene.meshes[m].tags;
+                    ["side", "front"]
+                        .iter()
+                        .all(|t| tags.iter().any(|x| x == t))
+                })
+        };
+        if low < -TOL
+            && members
+                .iter()
+                .all(|i| letters(i) || items[*i].bounds.min.y >= floor - TOL)
+        {
+            continue;
+        }
         // Fixable when every member's own transform moves it in world space one to one.
         let fix = |dy: f64| -> Vec<Op> {
             let roots: Vec<&str> = members

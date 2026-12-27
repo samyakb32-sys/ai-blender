@@ -1,6 +1,6 @@
 //! Words over a film's pictures.
 
-use engine3d_geometry::text::{text, Align, TextError, FONT};
+use engine3d_geometry::text::{placed, Align, TextError, FONT};
 use engine3d_protocol as p;
 use glam::DVec2;
 
@@ -224,6 +224,32 @@ impl Title {
     }
 }
 
+/// Words that are to be laid out in a picture.
+pub struct Words<'a> {
+    pub text: &'a str,
+    /// Height of a capital, in pixels.
+    pub size: f64,
+    pub wide: f64,
+    pub high: f64,
+    pub align: Align,
+    pub font: &'a [u8],
+    /// Distance of the lines, in those of the font.
+    pub line: f64,
+    /// Never broken.
+    pub whole: bool,
+}
+
+/// Words laid out around their middle.
+pub struct Laid {
+    pub outlines: Vec<Vec<DVec2>>,
+    /// Height of a capital.
+    pub size: f64,
+    /// Where the first line's baseline is.
+    pub base: f64,
+    /// Lines that were asked for, and that it has become.
+    pub lines: [usize; 2],
+}
+
 /// The outlines of `words`, broken into lines so that they fit, and the height of a capital.
 pub fn laid_out(
     words: &str,
@@ -233,60 +259,94 @@ pub fn laid_out(
     align: Align,
     font: &[u8],
 ) -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
-    let made = |words: &str, size: f64| -> Result<Vec<Vec<DVec2>>, Fault> {
-        let r = text(words, font, size, align, 1.0, 6).map_err(|e| {
-            let blank = "there is nothing to read in it";
-            match e {
-                TextError::Missing(c) => ("/text", format!("the font has no letters for '{c}'")),
-                TextError::Blank => ("/text", blank.into()),
-                TextError::BadFont(m) => ("/font", format!("this is not a font: {m}")),
-            }
-        })?;
-        Ok(r.into_iter()
-            .flat_map(|r| std::iter::once(r.outer).chain(r.holes))
-            .collect())
+    let all = Words {
+        text: words,
+        size,
+        wide,
+        high,
+        align,
+        font,
+        line: 1.0,
+        whole: false,
     };
-    let span = |o: &[Vec<DVec2>]| {
-        let all = || o.iter().flatten();
-        let side = |f: fn(&DVec2) -> f64| {
-            let (a, b) = all().fold((f64::MAX, f64::MIN), |m, q| (m.0.min(f(q)), m.1.max(f(q))));
-            b - a
-        };
-        (side(|q| q.x), side(|q| q.y))
-    };
-    let longest = words.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-    let mut best = Vec::new();
-    for parts in 1..=4 {
-        let most = longest.div_ceil(parts) + if parts > 1 { 3 } else { 0 };
-        let mut broken = String::new();
-        for (i, line) in words.lines().enumerate() {
-            if i > 0 {
-                broken.push('\n');
-            }
-            let mut n = 0;
-            for word in line.split(' ') {
-                let len = word.chars().count();
-                if n > 0 {
-                    let fits = n + 1 + len <= most;
-                    broken.push(if fits { ' ' } else { '\n' });
-                    n = if fits { n + 1 } else { 0 };
+    all.laid().map(|l| (l.outlines, l.size))
+}
+
+impl Words<'_> {
+    pub fn laid(&self) -> Result<Laid, Fault> {
+        let (words, size, wide, high) = (self.text, self.size, self.wide, self.high);
+        // Big letters need more corners to look round.
+        let steps = (1.3 * size.sqrt()).clamp(6.0, 48.0) as u32;
+        let made = |words: &str, size: f64| -> Result<(Vec<Vec<DVec2>>, f64), Fault> {
+            let r = placed(words, self.font, size, self.align, self.line, steps).map_err(|e| {
+                let blank = "there is nothing to read in it";
+                match e {
+                    TextError::Missing(c) => {
+                        ("/text", format!("the font has no letters for '{c}'"))
+                    }
+                    TextError::Blank => ("/text", blank.into()),
+                    TextError::BadFont(m) => ("/font", format!("this is not a font: {m}")),
                 }
-                broken.push_str(word);
-                n += len;
+            })?;
+            let lines =
+                r.0.into_iter()
+                    .flat_map(|r| std::iter::once(r.outer).chain(r.holes));
+            Ok((lines.collect(), r.1.y))
+        };
+        let span = |o: &[Vec<DVec2>]| {
+            let all = || o.iter().flatten();
+            let side = |f: fn(&DVec2) -> f64| {
+                let (a, b) =
+                    all().fold((f64::MAX, f64::MIN), |m, q| (m.0.min(f(q)), m.1.max(f(q))));
+                b - a
+            };
+            (side(|q| q.x), side(|q| q.y))
+        };
+        let longest = words.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        let (mut best, mut base) = (Vec::new(), 0.0);
+        let mut lines = [words.lines().count(); 2];
+        for parts in 1..=if self.whole { 1 } else { 4 } {
+            let most = longest.div_ceil(parts) + if parts > 1 { 3 } else { 0 };
+            let mut broken = String::new();
+            for (i, line) in words.lines().enumerate() {
+                if i > 0 {
+                    broken.push('\n');
+                }
+                let mut n = 0;
+                for word in line.split(' ') {
+                    let len = word.chars().count();
+                    if n > 0 {
+                        let fits = n + 1 + len <= most;
+                        broken.push(if fits { ' ' } else { '\n' });
+                        n = if fits { n + 1 } else { 0 };
+                    }
+                    broken.push_str(word);
+                    n += len;
+                }
+            }
+            (best, base) = made(if parts == 1 { words } else { &broken }, size)?;
+            lines[1] = if parts == 1 {
+                lines[0]
+            } else {
+                broken.lines().count()
+            };
+            if span(&best).0 <= wide {
+                break;
             }
         }
-        best = made(&broken, size)?;
-        if span(&best).0 <= wide {
-            break;
+        // Too long even so, or too many lines: smaller letters.
+        let (x, y) = span(&best);
+        let small = (wide / x.max(1e-9)).min(high * 0.86 / y.max(1e-9)).min(1.0);
+        for q in best.iter_mut().flatten() {
+            *q *= small;
         }
+        Ok(Laid {
+            outlines: best,
+            size: size * small,
+            base: base * small,
+            lines,
+        })
     }
-    // Too long even so, or too many lines: smaller letters.
-    let (x, y) = span(&best);
-    let small = (wide / x.max(1e-9)).min(high * 0.86 / y.max(1e-9)).min(1.0);
-    for q in best.iter_mut().flatten() {
-        *q *= small;
-    }
-    Ok((best, size * small))
 }
 
 /// Add an edge to a picture of changes: summed up from the left, each pixel holds how much of

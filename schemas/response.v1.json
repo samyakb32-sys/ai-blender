@@ -2349,7 +2349,7 @@
     "InspectReport": {
       "properties": {
         "cameras": {
-          "description": "Every camera, when no `nodes` filter was given (as solved at this pose).",
+          "description": "Every camera, or with a `nodes` filter those named in it (as solved at this pose).",
           "items": {
             "$ref": "#/$defs/CameraReport"
           },
@@ -2384,7 +2384,7 @@
           "type": "array"
         },
         "lights": {
-          "description": "Every light, when no `nodes` filter was given (as solved at this pose).",
+          "description": "Every light, or with a `nodes` filter those named in it (as solved at this pose).",
           "items": {
             "$ref": "#/$defs/LightReport"
           },
@@ -2957,6 +2957,13 @@
         "radius"
       ],
       "type": "object"
+    },
+    "MarksOn": {
+      "enum": [
+        "floor",
+        "seen"
+      ],
+      "type": "string"
     },
     "ModelKind": {
       "enum": [
@@ -11705,7 +11712,7 @@
           "description": "Finds how the camera of a real film moved, from its pictures alone, and makes a camera that\nmoves the same way (motion tracking): what is put into the scene then stays in its place when\n`compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out\nlooking along -Z. With one photo it finds the camera from `rect` or `horizon`.\n\nThe film is a moving picture of `texture.create`: `path: \"clip.mp4\"`, or `frames:\n[\"clip/*.jpg\"]` with its `fps`; one shot without cuts, up to 600 pictures.\nTo aim a camera at something of the scene use `constraint.look_at`.\n\nAll places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the\nmiddle.",
           "properties": {
             "frame": {
-              "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are\nabout. Default: the film's first.",
+              "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length`, `marks` and\n`sun` are about. Default: the film's first.",
               "format": "int64",
               "type": [
                 "integer",
@@ -11766,6 +11773,17 @@
               "description": "Makes an empty node at each of these places of the picture, on the floor or on what is\nseen there: `{\"spot\": [0.4, 0.8]}`. Put things there with `parent` or `at`.",
               "type": "object"
             },
+            "marks_on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarksOn"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`floor`: all `marks` are places on the floor, whatever was found near them; `seen`: on what\nis seen there. Default: what the points that could be followed near each say."
+            },
             "op": {
               "const": "camera.track",
               "type": "string"
@@ -11780,6 +11798,17 @@
                 }
               ],
               "description": "Something right-angled of known size on the floor (or standing on it): gives size, place\nand directions exactly. The origin is its middle (its lower edge's), +X goes to its right,\n+Z comes towards you."
+            },
+            "sun": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrackSun"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Finds the sun from something upright and its shadow on the floor, and makes a light like\n`light.sun`, so that new things are lit from the same side and throw shadows the same way."
             },
             "texture": {
               "description": "The film or photo.",
@@ -15427,6 +15456,55 @@
       "required": [
         "corners",
         "size"
+      ],
+      "type": "object"
+    },
+    "TrackSun": {
+      "additionalProperties": false,
+      "description": "Something upright, such as a pole or a person, and its shadow: places in the picture.",
+      "properties": {
+        "foot": {
+          "description": "Where it stands on the floor.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "id": {
+          "description": "The light to make or to replace. Default `sun`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tip": {
+          "description": "Where the shadow of that end is on the floor.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "top": {
+          "description": "Its upper end.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "foot",
+        "top",
+        "tip"
       ],
       "type": "object"
     },

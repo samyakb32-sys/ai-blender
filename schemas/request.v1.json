@@ -1577,6 +1577,34 @@
       ],
       "type": "object"
     },
+    "GroundShadow": {
+      "additionalProperties": false,
+      "description": "Shadows that things put into a photo throw on its ground.",
+      "properties": {
+        "color": {
+          "description": "Linear RGB 0..1, default black: shadows under a blue sky are a little blue.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "strength": {
+          "description": "0 is none, 1 (default) as computed, 2 much darker, up to 10.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HairKind": {
       "oneOf": [
         {
@@ -2485,6 +2513,10 @@
             "null"
           ]
         },
+        "baseline": {
+          "description": "`at` is then on the line on which the first line of `text` stands, not in the middle of the\nwords: so words beside each other stand on one line, and do not jump when they change.",
+          "type": "boolean"
+        },
         "blend": {
           "anyOf": [
             {
@@ -2620,6 +2652,17 @@
           ],
           "description": "Colours that run into one another."
         },
+        "ground_shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundShadow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `transparent` and `ground`: how the shadows on the ground look, to match those that\nare in the photo or film already."
+        },
         "high": {
           "description": "Height as a share of the picture's.",
           "format": "double",
@@ -2646,8 +2689,23 @@
           },
           "type": "array"
         },
+        "layers": {
+          "description": "Several layers as one, to move, fade, mask or turn them together: a picture of its own\n(all of it, or as large as `wide` and `high` say) in which their shares count, so that what\nsticks out of it is cut off.",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "type": "array"
+        },
         "letters": {
           "description": "Height of a capital letter as a share of the picture's height, default 0.1. Words that\ndo not fit get smaller.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "line_spacing": {
+          "description": "Distance of the lines of `text`, 1 (default) as the font has it: 0.7 is close.",
           "format": "double",
           "type": [
             "number",
@@ -2678,6 +2736,10 @@
         },
         "mirror": {
           "description": "Left and right swapped.",
+          "type": "boolean"
+        },
+        "one_line": {
+          "description": "Lines of `text` are never broken: words too long for `wide` get smaller instead.",
           "type": "boolean"
         },
         "only": {
@@ -2794,7 +2856,7 @@
               "type": "null"
             }
           ],
-          "description": "With `camera`: the picture without the places where these nodes are seen."
+          "description": "With `camera`: the picture without the places where these nodes are seen. With\n`transparent` they hide what is behind them without being seen: a box that stands where a\nwall or a lamp post is in the photo or film. On new things their shadows fall, on the\nground they do not: there the photo has them already."
         }
       },
       "type": "object"
@@ -2814,6 +2876,17 @@
             "array",
             "null"
           ]
+        },
+        "ease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it gets here from the key before, instead of the layer's `ease`."
         },
         "frame": {
           "format": "int64",
@@ -3000,9 +3073,16 @@
       ],
       "type": "object"
     },
+    "MarksOn": {
+      "enum": [
+        "floor",
+        "seen"
+      ],
+      "type": "string"
+    },
     "Mask": {
       "additionalProperties": false,
-      "description": "Which part of a layer is seen: one of `picture`, `texture`, `gradient` and `oval`.",
+      "description": "Which part of a layer is seen: one of `picture`, `texture`, `layers`, `gradient` and `oval`.",
       "properties": {
         "gradient": {
           "anyOf": [
@@ -3018,6 +3098,13 @@
         "invert": {
           "description": "Shows the other part.",
           "type": "boolean"
+        },
+        "layers": {
+          "description": "Seen where these layers are, in shares of this one: `[{\"text\": \"SEA\", \"letters\": 0.7}]`\nover a film shows it inside the letters.",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "type": "array"
         },
         "oval": {
           "description": "The oval that just fits into the layer.",
@@ -11632,7 +11719,7 @@
           "description": "Finds how the camera of a real film moved, from its pictures alone, and makes a camera that\nmoves the same way (motion tracking): what is put into the scene then stays in its place when\n`compose` lays it over the film. The floor of the film becomes y = 0, the camera starts out\nlooking along -Z. With one photo it finds the camera from `rect` or `horizon`.\n\nThe film is a moving picture of `texture.create`: `path: \"clip.mp4\"`, or `frames:\n[\"clip/*.jpg\"]` with its `fps`; one shot without cuts, up to 600 pictures.\nTo aim a camera at something of the scene use `constraint.look_at`.\n\nAll places in the picture are shares of it from its top left corner: `[0.5, 0.5]` is the\nmiddle.",
           "properties": {
             "frame": {
-              "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length` and `marks` are\nabout. Default: the film's first.",
+              "description": "The scene's frame whose picture `rect`, `horizon`, `upright`, `length`, `marks` and\n`sun` are about. Default: the film's first.",
               "format": "int64",
               "type": [
                 "integer",
@@ -11693,6 +11780,17 @@
               "description": "Makes an empty node at each of these places of the picture, on the floor or on what is\nseen there: `{\"spot\": [0.4, 0.8]}`. Put things there with `parent` or `at`.",
               "type": "object"
             },
+            "marks_on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarksOn"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`floor`: all `marks` are places on the floor, whatever was found near them; `seen`: on what\nis seen there. Default: what the points that could be followed near each say."
+            },
             "op": {
               "const": "camera.track",
               "type": "string"
@@ -11707,6 +11805,17 @@
                 }
               ],
               "description": "Something right-angled of known size on the floor (or standing on it): gives size, place\nand directions exactly. The origin is its middle (its lower edge's), +X goes to its right,\n+Z comes towards you."
+            },
+            "sun": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrackSun"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Finds the sun from something upright and its shadow on the floor, and makes a light like\n`light.sun`, so that new things are lit from the same side and throw shadows the same way."
             },
             "texture": {
               "description": "The film or photo.",
@@ -12989,7 +13098,7 @@
               "type": "string"
             },
             "nodes": {
-              "description": "Nodes to report, such as `[\"table\", \"chair_*\"]`; default all nodes.",
+              "description": "Nodes to report, such as `[\"table\", \"chair_*\"]`; default all nodes. Cameras and lights can\nbe named too: with `frame`, where they are then.",
               "items": {
                 "type": "string"
               },
@@ -15953,6 +16062,55 @@
       "required": [
         "corners",
         "size"
+      ],
+      "type": "object"
+    },
+    "TrackSun": {
+      "additionalProperties": false,
+      "description": "Something upright, such as a pole or a person, and its shadow: places in the picture.",
+      "properties": {
+        "foot": {
+          "description": "Where it stands on the floor.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "id": {
+          "description": "The light to make or to replace. Default `sun`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tip": {
+          "description": "Where the shadow of that end is on the floor.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "top": {
+          "description": "Its upper end.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "foot",
+        "top",
+        "tip"
       ],
       "type": "object"
     },

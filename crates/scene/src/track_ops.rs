@@ -1,6 +1,6 @@
 //! `camera.track`: the camera of a real film or photo, found from its pictures.
 
-use super::super::{attach, new_id_at, require, upsert_id, Changes, Ctx};
+use super::super::{attach, new_id_at, require, sun_light, upsert_id, Changes, Ctx};
 use super::physics_ops::{frames_per_second, invalid};
 use crate::model::{
     Camera, CameraKey, Kind, Node, Scene, TextureAsset, Trs, DEFAULT_FAR, DEFAULT_NEAR,
@@ -373,6 +373,17 @@ pub fn camera_track(
         if *k == o.id || i >= 200 {
             let m = "at most 200, none called as the camera";
             return Err(bad("marks", m.into()));
+        }
+    }
+    let sun = o.sun.as_ref();
+    let sun = sun.map(|s| (s, s.id.clone().unwrap_or_else(|| "sun".into())));
+    if let Some((_, id)) = &sun {
+        if scene.kind_of(id) != Some(Kind::Light) {
+            new_id_at(scene, cx, "sun/id", id)?;
+        }
+        if *id == o.id || o.marks.contains_key(id) {
+            let m = "is the camera's or a mark's name: give the light another id";
+            return Err(bad("sun/id", m.into()));
         }
     }
     if o.rect.is_some() && (o.height.is_some() || o.length.is_some()) {
@@ -791,14 +802,27 @@ pub fn camera_track(
     for (name, v) in &o.marks {
         let field = format!("marks/{name}");
         let at = seen_at(look(&field, *v)?);
-        let found = place(&pose, long, at, &near).filter(|x| x.0.length() < 1e5);
+        let floor = o.marks_on == Some(p::MarksOn::Floor);
+        let found = match floor {
+            true => on_floor(pose.eye, pose.ray(at, long)).map(|x| (x, true)),
+            false => place(&pose, long, at, &near),
+        };
+        let found = found.filter(|x| x.0.length() < 1e5);
         let Some((x, flat)) = found else {
+            if floor {
+                return Err(bad(
+                    &field,
+                    "is not on the floor: it is above the horizon".into(),
+                ));
+            }
             return Err(bad(&field, "nothing is known of what is there: neither the floor nor a point that could be followed".into()));
         };
-        let on = if flat {
-            "on the floor"
-        } else {
-            "on what is seen there"
+        let on = match flat {
+            true => "on the floor",
+            false if o.marks_on.is_none() && x.y.abs() < 0.5 => {
+                "on what is seen there (\"marks_on\":\"floor\" if that is the floor)"
+            }
+            false => "on what is seen there",
         };
         notes.push(format!(
             "{name} at [{:.3}, {:.3}, {:.3}], {on}",
@@ -829,6 +853,45 @@ pub fn camera_track(
         scene.nodes.insert(name.clone(), Arc::new(node));
         attach(scene, name, None);
         ch.create(name);
+    }
+    if let Some((s, id)) = sun {
+        let ray = |field: &str, v: [f64; 2]| -> Result<DVec3, ErrorInfo> {
+            Ok(pose.ray(seen_at(look(field, v)?), long))
+        };
+        let floor = |field: &str, v: [f64; 2]| {
+            on_floor(pose.eye, ray(field, v)?)
+                .filter(|x| x.length() < 1e5)
+                .ok_or_else(|| bad(field, "is not on the floor".into()))
+        };
+        let (foot, tip) = (floor("sun/foot", s.foot)?, floor("sun/tip", s.tip)?);
+        // Where the way to its upper end passes the upright line through its foot.
+        let way = ray("sun/top", s.top)?;
+        let (flat, to) = (way.with_y(0.0), (foot - pose.eye).with_y(0.0));
+        let far = to.dot(flat) / flat.length_squared().max(1e-12);
+        let tall = pose.eye.y + way.y * far;
+        let shade = (foot - tip).with_y(0.0);
+        if tall <= 1e-3 || far <= 0.0 {
+            let m = "is not above the foot: top is the upper end of what stands there";
+            return Err(bad("sun/top", m.into()));
+        }
+        if shade.length() < 0.01 * tall {
+            let m = "is at the foot itself: tip is where the shadow of the upper end is";
+            return Err(bad("sun/tip", m.into()));
+        }
+        let up = tall.atan2(shade.length()).to_degrees();
+        let around = shade.x.atan2(shade.z).to_degrees();
+        notes.push(format!(
+            "{id}: the sun is {up:.1} degrees high at azimuth_deg {around:.1}; what throws the shadow is {tall:.2} m tall"
+        ));
+        scene.values.retain(|k, _| k.0 != id);
+        let there = scene.lights.contains_key(&id);
+        let light = Arc::new(sun_light(up, around, true));
+        scene.lights.insert(id.clone(), light);
+        if there {
+            ch.update(&id);
+        } else {
+            ch.create(&id);
+        }
     }
     ch.notes.extend(notes);
     scene.cameras.insert(o.id.clone(), Arc::new(camera));

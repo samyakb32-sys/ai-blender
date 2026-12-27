@@ -751,14 +751,7 @@ pub fn apply_op_with(
                     .with_id(&o.id));
             }
             let around = finite(&cx, "azimuth_deg", o.azimuth_deg.unwrap_or(45.0))?;
-            let (lux, color) = crate::sky::sun(up);
-            let light = Light::Directional {
-                direction: crate::values::from_sky(up, around),
-                lux,
-                color,
-                shadows: o.shadows.unwrap_or(true),
-                moon: None,
-            };
+            let light = sun_light(up, around, o.shadows.unwrap_or(true));
             scene.lights.insert(o.id.clone(), Arc::new(light));
             if existed {
                 ch.update(&o.id)
@@ -1645,6 +1638,18 @@ fn frame_camera(
         cam.near = deep.max(0.0);
     }
     Ok((cam, warning))
+}
+
+/// The sun `up` degrees high, as strong and as red as it is there.
+pub(crate) fn sun_light(up: f64, around: f64, shadows: bool) -> Light {
+    let (lux, color) = crate::sky::sun(up);
+    Light::Directional {
+        direction: crate::values::from_sky(up, around),
+        lux,
+        color,
+        shadows,
+        moon: None,
+    }
 }
 
 fn upsert_id(scene: &Scene, cx: &Ctx, id: &str, kind: Kind) -> Result<bool, ErrorInfo> {

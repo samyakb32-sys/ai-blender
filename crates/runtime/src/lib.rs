@@ -20,6 +20,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+pub use engine3d_scene::ops::suggest;
+
 mod around;
 pub mod artifacts;
 mod clips;
@@ -29,6 +31,7 @@ mod labels;
 mod meter;
 mod moving;
 mod plate;
+pub mod progress;
 mod titles;
 mod video;
 pub use artifacts::{Artifact, ArtifactStore};
@@ -75,6 +78,8 @@ impl Default for Config {
 /// A render job after validation.
 #[derive(Debug, Clone)]
 pub struct RenderJob {
+    /// Is told whenever a frame is begun.
+    pub progress: Option<Arc<progress::Teller>>,
     pub cameras: Vec<String>,
     pub frames: Vec<i64>,
     /// The times shown, in frames, if they lie between the `frames` (slow motion).
@@ -1369,7 +1374,13 @@ impl Runtime {
         });
         // Traced light darkens corners and contacts by itself.
         let bounce = whole || req.bounce.unwrap_or(high_quality);
+        // Layers and films say themselves how far they are.
+        let tell = self.config.progress;
+        let tell = tell.filter(|_| times.is_empty() && frames.len() > 1);
+        // Something to see through is made of two pictures.
+        let all = frames.len() * (1 + usize::from(req.transparent));
         let mut job = RenderJob {
+            progress: tell.map(|t| Arc::new(progress::Teller::new(t, "render", all))),
             cameras,
             frames: frames.to_vec(),
             times: times.to_vec(),

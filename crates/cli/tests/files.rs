@@ -58,4 +58,14 @@ fn the_schema_knows_outputs_too() {
         !ok && said.contains("render") && said.contains("mesh.box"),
         "{said}"
     );
+    for (name, meant) in [
+        ("person.create", "character.create"),
+        ("mesh.bxo", "mesh.box"),
+        ("video.create", "texture.create"),
+    ] {
+        let (ok, said) = engine3d(&["schema", name], "");
+        let best = said.split_once("Did you mean ").map_or("", |(_, b)| b);
+        let best = best.split_once('?').map_or("", |(b, _)| b);
+        assert!(!ok && best.contains(meant), "{name}: {said}");
+    }
 }

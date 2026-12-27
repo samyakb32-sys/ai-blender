@@ -128,6 +128,8 @@ struct Hull {
     /// Hubs: `[z, radius of the arch]`.
     arches: Vec<[f64; 2]>,
     axle: f64,
+    /// Half the width between the wheels, where the arches end inside.
+    inner: f64,
     /// How far corners are rounded, seen from above.
     nose: f64,
     tail: f64,
@@ -241,6 +243,12 @@ impl Hull {
         });
         for (m, paint) in out.into_iter().zip([p.body, p.dark]) {
             k.add(0, paint, m, at(0.0, 0.0, 0.0));
+        }
+        // Nobody sees through from one side to the other.
+        for a in &self.arches {
+            let (low, high) = (self.low + 0.02, self.axle + a[1] + 0.02);
+            let wall = block([2.0 * self.inner, high - low, 2.0 * a[1] + 0.04], 0.0);
+            k.add(0, p.dark, wall, at(0.0, (low + high) / 2.0, a[0]));
         }
     }
 
@@ -486,6 +494,7 @@ pub fn car(k: &mut Kit, o: &Look, notes: &mut Notes) {
         ],
         arches: vec![[zb, 0.40], [zf, 0.40]],
         axle: ax,
+        inner: 0.60,
         nose: 0.75,
         tail: 0.6,
     };
@@ -682,6 +691,7 @@ fn box_car(k: &mut Kit, o: &Look, notes: &mut Notes, bus: bool) {
         top,
         arches: vec![[zb, r + 0.07], [zf, r + 0.07]],
         axle: r,
+        inner: w / 2.0 - if bus { 0.45 } else { 0.36 },
         nose: if bus { 0.35 } else { 0.55 },
         tail: 0.22,
     };
@@ -868,6 +878,7 @@ pub fn truck(k: &mut Kit, o: &Look, notes: &mut Notes) {
         top: vec![[-1.0, 1.55], [1.0, 1.55]],
         arches: vec![[-0.25, r + 0.08]],
         axle: r,
+        inner: 0.82,
         nose: 0.35,
         tail: 0.12,
     };

@@ -246,6 +246,43 @@ fn what_the_found_camera_sees_is_the_film() {
     assert_eq!(v["updated"], json!(["found", "there"]), "{v}");
     assert!((there[0] - 1.0).hypot(there[2] - 1.0) < 0.02 && there[1] == 0.0);
     assert!((wall[1] - 1.8).hypot(wall[0]).hypot(wall[2] + 2.85) < 0.06);
+
+    // The sun from a stick a metre high and its shadow; and a mark behind which things are seen.
+    let lights = |id: &str| -> Vec<f64> {
+        let v = apply(&rt, json!([]), json!([{"kind":"inspect","nodes":[id]}]));
+        let all = v["outputs"][0]["inspect"]["lights"].as_array().unwrap();
+        assert_eq!((all.len(), &all[0]["id"]), (1, &json!(id)), "{v}");
+        let d = &all[0]["direction"];
+        (0..3).map(|i| d[i].as_f64().unwrap()).collect()
+    };
+    let d = lights("sun");
+    let tip = [1.0 - d[0] / d[1], 0.0, 1.0 - d[2] / d[1]];
+    let op = json!({"op":"camera.track","id":"found","texture":"clip","frame":k,
+        "rect":{"corners":corners(way[k]),"size":[1.6,1.2]},
+        "marks":{"behind":seen([1.3, 0.3, -0.1], way[k])},"marks_on":"floor",
+        "sun":{"id":"film_sun","foot":seen([1.0, 0.0, 1.0], way[k]),
+            "top":seen([1.0, 1.0, 1.0], way[k]),"tip":seen(tip, way[k])}});
+    let v = clip(&rt, op.clone());
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let made = lights("film_sun");
+    let same: f64 = d.iter().zip(&made).map(|(a, b)| a * b).sum();
+    println!(
+        "the sun is {:.2} degrees off",
+        same.min(1.0).acos().to_degrees()
+    );
+    assert!(same > 0.9995, "{d:?} {made:?}");
+    let v = apply(
+        &rt,
+        json!([]),
+        json!([{"kind":"inspect","nodes":["behind"]}]),
+    );
+    let y = &v["outputs"][0]["inspect"]["nodes"][0]["world_translation"][1];
+    assert_eq!(y.as_f64(), Some(0.0), "{v}");
+    // A shadow towards the camera's sky is none.
+    let mut wrong = op;
+    wrong["sun"]["tip"] = json!([0.5, 0.01]);
+    let v = clip(&rt, wrong);
+    assert_eq!(v["error"]["path"], json!("/ops/0/sun/tip"), "{v}");
 }
 
 #[test]
