@@ -68,7 +68,7 @@ fn colors(body: &Body, look: &Look, from: &[u32], points: &[DVec3]) -> Vec<[f32;
                 let root = if look.hair == HairStyle::Buzz {
                     look.hair_color.map(|v| v * 0.6)
                 } else {
-                    blend(c, look.hair_color.map(|v| v * 0.5), 0.82)
+                    blend(c, look.hair_color.map(|v| v * 0.6), 0.93)
                 };
                 c = blend(c, root, most * step(-0.004, 0.006, over));
             }
@@ -107,7 +107,7 @@ pub(crate) fn beard(body: &Body, p: DVec3, mouth: DVec3, far: f64, lips: f64, ea
         0.05 + 0.75 * step(0.75, 1.2, side)
     };
     let top = step(edge + 0.08, edge - 0.08, up);
-    let low = step(-1.75, -1.35, up);
+    let low = step(-1.2, -0.85, up);
     let front = step(-0.095, -0.075, (p.z - mouth.z) / body.size);
     top * low * front * (1.0 - step(0.1, 0.4, lips)) * (1.0 - step(0.1, 0.4, ears))
 }
@@ -178,13 +178,13 @@ fn eye(center: DVec3, r: f64, bone: u8, out: &mut Sheet) {
         0.0, 4.0, 9.5, 13.0, 17.0, 21.0, 24.5, 27.0, 40.0, 55.0, 72.0, 90.0, 112.0,
     ];
     let first = out.points.len() as u32;
-    for (k, a) in rings.iter().enumerate() {
+    for a in rings {
         let (s, c) = a.to_radians().sin_cos();
         for i in 0..AROUND {
             let t = i as f64 / AROUND as f64 * TAU;
-            // The iris is flatter and lies a little deeper than a ball would have it.
-            let deep = if k < 6 { 0.985 } else { 1.0 };
-            let p = DVec3::new(s * t.cos(), s * t.sin(), c * deep) * r;
+            // The clear front bulges, which is why eyes glint wherever the light comes from.
+            let bulge = 0.055 * (1.0 - (a / 27.0).powi(2)).max(0.0);
+            let p = DVec3::new(s * t.cos(), s * t.sin(), c + bulge) * r;
             out.points.push(center + p);
             out.weights.push(vec![(bone, 1.0)]);
         }
@@ -274,7 +274,7 @@ pub(crate) fn parts(body: &Body, look: &Look, out: &mut Vec<Part>) {
             .fold(0.0, f64::max);
         eye(c, r, head, &mut eyes);
     }
-    let mut eyes = part("eyes", eyes.mesh("eye"), 0.06);
+    let mut eyes = part("eyes", eyes.mesh("eye"), 0.16);
     eyes.surface = Surface::Eyes { iris: look.eyes };
     out.push(eyes);
 

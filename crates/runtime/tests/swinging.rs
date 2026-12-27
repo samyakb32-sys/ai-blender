@@ -174,8 +174,8 @@ fn skirts_go_along_and_keep_the_legs_in() {
     good(
         &rt,
         json!([
-            {"op":"character.create","id":"mia","sex":"female","hair":"buzz","seed":3,"top":"dress"},
-            {"op":"character.create","id":"ann","sex":"female","hair":"buzz","seed":4,"at":[3,0,0],"bottom":"long_skirt"},
+            {"op":"character.create","id":"mia","sex":"female","hair":"buzz","height":1.58,"seed":3,"top":"dress"},
+            {"op":"character.create","id":"ann","sex":"female","hair":"buzz","height":1.58,"seed":4,"at":[3,0,0],"bottom":"long_skirt"},
         ]),
     );
     for (who, long) in [("mia", 2), ("ann", 4)] {

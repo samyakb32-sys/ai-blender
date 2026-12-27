@@ -325,3 +325,47 @@ fn shoes_go_round_every_foot() {
         }
     }
 }
+
+#[test]
+fn people_are_as_tall_as_people_of_their_age() {
+    let mean = |age: f64, sex: f64| {
+        let all = (0..12).map(|seed| {
+            let who = person(&Look {
+                age,
+                sex,
+                seed,
+                shoes: Shoes::Barefoot,
+                hair: HairStyle::Bald,
+                ..look()
+            });
+            top_of(&who)
+        });
+        all.sum::<f64>() / 12.0
+    };
+    // Growth charts and surveys, metres.
+    for (age, sex, tall) in [
+        (4.0, 0.0, 1.02),
+        (8.0, 1.0, 1.28),
+        (13.0, 0.0, 1.56),
+        (20.0, 0.0, 1.64),
+        (36.0, 0.0, 1.64),
+        (20.0, 1.0, 1.77),
+        (50.0, 1.0, 1.77),
+        (80.0, 0.0, 1.615),
+    ] {
+        let is = mean(age, sex);
+        assert!((is - tall).abs() < 0.03, "{age} {sex}: {is}, not {tall}");
+    }
+}
+
+#[test]
+fn a_bob_is_cut_even() {
+    for seed in 0..4 {
+        let who = person(&Look { seed, ..look() });
+        let neck = who.joints.iter().find(|j| j.name == "neck").unwrap().at.y;
+        let hair = who.parts.iter().find(|p| p.name == "hair").unwrap();
+        let low = hair.mesh.positions.iter().map(|p| p[1]);
+        let low = low.fold(f64::MAX, f64::min);
+        assert!((low - neck - 0.03).abs() < 0.02, "{seed}: {low} {neck}");
+    }
+}

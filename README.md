@@ -957,8 +957,8 @@ keyframes:
 
 - Only `id` is needed. Whatever is left out is made up from the ID (or `seed`), so two people differ
   and the same request gives the same person again.
-- Body: `sex` (a name, or 0 female to 1 male), `age` 3 to 95, `height` in metres, `weight` and
-  `muscle` -1 to 1, `features` (`african`, `asian`, `european`, `mixed`), `skin` (0 light to 1 dark,
+- Body: `sex` (a name, or 0 female to 1 male), `age` 3 to 95, `height` in metres (left out, it fits
+  age and sex: women about 1.64 m, men 1.77 m, a child of eight 1.28 m), `weight` and `muscle` -1 to 1, `features` (`african`, `asian`, `european`, `mixed`), `skin` (0 light to 1 dark,
   or a colour), `eye_color`.
 - `hair`: `bald`, `buzz`, `short`, `bob`, `long`, `ponytail`, `bun`, `curly`; `beard`: `none`, `stubble`, `full`.
 - Clothes: `top` (`tshirt`, `shirt`, `sweater`, `jacket`, `dress`), `bottom` (`trousers`, `shorts`,

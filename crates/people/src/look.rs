@@ -110,7 +110,7 @@ pub fn strands() -> [Picture; 2] {
         let mid = (k as f64 + 0.5 + 0.9 * (r(0) - 0.5)) * EACH;
         let wide = EACH * (0.22 + 0.26 * r(1));
         // Few reach all the way, and they do not begin in one line.
-        let (start, end) = (0.02 * r(6), 1.0 - 0.5 * r(2).powi(2));
+        let (start, end) = (0.02 * r(6), 1.0 - 0.3 * r(2).powi(2));
         let (bright, lies) = (0.72 + 0.40 * r(3), 0.5 + 0.5 * r(4));
         let bend = 1.1 * EACH * (r(7) - 0.5);
         for y in 0..H {
@@ -311,10 +311,10 @@ pub fn eye(iris: Color) -> Picture {
         let side = turn.cos().abs().powi(2);
         let vein = 1.0 - (ring(5.0, 0.12, 4).abs() * 14.0).min(1.0);
         let red = 0.35 * out * side + 0.30 * vein * step(34.0, 60.0, a) * side;
-        let white = blend([0.71, 0.68, 0.655], [0.60, 0.30, 0.26], red);
+        let white = blend([0.58, 0.545, 0.52], [0.50, 0.25, 0.21], red);
         // The lid above keeps light off.
-        let shade = 1.0 - 0.16 * step(0.2, 1.0, -(turn.sin())) * step(5.0, 30.0, a);
-        let white = white.map(|v| v * (1.0 - 0.10 * step(60.0, 112.0, a)));
+        let shade = 1.0 - 0.36 * step(0.1, 1.0, -(turn.sin())) * step(5.0, 30.0, a);
+        let white = white.map(|v| v * (1.0 - 0.35 * step(42.0, 80.0, a)));
         c = blend(c, white, step(RIM - 1.6, RIM + 1.4, a + 0.2 * wave));
         bytes.extend(c.map(|v| srgb(v * shade)));
     }

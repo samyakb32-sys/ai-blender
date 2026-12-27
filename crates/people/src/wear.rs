@@ -264,7 +264,12 @@ impl Tailor<'_> {
         });
         let loose = kind.loose() * size;
         let near_neck = |p: DVec3| step(0.02, 0.09, (neck.y - p.y) / size + 0.3 * p.x.abs() / size);
-        s.ease(5, |p, _| loose * (0.35 + 0.65 * near_neck(p)));
+        // It lies on the shoulders, and hangs from them.
+        let top = b.at("arm_l").y;
+        let lies = |p: DVec3| step(top - 0.02 * size, top + 0.025 * size, p.y);
+        s.ease(5, |p, _| {
+            loose * (0.35 + 0.65 * near_neck(p)) * (1.0 - 0.6 * lies(p))
+        });
         let axis = |y: f64| {
             let (hips, chest) = (b.at("hips"), b.at("upper_chest"));
             let t = ((y - hips.y) / (chest.y - hips.y)).clamp(0.0, 1.0);

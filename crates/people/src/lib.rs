@@ -218,6 +218,44 @@ impl Body<'_> {
     }
 }
 
+/// The value at a place on a line through points.
+fn along(line: &[(f64, f64)], x: f64) -> f64 {
+    let k = line.partition_point(|p| p.0 < x).clamp(1, line.len() - 1);
+    let (a, b) = (line[k - 1], line[k]);
+    a.1 + (b.1 - a.1) * ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+}
+
+/// How tall people of an age are, metres, some more and some less.
+fn usual_height(look: &Look) -> f64 {
+    const GIRLS: [(f64, f64); 9] = [
+        (1.0, 0.75),
+        (3.0, 0.95),
+        (5.0, 1.09),
+        (8.0, 1.27),
+        (10.0, 1.38),
+        (12.0, 1.51),
+        (14.0, 1.60),
+        (17.0, 1.64),
+        (60.0, 1.64),
+    ];
+    const BOYS: [(f64, f64); 9] = [
+        (1.0, 0.76),
+        (3.0, 0.96),
+        (5.0, 1.10),
+        (8.0, 1.28),
+        (10.0, 1.38),
+        (12.0, 1.49),
+        (14.0, 1.64),
+        (18.0, 1.77),
+        (60.0, 1.77),
+    ];
+    let [girl, boy] = [GIRLS, BOYS].map(|l| along(&l, look.age));
+    let usual = girl + (boy - girl) * look.sex.clamp(0.0, 1.0);
+    // Two dice: far from the usual is rare.
+    let dice = |n| engine3d_geometry::noise::random([n, 41, 7], look.seed) - 0.5;
+    usual * (1.0 + 0.07 * (dice(1) + dice(2))) - 0.0012 * (look.age - 60.0).max(0.0)
+}
+
 /// How much of each body shape makes this person.
 fn shares(look: &Look) -> Vec<(String, f64)> {
     // The years the four ages of the data stand for.
@@ -231,6 +269,21 @@ fn shares(look: &Look) -> Vec<(String, f64)> {
     let next = AGES.iter().position(|a| age <= a.1).unwrap_or(3).max(1);
     let (lo, hi) = (AGES[next - 1], AGES[next]);
     let t = (age - lo.1) / (hi.1 - lo.1);
+    // The body is grown up long before 25.
+    let t = if lo.0 == "child" {
+        along(
+            &[
+                (10.0, 0.0),
+                (13.0, 0.4),
+                (16.0, 0.85),
+                (18.0, 0.96),
+                (25.0, 1.0),
+            ],
+            age,
+        )
+    } else {
+        t
+    };
     let sum: f64 = look.features.iter().sum::<f64>().max(1e-9);
     // At rest the data looks stern.
     let mut out = vec![("face-smile".to_owned(), 0.16)];
@@ -274,7 +327,7 @@ fn at_ease(body: &Body) -> (Vec<DQuat>, f64) {
         let arm = arc("arm", "elbow", DVec3::new(0.2 * out, -1.0, -0.03));
         let elbow = arc("elbow", "hand", DVec3::new(0.08 * out, -1.0, 0.2));
         // The collar bone comes down a little with the arm.
-        let shoulder = DQuat::IDENTITY.slerp(arm, 0.16);
+        let shoulder = DQuat::IDENTITY.slerp(arm, 0.3);
         let set = [("shoulder", shoulder), ("arm", arm), ("elbow", elbow)];
         for (n, q) in set {
             world[id(n)] = q;
@@ -318,7 +371,8 @@ pub fn person(look: &Look) -> Person {
         .map(|i| body.points[i as usize].y)
         .fold(f64::MIN, f64::max);
     let tall = top - low;
-    body.size = look.height.map_or(1.0, |h| (h - look.shoes.sole()) / tall);
+    let high = look.height.unwrap_or_else(|| usual_height(look));
+    body.size = (high - look.shoes.sole()) / tall;
     let ground = DVec3::new(0.0, look.shoes.sole() - low * body.size, 0.0);
     for p in &mut body.points {
         *p = *p * body.size + ground;

@@ -193,8 +193,10 @@ fn look(o: &p::PaintLayer, whole: &Whole, number: usize) -> Look {
                 (whole.size.y * 0.9 * a).max(1e-6)
             );
             let q = format!("cells(p / {:?}, {:?})", l * 0.22, seed + 5.0);
+            // Smaller farther up, until there are none.
+            let high = format!("saturate(1.5 - {up} * 0.9)");
             let drops = format!(
-                "1 - smoothstep(-0.04, 0.04, {q}.x - 0.5 * {q}.z * saturate(1.5 - {up} * 0.9))"
+                "(1 - smoothstep(-0.04, 0.04, {q}.x - 0.5 * {q}.z * {high})) * smoothstep(0, 0.1, {high})"
             );
             let foot = format!(
                 "smoothstep(0.25, 0.4, 1 - {up} + ({} - 0.5) * 1.1)",

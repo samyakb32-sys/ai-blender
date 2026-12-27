@@ -200,6 +200,8 @@ fn roots(body: &Body, count: usize, seed: u64, keep: impl Fn(DVec3, usize) -> f6
 }
 
 struct Grower<'a> {
+    /// Cut off below this height.
+    cut: f64,
     body: &'a Body<'a>,
     solid: &'a Near,
     center: DVec3,
@@ -239,7 +241,7 @@ impl Grower<'_> {
     fn shade(&self, k: usize) -> [f32; 3] {
         let r = random([k as i64, 5, 5], self.seed);
         let q = random([k as i64 / 7, 6, 5], self.seed);
-        paint(self.color.map(|v| v * (0.65 + 0.45 * r + 0.25 * q) + 0.002))
+        paint(self.color.map(|v| v * (0.76 + 0.3 * r + 0.18 * q) + 0.002))
     }
 
     /// One lock from a root: `flow` turns the direction at each step (place, direction, share of
@@ -284,6 +286,11 @@ impl Grower<'_> {
             );
             ups.push(up);
         }
+        trim(
+            &mut path,
+            &mut ups,
+            self.cut + (random([k as i64, 8, 5], self.seed) - 0.5) * CUT,
+        );
         // Where it was pushed aside it has a kink.
         for _ in 0..2 {
             for i in 1..steps {
@@ -301,15 +308,35 @@ impl Grower<'_> {
             return;
         }
         // Long locks stay wide nearly to the end, or the ends would look like wires.
-        let blunt = if steps > 7 { 8 } else { 3 };
+        let (blunt, least) = if steps > 7 { (8, 0.6) } else { (3, 0.04) };
         let widths: Vec<f64> = (0..=steps)
             .map(|i| {
                 let t = i as f64 / steps as f64;
-                half * (0.6 + 0.4 * (t * 4.0).min(1.0)) * (1.0 - t.powi(blunt)).max(0.04)
+                half * (0.6 + 0.4 * (t * 4.0).min(1.0)) * (1.0 - t.powi(blunt)).max(least)
             })
             .collect();
         let color = self.shade(k);
         lock(s, &path, &widths, hairs, |i| ups[i], color, self.weights());
+    }
+}
+
+/// How evenly it is cut, metres.
+const CUT: f64 = 0.014;
+
+/// Ends a path where it first comes below a height, with as many points as before.
+fn trim(path: &mut [DVec3], ups: &mut [DVec3], low: f64) {
+    let Some(i) = path.windows(2).position(|w| w[1].y < low && w[0].y > low) else {
+        return;
+    };
+    let part = (path[i].y - low) / (path[i].y - path[i + 1].y);
+    let n = path.len() - 1;
+    let (was, up) = (path.to_vec(), ups.to_vec());
+    for k in 0..=n {
+        let at = (i as f64 + part) * k as f64 / n as f64;
+        let j = (at as usize).min(n - 1);
+        let t = at - j as f64;
+        path[k] = was[j].lerp(was[j + 1], t);
+        ups[k] = up[j].lerp(up[j + 1], t).normalize_or(up[j]);
     }
 }
 
@@ -413,6 +440,10 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
     let size = body.size;
     let c = center(body);
     let g = Grower {
+        cut: match look.hair {
+            HairStyle::Bob => body.at("neck").y + 0.035 * size,
+            _ => f64::NEG_INFINITY,
+        },
         body,
         solid,
         center: c,
@@ -484,13 +515,13 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                 scalp(p, i) * (1.0 - (p.x - part).abs() / (0.012 * size)).max(0.0).powi(2)
             };
             let mut all = roots(body, 1850, look.seed, scalp);
-            all.extend(roots(body, 420, look.seed + 7, line));
+            all.extend(roots(body, 700, look.seed + 7, line));
             for (k, r) in all.iter().enumerate() {
                 let to = if r.at.x - part >= 0.0 { 1.0 } else { -1.0 };
                 let up = step(0.1, 0.8, r.out.y);
                 let long =
-                    (r.at.y - end + 0.05 * size * up + 0.045 * size * (rnd(k, 1) - 0.5)) * 1.03;
-                let lift = (0.002 + 0.016 * rnd(k, 2).sqrt()) * size;
+                    (r.at.y - end + 0.05 * size * up + 0.022 * size * (rnd(k, 1) - 0.5)) * 1.03;
+                let lift = (0.002 + 0.011 * rnd(k, 2).sqrt()) * size;
                 let first =
                     DVec3::new(to, 0.0, -0.35) * up + r.out * 0.6 + DVec3::NEG_Y * (1.0 - up);
                 let wave = rnd(k / 9, 3) * TAU;
@@ -522,11 +553,18 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                                 * 0.5;
                         let back = DVec3::Z * -0.25 * step(0.0, 0.03 * size, p.z - c.z) * (1.0 - t);
                         let (much, way) = aside(p, to);
-                        let free = d * 0.55 + DVec3::NEG_Y * (0.35 + 0.35 * t) + sway + back;
+                        let free = d * 0.45 + DVec3::NEG_Y * (0.5 + 0.35 * t) + sway + back;
                         free.normalize_or(d).lerp(way, 0.92 * much)
                     },
                 );
             }
+            // Cut hair ends all at once, not hair by hair.
+            let blunt = if look.hair == HairStyle::Bob {
+                0.7
+            } else {
+                0.85
+            };
+            s.uvs.iter_mut().flatten().for_each(|uv| uv[1] *= blunt);
             let long = if look.hair == HairStyle::Bob { 2 } else { 3 };
             let top = eye.y - 0.005 * size;
             let each = (top - end) / (long as f64 + 0.3);
@@ -677,7 +715,8 @@ pub(crate) fn parts(body: &Body, look: &Look, solid: &Near, out: &mut Vec<Part>)
                 * (1.0 - d.mask("inside-mouth", i))
         };
         let color = look.hair_color.map(|v| v * 0.85);
-        let g = Grower { color, ..g };
+        let cut = f64::NEG_INFINITY;
+        let g = Grower { color, cut, ..g };
         for (k, r) in roots(body, 2200, look.seed + 1, grows).iter().enumerate() {
             let chin = step(0.0, -0.05 * size, r.at.y - mid.y);
             let long = (0.0095 + 0.016 * chin) * (0.7 + 0.6 * rnd(k, 1)) * size;
