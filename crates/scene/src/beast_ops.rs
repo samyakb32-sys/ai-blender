@@ -185,6 +185,14 @@ fn plan(
                 time += 1.0;
                 Act::Jump { to: goal, height }
             }
+            MoveKind::Fly => {
+                return Err(invalid(
+                    cx,
+                    &field("kind"),
+                    id,
+                    "it has no wings to fly with",
+                ));
+            }
             MoveKind::Walk | MoveKind::Trot | MoveKind::Run => {
                 // Shares of gravity times height: usual, least and most.
                 let (pace, x) = match s.kind {
@@ -255,7 +263,7 @@ pub(super) fn animal_move(
     o: &p::CharacterMove,
     from: i64,
     ch: &mut Changes,
-) -> Result<(), ErrorInfo> {
+) -> Result<i64, ErrorInfo> {
     let id = &o.character;
     let Some(pre) = prefix(scene, id) else {
         return Err(invalid(cx, "character", id, "is no animal"));
@@ -460,7 +468,7 @@ pub(super) fn animal_move(
         yaw.sin(),
         yaw.cos()
     ));
-    Ok(())
+    Ok(from + moved.frames.len() as i64 - 1)
 }
 
 /// Every point of the skins on these joints, and the joint that holds it most.

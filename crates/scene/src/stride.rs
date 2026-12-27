@@ -775,7 +775,7 @@ fn footing(first: Print, swings: &[Swing], t: f64, dt: f64) -> Footing {
 }
 
 /// The turn that takes one bone and its hinge to another.
-fn carried(from: (DVec3, DVec3), to: (DVec3, DVec3)) -> DQuat {
+pub(crate) fn carried(from: (DVec3, DVec3), to: (DVec3, DVec3)) -> DQuat {
     let frame = |(bone, hinge): (DVec3, DVec3)| {
         let x = bone.normalize_or(DVec3::NEG_Y);
         let y = (hinge - x * x.dot(hinge)).normalize_or(x.any_orthonormal_vector());

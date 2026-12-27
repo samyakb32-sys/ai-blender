@@ -1013,6 +1013,42 @@ keyframes:
 - Not covered: likeness to a breed, face shapes, `character.play` and `character.hold`, and gaits for
   four-legged characters from elsewhere. An animal is 5 to 18 MB in a GLB, mostly fur.
 
+### Creatures of your own
+
+![A dragon takes off, flies over a snake and a giant spider and lands beside them](docs/images/creatures.gif)
+*`examples/creatures.jsonl`: one `creature.create` and one `character.move` for each*
+
+![A trunked animal, a yeti, a one-eyed alien, a four-armed goblin, a furry griffin and a beetle](docs/images/creature_zoo.jpg)
+*The same file: six invented ones, each a single command*
+
+```json
+{"op":"creature.create","id":"smok","kind":"dragon","on":"land"},
+{"op":"character.move","character":"smok","on":"land","steps":[
+  {"kind":"walk","seconds":1},{"kind":"fly","to":[[-2,3,2],[6,0,4]]},{"kind":"stand"}]},
+{"op":"creature.create","id":"yeti","kind":"troll","skin":"fur","color":"#dfe6ee","height":2.6},
+{"op":"creature.create","id":"ele","kind":"troll","legs":4,"skin":"leather","ears":2,"limbs":[
+  {"name":"trunk","on":"head","points":[[0,0,0.2,0.13],[0,-0.7,0.5,0.07],[0,-1,0.65,0.05]]}]}
+```
+
+- `kind` is only what it starts from: `dragon`, `wyvern`, `dinosaur`, `lizard`, `alien`, `troll`, `spider`,
+  `serpent`. Everything can be changed: `height` in metres, `legs` (0, 2, 4, 6, 8), `arms` (0, 2, 4), `upright`;
+  lengths and sizes against the usual 1: `leg_length`, `arm_length`, `body_length`, `bulk`, `rump`, `neck`, `neck_deg`,
+  `tail`, `head`, `muzzle`, `brow`, `eyes` (0 to 8), `eye_size`, `pupil`, `teeth`, `ears`, `horns`, `horn_length`, `spikes`,
+  `claws`, `wings`, `wings_open`; `skin` (`smooth`, `scales`, `leather`, `fur` with its length `fur`), `stripes`, `spots`, and a
+  colour for each (`color` alone sets matching ones); `suit_color` dresses it.
+- `limbs` adds what is missing: trunks, tusks, feelers, tentacles, crests. Each is a line of points
+  `[x, y, z, radius]` measured from the joint it grows `on`; it melts into the body and gets joints.
+  One that begins off the body is warned about.
+- The body is one smooth skin over a skeleton. The mouth is cut open, with teeth and a tongue, and
+  `character.speak` moves it (those with six or eight legs have none). Parts: `smok_body`, `_eyes`, `_horn`, `_wings`, `_fur`, `_mouth`.
+- `character.move`: two and four legs `walk` and `run` like people and animals, and a tail swings along. Six and
+  eight legs crawl, no legs slither along their own track. With wings they `fly` to points in the air,
+  through several, or on the spot (`speed` 0); they take off, bank, glide and land where the way ends on the ground.
+  With `on`, heights in `to` count from the ground there.
+- Not covered: feathers, several heads, face shapes, hands that hold things, bodies that bump into each
+  other. A creature takes a few seconds to make and is 7 to 9 MB
+  in a GLB, one with fur about 22 (`fur` 0 leaves it a picture).
+
 ### Ready-made furniture, vehicles and buildings
 
 ![A taxi drives past a house, a shop and flats with lit windows at dusk](docs/images/street.gif)

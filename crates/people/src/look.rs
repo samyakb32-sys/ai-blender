@@ -22,6 +22,17 @@ pub enum Surface {
     Beast { iris: Color, pupil: Pupil },
     /// Short hair, by [`hide`].
     Hide { shine: f64 },
+    /// By [`scales`] or [`leather`].
+    Covered(Cover),
+}
+
+/// What the skin of a creature is like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    Scales,
+    /// Thick skin with wrinkles.
+    Leather,
+    Fur,
 }
 
 /// The shape of the hole in an eye.
@@ -356,7 +367,12 @@ pub fn beast_eye(iris: Color, pupil: Pupil) -> Picture {
         let warm = blend(iris, [iris[0] * 1.25, iris[1] * 0.95, iris[2] * 0.7], near);
         let mut c = warm.map(|v| v * light.max(0.08) + 0.0015);
         c = blend(c, [0.002; 3], step(1.12, 0.94, hole));
-        let white = blend([0.32, 0.24, 0.19], [0.10, 0.06, 0.05], step(rim, 95.0, a));
+        let white = if iris.iter().sum::<f64>() < 0.05 {
+            // Black all over.
+            iris
+        } else {
+            blend([0.32, 0.24, 0.19], [0.10, 0.06, 0.05], step(rim, 95.0, a))
+        };
         c = blend(c, white, step(rim - 1.0, rim + 5.0, a));
         // The lid above keeps light off.
         let shade = 1.0 - 0.40 * step(0.1, 1.0, -(turn.sin())) * step(8.0, 40.0, a);
@@ -415,6 +431,72 @@ pub fn hide() -> [Picture; 2] {
         bytes,
     };
     [of(color), of(bumps(&high, N, 0.55, 0.25))]
+}
+
+/// Rows of round scales, each over the root of the next, their tips down the picture; repeats.
+/// How bright, and bumps.
+pub fn scales() -> [Picture; 2] {
+    const N: usize = 512;
+    const ROWS: i64 = 16;
+    let mut high = Vec::with_capacity(N * N);
+    let mut color = Vec::with_capacity(N * N * 3);
+    for i in 0..N * N {
+        let p = DVec2::new((i % N) as f64 + 0.5, (i / N) as f64 + 0.5) / N as f64;
+        let q = p * ROWS as f64;
+        let row = q.y.floor() as i64;
+        let (mut h, mut c) = (0.0, 0.45);
+        // The one that begins furthest up lies on top.
+        'all: for j in row - 2..=row {
+            let shift = if j.rem_euclid(2) == 0 { 0.0 } else { 0.5 };
+            let k = (q.x - shift).floor() as i64;
+            for k in [k, k - 1, k + 1] {
+                let mid = k as f64 + shift + 0.5;
+                let (x, y) = ((q.x - mid) / 0.60, q.y - j as f64);
+                let end = 1.55 * (1.0 - x.abs().powf(2.2)).max(0.0).sqrt();
+                if y < 0.0 || y > end || x.abs() > 1.0 {
+                    continue;
+                }
+                let edge = ((end - y) / 0.28).min(1.0).powf(0.6);
+                let keel = 0.10 * (1.0 - (x / 0.22).powi(2)).max(0.0);
+                h = edge * (0.45 + 0.40 * y / 1.55 + 0.15 * (1.0 - x * x) + keel);
+                let own = random([k.rem_euclid(ROWS), j.rem_euclid(ROWS), 5], 7);
+                c = (0.74 + 0.26 * own) * (0.55 + 0.45 * edge);
+                break 'all;
+            }
+        }
+        high.push(h);
+        color.extend([srgb(c); 3]);
+    }
+    let of = |bytes| Picture {
+        wide: N as u32,
+        channels: 3,
+        bytes,
+    };
+    [of(color), of(bumps(&high, N, 2.6, 2.6))]
+}
+
+/// Thick skin: folds that meet in a net, finer ones between; repeats. How bright, and bumps.
+pub fn leather() -> [Picture; 2] {
+    const N: usize = 512;
+    let mut high = Vec::with_capacity(N * N);
+    let mut color = Vec::with_capacity(N * N * 3);
+    for i in 0..N * N {
+        let p = DVec2::new((i % N) as f64 + 0.5, (i / N) as f64 + 0.5) / N as f64;
+        let warp = noise((p * 6.0).extend(0.0), 11, Some([6, 6, 1]));
+        let (a, b) = cells(p + DVec2::splat(0.02 * warp), 14, 4);
+        let (c, d) = cells(p, 41, 5);
+        let fold = ((b - a) / 0.30).clamp(0.0, 1.0).sqrt();
+        let fine = ((d - c) / 0.40).clamp(0.0, 1.0);
+        let h = 0.72 * fold + 0.24 * fine * fold + 0.08 * warp;
+        high.push(h);
+        color.extend([srgb(0.66 + 0.30 * fold + 0.05 * warp); 3]);
+    }
+    let of = |bytes| Picture {
+        wide: N as u32,
+        channels: 3,
+        bytes,
+    };
+    [of(color), of(bumps(&high, N, 1.9, 1.9))]
 }
 
 #[cfg(test)]

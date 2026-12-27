@@ -286,17 +286,17 @@ pub(in crate::ops) fn character_create(
 }
 
 /// Joints and skins as they come out of `engine3d_people`.
-struct Made {
-    joints: Vec<people::Joint>,
-    parts: Vec<people::Part>,
+pub(super) struct Made {
+    pub(super) joints: Vec<people::Joint>,
+    pub(super) parts: Vec<people::Part>,
     /// How much higher the first joint is when standing at ease.
-    lift: f64,
+    pub(super) lift: f64,
     /// Stays in the pose the skin was made in.
-    as_made: bool,
+    pub(super) as_made: bool,
 }
 
 /// Adds a group with a skeleton and skinned meshes to the scene. `face`: weights of shapes.
-fn place(
+pub(super) fn place(
     scene: &mut Scene,
     cx: &Ctx,
     base: &str,
@@ -435,7 +435,8 @@ fn place(
                 material.finish.sheen = [shine; 3];
                 material.finish.sheen_roughness = 0.45;
             }
-            people::Surface::Eyes { .. }
+            people::Surface::Covered(_)
+            | people::Surface::Eyes { .. }
             | people::Surface::Beast { .. }
             | people::Surface::Plain => {}
         }
@@ -503,6 +504,17 @@ fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsse
         }
         Surface::Hide { .. } => {
             let [color, bump] = HIDE.get_or_init(|| look::hide().map(made)).clone();
+            vec![("base_color", "_color", color), ("normal", "_bump", bump)]
+        }
+        Surface::Covered(of) => {
+            static SCALES: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+            static LEATHER: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+            let of = match of {
+                look::Cover::Scales => SCALES.get_or_init(|| look::scales().map(made)),
+                look::Cover::Leather => LEATHER.get_or_init(|| look::leather().map(made)),
+                look::Cover::Fur => HIDE.get_or_init(|| look::hide().map(made)),
+            };
+            let [color, bump] = of.clone();
             vec![("base_color", "_color", color), ("normal", "_bump", bump)]
         }
         Surface::Beast { iris, pupil } => {

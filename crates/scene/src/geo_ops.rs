@@ -30,6 +30,8 @@ mod beast_ops;
 pub(super) mod break_ops;
 #[path = "copy_ops.rs"]
 pub(super) mod copy_ops;
+#[path = "creature_ops.rs"]
+pub(super) mod creature_ops;
 #[path = "decal_ops.rs"]
 pub(super) mod decal_ops;
 #[path = "draw_ops.rs"]
@@ -72,6 +74,8 @@ pub(super) mod person_ops;
 pub(super) mod physics_ops;
 #[path = "play_ops.rs"]
 pub(super) mod play_ops;
+#[path = "roam_ops.rs"]
+mod roam_ops;
 #[path = "rope_ops.rs"]
 pub mod rope_ops;
 #[path = "shape_ops.rs"]

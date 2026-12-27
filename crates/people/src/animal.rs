@@ -3,6 +3,8 @@
 //!
 //! Built standing, looking along +Z with their left at +X; the ground is y = 0.
 
+#[path = "creature.rs"]
+pub mod creature;
 #[path = "features.rs"]
 mod features;
 
@@ -100,6 +102,10 @@ struct Build {
     tail_r: [f64; 2],
     tail_down: [f64; 2],
     eye: f64,
+    /// How long the teeth are: 1 as usual, 0 none.
+    teeth: f64,
+    /// How thick the line of the lips is.
+    lip: f64,
     /// Length of the fur on the back and on the tail.
     fur: [f64; 2],
     color: Color,
@@ -141,6 +147,8 @@ fn build(kind: Kind) -> Build {
         tail_r: [0.04, 0.018],
         tail_down: [35.0, -10.0],
         eye: 0.024,
+        teeth: 1.0,
+        lip: 0.010,
         fur: [0.026, 0.045],
         color: [0.62, 0.36, 0.13],
         second: [0.82, 0.66, 0.44],
@@ -267,6 +275,8 @@ fn build(kind: Kind) -> Build {
             tail_r: [0.022, 0.014],
             tail_down: [70.0, 89.0],
             eye: 0.018,
+            teeth: 1.0,
+            lip: 0.010,
             fur: [0.0, 0.0],
             color: [0.018, 0.015, 0.014],
             second: [0.80, 0.77, 0.72],
@@ -801,7 +811,7 @@ pub fn animal(look: &Look) -> Animal {
         tail: line,
         mane,
     };
-    coat.fur(&mesh, &weights, ahead, bald);
+    coat.fur(&mesh, &weights, ahead, bald, None);
     coat.tufts(&tufts);
     if look.fur > 0.0 {
         features::whiskers(&m, &b, look, &from, head, &mut coat.sheet);
@@ -824,7 +834,7 @@ pub fn animal(look: &Look) -> Animal {
     const LEGS: [&str; 6] = ["elbow", "wrist", "paw", "knee", "hock", "foot"];
     let legs = |i: u32| LEGS.iter().any(|l| name(i).starts_with(l));
     let skull = |i: u32| ["head", "jaw"].contains(&name(i));
-    features::lay_hair(&mut mesh, legs, skull, ahead);
+    features::lay_hair(&mut mesh, legs, skull, ahead, 0.075);
     let mut parts = vec![Part {
         name: "body",
         weights,
@@ -907,7 +917,7 @@ fn lips(m: &Model, b: &Build, look: &Look, from: From) -> Vec<(DVec3, f64)> {
         let way = ahead * turn.cos() + DVec3::X * turn.sin();
         let curl = 0.10 * step(0.6, 1.0, t) + 0.20 * step(0.25, 0.0, t);
         let at = m.surface(c, way + up * (low + curl));
-        let thick = (if b.hoof { 0.018 } else { 0.010 } * s).max(0.0007);
+        let thick = (if b.hoof { 0.018 } else { b.lip } * s).max(0.0007);
         let at = at + m.out(at).0 * thick * 0.4;
         (at, thick * (1.0 - 0.7 * step(0.6, 1.0, t)))
     };
@@ -977,7 +987,11 @@ fn mouth(m: &mut Model, b: &Build, lips: &Lips, line: &[(DVec3, f64)], sides: &S
         }
     }
     let ivory = |t: f64| blend([0.62, 0.52, 0.36], [0.78, 0.73, 0.62], t);
+    if b.teeth <= 0.0 {
+        return;
+    }
     for [back, out, tall, thick, way] in teeth {
+        let tall = tall * b.teeth;
         let a = front - back * long;
         for x in [1.0, -1.0] {
             // Behind the lips, however the front of the muzzle is shaped.
@@ -1103,6 +1117,17 @@ struct Coat<'a> {
     mane: Color,
 }
 
+/// How the fur of a creature of one's own differs from that of an animal.
+struct Pelt {
+    locks: usize,
+    /// How wide a lock is against an animal's.
+    wide: f64,
+    /// 0 with a level back, 1 upright.
+    upright: f64,
+    /// No fur on these joints.
+    bare: Vec<bool>,
+}
+
 impl Coat<'_> {
     fn rnd(&self, k: usize, n: i64) -> f64 {
         random([k as i64, n, 29], self.look.seed)
@@ -1153,7 +1178,14 @@ impl Coat<'_> {
         );
     }
 
-    fn fur(&mut self, mesh: &Mesh, weights: &[Weights], ahead: DVec3, bald: impl Fn(DVec3) -> f64) {
+    fn fur(
+        &mut self,
+        mesh: &Mesh,
+        weights: &[Weights],
+        ahead: DVec3,
+        bald: impl Fn(DVec3) -> f64,
+        pelt: Option<Pelt>,
+    ) {
         let [back, _] = self.b.fur.map(|v| v * self.look.fur);
         // Shorter than this, the picture of the skin shows it better.
         if back < 0.02 || mesh.faces.is_empty() {
@@ -1170,6 +1202,20 @@ impl Coat<'_> {
                 let on = next.map_or(DVec3::NEG_Y, |n| (n.at - j.at).normalize_or(DVec3::NEG_Y));
                 let name = j.name.as_str();
                 let part = name.split('_').next().unwrap_or(name);
+                if let Some(pelt) = &pelt {
+                    let down = DVec3::new(0.0, -0.4 - pelt.upright, pelt.upright - 1.0);
+                    match part {
+                        _ if pelt.bare[k] => return (DVec3::NEG_Y, 0.0),
+                        "hips" | "spine" | "chest" => return (down, 1.0),
+                        "hand" | "palm" | "foot" => return (on, 0.3),
+                        "finger" | "toe" | "tip" => return (on, 0.0),
+                        "hip" => return (DVec3::new(0.0, -1.0, -0.45), 0.85),
+                        "elbow" | "knee" if pelt.upright > 0.5 => return (on, 0.8),
+                        "head" | "jaw" | "neck" | "tail" | "shoulder" | "arm" | "thigh"
+                        | "elbow" | "knee" | "wrist" | "hock" | "paw" => {}
+                        _ => return (on, 0.45),
+                    }
+                }
                 match part {
                     "head" => (-ahead, 0.42),
                     "jaw" => (-ahead + DVec3::NEG_Y * 0.3, 0.4),
@@ -1196,8 +1242,8 @@ impl Coat<'_> {
             sum
         });
         let sums: Vec<f64> = sums.collect();
-        const LOCKS: usize = 15000;
-        for k in 0..LOCKS {
+        let (locks, wide) = pelt.map_or((15000, 1.0), |p| (p.locks, p.wide));
+        for k in 0..locks {
             let r = self.rnd(k, 0) * sum;
             let f = &mesh.faces[sums.partition_point(|s| *s <= r).min(sums.len() - 1)];
             let n = f.indices.len();
@@ -1228,7 +1274,7 @@ impl Coat<'_> {
             }
             let tone = 0.90 + 0.22 * self.rnd(k, 14);
             let color = (c * tone).as_vec3().to_array();
-            let half = (long * 0.20).clamp(0.0030, 0.011);
+            let half = (long * 0.20).clamp(0.0030, 0.011 * wide);
             let first = (along + out * 0.16).normalize();
             self.grow(
                 p - out * 0.002,

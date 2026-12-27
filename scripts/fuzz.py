@@ -159,6 +159,12 @@ START = [
     {"op": "character.move", "character": "w_hips", "steps": [{"kind": "walk", "to": [6, 0, 4]}, {"kind": "stand", "look": "n_0"}, {"kind": "walk", "to": "pair"}]},
     {"op": "character.create", "id": "eve", "at": [9, 0, 0], "facing_deg": 30, "sex": "female", "age": 40, "height": 1.7, "weight": 0.2, "muscle": 0.1, "features": "mixed", "skin": 0.4, "hair": "short", "hair_color": [0.1, 0.05, 0.02], "beard": "none", "top": "shirt", "bottom": "skirt", "shoes": "boots", "face": {"smile": 0.5}, "seed": 3},
     {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "stripes": 0.5, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
+    {"op": "creature.create", "id": "smok", "kind": "dragon", "at": [24, 0, 0], "facing_deg": 30, "height": 1.5, "legs": 2, "arms": 2, "upright": 0.4, "leg_length": 1.2, "arm_length": 0.8, "body_length": 1.1, "bulk": 0.9, "rump": 1.2, "neck": 1.5, "neck_deg": 50, "tail": 1.2, "head": 0.9, "muzzle": 0.8, "brow": 0.5, "eyes": 3, "eye_size": 1.2, "pupil": "slit", "teeth": 0.5, "ears": 0.5, "horns": 2, "horn_length": 1.1, "spikes": 0.8, "claws": 0.5, "wings": 0.8, "wings_open": 0.5, "skin": "fur", "fur": 0.4, "color": [0.4, 0.1, 0.1], "belly_color": [0.6, 0.5, 0.3], "second_color": [0.1, 0, 0], "stripes": 0.3, "spots": 0.2, "eye_color": [0.8, 0.6, 0], "horn_color": [0.8, 0.8, 0.7], "wing_color": [0.5, 0.2, 0.1], "seed": 6, "limbs": [{"name": "feeler", "on": "head", "points": [[0.05, 0.1, 0, 0.03], [0.2, 0.4, 0, 0.02]], "mirror": True, "color": [0.1, 0.1, 0.1]}]},
+    {"op": "character.move", "character": "smok", "steps": [{"kind": "walk", "seconds": 0.5}, {"kind": "fly", "to": [[24, 2, 4], [26, 0, 7]], "speed": 4, "look": [0, 0, 0]}, {"kind": "stand", "seconds": 0.5, "face": [0, 0, 0]}]},
+    {"op": "creature.create", "id": "spin", "kind": "spider", "at": [30, 0, 0]},
+    {"op": "character.move", "character": "spin", "steps": [{"kind": "run", "to": [30, 0, 1]}]},
+    {"op": "creature.create", "id": "viper", "kind": "serpent", "at": [34, 0, 0]},
+    {"op": "character.move", "character": "viper", "steps": [{"kind": "walk", "to": [34, 0, 1], "speed": 0.5}]},
     {"op": "model.svg", "id": "badge", "svg": SVG, "without": ["background"], "width": 0.5, "depth": 0.05, "raise": 0.01, "bevel": 0.004, "at": [0, 3, 0], "facing_deg": 20},
     {"op": "drawing.create", "id": "note", "at": [0, 4, 0], "facing_deg": 10, "tilt_deg": 20, "pen": "chalk", "color": [0.9, 0.8, 0.7], "line_width": 0.01, "shake": 0.5, "from": 0, "to": 10, "redraw": 8, "redraw_to": 12, "strokes": [
         {"text": "Hi", "size": 0.1, "align": "left", "at": [0.1, 0.2], "width": 0.01}, {"points": [[0, 0], [0.2, 0.1], [0.3, 0]], "smooth": True, "closed": False, "arrow": True, "color": [1, 0, 0], "erase": 9},
@@ -214,7 +220,7 @@ def without(ops, words):
 
 # People, animals and houses take seconds to write: most rounds go without them, so that there is
 # time for more edits.
-LIGHT = without(START, ["eve", "rex", "taxi", "home", "cape"])
+LIGHT = without(START, ["eve", "rex", "taxi", "home", "cape", "smok", "spin", "viper"])
 SOURCE = [
     {"op": "mesh.box", "id": "b"},
     {"op": "mesh.cylinder", "id": "c", "rings": 3, "segments": 6},

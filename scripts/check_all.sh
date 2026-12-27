@@ -65,6 +65,7 @@ run example_character example examples/character.jsonl INVALID_VALUE
 run example_wave example examples/wave.jsonl INVALID_VALUE
 run example_follow example examples/follow.jsonl INVALID_VALUE
 run example_animals example examples/animals.jsonl INVALID_VALUE
+run example_creatures example examples/creatures.jsonl INVALID_VALUE
 run example_models example examples/models.jsonl INVALID_VALUE
 run example_terrace example examples/terrace.jsonl DUPLICATE_ID
 run example_cafe_front example examples/cafe_front.jsonl INVALID_VALUE

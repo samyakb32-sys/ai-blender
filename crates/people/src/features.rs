@@ -63,7 +63,7 @@ fn opening(kind: Kind, a: f64) -> f64 {
 }
 
 /// The eyeballs, painted by [`crate::look::beast_eye`].
-pub fn eyeballs(eyes: &[Gaze; 2], kind: Kind, iris: Color, joint: usize) -> Part {
+pub fn eyeballs(eyes: &[Gaze], kind: Kind, iris: Color, joint: usize) -> Part {
     const ROUND: usize = 28;
     const RINGS: usize = 14;
     let mut out = Sheet::default();
@@ -143,7 +143,7 @@ impl Graft {
 }
 
 /// Skin over the eyeballs, open in the shape of the eye, with a dark edge.
-pub fn lids(eyes: &[Gaze; 2], kind: Kind, joint: usize, coat: impl Fn(DVec3) -> [f32; 3]) -> Graft {
+pub fn lids(eyes: &[Gaze], kind: Kind, joint: usize, coat: impl Fn(DVec3) -> [f32; 3]) -> Graft {
     const ROUND: usize = 40;
     let mut out = Graft::default();
     let dark = Vec3::new(0.012, 0.009, 0.008);
@@ -538,8 +538,8 @@ pub fn lay_hair(
     legs: impl Fn(u32) -> bool,
     head: impl Fn(u32) -> bool,
     ahead: DVec3,
+    tile: f64,
 ) {
-    const TILE: f64 = 0.075;
     let at = |i: u32| DVec3::from_array(mesh.positions[i as usize]);
     let uvs: Vec<Vec<[f32; 2]>> = (0..mesh.faces.len())
         .map(|k| {
@@ -570,8 +570,8 @@ pub fn lay_hair(
             f.iter()
                 .map(|i| {
                     [
-                        (at(*i).dot(across) / TILE) as f32,
-                        (at(*i).dot(flow) / TILE) as f32,
+                        (at(*i).dot(across) / tile) as f32,
+                        (at(*i).dot(flow) / tile) as f32,
                     ]
                 })
                 .collect()

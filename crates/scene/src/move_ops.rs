@@ -135,13 +135,17 @@ impl Rig<'_> {
     fn ends(&self, far: impl Fn(DVec3) -> f64) -> [Option<String>; 2] {
         // `.._end` marks where the last bone ends; nothing turns there.
         let tip = |id: &String| id.to_lowercase().ends_with("_end");
+        let other = |id: &String| {
+            let not = ["wing", "tail", "head", "jaw", "ear", "horn"];
+            self.words(id).iter().any(|w| not.contains(&w.as_str()))
+        };
         let mut leaves: Vec<&String> = self
             .joints
             .iter()
             .filter(|id| {
                 let mut below = self.scene.nodes[*id].children.iter();
                 let last = !below.any(|c| self.joints.contains(c) && !tip(c));
-                last && !tip(id) && self.line(id).len() > 2
+                last && !tip(id) && !other(id) && self.line(id).len() > 2
             })
             .collect();
         leaves.sort_by(|a, b| far(self.at(b)).total_cmp(&far(self.at(a))));
@@ -470,6 +474,14 @@ fn plan(
             }
         };
         let act = match s.kind {
+            MoveKind::Fly => {
+                return Err(invalid(
+                    cx,
+                    &field("kind"),
+                    id,
+                    "it has no wings to fly with",
+                ));
+            }
             MoveKind::Trot | MoveKind::Lie => {
                 let m = format!("only animals {kind}");
                 return Err(invalid(cx, &field("kind"), id, m).with_hint(
@@ -998,8 +1010,50 @@ pub fn character_move(
         return Err(invalid(cx, "from", id, "must be within a million frames"));
     }
 
+    // What flies does so by itself; what comes before and after goes on from there.
+    let flies = |s: &p::MoveStep| s.kind == p::MoveKind::Fly;
+    if o.steps.iter().any(flies) {
+        let Some(pre) = super::roam_ops::wings(scene, id) else {
+            let i = o.steps.iter().position(flies).unwrap_or(0);
+            let m = format!("'{id}' has no wings to fly with");
+            return Err(invalid(cx, &format!("steps/{i}/kind"), id, m)
+                .with_hint("creature.create makes creatures with `wings`: a dragon has them."));
+        };
+        let (mut from, mut begin) = (from, 0);
+        for part in o.steps.chunk_by(|a, b| flies(a) == flies(b)) {
+            let own = p::CharacterMove {
+                steps: part.to_vec(),
+                from: Some(from),
+                ..o.clone()
+            };
+            let of: Vec<usize> = (begin..begin + part.len()).collect();
+            let end = if flies(&part[0]) {
+                super::roam_ops::roam(scene, cx, &own, from, (pre.clone(), None), ch)
+            } else {
+                on_foot(scene, cx, &own, from, ch)
+            };
+            from = end.map_err(|e| super::spot_ops::as_asked(e, &of))?;
+            begin += part.len();
+        }
+        return Ok(());
+    }
+    on_foot(scene, cx, o, from, ch).map(|_| ())
+}
+
+/// Everything but flying. The last frame of it.
+fn on_foot(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::CharacterMove,
+    from: i64,
+    ch: &mut Changes,
+) -> Result<i64, ErrorInfo> {
+    let id = &o.character;
     if super::beast_ops::is_one(scene, id) {
         return super::beast_ops::animal_move(scene, cx, o, from, ch);
+    }
+    if let Some((pre, sort)) = super::roam_ops::sort(scene, id) {
+        return super::roam_ops::roam(scene, cx, o, from, (pre, Some(sort)), ch);
     }
     let found = find(scene, cx, id, o.joints.as_ref())?;
     let begin = now(scene, cx, id, &found, from)?;
@@ -1062,6 +1116,7 @@ pub fn character_move(
         shift.as_deref(),
         ch,
     )?;
+    super::roam_ops::tail(scene, cx, &found.joints, from, &moved.frames, ch)?;
     if o.steps.iter().any(|s| s.kind == p::MoveKind::Sit) && o.in_place != Some(true) {
         let to = from + moved.frames.len() as i64 - 1;
         super::hold_ops::hands_on_tables(scene, cx, id, &found, (from, to), ch)?;
@@ -1086,7 +1141,7 @@ pub fn character_move(
         yaw.sin(),
         yaw.cos()
     ));
-    Ok(())
+    Ok(from + moved.frames.len() as i64 - 1)
 }
 
 /// The turn of a joint from the pose it was built in, that pose looking along +Z.

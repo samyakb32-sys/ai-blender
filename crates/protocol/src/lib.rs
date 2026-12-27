@@ -194,6 +194,8 @@ pub enum Op {
     HouseCreate(HouseCreate),
     #[serde(rename = "animal.create")]
     AnimalCreate(AnimalCreate),
+    #[serde(rename = "creature.create")]
+    CreatureCreate(Box<CreatureCreate>),
     #[serde(rename = "character.create")]
     CharacterCreate(CharacterCreate),
     #[serde(rename = "character.move")]
@@ -334,6 +336,7 @@ impl Op {
             Op::ModelCreate(_) => "model.create",
             Op::HouseCreate(_) => "house.create",
             Op::AnimalCreate(_) => "animal.create",
+            Op::CreatureCreate(_) => "creature.create",
             Op::CharacterCreate(_) => "character.create",
             Op::CharacterMove(_) => "character.move",
             Op::CharacterSpeak(_) => "character.speak",
@@ -4169,6 +4172,212 @@ pub struct AnimalCreate {
     pub seed: Option<u64>,
 }
 
+/// What a creature starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatureKind {
+    /// Four legs, wings, horns.
+    Dragon,
+    /// Two legs and wings.
+    Wyvern,
+    /// Two legs, small arms, a heavy tail and a large head.
+    Dinosaur,
+    Lizard,
+    /// Thin, upright, with a large head and large black eyes.
+    Alien,
+    /// Broad, with long arms and ears.
+    Troll,
+    /// Eight legs, eight eyes.
+    Spider,
+    /// No legs.
+    Serpent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatureSkin {
+    Smooth,
+    Scales,
+    /// Thick and wrinkled.
+    Leather,
+    /// Short hair.
+    Fur,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pupil {
+    Round,
+    /// Upright, as of cats and snakes.
+    Slit,
+    /// Lying, as of goats.
+    Bar,
+}
+
+/// A limb of one's own, round and as thick as its points say.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatureLimb {
+    /// Its joints become `{id}_{name}_1`, `{id}_{name}_2` ...; mirrored `{id}_{name}_1_l` and `_r`.
+    pub name: String,
+    /// The joint it grows on, without the creature's id: `head`, `chest`, `hips`, `spine`,
+    /// `tail_3` ... Default `head`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// 2 to 16 points `[x, y, z, radius]` from its root to its end, in metres from that joint: x to
+    /// its left, y up, z ahead. The first is best inside the body: near [0, 0, 0].
+    pub points: Vec<[f64; 4]>,
+    /// Makes the same on the other side. Default false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
+    /// Linear colour. Default that of the skin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+}
+
+/// A creature of one's own in one command: a body with as many legs, arms, wings, eyes, horns as
+/// asked for, in one smooth skin over a skeleton, with a mouth that opens. `character.move` makes
+/// it walk, run, crawl, slither and fly. Makes a group `id`, joints (`{id}_hips`, `{id}_chest`,
+/// `{id}_head`, `{id}_jaw`, `{id}_tail_1` ...) and skinned meshes `{id}_body`, `{id}_eyes`,
+/// `{id}_horn` (horns, claws, teeth), `{id}_wings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatureCreate {
+    pub id: String,
+    /// What it starts from: every length, colour and extra not given here is as usual for this kind.
+    /// Default dragon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CreatureKind>,
+    /// Where it stands, default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Stands it on these nodes, such as a terrain; the y in `at` is then above them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Names>,
+    /// Which way it faces, in degrees about Y: 0 (default) is +Z, 90 is +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// Metres from the ground to the highest point of body or head (horns, spikes and wings not
+    /// counted). The rest grows with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// 0 (a snake), 2, 4, 6 or 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legs: Option<u32>,
+    /// 0, 2 or 4. Only with two legs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arms: Option<u32>,
+    /// With two legs: 0 the back is level like a bird's, 1 upright like a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upright: Option<f64>,
+    /// How long the legs are: 1 as usual. The same for the next lengths and sizes, 0.3 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg_length: Option<f64>,
+    /// How long the arms are, 0.3 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm_length: Option<f64>,
+    /// How long the trunk is, 0.3 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_length: Option<f64>,
+    /// How thick body and limbs are, 0.3 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<f64>,
+    /// How thick it is at the hips against the chest, 0.4 to 3: 2 gives a spider its abdomen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rump: Option<f64>,
+    /// Length of the neck, 0 (none) to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<f64>,
+    /// How steeply the neck rises, 0 (level) to 90 degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck_deg: Option<f64>,
+    /// Length of the tail, 0 (none) to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<f64>,
+    /// Size of the head, 0.4 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<f64>,
+    /// Length of the muzzle: 0 a flat face, 1 as a dragon, up to 2.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muzzle: Option<f64>,
+    /// Ridges over the eyes that make it look angry, 0 to 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brow: Option<f64>,
+    /// How many eyes, 0 to 8. An odd one sits in the middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes: Option<u32>,
+    /// Size of the eyes, 0.3 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_size: Option<f64>,
+    /// Shape of the pupils.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pupil: Option<Pupil>,
+    /// Length of the teeth, 0 (none) to 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teeth: Option<f64>,
+    /// Size of pointed ears, 0 (none) to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ears: Option<f64>,
+    /// How many horns, 0 to 6. An odd one sits in the middle of the forehead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horns: Option<u32>,
+    /// Length of the horns, 0.2 to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horn_length: Option<f64>,
+    /// Size of the plates down its back, 0 (none) to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spikes: Option<f64>,
+    /// Length of the claws, 0 (none) to 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claws: Option<f64>,
+    /// Size of the wings, 0 (none) to 3. They hang on joints `{id}_wing_l`, `{id}_wing_fore_l`,
+    /// `{id}_wing_fan_l` and four fingers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wings: Option<f64>,
+    /// How far the wings are open as it stands: 0 folded, 1 spread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wings_open: Option<f64>,
+    /// What its skin is like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<CreatureSkin>,
+    /// Length of the hair with `skin` `fur`: 1 as usual, up to 3; 0 is a short coat, only a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fur: Option<f64>,
+    /// Linear colour of the skin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Linear colour of belly and throat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub belly_color: Option<[f64; 3]>,
+    /// Linear colour of stripes and spots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_color: Option<[f64; 3]>,
+    /// How strong stripes across its back are, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stripes: Option<f64>,
+    /// How much of it is covered with spots, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spots: Option<f64>,
+    /// Linear colour of the iris; black gives the eyes of a shark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_color: Option<[f64; 3]>,
+    /// Linear colour of horns, claws and spikes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horn_color: Option<[f64; 3]>,
+    /// Linear colour of the skin of the wings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing_color: Option<[f64; 3]>,
+    /// Linear colour of a suit it wears all over but for head, hands and feet. An alien has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suit_color: Option<[f64; 3]>,
+    /// Limbs of one's own that grow smoothly out of it: a trunk, feelers, tentacles, a hump, a crest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limbs: Option<Vec<CreatureLimb>>,
+    /// Where the spots and stripes are. Default: from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
@@ -5179,8 +5388,8 @@ pub enum ShoeKind {
     Barefoot,
 }
 
-/// Make a two-legged character walk, run, jump, sit, stand and wave: whole-body keyframes from
-/// a list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow
+/// Make a character, an animal or a creature walk, run, jump, sit, stand, fly ...: whole-body
+/// keyframes from a list of steps. Feet do not slide. The skeleton is found by itself; sizes and speeds follow
 /// from its legs. It goes on from where the character is at `from`. The response `notes` tell
 /// the frames of each step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -5452,6 +5661,11 @@ pub enum MoveKind {
     Sit,
     /// Animals only: on the ground for `seconds` (default 2).
     Lie,
+    /// With wings only (a dragon of creature.create): to a point in the air or on the ground, or
+    /// through several, or straight ahead for `seconds`; with speed 0 it hovers. It takes off
+    /// from the ground, and lands where the way ends on it. With `on`, heights in `to` count from
+    /// the ground there: 0 lands.
+    Fly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -5509,7 +5723,8 @@ pub struct MoveStep {
     /// A horse of 1.6 m: 1.6 walking, 3.9 trotting, 7.1 galloping; a dog of 0.56 m: 0.9, 2.3, 4.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
-    /// Of a jump, in metres. Default a third of the leg, more for a long one.
+    /// Of a jump, in metres. Default a third of the leg, more for a long one. Of a flight: how
+    /// far above the straight way it rises in between; without `to`, how far up it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     /// Stand, jump, sit: turn towards this point or node first.
@@ -8578,6 +8793,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "model.create" => {
             r#"{"op":"model.create","id":"seat","kind":"chair","at":[0,0,1],"facing_deg":180}"#
         }
+        "creature.create" => {
+            r#"{"op":"creature.create","id":"drake","kind":"dragon","height":3,"color":[0.05,0.2,0.08],"horns":2}"#
+        }
         "animal.create" => r#"{"op":"animal.create","id":"rex","kind":"dog","at":[1,0,0]}"#,
         "character.create" => {
             r#"{"op":"character.create","id":"mia","sex":"female","age":30,"hair":"bob","top":"sweater","bottom":"trousers","face":{"smile":0.5}}"#
@@ -8769,8 +8987,12 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "doodle.create" => "drawing.create",
         "animal" | "animal.add" | "animal.make" | "character.animal" | "mesh.animal"
         | "animal.dog" | "animal.cat" | "animal.fox" | "animal.horse" | "animal.cow"
-        | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "creature.create"
-        | "quadruped.create" => "animal.create",
+        | "animal.deer" | "dog.create" | "cat.create" | "horse.create" | "quadruped.create" => {
+            "animal.create"
+        }
+        "creature" | "creature.add" | "creature.make" | "monster.create" | "dragon.create"
+        | "alien.create" | "dinosaur.create" | "monster" | "dragon" | "character.creature"
+        | "animal.dragon" => "creature.create",
         "animal.move" | "animal.walk" | "animal.trot" | "animal.run" | "animal.gallop"
         | "animal.jump" | "animal.sit" | "animal.lie" | "animal.animate" => "character.move",
         "character.walk" | "character.run" | "character.jump" | "character.sit"
