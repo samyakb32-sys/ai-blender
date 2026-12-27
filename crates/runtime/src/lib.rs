@@ -25,6 +25,7 @@ pub use engine3d_scene::ops::suggest;
 mod around;
 pub mod artifacts;
 mod clips;
+mod colours;
 mod compose;
 mod film;
 mod labels;
@@ -1886,7 +1887,7 @@ fn field_at_fault(op: &Value, message: &str) -> Option<String> {
 }
 
 /// Parse a request, attributing errors to the exact op or output that failed.
-fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
+fn parse_request(mut value: Value) -> Result<Request, ErrorInfo> {
     if !value.is_object() {
         return Err(ErrorInfo::new(
             ErrorCode::InvalidRequest,
@@ -1906,7 +1907,8 @@ fn parse_request(value: Value) -> Result<Request, ErrorInfo> {
         }
     }
     for (field, is_op) in [("ops", true), ("outputs", false)] {
-        if let Some(Value::Array(items)) = value.get(field) {
+        if let Some(Value::Array(items)) = value.get_mut(field) {
+            items.iter_mut().for_each(colours::understand);
             for (i, item) in items.iter().enumerate() {
                 let r = if is_op {
                     serde_json::from_value::<Op>(item.clone()).map(|_| ())

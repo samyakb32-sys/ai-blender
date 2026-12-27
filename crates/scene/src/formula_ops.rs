@@ -129,7 +129,7 @@ impl<'a> Book<'a> {
     }
 }
 
-fn var(name: &str, wide: bool) -> Var {
+fn var(name: &str, wide: bool) -> Var<'static> {
     let name = ALL.iter().find(|v| v.0 == name).map_or("", |v| v.0);
     Var {
         name,

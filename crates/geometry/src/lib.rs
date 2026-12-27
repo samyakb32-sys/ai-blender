@@ -21,6 +21,7 @@ pub mod extrude;
 pub mod flat;
 pub mod formula;
 pub mod fracture;
+pub mod gear;
 pub mod grass;
 pub mod hair;
 pub mod hand;

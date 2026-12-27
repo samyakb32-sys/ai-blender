@@ -74,6 +74,12 @@ pub enum Op {
     MeshSweep(MeshSweep),
     #[serde(rename = "node.move")]
     NodeMove(NodeMove),
+    #[serde(rename = "motion.formula")]
+    MotionFormula(MotionFormula),
+    #[serde(rename = "mesh.gear")]
+    MeshGear(MeshGear),
+    #[serde(rename = "gears.turn")]
+    GearsTurn(GearsTurn),
     #[serde(rename = "node.fade")]
     NodeFade(NodeFade),
     #[serde(rename = "value.animate")]
@@ -266,6 +272,9 @@ impl Op {
             Op::MeshTube(_) => "mesh.tube",
             Op::MeshSweep(_) => "mesh.sweep",
             Op::NodeMove(_) => "node.move",
+            Op::MotionFormula(_) => "motion.formula",
+            Op::MeshGear(_) => "mesh.gear",
+            Op::GearsTurn(_) => "gears.turn",
             Op::NodeFade(_) => "node.fade",
             Op::ValueAnimate(_) => "value.animate",
             Op::MeshSubdivide(_) => "mesh.subdivide",
@@ -763,6 +772,7 @@ pub enum Pattern {
     Formula(FormulaPattern),
     /// `count` copies rotated about `axis` (default Y) through `center` (default origin),
     /// evenly over `total_deg` (default 360; with less than 360 the last copy lands on it).
+    #[serde(alias = "circle", alias = "ring")]
     Radial {
         count: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5650,6 +5660,165 @@ pub struct Flicker {
     pub seed: Option<u64>,
 }
 
+/// Things that move by formula: a wheel that turns as far as its car has gone, a piston that follows
+/// its crank, a needle, a flock, lamps that pulse. What Blender does with drivers.
+///
+/// Formulas are those of `material.nodes` (numbers, + - * / % ^, `a ? b : c`, sin cos sqrt atan2
+/// mix clamp smoothstep noise random `deg(radians)` ...). They know `t` (seconds since `from`), `f`
+/// (the frame), `i` (0, 1, 2 ... for each thing named), `count` (how many), `start` (where the node
+/// stands at `from`), and for every name in `see`, here `car`: `car` (its place, a point),
+/// `car_turn` (degrees it has turned about its own x, y and z since `from`, past 360 too) and
+/// `car_gone` (metres it has gone, backwards counts down). Angles in sin and cos are radians.
+///
+/// It is worked out here and kept as keys, so files have it too. When what it sees changes
+/// later, send it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MotionFormula {
+    /// A node, light or material, or a list of one kind. `"lamp_*"` is all nodes that start so.
+    #[serde(alias = "node", alias = "nodes", alias = "ids")]
+    pub id: Names,
+    /// Nodes the formulas look at, each under a short name: `{"crank": "crank_wheel"}`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub see: std::collections::BTreeMap<String, String>,
+    /// Where it is, as its parent sees it, like `translation`: `"start + vec3(0, 0.1*sin(t*3), 0)"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Formula>,
+    /// Degrees about its own x, y and z, on top of how it stands at `from`:
+    /// `"vec3(0, 0, -driver_turn.z*20/45)"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Formula>,
+    /// A place its `forward` side points at, as its parent sees it: a rod at its piston, an eye at a
+    /// ball. `turn` comes on top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toward: Option<Formula>,
+    /// The side that points there, default `+z`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Side>,
+    /// Times its size at `from`: a number or a `vec3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Formula>,
+    /// 0 (gone) to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Formula>,
+    /// Shapes of `mesh.shapes`, by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub weights: std::collections::BTreeMap<String, Formula>,
+    /// What changes of a light or material, named as in `value.animate`:
+    /// `{"lumens": "400 + 300*sin(t*9)"}`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, Formula>,
+    /// Named steps the others use.
+    #[serde(
+        default,
+        rename = "let",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lets: std::collections::BTreeMap<String, Formula>,
+    /// First frame, default 0. Keys before it stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 120 after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Another number, other noise. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GearKind {
+    Wheel,
+    /// Teeth on the inside, for a smaller wheel to run in.
+    Ring,
+    /// A straight row of teeth.
+    Rack,
+}
+
+/// A gear with real teeth (involutes), so that gears run in each other without cutting in. All that
+/// meet need the same `module`. Two wheels meet where their middles are both radii apart, a wheel in a
+/// ring at the difference; a radius is `teeth * module / 2`. Then `gears.turn` turns them all.
+///
+/// Its middle is the origin and its first tooth points to +x (axis y: +x, axis x: +z). A rack runs
+/// along +x from its first tooth at the origin, teeth up (+y; axis y: +z), and a wheel stands on it
+/// with its middle a radius above the origin's height.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshGear {
+    pub id: String,
+    /// Default `wheel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<GearKind>,
+    /// Wheel 6 to 400, ring 12 to 400, rack 2 to 400.
+    pub teeth: u32,
+    /// Size of the teeth: metres of the wheel's width for each tooth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<f64>,
+    /// In place of `module`: from the middle to where the teeth meet those of others. The teeth
+    /// reach a module further.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Thickness along `axis`, default 5 modules.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "thickness",
+        alias = "width"
+    )]
+    pub depth: Option<f64>,
+    /// What it turns about, default `z`: it faces the front. `y` lies flat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    /// Radius of the hole for the axle. Default a quarter of the wheel; 0 for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bore: Option<f64>,
+    /// Openings between this many spokes, 3 to 24. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spokes: Option<u32>,
+    /// Material behind the teeth of a ring, a rack or a wheel with spokes, default 2 modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim: Option<f64>,
+    /// Teeth that wind round like a screw, -45 to 45. Two wheels that meet need opposite signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helix_deg: Option<f64>,
+    /// Steepness of the teeth, 14 to 30, default 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_deg: Option<f64>,
+    /// Room between teeth that meet, in modules, default 0.06. For 3D printing 0.2 or more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<f64>,
+    /// Width of the slanted edges, default 0.08 modules, less where it does not fit. Winding teeth
+    /// have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bevel: Option<f64>,
+}
+
+/// Turns one gear of `mesh.gear` and every gear that runs in it, on and on: wheels, rings and racks,
+/// each as fast and in the direction its teeth ask for. At `from` the driven ones are turned by
+/// less than a tooth so that teeth meet gaps. Gears that are children of a gear are on its axle and
+/// turn with it. A warning says which gears are too close, too far apart or have other teeth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GearsTurn {
+    /// The node of the gear that drives.
+    #[serde(alias = "node")]
+    pub id: String,
+    /// Turns a minute; positive goes round counter-clockwise seen from the end of its axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<f64>,
+    /// In place of `rpm`: degrees it has turned, a formula of `t` (seconds since `from`) and `f` (the
+    /// frame): `"40*sin(t*2)"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Formula>,
+    /// First frame, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame, default 120 after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+}
+
 /// Change a light or a material over time: lamps that light up, a sun that sets, colours that
 /// turn, things that begin to glow. Nodes move with `track.set`, cameras with `camera.move`.
 ///
@@ -8126,6 +8295,13 @@ pub fn op_example(name: &str) -> Option<&'static str> {
             r#"{"op":"node.move","id":"car","path":[[0,0,0],[20,0,5],[40,0,0]],"speed":10,"wheels":["wheel_fl","wheel_fr"]}"#
         }
         "node.copy" => r#"{"op":"node.copy","id":"cup","to":"mug","by":[0.3,0,0]}"#,
+        "motion.formula" => {
+            r#"{"op":"motion.formula","id":"piston","see":{"pin":"crank_pin"},"at":"vec3(0, pin.y + sqrt(0.4^2 - pin.x^2), 0)","to":120}"#
+        }
+        "mesh.gear" => {
+            r#"{"op":"mesh.gear","id":"wheel","teeth":40,"module":0.01,"depth":0.03,"spokes":5}"#
+        }
+        "gears.turn" => r#"{"op":"gears.turn","id":"small_wheel","rpm":30,"to":120}"#,
         "node.fade" => r#"{"op":"node.fade","node":"ghost","keys":[[0,0],[30,0.6]]}"#,
         "value.animate" => {
             r#"{"op":"value.animate","id":"lamp","keys":{"lumens":[[0,0],[30,800]],"color":[[0,[1,0.5,0.2]],[30,[1,1,1]]]},"interpolation":"smooth"}"#
@@ -8269,6 +8445,15 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "emissive.animate" | "property.animate" | "value.set" | "value.keys" | "animate" => {
             "value.animate"
         }
+        "node.driver" | "driver.create" | "driver.add" | "node.formula" | "track.formula"
+        | "node.expression" | "value.formula" | "light.formula" | "node.follow" | "motion.set" => {
+            "motion.formula"
+        }
+        "gear.create" | "mesh.cog" | "mesh.gears" | "gear.mesh" | "mesh.sprocket" | "mesh.rack" => {
+            "mesh.gear"
+        }
+        "gear.turn" | "gears.run" | "gears.drive" | "gear.drive" | "gears.connect"
+        | "gears.animate" => "gears.turn",
         "node.opacity" | "node.visibility" | "node.dissolve" | "opacity.set" | "material.fade"
         | "fade.in" | "fade.out" => "node.fade",
         "mesh.sea" | "mesh.waves" | "mesh.surf" | "mesh.beach" | "mesh.wake" | "mesh.lake"

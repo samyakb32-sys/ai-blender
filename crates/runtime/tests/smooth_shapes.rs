@@ -135,7 +135,7 @@ fn errors_point_at_the_field() {
             "/ops/0/square",
         ),
         (
-            json!({"op":"light.point","id":"a","position":[0,1,0],"color":[1,1,1,1]}),
+            json!({"op":"light.point","id":"a","position":[0,1,0],"color":[1,1,1,0.5]}),
             "/ops/0/color",
         ),
         (

@@ -1274,6 +1274,18 @@ pub(super) fn write_track(
     values: &[Vec<f64>],
     near: f64,
 ) {
+    write_steps(scene, id, path, (from, 1), values, near);
+}
+
+/// The same with so many values to a frame.
+pub(super) fn write_steps(
+    scene: &mut Scene,
+    id: &str,
+    path: TrackPath,
+    (from, steps): (i64, usize),
+    values: &[Vec<f64>],
+    near: f64,
+) {
     let interpolation = match path {
         TrackPath::Rotation => Interpolation::Slerp,
         _ => Interpolation::Linear,
@@ -1297,7 +1309,7 @@ pub(super) fn write_track(
         let off = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > near);
         let mut kept = 0;
         for (k, v) in values.iter().enumerate() {
-            let t = |k: usize| (from + k as i64) * TICKS_PER_FRAME;
+            let t = |k: usize| start + k as i64 * (TICKS_PER_FRAME / steps as i64);
             if k > 0 && !off(&values[kept], v) {
                 continue;
             }

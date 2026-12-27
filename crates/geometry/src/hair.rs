@@ -8,7 +8,7 @@ use glam::{DVec3, Vec3};
 
 /// The values its formulas can use, in this order.
 pub const VARS: [Var; 4] = {
-    const fn var(name: &'static str, wide: bool) -> Var {
+    const fn var(name: &'static str, wide: bool) -> Var<'static> {
         Var {
             name,
             wide,

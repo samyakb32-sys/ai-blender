@@ -24,7 +24,7 @@ const MAX_KEPT: usize = 400_000_000;
 const EDGE: f32 = 5.0;
 
 const VARS: [Var; 2] = {
-    const fn var(name: &'static str) -> Var {
+    const fn var(name: &'static str) -> Var<'static> {
         Var {
             name,
             wide: true,

@@ -107,6 +107,15 @@ START = [
     {"op": "mesh.formula", "id": "m_fu", "surface": "vec3(cos(u*6), v+t, sin(u*6))", "steps": [12, 4], "color": "vec3(u, v, 1)", "to": 4},
     {"op": "mesh.formula", "id": "m_fc", "curve": "vec3(cos(u*2*pi), 0, sin(u*2*pi))", "radius": "0.1+u", "steps": [12, 5]},
     {"op": "mesh.formula", "id": "m_fm", "source": "m_b", "move": "0.1*sin(p.x*9+t)", "to": 4},
+    {"op": "mesh.gear", "id": "m_g1", "teeth": 12, "module": 0.1, "spokes": 3, "bore": 0.1},
+    {"op": "mesh.gear", "id": "m_g2", "teeth": 10, "module": 0.1, "helix_deg": 0, "bore": 0},
+    {"op": "mesh.gear", "id": "m_g3", "teeth": 5, "kind": "rack", "module": 0.1},
+    {"op": "node.create", "id": "gear_a", "mesh": "m_g1", "translation": [9, 5, 0]},
+    {"op": "node.create", "id": "gear_b", "mesh": "m_g2", "translation": [10.1, 5, 0]},
+    {"op": "node.create", "id": "gear_c", "mesh": "m_g3", "translation": [9, 4.4, 0]},
+    {"op": "node.create", "id": "gear_d", "mesh": "m_g1", "translation": [9, 9, 0]},
+    {"op": "gears.turn", "id": "gear_a", "rpm": 20, "to": 4},
+    {"op": "motion.formula", "id": ["gear_d"], "see": {"w": "gear_b"}, "turn": "vec3(0, w_turn.z, 0)", "at": "start+t", "to": 3},
     {"op": "mesh.ocean", "id": "m_oc", "wind": 9, "foam": 2, "to": 4, "repeat": True, "detail": 32, "reach": 60, "floats": ["cork"], "shore": ["sheet"], "wake": 1.5},
     {"op": "mesh.particles", "id": "m_zr", "kind": "rain", "source": {"at": [0, 3, 0], "size": [2, 0, 2]}, "rate": 300, "splash": 3, "to": 3},
     {"op": "mesh.particles", "id": "m_z", "kind": "sparks", "source": {"at": [0, 3, 0]}, "to": 3},
@@ -312,6 +321,8 @@ class Gen:
         if name == "mesh.formula":
             op.setdefault("detail", 16)
             op["steps"] = [self.r.randint(1, 20), self.r.randint(1, 12)] if self.r.random() < 0.9 else op.get("steps")
+        if name in ("motion.formula", "gears.turn") and self.r.random() < 0.9:
+            op["from"], op["to"] = 0, self.r.randint(1, 20)
         if name == "mesh.subdivide" and op.get("levels") in (4, 5):  # millions of triangles
             op["levels"] = 3
         if name == "mesh.particles":
@@ -348,7 +359,7 @@ class Gen:
     def formula(self, depth=0):
         r = self.r
         if depth > 3 or r.random() < 0.3:
-            return r.choice(["p", "n", "uv", "p.x", "n.y", "along", "strand", "up", "wide", "#a06030", "1", str(self.number())])
+            return r.choice(["p", "n", "uv", "t", "start", "up", "up_turn.y", "i", "p.x", "n.y", "along", "strand", "up", "wide", "#a06030", "1", str(self.number())])
         a, b = self.formula(depth + 1), self.formula(depth + 1)
         return r.choice([f"({a} {r.choice('+-*/%^<>')} {b})", f"noise({a}, 3)", f"mix({a}, {b}, 0.3)", f"edge({a})", f"cavity(0.1)", f"bricks({a}, 3)",
                          f"cells({a}).x", f"length({a})", f"smoothstep(0, 1, {a})", f"blackbody({a})", f"({a} > 0 ? {b} : 1)", f"sqrt({a})", f"-{a}", f"vec3({a}, 1, 2)", f"{a} {b}"])
@@ -368,6 +379,15 @@ class Gen:
             return pick("mesh")
         if name == "mesh.modify" and field == "faces":
             return self.r.choice(TAGS)
+        if name == "motion.formula":
+            if field in ("up", "wide", "in", "out"):  # `see` names nodes, the others are formulas
+                return self.r.choice([pick("node"), self.formula()])
+            if field not in ("id", "forward"):
+                return self.formula()
+        if name in ("motion.formula", "gears.turn") and field == "id":
+            return pick(self.r.choice(["node", "node", "node", "material", "light"]))
+        if name == "gears.turn":
+            return self.formula()
         if name == "mesh.particles" and field == "color":
             return self.formula()
         if field == "source":

@@ -3,6 +3,7 @@
 //! export are deterministic. Values are `Arc`-shared so cloning a scene for a new
 //! revision copies no geometry.
 
+use engine3d_geometry::gear::Gear;
 use engine3d_geometry::{Aabb, Mesh, TopologyInfo};
 use engine3d_protocol::{Axis, BoundsMode, Face, Interpolation, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -30,6 +31,8 @@ pub struct MeshAsset {
     pub moves: Option<Arc<Moves>>,
     /// How far each named shape moves every point.
     pub shapes: Option<Arc<Shapes>>,
+    /// Its teeth, if it is a gear.
+    pub gear: Option<Gear>,
 }
 
 /// Offsets from the mesh at rest, by shape name.
@@ -158,6 +161,7 @@ impl MeshAsset {
             mesh: Arc::new(mesh),
             moves: None,
             shapes: None,
+            gear: None,
         }
     }
 
@@ -213,6 +217,7 @@ impl MeshAsset {
             mesh: Arc::new(mesh),
             moves: None,
             shapes: None,
+            gear: None,
         })
     }
 
@@ -232,6 +237,7 @@ impl MeshAsset {
             tags,
             moves: None,
             shapes: None,
+            gear: None,
         }
     }
 }
@@ -1456,6 +1462,8 @@ impl Scene {
             for c in rules().filter(|c| c.followers().contains(&id.as_str())) {
                 open.push(c.target());
                 open.extend(c.followers());
+                // The end of a chain, though the rule does not turn it.
+                open.push(&c.node);
             }
         }
         let mut out = self.clone();

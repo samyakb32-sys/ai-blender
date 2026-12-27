@@ -1686,6 +1686,26 @@
       ],
       "description": "A number, a linear RGB colour, or a formula such as\n`\"mix(#b0b4b8, #6b2f14, smoothstep(0.4, 0.6, noise(p * 8)))\"`."
     },
+    "GearKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "wheel"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ring",
+          "description": "Teeth on the inside, for a smaller wheel to run in.",
+          "type": "string"
+        },
+        {
+          "const": "rack",
+          "description": "A straight row of teeth.",
+          "type": "string"
+        }
+      ]
+    },
     "Grade": {
       "anyOf": [
         {
@@ -4756,6 +4776,326 @@
             "op",
             "id",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Things that move by formula: a wheel that turns as far as its car has gone, a piston that follows\nits crank, a needle, a flock, lamps that pulse. What Blender does with drivers.\n\nFormulas are those of `material.nodes` (numbers, + - * / % ^, `a ? b : c`, sin cos sqrt atan2\nmix clamp smoothstep noise random `deg(radians)` ...). They know `t` (seconds since `from`), `f`\n(the frame), `i` (0, 1, 2 ... for each thing named), `count` (how many), `start` (where the node\nstands at `from`), and for every name in `see`, here `car`: `car` (its place, a point),\n`car_turn` (degrees it has turned about its own x, y and z since `from`, past 360 too) and\n`car_gone` (metres it has gone, backwards counts down). Angles in sin and cos are radians.\n\nIt is worked out here and kept as keys, so files have it too. When what it sees changes\nlater, send it again.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where it is, as its parent sees it, like `translation`: `\"start + vec3(0, 0.1*sin(t*3), 0)\"`."
+            },
+            "forward": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Side"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The side that points there, default `+z`."
+            },
+            "from": {
+              "description": "First frame, default 0. Keys before it stay.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/Names",
+              "description": "A node, light or material, or a list of one kind. `\"lamp_*\"` is all nodes that start so."
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps the others use.",
+              "type": "object"
+            },
+            "op": {
+              "const": "motion.formula",
+              "type": "string"
+            },
+            "opacity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "0 (gone) to 1."
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Times its size at `from`: a number or a `vec3`."
+            },
+            "see": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Nodes the formulas look at, each under a short name: `{\"crank\": \"crank_wheel\"}`.",
+              "type": "object"
+            },
+            "seed": {
+              "description": "Another number, other noise. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame, default 120 after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "toward": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A place its `forward` side points at, as its parent sees it: a rod at its piston, an eye at a\nball. `turn` comes on top."
+            },
+            "turn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Degrees about its own x, y and z, on top of how it stands at `from`:\n`\"vec3(0, 0, -driver_turn.z*20/45)\"`."
+            },
+            "values": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "What changes of a light or material, named as in `value.animate`:\n`{\"lumens\": \"400 + 300*sin(t*9)\"}`.",
+              "type": "object"
+            },
+            "weights": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Shapes of `mesh.shapes`, by name.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A gear with real teeth (involutes), so that gears run in each other without cutting in. All that\nmeet need the same `module`. Two wheels meet where their middles are both radii apart, a wheel in a\nring at the difference; a radius is `teeth * module / 2`. Then `gears.turn` turns them all.\n\nIts middle is the origin and its first tooth points to +x (axis y: +x, axis x: +z). A rack runs\nalong +x from its first tooth at the origin, teeth up (+y; axis y: +z), and a wheel stands on it\nwith its middle a radius above the origin's height.",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What it turns about, default `z`: it faces the front. `y` lies flat."
+            },
+            "bevel": {
+              "description": "Width of the slanted edges, default 0.08 modules, less where it does not fit. Winding teeth\nhave none.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bore": {
+              "description": "Radius of the hole for the axle. Default a quarter of the wheel; 0 for none.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "depth": {
+              "description": "Thickness along `axis`, default 5 modules.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "helix_deg": {
+              "description": "Teeth that wind round like a screw, -45 to 45. Two wheels that meet need opposite signs.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GearKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `wheel`."
+            },
+            "module": {
+              "description": "Size of the teeth: metres of the wheel's width for each tooth.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "mesh.gear",
+              "type": "string"
+            },
+            "play": {
+              "description": "Room between teeth that meet, in modules, default 0.06. For 3D printing 0.2 or more.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pressure_deg": {
+              "description": "Steepness of the teeth, 14 to 30, default 20.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "radius": {
+              "description": "In place of `module`: from the middle to where the teeth meet those of others. The teeth\nreach a module further.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rim": {
+              "description": "Material behind the teeth of a ring, a rack or a wheel with spokes, default 2 modules.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "spokes": {
+              "description": "Openings between this many spokes, 3 to 24. Default none.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "teeth": {
+              "description": "Wheel 6 to 400, ring 12 to 400, rack 2 to 400.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "teeth"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turns one gear of `mesh.gear` and every gear that runs in it, on and on: wheels, rings and racks,\neach as fast and in the direction its teeth ask for. At `from` the driven ones are turned by\nless than a tooth so that teeth meet gaps. Gears that are children of a gear are on its axle and\nturn with it. A warning says which gears are too close, too far apart or have other teeth.",
+          "properties": {
+            "from": {
+              "description": "First frame, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The node of the gear that drives.",
+              "type": "string"
+            },
+            "op": {
+              "const": "gears.turn",
+              "type": "string"
+            },
+            "rpm": {
+              "description": "Turns a minute; positive goes round counter-clockwise seen from the end of its axis.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame, default 120 after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "turn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Formula"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In place of `rpm`: degrees it has turned, a formula of `t` (seconds since `from`) and `f` (the\nframe): `\"40*sin(t*2)\"`."
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },

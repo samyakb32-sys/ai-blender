@@ -38,6 +38,8 @@ pub(super) mod draw_ops;
 pub(super) mod follow_ops;
 #[path = "formula_ops.rs"]
 pub(super) mod formula_ops;
+#[path = "gear_ops.rs"]
+pub mod gear_ops;
 #[path = "grass_ops.rs"]
 pub(super) mod grass_ops;
 #[path = "hair_ops.rs"]
@@ -52,6 +54,8 @@ pub(super) mod liquid_ops;
 pub(super) mod make_ops;
 #[path = "modify_ops.rs"]
 pub(super) mod modify_ops;
+#[path = "motion_ops.rs"]
+pub mod motion_ops;
 #[path = "move_ops.rs"]
 pub(super) mod move_ops;
 #[path = "node_ops.rs"]

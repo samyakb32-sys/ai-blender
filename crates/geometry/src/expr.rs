@@ -28,8 +28,8 @@ pub enum Probe {
 
 /// A value every formula can name.
 #[derive(Debug, Clone, Copy)]
-pub struct Var {
-    pub name: &'static str,
+pub struct Var<'a> {
+    pub name: &'a str,
     pub wide: bool,
     /// How it changes one picture further to the right, and one further down.
     pub wind: [DVec3; 2],
@@ -102,11 +102,11 @@ pub struct Program {
     pub tiles: Vec<bool>,
 }
 
-const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan atan2 sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize turn_x turn_y turn_z box ring segment smin smax vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
+const FUNCTIONS: &str = "abs floor ceil fract sqrt exp log sin cos tan atan2 deg sign saturate min max pow mod step smoothstep clamp mix dot cross length distance normalize turn_x turn_y turn_z box ring segment smin smax vec2 vec3 rgb hsv blackbody ramp noise ridged cells cracks random checker stripes dots tiles bricks wood planks marble pebbles edge cavity";
 
 pub struct Setting<'a> {
     pub lets: &'a BTreeMap<String, String>,
-    pub vars: &'a [Var],
+    pub vars: &'a [Var<'a>],
     pub seed: u64,
     /// Default reach of `edge` and `cavity`, or none where there is no surface.
     pub reach: Option<f64>,
@@ -1009,6 +1009,12 @@ impl Builder<'_> {
                 let f = |a: DVec3| DVec3::from_array(a.to_array().map(|v| v.max(1e-300).ln()));
                 self.one(of_one(f, "log(x)")?, args[0], None, still)
             }
+            "deg" => self.one(
+                of_one(|a| a * (180.0 / std::f64::consts::PI), "deg(radians)")?,
+                args[0],
+                None,
+                still,
+            ),
             "sign" => self.one(of_one(|a| a.signum(), "sign(x)")?, args[0], None, still),
             "saturate" => {
                 let f = |a: DVec3| a.clamp(DVec3::ZERO, DVec3::ONE);
@@ -1317,6 +1323,7 @@ mod tests {
             ("2 ^ 3 ^ 2", 512.0),
             ("-2 ^ 2", -4.0),
             ("2 * -3 - -1", -5.0),
+            ("deg(pi / 2)", 90.0),
             ("7 % 4", 3.0),
             ("-1 % 4", 3.0),
             ("1e2 + 1.5e-1 + .5", 100.65),

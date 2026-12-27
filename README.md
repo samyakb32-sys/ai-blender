@@ -1684,6 +1684,37 @@ same language as `material.nodes`, with `t` for the seconds that have passed:
   0 to 1), `random(i)` and `t`. With `to` every copy gets tracks, which all file formats carry.
 - `let` names steps, and a mistake is told with its place, as in `material.nodes`.
 
+### Machines: gears, cranks and motion by formula
+
+![Three gears, a rack and a crank that drives a copper piston in a glass cylinder](docs/images/machines.jpg)
+![The machine running](docs/images/machines.gif)
+*`examples/machines.jsonl`: one line says how fast the small gear turns; the rest follows from the teeth*
+
+```json
+{"op":"mesh.gear","id":"g16","teeth":16,"module":0.012}
+{"op":"mesh.gear","id":"g48","teeth":48,"module":0.012,"spokes":6}
+{"op":"node.create","id":"pinion","mesh":"g16","translation":[-0.384,0.5,0]}
+{"op":"node.create","id":"wheel","mesh":"g48","translation":[0,0.5,0]}
+{"op":"gears.turn","id":"pinion","rpm":90,"to":120}
+{"op":"motion.formula","id":"piston","see":{"pin":"crank_pin"},"at":"vec3(pin.x + sqrt(0.42^2 - pin.y^2), 0, 0)","to":120}
+{"op":"motion.formula","id":"rod","see":{"pin":"crank_pin","piston":"piston"},"at":"pin","toward":"piston","forward":"+x","to":120}
+```
+
+- `mesh.gear` makes a `wheel`, a `ring` with teeth inside or a straight `rack`, with teeth of the real
+  shape (involutes): they run in each other without cutting in. All that meet need the same `module`,
+  and two wheels stand `(teeth + teeth) * module / 2` apart. `spokes`, `bore`, `rim`, winding teeth
+  (`helix_deg`), and `play` for printing them in 3D.
+- `gears.turn` turns one gear and every gear that runs in it, on and on, each as fast and in the
+  direction its teeth ask for; gears that are children of a gear share its axle. It turns the driven
+  ones by less than a tooth first so that teeth meet gaps, and a warning says which gears stand too
+  close, too far apart or have other teeth. Gears that block each other are an error.
+- `motion.formula` is what Blender does with drivers: `at`, `turn`, `toward`, `scale`, `opacity`, shapes
+  (`weights`) and anything of a lamp or material (`values`) by a formula. It sees other nodes by a short
+  name: `car` is where it is, `car_turn` how many degrees it has turned (past 360 too), `car_gone` how
+  many metres it has gone. `t` is the time in seconds, `i` counts when several things are named at once.
+- Both are worked out once and kept as keys, so every file format has them. When something they look
+  at changes later, send them again.
+
 ### Open sea
 
 ![A sailing boat, a buoy and another boat far away on a sea with white caps](docs/images/ocean.jpg)
@@ -2648,7 +2679,8 @@ adds one armature node, `<skin>_rig`.
 
 Conventions: metres, right-handed Y-up, XYZW quaternions (or `rotation_euler_deg`, applied
 X then Y then Z, or `rotation_axis_angle_deg` as `[axis_x, axis_y, axis_z, degrees]`),
-cameras look down -Z, 30 fps, linear RGB colours. IDs share one namespace across kinds.
+cameras look down -Z, 30 fps, colours as linear RGB, or as on web
+pages: `"#d05a28"`. IDs share one namespace across kinds.
 
 Limits: every number must be finite and at most 1e12 in size, key frames within ±1e10, a
 pattern has at most 10,000 copies, and the operands of one boolean at most 5,000,000 faces

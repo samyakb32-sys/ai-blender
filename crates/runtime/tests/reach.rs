@@ -186,3 +186,27 @@ fn a_glb_holds_the_poses() {
         assert!(apart(place(&a, "knee"), place(&b, &knee)) < 1e-5);
     }
 }
+
+#[test]
+fn a_part_that_hangs_on_a_leg_is_written_alone() {
+    let rt = Runtime::new(Config::default());
+    ok(&rt, "s", leg(), json!([]));
+    ok(
+        &rt,
+        "s",
+        json!([
+            {"op":"mesh.box","id":"pad","size":[0.1,0.1,0.1]},
+            {"op":"node.create","id":"kneepad","mesh":"pad"},
+            {"op":"constraint.attach","id":"strap","node":"kneepad","target":"knee"}
+        ]),
+        json!([]),
+    );
+    // The rule of the leg needs the foot too, though nobody asked for it.
+    let v = ok(
+        &rt,
+        "s",
+        json!([]),
+        json!([{"kind":"export","format":"glb","inline":true,"nodes":["kneepad"]}]),
+    );
+    assert!(v["outputs"][0]["error"].is_null(), "{v:#}");
+}

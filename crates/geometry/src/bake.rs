@@ -476,7 +476,7 @@ pub fn rays(texels: &Texels) -> Bvh {
 }
 
 /// The values formulas can use when painting, in the order [`paint`] gives them.
-pub fn vars(on_mesh: bool) -> [crate::expr::Var; 3] {
+pub fn vars(on_mesh: bool) -> [crate::expr::Var<'static>; 3] {
     let wind = |on: bool| {
         if on {
             [DVec3::X, DVec3::Y]
