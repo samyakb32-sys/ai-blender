@@ -1352,6 +1352,90 @@ pub enum CutAt {
     Point(Vec3),
 }
 
+/// What a brush does to the surface it goes over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushKind {
+    /// Lays on a soft strip of clay (takes it off with a `height` below 0).
+    Clay,
+    /// A sharp fold: a groove by default, a ridge with a `height` above 0.
+    Crease,
+    /// Blows it up.
+    Inflate,
+    /// Levels it towards its own mean plane.
+    Flatten,
+    /// Evens it out.
+    Smooth,
+    /// Draws it together towards the line.
+    Pinch,
+    /// Reptile scales, pebbled leather.
+    Scales,
+    /// Small pits: skin, orange peel, sponge, pumice.
+    Pores,
+    /// Fine folds; in a stroke they run along it: old skin, bark, cloth.
+    Wrinkles,
+    /// Broken into plates: dry mud, old paint, lava, stone.
+    Cracks,
+    /// Hammered metal, chipped flint.
+    Dents,
+    /// Uneven lumps: rock, tree bark from afar, plaster.
+    Lumps,
+}
+
+/// One stroke, or several.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BrushPaths {
+    One(Vec<Vec3>),
+    Many(Vec<Vec<Vec3>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrushStep {
+    pub brush: BrushKind,
+    /// The stroke goes along a curve through these points; each is laid onto the nearest spot of
+    /// the surface, so about right is enough. One point is a dab, a list of lists several
+    /// strokes. Left out: all over the mesh (not with `clay`, `crease`, `flatten`, `pinch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<BrushPaths>,
+    /// Half the width of the stroke. Default a tenth of the mesh's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// How far out it goes, below 0: in. Default a third of `size` (`crease`: half of it, in), of
+    /// a pattern a quarter of `grain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// For `flatten`, `smooth` and `pinch`: 0 to 1, default 0.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Size of one scale, pore, plate or fold of a pattern. Default 1/30 of the mesh's size, at
+    /// most half of `size` in a stroke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<f64>,
+    /// Does the same on the other side of the plane through the origin across this axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Axis>,
+    /// Does the same this many times, evenly round the Y axis (or `around_axis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub around: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub around_axis: Option<Axis>,
+    /// Thin at both ends. Default true, false for patterns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taper: Option<bool>,
+    /// Only these faces change. Default all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<FaceSelector>,
+    /// Longest side of the triangles it makes where it goes. Default a seventh of `size` or a
+    /// fifth of `grain`, whichever is less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fine: Option<f64>,
+    /// Another number, another pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 /// One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1486,6 +1570,8 @@ pub enum ModifyStep {
     /// Moves every point by a formula of `p` (where it is) and `n` (its normal), as in
     /// `material.nodes`: a number moves it along its normal, `vec3(x, y, z)` any way.
     Move { by: String },
+    /// Works the surface like clay, along strokes or all over. The mesh gets finer there by itself.
+    Brush(Box<BrushStep>),
     /// Evens out bumps, keeping the size: 1 to 200 rounds, default 10.
     Smooth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1524,13 +1610,20 @@ pub enum ModifyStep {
 }
 
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
-/// mirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, tag,
+/// mirror, bend, twist, taper, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,
 /// repeat, move, smooth, decimate, remesh, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshModify {
+    /// The new mesh.
     pub id: String,
-    pub source: String,
+    /// The mesh to start from. This or `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Starts from the mesh this node wears and has it wear the new one. The joints that bend it
+    /// (a creature, a person, an animal) and its named shapes (a face) go on working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     pub steps: Vec<ModifyStep>,
 }
 
@@ -8963,7 +9056,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.twist" | "mesh.taper" | "mesh.deform" | "mesh.simple_deform" | "mesh.wireframe"
         | "mesh.decimate" | "mesh.simplify" | "mesh.remesh" | "mesh.inset" | "mesh.shrinkwrap"
         | "mesh.weld" | "mesh.lattice" | "mesh.modifier" | "mesh.modifiers"
-        | "mesh.extrude_faces" => "mesh.modify",
+        | "mesh.extrude_faces" | "mesh.brush" | "mesh.clay" | "mesh.crease" | "mesh.inflate"
+        | "sculpt.brush" | "sculpt.stroke" | "node.sculpt" => "mesh.modify",
         "node.fracture" | "node.shatter" | "mesh.fracture" | "mesh.shatter" | "mesh.break"
         | "physics.fracture" | "physics.break" | "physics.shatter" | "cell_fracture"
         | "fracture" => "node.break",

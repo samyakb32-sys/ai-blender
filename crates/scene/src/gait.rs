@@ -36,6 +36,27 @@ pub struct Beast {
     pub end: f64,
     /// How much higher its trunk lies on the ground than its joints alone would tell.
     pub lift: f64,
+    /// What each paw is like.
+    pub soles: [Sole; 4],
+}
+
+/// Tilts of a paw a `Sole` knows, in radians apart.
+pub const TILT: f64 = 0.15;
+
+/// How far a paw's toes reach ahead of its joint, and how much higher the joint must be than on
+/// a flat paw so that they stay above the ground, tilted 0, 1, 2 ... times `TILT`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sole {
+    pub ahead: f64,
+    pub higher: [f64; 11],
+}
+
+impl Sole {
+    fn higher(&self, tilt: f64) -> f64 {
+        let x = (tilt / TILT).clamp(0.0, 10.0);
+        let i = (x as usize).min(9);
+        mix(self.higher[i], self.higher[i + 1], x - i as f64)
+    }
 }
 
 impl Beast {
@@ -884,6 +905,8 @@ pub fn perform(
 /// how far its shank folds and the paw hangs, and if it stands.
 struct Footing {
     at: DVec3,
+    /// How high it is above the ground.
+    up: f64,
     yaw: f64,
     fold: f64,
     hang: f64,
@@ -925,9 +948,11 @@ fn footing(plan: &Plan, foot: usize, t: f64) -> Footing {
                 p.y = mix(at.y, s.goal.y, smooth(x * 1.8 - 0.8));
             }
             p.y += s.lift * over;
+            let up = if s.jump { f64::INFINITY } else { s.lift * over };
             let bump = (PI * (x.powf(0.75))).sin().max(0.0);
             return Footing {
                 at: p,
+                up,
                 yaw: yaw + wrap(s.yaw - yaw) * gone,
                 fold: s.fold * bump,
                 hang: s.fold
@@ -941,6 +966,7 @@ fn footing(plan: &Plan, foot: usize, t: f64) -> Footing {
     }
     Footing {
         at,
+        up: 0.0,
         yaw,
         fold: 0.0,
         hang: 0.0,
@@ -1149,9 +1175,19 @@ fn pose(plan: &Plan, frame: usize, clock: f64, lower: [f64; 2]) -> (Pose, [f64; 
         let hang = f.hang + heel * mix(0.45, 0.75, quick) * n.going;
         let q_foot = turned(f.yaw);
         let ball = DVec3::new(0.0, -l[3].y, l[3].y * 0.9);
+        // Long toes tip less. Short ones stay where they are while the heel rises, pressed in a
+        // little, until they are in the air.
+        let sole = &b.soles[foot];
+        let reach = sole.ahead / ball.z.max(1e-9);
+        let long = smooth((reach - 3.0) / 1.5);
+        let hang = hang * mix(1.0, 2.5 / reach.max(2.5), long);
+        let pressed = (0.1 * b.tall() * (1.0 - long) - f.up).max(0.0);
         let toe = f.at + q_foot * DVec3::Z * ball.z;
         let q_paw = q_foot * pitched(hang);
-        let joint = toe - q_paw * ball;
+        let mut joint = toe - q_paw * ball;
+        joint.y = joint
+            .y
+            .max(f.at.y - f.up + l[3].y + sole.higher(hang) - pressed);
         toes[foot] = (toe, f.stands);
 
         // The top of the leg; the shoulder blade swings along with it.

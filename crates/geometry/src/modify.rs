@@ -1202,42 +1202,122 @@ fn near_field(tris: &[[DVec3; 3]], lo: DVec3, cell: f64, n: [usize; 3], band: f6
 /// Puts points onto the nearest spot of another surface, `off` in front of it. Only those
 /// within `reach`.
 pub fn wrap(m: &Mesh, onto: &Mesh, off: f64, reach: f64) -> Mesh {
-    let mut tris = corners(onto);
-    let mut tree = Vec::new();
-    let n = tris.len();
-    grow(&mut tris, 0, n, &mut tree);
+    let skin = Skin::new(onto);
     let mut out = m.clone();
-    if tree.is_empty() {
-        return out;
-    }
     for q in &mut out.positions {
-        let p = DVec3::from_array(*q);
+        if let Some((s, normal)) = skin.nearest(DVec3::from_array(*q), reach) {
+            *q = (s + normal * off).to_array();
+        }
+    }
+    out
+}
+
+/// A triangle's corners, and which points of the mesh they are.
+type Patch = ([DVec3; 3], [u32; 3]);
+
+/// Points of a mesh and how much of each.
+pub type Mix = ([u32; 3], [f64; 3]);
+
+/// A surface to look for the nearest spot of.
+pub struct Skin {
+    tris: Vec<Patch>,
+    tree: Vec<Branch>,
+}
+
+impl Skin {
+    pub fn new(m: &Mesh) -> Skin {
+        let (mut tris, mut tree) = (Vec::new(), Vec::new());
+        for f in &triangulated(m).faces {
+            let of = [f.indices[0], f.indices[1], f.indices[2]];
+            tris.push((of.map(|i| at(m, i)), of));
+        }
+        let n = tris.len();
+        grow(&mut tris, 0, n, &mut tree);
+        Skin { tris, tree }
+    }
+
+    /// The nearest spot within `reach`, and where the surface looks there.
+    pub fn nearest(&self, p: DVec3, reach: f64) -> Option<(DVec3, DVec3)> {
+        self.find(p, reach, None).map(|f| (f.0, f.1))
+    }
+
+    /// What the nearest spot is made of. One that looks the same way goes first.
+    pub fn mix(&self, p: DVec3, normal: DVec3) -> Option<Mix> {
+        let whole = f64::INFINITY;
+        let facing = self.find(p, whole, Some(normal));
+        let (s, _, i) = facing.or_else(|| self.find(p, whole, None))?;
+        let ([a, b, c], of) = self.tris[i];
+        let (u, v, w) = (b - a, c - a, s - a);
+        let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
+        let (wu, wv) = (w.dot(u), w.dot(v));
+        let d = uu * vv - uv * uv;
+        if d <= 0.0 {
+            return Some((of, [1.0, 0.0, 0.0]));
+        }
+        let y = ((vv * wu - uv * wv) / d).clamp(0.0, 1.0);
+        let z = ((uu * wv - uv * wu) / d).clamp(0.0, 1.0 - y);
+        Some((of, [1.0 - y - z, y, z]))
+    }
+
+    fn find(&self, p: DVec3, reach: f64, way: Option<DVec3>) -> Option<(DVec3, DVec3, usize)> {
         let mut found = (reach * reach, None);
-        let mut open = vec![0usize];
+        let mut open = Vec::new();
+        if !self.tree.is_empty() {
+            open.push(0usize);
+        }
         while let Some(i) = open.pop() {
-            let b: &Branch = &tree[i];
+            let b = &self.tree[i];
             if (p.clamp(b.min, b.max) - p).length_squared() > found.0 {
                 continue;
             }
             match b.next {
                 Some([l, r]) => open.extend([r, l]),
                 None => {
-                    for t in &tris[b.from..b.to] {
+                    for (i, (t, _)) in self.tris[b.from..b.to].iter().enumerate() {
                         let s = nearest(p, *t);
                         let d = (s - p).length_squared();
                         if d <= found.0 {
                             let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-                            found = (d, Some(s + normal * off));
+                            if way.is_none_or(|w| w.dot(normal) > -0.1) {
+                                found = (d, Some((s, normal, b.from + i)));
+                            }
                         }
                     }
                 }
             }
         }
-        if let (_, Some(s)) = found {
-            *q = s.to_array();
+        found.1
+    }
+}
+
+/// Where a mix of these points lies.
+pub fn blend(points: &[[f64; 3]], mix: &Option<Mix>) -> [f64; 3] {
+    let Some((of, share)) = mix else {
+        return [0.0; 3];
+    };
+    let one = |k: usize| DVec3::from_array(points[of[k] as usize]) * share[k];
+    (one(0) + one(1) + one(2)).to_array()
+}
+
+/// What each point of `m` is made of on another surface: where it is nearest.
+pub fn mixes(m: &Mesh, on: &Mesh) -> Vec<Option<Mix>> {
+    let skin = Skin::new(on);
+    let ways = normals(m);
+    // Closed lips lie on each other: a little towards its own faces tells which one it is.
+    let mut own = vec![(DVec3::ZERO, 0.0); m.positions.len()];
+    for f in &m.faces {
+        let mid = f.indices.iter().map(|&i| at(m, i)).sum::<DVec3>() / f.indices.len() as f64;
+        for &i in &f.indices {
+            own[i as usize].0 += mid;
+            own[i as usize].1 += 1.0;
         }
     }
-    out
+    crate::par::map(m.positions.len(), |i| {
+        let p = at(m, i as u32);
+        let (sum, n) = own[i];
+        let q = if n > 0.0 { p.lerp(sum / n, 0.15) } else { p };
+        skin.mix(q, ways[i])
+    })
 }
 
 struct Branch {
@@ -1248,9 +1328,9 @@ struct Branch {
     next: Option<[usize; 2]>,
 }
 
-fn grow(tris: &mut [[DVec3; 3]], from: usize, to: usize, tree: &mut Vec<Branch>) -> usize {
+fn grow(tris: &mut [Patch], from: usize, to: usize, tree: &mut Vec<Branch>) -> usize {
     let mut b = Aabb::EMPTY;
-    for p in tris[from..to].iter().flatten() {
+    for p in tris[from..to].iter().flat_map(|t| &t.0) {
         b.include(*p);
     }
     let me = tree.len();
@@ -1267,7 +1347,7 @@ fn grow(tris: &mut [[DVec3; 3]], from: usize, to: usize, tree: &mut Vec<Branch>)
     if to - from > 6 {
         let d = b.max - b.min;
         let axis = (0..3).fold(0, |a, i| if d[i] > d[a] { i } else { a });
-        let key = |t: &[DVec3; 3]| t[0][axis] + t[1][axis] + t[2][axis];
+        let key = |(t, _): &Patch| t[0][axis] + t[1][axis] + t[2][axis];
         let mid = (to - from) / 2;
         tris[from..to].select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
         let l = grow(tris, from, from + mid, tree);

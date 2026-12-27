@@ -5,7 +5,7 @@ use super::move_ops::{floor, joints_of, record, too_long, turn_of, Moves, MAX_FR
 use super::physics_ops::{frames_per_second, invalid, poses, ranged, subtree, vector};
 use super::positive;
 use crate::eval::Pose;
-use crate::gait::{self, Act, Beast, Leg, Pace, Start, Step};
+use crate::gait::{self, Act, Beast, Leg, Pace, Sole, Start, Step};
 use crate::model::Scene;
 use crate::stride::{turned, wrap, Ground};
 use engine3d_protocol::{self as p, ErrorInfo, MoveKind, TrackPath};
@@ -325,6 +325,7 @@ pub(super) fn animal_move(
         thick,
         end,
         lift: 0.0,
+        soles: soles(scene, &rest, &joints, (&bones.legs, back)),
     };
 
     // Where it is now.
@@ -499,6 +500,34 @@ fn lowest(scene: &Scene, pose: &Pose, joints: &BTreeSet<String>, tail: &[String]
         }
     });
     least.is_finite().then_some(least)
+}
+
+/// What each paw is like; `back` turns the beast to look along +Z.
+fn soles(
+    scene: &Scene,
+    rest: &Pose,
+    joints: &BTreeSet<String>,
+    (legs, back): (&[[String; 4]; 4], DQuat),
+) -> [Sole; 4] {
+    let mut low = [[f64::INFINITY; 11]; 4];
+    let mut ahead = [0.0f64; 4];
+    skins(scene, rest, joints, |p, j| {
+        if let Some(k) = legs.iter().position(|l| l[3] == j) {
+            let d = back * (p - rest.world[j].w_axis.truncate());
+            ahead[k] = ahead[k].max(d.z);
+            for (i, low) in low[k].iter_mut().enumerate() {
+                let (sin, cos) = (i as f64 * gait::TILT).sin_cos();
+                *low = low.min(d.y * cos - d.z * sin);
+            }
+        }
+    });
+    std::array::from_fn(|k| match low[k][0].is_finite() {
+        true => Sole {
+            ahead: ahead[k],
+            higher: low[k].map(|l| low[k][0] - l),
+        },
+        false => Sole::default(),
+    })
 }
 
 /// How far skin and hair stand off each bone of the tail, and how far they go on after the last.

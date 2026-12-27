@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use engine3d_geometry::bvh::{Bvh, Tri};
 use engine3d_geometry::decal::{stick, Aim, Spot};
-use engine3d_geometry::modify::{normals, triangulated};
+use engine3d_geometry::modify::{normals, triangulated, Mix};
 use engine3d_geometry::{Aabb, Face, Mesh};
 use engine3d_import::svg;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, SeenFrom, SideName};
@@ -106,14 +106,21 @@ fn on(faces: &[Face], positions: Vec<[f64; 3]>, spots: &[Spot], lift: f64) -> Ve
 
 /// Weights of up to four joints for each of the decal's points.
 fn bent(skin: &Skin, spots: &[Spot], mesh_hash: String) -> Skin {
-    let mut slots = Vec::with_capacity(spots.len());
-    let mut shares = Vec::with_capacity(spots.len());
-    for s in spots {
+    let mixes: Vec<_> = spots.iter().map(|s| Some((s.of, s.share))).collect();
+    spread(skin, &mixes, mesh_hash)
+}
+
+/// Weights of up to four joints for points that are mixes of a skin's.
+pub(super) fn spread(skin: &Skin, mixes: &[Option<Mix>], mesh_hash: String) -> Skin {
+    let mut slots = Vec::with_capacity(mixes.len());
+    let mut shares = Vec::with_capacity(mixes.len());
+    for m in mixes {
+        let (of, share) = m.unwrap_or(([0; 3], [1.0, 0.0, 0.0]));
         let mut sum: BTreeMap<u16, f64> = BTreeMap::new();
         for k in 0..3 {
-            let v = s.of[k] as usize;
+            let v = of[k] as usize;
             for (j, w) in skin.joint_indices[v].iter().zip(skin.weights[v]) {
-                *sum.entry(*j).or_default() += f64::from(w) * s.share[k];
+                *sum.entry(*j).or_default() += f64::from(w) * share[k];
             }
         }
         let mut all: Vec<(u16, f64)> = sum.into_iter().filter(|w| w.1 > 0.0).collect();

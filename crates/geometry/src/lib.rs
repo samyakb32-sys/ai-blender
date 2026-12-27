@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 pub mod bake;
 pub mod bevel;
 mod bevel_solid;
+pub mod brush;
 pub mod bvh;
 pub mod csg;
 pub mod cut;

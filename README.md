@@ -659,6 +659,41 @@ on four cores. Lacquer has no picture of its own: on painted parts it becomes th
 glossy at flat angles. Moss and snow are colour and bumps, they do not make the thing thicker. A copy that is painted
 gets pictures of its own.
 
+### Sculpt with brushes
+
+![A cracked clay pot, a lizard's head, a hammered copper bowl and a pumpkin, all worked with brushes](docs/images/sculpt.jpg)
+*`examples/sculpt.jsonl`: the head and the pumpkin start as the same plain ball*
+
+A `brush` step in `mesh.modify` works a surface as in Blender's Sculpt Mode. A stroke is a few points;
+each is laid onto the nearest spot of the surface, so about right is enough:
+
+```json
+{"op":"mesh.modify","id":"pumpkin_mesh","source":"ball","steps":[
+ {"kind":"brush","brush":"crease","points":[[0.13,0.48,0],[0.5,0,0],[0.13,-0.48,0]],"around":11,"size":0.1,"height":-0.07},
+ {"kind":"brush","brush":"lumps","grain":0.12,"height":0.008}]}
+```
+
+- Along strokes: `clay` lays on (takes off with a `height` below 0), `crease` cuts a clean fold (or a ridge),
+  `inflate`, `flatten`, `smooth`, `pinch`. One point is a dab, a list of lists several strokes.
+- Along strokes or all over: `scales`, `pores`, `wrinkles`, `cracks`, `dents`, `lumps`, with `grain` for the size of one.
+- `size` is half the width, `height` how far out in metres; `mirror:"x"` does both sides, `around:8` goes round.
+  `faces` keeps the rest as it is.
+- The mesh gets finer by itself where a brush goes, and only there; round things get rounder, flat faces stay flat.
+  `fine` sets the size of the new triangles.
+
+![The head of a dragon with scales](docs/images/sculpt_dragon.jpg)
+
+With `node` instead of `source` a body that already moves gets the detail and moves on: creatures, people's clothes
+and animals keep their joints, faces keep their shapes. The scales above are one step:
+
+```json
+{"op":"mesh.modify","id":"scaly","node":"smok_body","steps":[{"kind":"brush","brush":"scales","grain":0.05,"height":0.01}]}
+```
+
+Real detail makes many triangles: those scales are about 250,000, 15 MB in a GLB. For far things or games
+use a bump map (`texture.create`, `material.nodes`), or `node.bake` it onto a light mesh. A mesh that changes shape
+by itself (cloth) can take brushes only at rest; bodies on joints are fine.
+
 ### Render statistics
 
 Each render output's result carries `render`: the adapter, image and view counts, mesh and

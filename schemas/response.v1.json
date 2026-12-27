@@ -287,6 +287,103 @@
       ],
       "type": "string"
     },
+    "BrushKind": {
+      "description": "What a brush does to the surface it goes over.",
+      "oneOf": [
+        {
+          "const": "clay",
+          "description": "Lays on a soft strip of clay (takes it off with a `height` below 0).",
+          "type": "string"
+        },
+        {
+          "const": "crease",
+          "description": "A sharp fold: a groove by default, a ridge with a `height` above 0.",
+          "type": "string"
+        },
+        {
+          "const": "inflate",
+          "description": "Blows it up.",
+          "type": "string"
+        },
+        {
+          "const": "flatten",
+          "description": "Levels it towards its own mean plane.",
+          "type": "string"
+        },
+        {
+          "const": "smooth",
+          "description": "Evens it out.",
+          "type": "string"
+        },
+        {
+          "const": "pinch",
+          "description": "Draws it together towards the line.",
+          "type": "string"
+        },
+        {
+          "const": "scales",
+          "description": "Reptile scales, pebbled leather.",
+          "type": "string"
+        },
+        {
+          "const": "pores",
+          "description": "Small pits: skin, orange peel, sponge, pumice.",
+          "type": "string"
+        },
+        {
+          "const": "wrinkles",
+          "description": "Fine folds; in a stroke they run along it: old skin, bark, cloth.",
+          "type": "string"
+        },
+        {
+          "const": "cracks",
+          "description": "Broken into plates: dry mud, old paint, lava, stone.",
+          "type": "string"
+        },
+        {
+          "const": "dents",
+          "description": "Hammered metal, chipped flint.",
+          "type": "string"
+        },
+        {
+          "const": "lumps",
+          "description": "Uneven lumps: rock, tree bark from afar, plaster.",
+          "type": "string"
+        }
+      ]
+    },
+    "BrushPaths": {
+      "anyOf": [
+        {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        {
+          "items": {
+            "items": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "One stroke, or several."
+    },
     "CameraBase": {
       "description": "A constrained camera's authored placement, before constraints.",
       "properties": {
@@ -3752,6 +3849,132 @@
         },
         {
           "additionalProperties": false,
+          "description": "Works the surface like clay, along strokes or all over. The mesh gets finer there by itself.",
+          "properties": {
+            "around": {
+              "description": "Does the same this many times, evenly round the Y axis (or `around_axis`).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "around_axis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "brush": {
+              "$ref": "#/$defs/BrushKind"
+            },
+            "faces": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FaceSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these faces change. Default all."
+            },
+            "fine": {
+              "description": "Longest side of the triangles it makes where it goes. Default a seventh of `size` or a\nfifth of `grain`, whichever is less.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "grain": {
+              "description": "Size of one scale, pore, plate or fold of a pattern. Default 1/30 of the mesh's size, at\nmost half of `size` in a stroke.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "How far out it goes, below 0: in. Default a third of `size` (`crease`: half of it, in), of\na pattern a quarter of `grain`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "brush",
+              "type": "string"
+            },
+            "mirror": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Does the same on the other side of the plane through the origin across this axis."
+            },
+            "points": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BrushPaths"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stroke goes along a curve through these points; each is laid onto the nearest spot of\nthe surface, so about right is enough. One point is a dab, a list of lists several\nstrokes. Left out: all over the mesh (not with `clay`, `crease`, `flatten`, `pinch`)."
+            },
+            "seed": {
+              "description": "Another number, another pattern.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Half the width of the stroke. Default a tenth of the mesh's size.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "strength": {
+              "description": "For `flatten`, `smooth` and `pinch`: 0 to 1, default 0.7.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "taper": {
+              "description": "Thin at both ends. Default true, false for patterns.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "brush"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Evens out bumps, keeping the size: 1 to 200 rounds, default 10.",
           "properties": {
             "kind": {
@@ -6054,17 +6277,29 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
           "properties": {
             "id": {
+              "description": "The new mesh.",
               "type": "string"
+            },
+            "node": {
+              "description": "Starts from the mesh this node wears and has it wear the new one. The joints that bend it\n(a creature, a person, an animal) and its named shapes (a face) go on working.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "op": {
               "const": "mesh.modify",
               "type": "string"
             },
             "source": {
-              "type": "string"
+              "description": "The mesh to start from. This or `node`.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "steps": {
               "items": {
@@ -6076,7 +6311,6 @@
           "required": [
             "op",
             "id",
-            "source",
             "steps"
           ],
           "type": "object"
