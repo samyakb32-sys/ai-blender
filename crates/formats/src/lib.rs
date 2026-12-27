@@ -19,6 +19,7 @@ pub mod glb;
 pub mod layout;
 pub mod still;
 pub mod usd;
+pub mod web;
 
 pub use clips::Clip;
 

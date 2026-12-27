@@ -640,6 +640,9 @@ def fuzz_files(server, rng, end):
                 z.writestr(name, data)
         return out.getvalue()
 
+    page = server.apply("source", [], [{"kind": "export", "format": "html", "inline": True, "page": {"title": "</title>\u0000 & <b>", "spin": True}}])
+    if not page["outputs"][0]["ok"]:
+        finding("export", json.dumps(page["outputs"][0]["error"]), SOURCE)
     for fmt in ("fbx", "usda", "usdz"):
         r = server.apply("source", [], [{"kind": "export", "format": fmt, "inline": True}])
         out = r["outputs"][0]

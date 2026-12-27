@@ -2508,6 +2508,33 @@ Python, `engine3d apply`, `engine3d serve`, `engine3d mcp` and `engine3d replay`
 give the same scene hash, and the rendered frame is byte-identical between Python, the CLI
 and the MCP preview.
 
+### Scenes as one web page
+
+![Three pages on a phone: a park with a dog that trots round, a machine that runs, a house seen from inside](docs/images/web_page.jpg)
+*`examples/web_page.jsonl`: one line writes the page; the pictures are from a browser*
+
+```json
+{"kind":"export","format":"html","path":"park.html","page":{"title":"A small park","camera":"park"}}
+```
+
+Anyone opens the file in a browser, also on a phone, by a double click or sent as a message. Nothing
+is installed, and nothing is fetched from a network: shapes, pictures, movement and the viewer are
+all inside.
+
+- One finger turns, two come closer and shift, a double tap goes to a thing, a tap says its name. With a mouse:
+  drag, wheel, right button. Keys: arrows, `+`, `-`, space.
+- Movement plays, with a slider; `clips` become a list to choose from. So do the scene's cameras.
+- `page`: `title`, `camera` (where it starts), `preset` (`studio` or `sky`), `background`, `ground` (shadows under
+  everything, default true), `spin` (turns slowly until someone touches it). What is left out comes from `render.settings`.
+- The page is a fourth to a half of the same scene as `glb`: furniture is kept to a thousandth of a
+  millimetre, things over 15 m across to a hundredth, the many points of people and trees to a quarter of one.
+- It is drawn live, for phones: sun and sky with soft shadows, metals, clear coats, glass, glow, people that
+  walk and talk. Not like `quality: "high"`: no mirrors of the scene itself, no light from wall to wall, up to
+  eight lamps at once and shadows from the sun only. What a GLB cannot hold (smoke, moving liquids) is missing here
+  too, and `warnings` says so.
+- `node scripts/check_page.js park.html` opens pages on a pretend phone and looks whether they show something, move, and
+  turn. Tested in Chromium, not yet in Safari or Firefox, nor on a real phone.
+
 ### Files for other programs: FBX and USD
 
 ![The same toy robot from three files](docs/images/exchange.jpg)
@@ -2521,6 +2548,7 @@ and the MCP preview.
 | Format | What it is for | Pictures |
 |---|---|---|
 | `glb` | The web, Godot, Blender | inside |
+| `html` | People: a page to look at and turn, see above | inside |
 | `fbx` | Unity, Unreal, Maya, 3ds Max, Blender (binary 7.4, centimetres, Y up) | inside |
 | `usdz` | One file to pass on: Apple devices, Omniverse, Houdini | inside |
 | `usda` | USD as text, to read or change by hand | beside it, in `<name>_textures/` |

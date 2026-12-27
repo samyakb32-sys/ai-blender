@@ -480,6 +480,7 @@ dependencies = [
 name = "engine3d-formats"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "engine3d-geometry",
  "engine3d-import",
  "engine3d-protocol",

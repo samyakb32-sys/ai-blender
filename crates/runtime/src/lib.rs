@@ -35,6 +35,7 @@ mod plate;
 pub mod progress;
 mod titles;
 mod video;
+mod web;
 pub use artifacts::{Artifact, ArtifactStore};
 
 /// Engine build identifier written into replay logs.
@@ -851,6 +852,10 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
         use engine3d_formats::still::Kind;
+        if req.page.is_some() && req.format != p::ExportFormat::Html {
+            let m = "page goes with html";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/page"));
+        }
         let still = match req.format {
             p::ExportFormat::Stl => Some((Kind::Stl, "model/stl")),
             p::ExportFormat::ThreeMf => Some((Kind::ThreeMf, "model/3mf")),
@@ -893,9 +898,23 @@ impl Runtime {
             }
         };
         let scene = picked.as_ref().unwrap_or(scene);
-        if req.format != p::ExportFormat::Glb {
+        let page = req.format == p::ExportFormat::Html;
+        if req.format != p::ExportFormat::Glb && !page {
             return self.export_other(scene, req, result);
         }
+        if page && req.sidecar {
+            let m = "the sidecar goes with glb; other formats have none";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/sidecar"));
+        }
+        let looks = if page {
+            Some(web::page(
+                scene,
+                req.page.as_ref(),
+                stem(req.path.as_deref()),
+            )?)
+        } else {
+            None
+        };
         let clips = clips(scene, req)?;
         let out = engine3d_formats::export_glb(
             scene,
@@ -904,7 +923,17 @@ impl Runtime {
                 clips,
             },
         )?;
-        result.warnings.extend(out.warnings);
+        let mut warnings = out.warnings;
+        if let Some(looks) = looks {
+            let bytes = engine3d_formats::web::page(&out.bytes, &looks)
+                .map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
+            web::weigh(&mut warnings, bytes.len());
+            result.warnings.extend(warnings);
+            let art = self.store(bytes, "text/html", req.path.as_deref(), req.inline)?;
+            result.artifacts.push(art);
+            return Ok(());
+        }
+        result.warnings.extend(warnings);
         let art = self.store(
             out.bytes,
             "model/gltf-binary",
@@ -1932,7 +1961,7 @@ fn parse_request(mut value: Value) -> Result<Request, ErrorInfo> {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
                          {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb|fbx|usdz|usda|stl|3mf|obj|ply\",\"path\"?}, {\"kind\":\"check\"}."
+                         {\"kind\":\"export\",\"format\":\"glb|html|fbx|usdz|usda|stl|3mf|obj|ply\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);

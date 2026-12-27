@@ -129,6 +129,10 @@ run example_meadow example examples/meadow.jsonl INVALID_VALUE
 run example_beach example examples/beach.jsonl WRONG_KIND
 run example_ocean example examples/ocean.jsonl INVALID_VALUE
 run example_machines example examples/machines.jsonl INVALID_VALUE
+run example_web_page example examples/web_page.jsonl UNKNOWN_CAMERA
+if node -e 'require("playwright")' 2> /dev/null; then
+  run web_page_opens node scripts/check_page.js "$D/out/web_page/park.html"
+else skip web_page_opens "no Playwright for node"; fi
 run example_formulas example examples/formulas.jsonl INVALID_VALUE
 run example_faces example examples/faces.jsonl UNKNOWN_TAG
 run example_gears example examples/gears.jsonl INVALID_VALUE

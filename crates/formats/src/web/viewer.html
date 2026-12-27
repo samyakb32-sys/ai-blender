@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>@TITLE@</title>
+<style>
+:root{color-scheme:dark light}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#1d2024;color:#fff;font:15px/1.3 system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
+canvas:focus-visible{outline:2px solid #fff;outline-offset:-4px}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;
+padding:10px 12px calc(10px + env(safe-area-inset-bottom));pointer-events:none}
+#bar>*{pointer-events:auto}
+button,select{min-width:44px;height:44px;padding:0 14px;border:0;border-radius:22px;background:#14161acc;color:#fff;font:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+select{max-width:44vw}
+#time{flex:1 1 140px;max-width:420px;height:44px;accent-color:#fff}
+#name{position:fixed;left:12px;top:calc(12px + env(safe-area-inset-top));padding:8px 14px;border-radius:18px;background:#14161acc;max-width:80vw;
+overflow-wrap:anywhere;opacity:0;transition:opacity .2s;pointer-events:none}
+#name.on{opacity:1}
+#wait{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+[hidden]{display:none!important}
+@media (max-width:560px){#time{order:-1;flex-basis:100%;max-width:none}}
+@media (prefers-reduced-motion:reduce){#name{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D scene. Drag to turn, two fingers or the wheel to come closer. Arrow keys turn, plus and minus zoom, space plays."></canvas>
+<div id="name" role="status"></div>
+<div id="bar" hidden>
+<button id="play" aria-label="Play" hidden></button>
+<input id="time" type="range" min="0" max="1000" value="0" aria-label="Time" hidden>
+<select id="clip" aria-label="Movement" hidden></select>
+<select id="cam" aria-label="Camera" hidden></select>
+<button id="home" aria-label="Back to the first view">&#8962;</button>
+</div>
+<div id="wait">One moment&hellip;</div>
+<script id="settings" type="application/json">@SETTINGS@</script>
+<script id="model" type="text/plain">@MODEL@</script>
+<script>
+@SCRIPT@
+</script>
+</body>
+</html>

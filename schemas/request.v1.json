@@ -1087,6 +1087,11 @@
           "const": "svg",
           "description": "How a mesh's textures lie on it, as a drawing to paint over, or to print, cut out and\nfold: a 1000 x 1000 picture with one named group for each part, dashed where it folds.",
           "type": "string"
+        },
+        {
+          "const": "html",
+          "description": "One web page with everything in it: anyone opens it in a browser, also on a phone and\nwithout a network, turns it, comes closer, plays the movement and picks a camera.",
+          "type": "string"
         }
       ]
     },
@@ -13771,7 +13776,7 @@
               "additionalProperties": {
                 "$ref": "#/$defs/Clip"
               },
-              "description": "glb: animations with names, for games that start each by itself:\n`{\"idle\": [0, 120], \"open\": {\"from\": 130, \"to\": 160, \"nodes\": [\"chest\"]}}`, in frames.\nWithout it there is one, `default`, with everything.",
+              "description": "glb, html: animations with names, for games that start each by itself:\n`{\"idle\": [0, 120], \"open\": {\"from\": 130, \"to\": 160, \"nodes\": [\"chest\"]}}`, in frames.\nWithout it there is one, `default`, with everything.",
               "type": "object"
             },
             "detail": {
@@ -13819,6 +13824,17 @@
                 "array",
                 "null"
               ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WebPage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "html: how the page looks and starts."
             },
             "path": {
               "description": "File path relative to the output root. Without it the artifact is kept in memory only.",
@@ -16529,6 +16545,59 @@
         }
       ],
       "description": "One radius for the whole tube, or one per path point."
+    },
+    "WebPage": {
+      "additionalProperties": false,
+      "description": "How a web page looks and starts.",
+      "properties": {
+        "background": {
+          "description": "One colour behind everything, linear RGB 0..1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "camera": {
+          "description": "The camera it starts from. Default: that of `render.settings`, or the first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ground": {
+          "description": "Shadows on the ground under everything. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preset": {
+          "description": "`studio` or `sky`: the light all around. Default: that of `render.settings`, or `sky`\nwhere the sun shines.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spin": {
+          "default": false,
+          "description": "Turn slowly until someone touches it, to show one thing from all sides.",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "What the browser's tab says. Default: the file's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

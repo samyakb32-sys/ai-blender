@@ -7584,6 +7584,35 @@ pub enum ExportFormat {
     /// How a mesh's textures lie on it, as a drawing to paint over, or to print, cut out and
     /// fold: a 1000 x 1000 picture with one named group for each part, dashed where it folds.
     Svg,
+    /// One web page with everything in it: anyone opens it in a browser, also on a phone and
+    /// without a network, turns it, comes closer, plays the movement and picks a camera.
+    #[serde(alias = "web", alias = "webpage")]
+    Html,
+}
+
+/// How a web page looks and starts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebPage {
+    /// What the browser's tab says. Default: the file's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The camera it starts from. Default: that of `render.settings`, or the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    /// `studio` or `sky`: the light all around. Default: that of `render.settings`, or `sky`
+    /// where the sun shines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// One colour behind everything, linear RGB 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[f64; 3]>,
+    /// Shadows on the ground under everything. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<bool>,
+    /// Turn slowly until someone touches it, to show one thing from all sides.
+    #[serde(default)]
+    pub spin: bool,
 }
 
 /// A stretch of the timeline.
@@ -7612,7 +7641,7 @@ pub struct ExportRequest {
     /// Include the animation. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<bool>,
-    /// glb: animations with names, for games that start each by itself:
+    /// glb, html: animations with names, for games that start each by itself:
     /// `{"idle": [0, 120], "open": {"from": 130, "to": 160, "nodes": ["chest"]}}`, in frames.
     /// Without it there is one, `default`, with everything.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -7649,6 +7678,9 @@ pub struct ExportRequest {
     /// `path` as `<stem>.sidecar.json`.
     #[serde(default)]
     pub sidecar: bool,
+    /// html: how the page looks and starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<WebPage>,
 }
 
 // ---------------------------------------------------------------------------
