@@ -28,6 +28,8 @@ pub(super) mod bake_ops;
 mod beast_ops;
 #[path = "break_ops.rs"]
 pub(super) mod break_ops;
+#[path = "city_ops.rs"]
+pub(super) mod city_ops;
 #[path = "copy_ops.rs"]
 pub(super) mod copy_ops;
 #[path = "creature_ops.rs"]

@@ -557,3 +557,47 @@ fn a_glowing_bulb_lets_its_lamp_shine() {
         assert!(shaded < bare * 0.5, "{q}: {shaded} {bare}");
     }
 }
+
+/// Every lamp of a long row lights the floor below it, and those nearest the camera have shadows.
+#[test]
+fn a_street_of_lamps() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let mut ops = vec![
+        json!({"op": "mesh.plane", "id": "p", "size": [200, 20]}),
+        json!({"op": "node.create", "id": "floor", "mesh": "p"}),
+        json!({"op": "camera.look_at", "id": "cam", "eye": [0, 100, 0.01], "target": [0, 0, 0],
+               "vertical_fov_deg": 90}),
+    ];
+    for i in 0..60 {
+        ops.push(
+            json!({"op": "light.point", "id": format!("l{i:02}"), "lumens": 20000, "range": 12,
+                        "position": [f64::from(i) * 3.0 - 88.5, 3, 0]}),
+        );
+    }
+    apply(&rt, json!({"version": 1, "scene": "row", "ops": ops}));
+    let look = json!({"camera": "cam", "size": [256, 256], "preset": "none", "exposure_ev100": 9});
+    let (o, png) = render(&rt, "row", look);
+    let lit: Vec<f64> = (0..60)
+        .map(|i| {
+            at(
+                &png[0],
+                (128.0 + (f64::from(i) * 3.0 - 88.5) * 1.28) as u32,
+                128,
+            )
+        })
+        .collect();
+    let most = lit.iter().copied().fold(0.0, f64::max);
+    for (i, v) in lit.iter().enumerate() {
+        assert!(
+            *v > 0.6 * most && most > 0.1,
+            "below lamp {i}: {v}, at most {most}"
+        );
+    }
+    let says = o["warnings"].to_string();
+    assert!(
+        says.contains("60 lamps with shadows; only the 16"),
+        "{says}"
+    );
+}

@@ -768,6 +768,11 @@ pub fn office(k: &mut Kit, o: &Look, notes: &mut Notes) {
                 );
             }
         }
+        if o.lit {
+            // The lobby, seen from the street.
+            let pane = block([long - 3.4, lobby - 0.7, 0.02], 0.0);
+            k.add(0, lit, pane, wall * at(0.0, lobby / 2.0 + 0.1, -1.485));
+        }
         for f in 0..floors {
             let y = lobby + each * f as f64;
             k.add(
@@ -814,6 +819,15 @@ pub fn office(k: &mut Kit, o: &Look, notes: &mut Notes) {
             }
         }
     }
+    let gravel = k.paint(super::city::speckled(
+        "roof",
+        [0.21, 0.205, 0.19],
+        0.2,
+        6.0,
+        0.0,
+    ));
+    let flat = block([w - 0.3, 0.06, d - 0.3], 0.0);
+    k.add(0, gravel, flat, at(0.0, h, 0.0));
     for (x, z, s, tall) in [(-0.2, 0.1, 0.32, 2.6), (0.24, -0.2, 0.18, 1.8)] {
         k.add(
             0,

@@ -441,7 +441,17 @@ fn render(
         (_, "sky") => prep::Surround::Sky,
         _ => prep::Surround::Other,
     };
-    let (mut lights, mut warnings) = prep::lights(scene, &extent, surround.clone());
+    // Where the pictures are taken from, first to last.
+    let eyes: Vec<DVec3> = {
+        let still = cameras.iter().map(|c| c.eye);
+        let last = job.moved.len().saturating_sub(1);
+        let moved = [0, last / 2, last]
+            .into_iter()
+            .filter_map(|i| job.moved.get(i));
+        let moved = moved.flat_map(|m| job.cameras.iter().filter_map(|id| Some(m.get(id)?.eye)));
+        still.chain(moved).map(DVec3::from_array).collect()
+    };
+    let (mut lights, mut warnings) = prep::lights(scene, &extent, surround.clone(), &eyes);
     // Fires are lamps that are set at every frame.
     let mut fires: Vec<(usize, &engine3d_scene::model::Volume)> = Vec::new();
     for v in scene.volumes.values().filter(|v| v.light && v.burns()) {
@@ -542,7 +552,7 @@ fn render(
         // Lamps go on and off without the picture making up for it. A sun that sinks is made
         // up for in part, and lamps are seen by it at night, as eyes do.
         let level = |s: &Scene, dim: fn(f64) -> f64| {
-            let lights = prep::lights(s, &extent, surround.clone()).0;
+            let lights = prep::lights(s, &extent, surround.clone(), &eyes).0;
             let sky = match (photo_sun, prep::strongest_sun(&lights)) {
                 (Some(_), _) => sky.map(|s| s.key),
                 (_, Some(sun)) if job.preset == "sky" => {
@@ -944,6 +954,7 @@ fn render(
                     };
                     let most = match paths {
                         Some(_) => gi::MOST_TRIANGLES,
+                        None if job.bounce => gi::MAX_BOUNCED,
                         None => gi::MAX_TRIANGLES,
                     };
                     let eyes: Vec<_> = cameras
@@ -1405,9 +1416,17 @@ fn render(
         warnings.push("the focus is behind the camera or closer than its near plane, so everything is blurred".to_owned());
     }
     if too_big {
+        let (most, more) = match (job.samples, job.bounce) {
+            (Some(_), _) => (gi::MOST_TRIANGLES, ""),
+            (_, true) => (gi::MAX_BOUNCED, ""),
+            _ => (
+                gi::MAX_TRIANGLES,
+                " (with bounce: true up to 8 million, slower)",
+            ),
+        };
         warnings.push(format!(
-            "no bounced light, traced reflections or real glass: the scene has more than {} million triangles",
-            if job.samples.is_some() { gi::MOST_TRIANGLES } else { gi::MAX_TRIANGLES } / 1_000_000
+            "no bounced light, traced reflections or real glass: the scene has more than {} million triangles{more}",
+            most / 1_000_000
         ));
     }
     Ok(RenderOutput {

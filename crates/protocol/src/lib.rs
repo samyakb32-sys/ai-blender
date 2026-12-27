@@ -192,6 +192,8 @@ pub enum Op {
     ModelCreate(ModelCreate),
     #[serde(rename = "house.create")]
     HouseCreate(HouseCreate),
+    #[serde(rename = "city.create")]
+    CityCreate(CityCreate),
     #[serde(rename = "animal.create")]
     AnimalCreate(AnimalCreate),
     #[serde(rename = "creature.create")]
@@ -335,6 +337,7 @@ impl Op {
             Op::GrassCreate(_) => "grass.create",
             Op::ModelCreate(_) => "model.create",
             Op::HouseCreate(_) => "house.create",
+            Op::CityCreate(_) => "city.create",
             Op::AnimalCreate(_) => "animal.create",
             Op::CreatureCreate(_) => "creature.create",
             Op::CharacterCreate(_) => "character.create",
@@ -5064,6 +5067,83 @@ pub struct HouseCreate {
     pub seed: Option<u64>,
 }
 
+/// A part of a city, alive: streets with pavements, markings, crossings, lamps and trees, blocks
+/// full of buildings, parks, parked cars, cars that keep to their lanes, keep their distance and
+/// wait at the lights, people on the pavements. `{"id":"town"}` is enough. The roads lie at the
+/// height of `at`, its middle; the ground beyond is yours to make.
+///
+/// Makes the group `id` with `{id}_asphalt`, `_paving`, `_line` ..., `{id}_building_1` on,
+/// `{id}_car_1` on (driving, along +Z of their own), `{id}_parked_1`, `{id}_tree_1`,
+/// `{id}_lamp_1`, `{id}_person_1`: each can be moved, deleted or replaced. The note tells where
+/// the streets run and good places for a camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CityCreate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_deg: Option<f64>,
+    /// How many blocks along x and along z, 1 to 8. Default `[3, 3]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<[u32; 2]>,
+    /// Width and depth of a block between its pavements, in metres, 40 to 200. Default as usual
+    /// for the style, about `[90, 60]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_size: Option<[f64; 2]>,
+    /// Default `downtown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CityStyle>,
+    /// Storeys of the tallest building, 1 to 60. Default 38 downtown, 6 in a town, 2 in a suburb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floors: Option<u32>,
+    /// How many of the blocks are parks, the first in the middle. Default 1 from six blocks on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parks: Option<u32>,
+    /// Trees along the streets and in gardens. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trees: Option<bool>,
+    /// Cars that drive, 0 to 200. Default 5 for every block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cars: Option<u32>,
+    /// Cars along the kerbs. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<bool>,
+    /// People who walk round the blocks, 0 to 60. Default 0: each takes some time and memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<u32>,
+    /// Evening: lamps, headlights and many windows are lit. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit: Option<bool>,
+    /// Which side they drive on. Default `right`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_on: Option<RoadSide>,
+    /// The last frame cars and people move, from frame 0 on. Default 240; 0: all stand still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Another number, another city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CityStyle {
+    /// Towers in the middle, offices and flats around.
+    Downtown,
+    /// Shops and flats of a few storeys.
+    Town,
+    /// Houses with gardens and drives.
+    Suburb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoadSide {
+    Left,
+    Right,
+}
+
 /// `from` one corner `to` the opposite one, or `corners` for other shapes. Up to the middle of
 /// the walls: 0.06 m on every side go to them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -8947,6 +9027,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.house" | "mesh.walls" | "mesh.wall" | "wall.create" | "walls.create"
         | "mesh.stairs" | "stairs.create" | "mesh.roof" | "roof.create" | "interior.create"
         | "apartment.create" => "house.create",
+        "city" | "town.create" | "street.create" | "streets.create" | "road.create"
+        | "roads.create" | "mesh.city" | "block.create" | "buildings.create" | "village.create"
+        | "suburb.create" | "traffic.create" | "crowd.create" => "city.create",
         "decal" | "decal.create" | "mesh.decal" | "material.decal" | "sticker" | "node.sticker"
         | "sticker.create" | "label.create" | "node.label" | "texture.project" | "node.project"
         | "decal.project" | "node.paint" => "node.decal",

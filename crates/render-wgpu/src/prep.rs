@@ -8,7 +8,8 @@ use engine3d_scene::{Light, Material, Pose, Scene};
 use glam::{DMat3, DMat4, DVec3};
 
 use crate::gpu::{
-    material_key, FrameUniform, Instance, FINE_MAPS, MAX_LIGHTS, MAX_SUNS, SHADOW_SIZE,
+    material_key, FrameUniform, Instance, FINE_MAPS, MAX_LAMP_SHADOWS, MAX_LIGHTS, MAX_SUNS,
+    SHADOW_SIZE,
 };
 
 /// Illuminance of the light added to scenes that have none.
@@ -448,10 +449,16 @@ pub enum Surround {
 
 /// Lights in shader order, at most `MAX_LIGHTS` by `key_lux`, except that the strongest
 /// directional light with shadows goes first (it is never left out). `bounds` is the
-/// scene's extent, to rank point lights. Scenes without lights get a default key light
+/// scene's extent, to rank point lights; where there are too many of them, those near the `eyes`
+/// are kept and have the shadows. Scenes without lights get a default key light
 /// from above, front and left, casting shadows; under a `sky` one without a sun gets that of a
 /// clear day.
-pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLight>, Vec<String>) {
+pub fn lights(
+    scene: &Scene,
+    bounds: &Aabb,
+    surround: Surround,
+    eyes: &[DVec3],
+) -> (Vec<RenderLight>, Vec<String>) {
     let mut warnings = Vec::new();
     let (center, radius) = if bounds.is_empty() {
         (DVec3::ZERO, 1.0)
@@ -605,12 +612,53 @@ pub fn lights(scene: &Scene, bounds: &Aabb, surround: Surround) -> (Vec<RenderLi
         let caster = all.remove(i);
         all.insert(0, caster);
     }
+    // What a lamp gives where the cameras are, or near them.
+    let seen = |l: &RenderLight| {
+        let Some(pos) = l.point_pos() else {
+            return f64::INFINITY;
+        };
+        let near = |e: &DVec3| e.distance_squared(pos).max(25.0);
+        let d2 = eyes.iter().map(near).fold(f64::INFINITY, f64::min);
+        if d2.is_finite() {
+            // An area light is as strong as it is large.
+            let of = match l.kind {
+                LightKind::Area { .. } => l.radius * l.radius * std::f64::consts::PI,
+                _ => 1.0,
+            };
+            l.intensity * of / d2
+        } else {
+            l.key_lux
+        }
+    };
+    // The first `most` of those that count, by what is seen of them, as they stand.
+    let best = |all: &[RenderLight], most: usize, counts: fn(&RenderLight) -> bool| {
+        let mut order: Vec<usize> = (0..all.len()).filter(|i| counts(&all[*i])).collect();
+        order.sort_by(|a, b| seen(&all[*b]).total_cmp(&seen(&all[*a])));
+        order.truncate(most);
+        order
+    };
     if all.len() > MAX_LIGHTS {
         warnings.push(format!(
-            "{} lights; the renderer uses the {MAX_LIGHTS} strongest (sun shadow caster first)",
+            "{} lights; the renderer uses {MAX_LIGHTS}, the sun and the strongest near the cameras",
             all.len()
         ));
-        all.truncate(MAX_LIGHTS);
+        let keep = best(&all, MAX_LIGHTS, |_| true);
+        let mut i = 0;
+        all.retain(|_| {
+            i += 1;
+            keep.contains(&(i - 1))
+        });
+    }
+    let lamp = |l: &RenderLight| l.shadows && l.point_pos().is_some();
+    let lamps = all.iter().filter(|l| lamp(l)).count();
+    if lamps > MAX_LAMP_SHADOWS {
+        warnings.push(format!(
+            "{lamps} lamps with shadows; only the {MAX_LAMP_SHADOWS} strongest near the cameras cast them"
+        ));
+        let keep = best(&all, MAX_LAMP_SHADOWS, lamp);
+        for (i, l) in all.iter_mut().enumerate() {
+            l.shadows &= !lamp(l) || keep.contains(&i);
+        }
     }
     if all.is_empty() && !dark && !matches!(surround, Surround::Photo(_)) {
         all.push(RenderLight {

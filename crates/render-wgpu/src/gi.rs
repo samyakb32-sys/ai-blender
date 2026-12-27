@@ -72,8 +72,10 @@ const ROOMS: usize = 32;
 const CORNER_RAYS: usize = 144;
 /// Locks the corners known so far are shared among.
 const SHELVES: usize = 256;
-/// Triangles beyond this are too many to trace.
+/// Triangles beyond this are too many to trace for reflections alone.
 pub const MAX_TRIANGLES: usize = 3_000_000;
+/// ... and for bounced light, which is asked for and takes its time.
+pub const MAX_BOUNCED: usize = 8_000_000;
 /// The same for pictures traced as a whole, which take their time.
 pub const MOST_TRIANGLES: usize = 12_000_000;
 

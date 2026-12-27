@@ -363,6 +363,102 @@ pub(super) fn ground(on: &Bvh, x: f64, z: f64, from: Option<f64>) -> Option<f64>
     }
 }
 
+/// How much it turns to the left with every metre, `reach` from its middle to an axle.
+fn bends(c: &Course, gone: &[f64], reach: f64) -> Vec<f64> {
+    let flat = |v: DVec3| DVec2::new(v.z, v.x);
+    let h = reach.max(c.length() * 0.004);
+    let bend = |s: &f64| {
+        let (a, b) = (flat(c.way(s - h, reach)), flat(c.way(s + h, reach)));
+        a.perp_dot(b).atan2(a.dot(b)) / (2.0 * h)
+    };
+    gone.iter().map(bend).collect()
+}
+
+/// Turns the wheels as far as it goes and into its bends.
+fn roll(
+    scene: &mut Scene,
+    wheels: &[Wheel],
+    axes: &DMat3,
+    from: i64,
+    gone: &[f64],
+    bends: &[f64],
+    ch: &mut Changes,
+) {
+    for w in wheels {
+        let mut last = DQuat::from_array([0.0; 4]);
+        let turns: Vec<Vec<f64>> = gone
+            .iter()
+            .zip(bends)
+            .map(|(s, bend)| {
+                let roll = DQuat::from_axis_angle(axes.x_axis, s / w.radius);
+                let steer = w.ahead.map_or(0.0, |a| (a * bend).atan());
+                let q = DQuat::from_axis_angle(axes.y_axis, steer) * roll;
+                let q = w.into * q * w.into.inverse() * w.local;
+                last = if last.dot(q) < 0.0 { -q } else { q }.normalize();
+                last.to_array().to_vec()
+            })
+            .collect();
+        write_track(scene, &w.id, TrackPath::Rotation, from, &turns, 1e-5);
+        ch.update(&w.id);
+    }
+}
+
+/// What a car of a ready-made kind needs to drive.
+pub(super) struct Drive {
+    wheels: Vec<Wheel>,
+}
+
+impl Drive {
+    /// Of a model that stands somewhere, its wheels named as `model.create` does.
+    pub fn of(scene: &Scene, cx: &Ctx, id: &str, ch: &mut Changes) -> Result<Drive, ErrorInfo> {
+        let ask = serde_json::json!({
+            "id": id, "path": [[0, 0, 0], [0, 0, 1]],
+            "wheels": [format!("{id}_wheel_*")], "steers": [format!("{id}_wheel_f*")],
+        });
+        let ask: p::NodeMove = serde_json::from_value(ask).expect("a valid op");
+        let names = subtree(scene, id);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let pose = poses(scene, cx, None, &names)?;
+        let wheels = wheels(scene, cx, &ask, &DMat3::IDENTITY, pose.at(0), ch)?;
+        Ok(Drive { wheels })
+    }
+
+    /// The same for a copy of it.
+    pub fn named(&self, old: &str, new: &str) -> Drive {
+        let wheel = |w: &Wheel| Wheel {
+            id: format!("{new}{}", &w.id[old.len()..]),
+            ..*w
+        };
+        Drive {
+            wheels: self.wheels.iter().map(wheel).collect(),
+        }
+    }
+
+    /// Lets it go along a path on the level, in the axes of its parent, as far as `gone` says for
+    /// every frame from 0 on.
+    pub fn go(
+        &self,
+        scene: &mut Scene,
+        id: &str,
+        path: &[[f64; 3]],
+        gone: &[f64],
+        reach: f64,
+        ch: &mut Changes,
+    ) {
+        let Some(c) = Course::new(path, false, 1) else {
+            return;
+        };
+        let place = |s: &f64| Place {
+            at: c.at(*s),
+            turn: facing(ahead(PathTurn::Level, c.way(*s, reach), DVec3::Z), DVec3::Y),
+        };
+        let places: Vec<Place> = gone.iter().map(place).collect();
+        write_tracks(scene, id, 0, &places, 5.0);
+        let bends = bends(&c, gone, reach);
+        roll(scene, &self.wheels, &DMat3::IDENTITY, 0, gone, &bends, ch);
+    }
+}
+
 pub fn node_move(
     scene: &mut Scene,
     cx: &Ctx,
@@ -463,16 +559,7 @@ pub fn node_move(
         let (a, b) = (k.saturating_sub(1), (k + 1).min(gone.len() - 1));
         (gone[b] - gone[a]) * fps / (b - a) as f64
     };
-    // How much it turns to the left with every metre.
-    let bends: Vec<f64> = gone
-        .iter()
-        .map(|s| {
-            let h = reach.max(c.length() * 0.004);
-            let flat = |v: DVec3| DVec2::new(v.z, v.x);
-            let (a, b) = (flat(c.way(s - h, reach)), flat(c.way(s + h, reach)));
-            a.perp_dot(b).atan2(a.dot(b)) / (2.0 * h)
-        })
-        .collect();
+    let bends = bends(&c, &gone, reach);
     let mut leans: Vec<f64> = (0..gone.len())
         .map(|k| (speed(k).powi(2) * bends[k] / 9.81).atan() * lean)
         .collect();
@@ -552,23 +639,7 @@ pub fn node_move(
     }
     write_tracks(scene, id, from, &places, size.max_element().max(0.1));
     ch.update(id);
-    for w in &wheels {
-        let mut last = DQuat::from_array([0.0; 4]);
-        let turns: Vec<Vec<f64>> = gone
-            .iter()
-            .zip(&bends)
-            .map(|(s, bend)| {
-                let roll = DQuat::from_axis_angle(axes.x_axis, s / w.radius);
-                let steer = w.ahead.map_or(0.0, |a| (a * bend).atan());
-                let q = DQuat::from_axis_angle(axes.y_axis, steer) * roll;
-                let q = w.into * q * w.into.inverse() * w.local;
-                last = if last.dot(q) < 0.0 { -q } else { q }.normalize();
-                last.to_array().to_vec()
-            })
-            .collect();
-        write_track(scene, &w.id, TrackPath::Rotation, from, &turns, 1e-5);
-        ch.update(&w.id);
-    }
+    roll(scene, &wheels, &axes, from, &gone, &bends, ch);
     ch.notes.push(format!(
         "'{id}' goes {length:.2} m in frames {from}-{}, at {most:.2} m/s{}",
         from + frames,

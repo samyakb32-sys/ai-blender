@@ -161,6 +161,7 @@ START = [
     {"op": "animal.create", "id": "rex", "kind": "dog", "at": [12, 0, 0], "facing_deg": 40, "height": 0.5, "weight": 0.3, "color": [0.4, 0.2, 0.1], "second_color": [1, 1, 1], "patches": 0.3, "stripes": 0.5, "eye_color": [0.1, 0.2, 0.1], "fur": 0.2, "horns": False, "seed": 4},
     {"op": "creature.create", "id": "smok", "kind": "dragon", "at": [24, 0, 0], "facing_deg": 30, "height": 1.5, "legs": 2, "arms": 2, "upright": 0.4, "leg_length": 1.2, "arm_length": 0.8, "body_length": 1.1, "bulk": 0.9, "rump": 1.2, "neck": 1.5, "neck_deg": 50, "tail": 1.2, "head": 0.9, "muzzle": 0.8, "brow": 0.5, "eyes": 3, "eye_size": 1.2, "pupil": "slit", "teeth": 0.5, "ears": 0.5, "horns": 2, "horn_length": 1.1, "spikes": 0.8, "claws": 0.5, "wings": 0.8, "wings_open": 0.5, "skin": "fur", "fur": 0.4, "color": [0.4, 0.1, 0.1], "belly_color": [0.6, 0.5, 0.3], "second_color": [0.1, 0, 0], "stripes": 0.3, "spots": 0.2, "eye_color": [0.8, 0.6, 0], "horn_color": [0.8, 0.8, 0.7], "wing_color": [0.5, 0.2, 0.1], "seed": 6, "limbs": [{"name": "feeler", "on": "head", "points": [[0.05, 0.1, 0, 0.03], [0.2, 0.4, 0, 0.02]], "mirror": True, "color": [0.1, 0.1, 0.1]}]},
     {"op": "character.move", "character": "smok", "steps": [{"kind": "walk", "seconds": 0.5}, {"kind": "fly", "to": [[24, 2, 4], [26, 0, 7]], "speed": 4, "look": [0, 0, 0]}, {"kind": "stand", "seconds": 0.5, "face": [0, 0, 0]}]},
+    {"op": "city.create", "id": "town", "at": [0, 0, 200], "facing_deg": 20, "blocks": [1, 1], "block_size": [50, 40], "style": "town", "floors": 4, "parks": 0, "trees": True, "cars": 2, "parked": True, "people": 0, "lit": True, "drive_on": "left", "to": 20, "seed": 3},
     {"op": "creature.create", "id": "spin", "kind": "spider", "at": [30, 0, 0]},
     {"op": "character.move", "character": "spin", "steps": [{"kind": "run", "to": [30, 0, 1]}]},
     {"op": "creature.create", "id": "viper", "kind": "serpent", "at": [34, 0, 0]},
@@ -220,7 +221,7 @@ def without(ops, words):
 
 # People, animals and houses take seconds to write: most rounds go without them, so that there is
 # time for more edits.
-LIGHT = without(START, ["eve", "rex", "taxi", "home", "cape", "smok", "spin", "viper"])
+LIGHT = without(START, ["eve", "rex", "taxi", "home", "cape", "smok", "spin", "viper", "town"])
 SOURCE = [
     {"op": "mesh.box", "id": "b"},
     {"op": "mesh.cylinder", "id": "c", "rings": 3, "segments": 6},

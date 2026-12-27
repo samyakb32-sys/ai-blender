@@ -159,6 +159,7 @@ catalogue and for adding a few shape hints to it. Not changed yet: that needs yo
     that grows with the number of lamps, and keeps it while its key is unchanged (`radius` softens it at `high`).
     This needs cube array textures (Vulkan, Metal, DX12; not WebGL2), so an adapter without them is refused. At
     most 16 lights of any kind are used (warning beyond that), and only one sun casts shadows.
+    Since `city.create`: 128 lights, 16 lamps and four suns with shadows.
 21. **Culling is off.** Every triangle is drawn from both sides, so `double_sided` does not change the image yet.
     Generated meshes are closed, so this costs little; it will become a per-material switch when imported meshes
     arrive (stage 4).

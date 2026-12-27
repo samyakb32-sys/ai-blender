@@ -19,10 +19,10 @@ struct Frame {
     // w = 0: xyz is the direction the light travels (unit); w = 1: point light at xyz;
     // w = 2: spot light at xyz (cone in light_axis, light_inner; there y: 1 for a fire, 2 for the moon);
     // w = 3: area light with its centre at xyz (sides in light_axis, light_inner; w there: 1 for one not mirrored)
-    light_dir: array<vec4<f32>, 16>,
+    light_dir: array<vec4<f32>, 128>,
     // rgb: colour * lux (point: candela, area: cd/m2) * exposure; w: point light range (0:
     // unlimited), or an area light's layer in gi_panels + 1 (0: none)
-    light_color: array<vec4<f32>, 16>,
+    light_color: array<vec4<f32>, 128>,
     // x: environment luminance scale (cd/m2 * exposure), y: preset (0 none, 1 flat, 2 studio),
     // z: tone mapper (0 ACES, 1 Khronos PBR Neutral, 2 AgX)
     env: vec4<f32>,
@@ -35,13 +35,13 @@ struct Frame {
     // Suns: w which shadow map + 1 (0: no shadow), x first of the finer ones, y how many.
     // Point and spot light shadows: x near, y far, z bulb radius in metres (0: hard edges),
     // w cube in the shadow array + 1 (0: no shadow).
-    light_shadow: array<vec4<f32>, 16>,
+    light_shadow: array<vec4<f32>, 128>,
     // Spot lights: cone axis (xyz) and cosine of the outer half-angle (w).
     // Area lights: from the centre to the middle of the right edge.
-    light_axis: array<vec4<f32>, 16>,
+    light_axis: array<vec4<f32>, 128>,
     // x: spot lights: cosine of the inner half-angle.
     // Area lights: from the centre to the middle of the top edge.
-    light_inner: array<vec4<f32>, 16>,
+    light_inner: array<vec4<f32>, 128>,
     // x: rendered pixels per texel of the traced bounced light (0: none); y: 1 with an image
     // of traced reflections and glass (`shine`), whose corner is at pixel zw
     gi: vec4<f32>,
@@ -1044,6 +1044,9 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 let c = dot(-l, axis.xyz);
                 let t = clamp((c - axis.w) / max(frame.light_inner[i].x - axis.w, 1e-4), 0.0, 1.0);
                 atten = atten * t * t;
+            }
+            if (atten <= 0.0) {
+                continue;
             }
         }
         let n_dot_l = dot(n, l);

@@ -32,7 +32,9 @@ pub const FINE_MAPS: usize = 3;
 /// Shadow maps of directional lights in one picture.
 pub const SUN_MAPS: usize = MAX_SUNS + FINE_MAPS;
 /// Lights in a frame; each point or spot light among them can cast shadows.
-pub const MAX_LIGHTS: usize = 16;
+pub const MAX_LIGHTS: usize = 128;
+/// Lamps with shadows among them.
+pub const MAX_LAMP_SHADOWS: usize = 16;
 /// Face size of a point or spot light's cube shadow map.
 pub const POINT_SHADOW_SIZE: u32 = 512;
 /// Joint matrices one skinned draw can read: the uniform binding is 256 x 64 bytes = 16 KiB,

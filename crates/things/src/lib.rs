@@ -3,12 +3,14 @@
 //! +Z. Knows nothing of scenes, files or GPUs.
 
 mod buildings;
+pub mod city;
 mod furniture;
 pub mod home;
 mod household;
 pub mod kit;
 pub mod plan;
 mod props;
+pub mod traffic;
 mod vehicles;
 
 pub use kit::{Group, Kit, Paint, Picture};

@@ -605,6 +605,25 @@
       ],
       "type": "object"
     },
+    "CityStyle": {
+      "oneOf": [
+        {
+          "const": "downtown",
+          "description": "Towers in the middle, offices and flats around.",
+          "type": "string"
+        },
+        {
+          "const": "town",
+          "description": "Shops and flats of a few storeys.",
+          "type": "string"
+        },
+        {
+          "const": "suburb",
+          "description": "Houses with gardens and drives.",
+          "type": "string"
+        }
+      ]
+    },
     "CloudKind": {
       "enum": [
         "heaps",
@@ -11364,6 +11383,166 @@
         },
         {
           "additionalProperties": false,
+          "description": "A part of a city, alive: streets with pavements, markings, crossings, lamps and trees, blocks\nfull of buildings, parks, parked cars, cars that keep to their lanes, keep their distance and\nwait at the lights, people on the pavements. `{\"id\":\"town\"}` is enough. The roads lie at the\nheight of `at`, its middle; the ground beyond is yours to make.\n\nMakes the group `id` with `{id}_asphalt`, `_paving`, `_line` ..., `{id}_building_1` on,\n`{id}_car_1` on (driving, along +Z of their own), `{id}_parked_1`, `{id}_tree_1`,\n`{id}_lamp_1`, `{id}_person_1`: each can be moved, deleted or replaced. The note tells where\nthe streets run and good places for a camera.",
+          "properties": {
+            "at": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "block_size": {
+              "description": "Width and depth of a block between its pavements, in metres, 40 to 200. Default as usual\nfor the style, about `[90, 60]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "blocks": {
+              "description": "How many blocks along x and along z, 1 to 8. Default `[3, 3]`.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "cars": {
+              "description": "Cars that drive, 0 to 200. Default 5 for every block.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "drive_on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RoadSide"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which side they drive on. Default `right`."
+            },
+            "facing_deg": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "floors": {
+              "description": "Storeys of the tallest building, 1 to 60. Default 38 downtown, 6 in a town, 2 in a suburb.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "lit": {
+              "description": "Evening: lamps, headlights and many windows are lit. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "city.create",
+              "type": "string"
+            },
+            "parked": {
+              "description": "Cars along the kerbs. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "parks": {
+              "description": "How many of the blocks are parks, the first in the middle. Default 1 from six blocks on.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "people": {
+              "description": "People who walk round the blocks, 0 to 60. Default 0: each takes some time and memory.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number, another city.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "style": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CityStyle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default `downtown`."
+            },
+            "to": {
+              "description": "The last frame cars and people move, from frame 0 on. Default 240; 0: all stand still.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "trees": {
+              "description": "Trees along the streets and in gardens. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A four-legged animal, ready to move: `character.move` makes it walk, trot, gallop, jump, sit\nand lie with the gaits of its kind. Makes a group `id`, a skeleton (`{id}_hips`, `{id}_chest`,\n`{id}_head`, `{id}_jaw`, `{id}_tail_1` ...) and skinned meshes `{id}_body` and `{id}_eyes`.",
           "properties": {
             "at": {
@@ -15468,6 +15647,13 @@
         "ms"
       ],
       "type": "object"
+    },
+    "RoadSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
     },
     "RoofKind": {
       "oneOf": [

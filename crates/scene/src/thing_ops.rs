@@ -119,7 +119,7 @@ fn material(paint: &Paint, textures: BTreeMap<String, String>) -> Material {
 
 /// Puts a kit into the scene as the group `id`: materials, meshes and nodes, none of whose
 /// names, nor those in `more`, may be taken. Returns what it takes up around its own origin.
-fn assemble(
+pub(super) fn assemble(
     scene: &mut Scene,
     cx: &Ctx,
     id: &str,

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use engine3d_geometry::noise::Pattern;
-use engine3d_geometry::{extrude, noise, sweep, Face, Mesh};
+use engine3d_geometry::{extrude, modify, noise, sweep, Face, Mesh};
 use glam::{DMat4, DQuat, DVec2, DVec3};
 
 /// A node of its own: a wheel, a door, a drawer.
@@ -216,6 +216,27 @@ impl Kit {
     /// Adds a solid to a group in one paint.
     pub fn add(&mut self, group: usize, paint: usize, solid: Mesh, place: DMat4) {
         self.add_colored(group, paint, solid, place, None);
+    }
+
+    /// The same with only `share` of its triangles, for what stands about by the hundred. `one`:
+    /// nothing on it moves any more, wheels and doors are part of the rest.
+    pub fn lighter(mut self, share: f64, one: bool) -> Kit {
+        if one {
+            let mut places: Vec<DMat4> = Vec::new();
+            for g in &self.groups {
+                let own = DMat4::from_rotation_translation(g.turn, g.at);
+                places.push(g.parent.map_or(DMat4::IDENTITY, |p| places[p]) * own);
+            }
+            for ((g, paint), solid) in std::mem::take(&mut self.solids) {
+                self.join(0, paint, solid.transformed(&places[g]), None);
+            }
+            self.groups.truncate(1);
+        }
+        for m in self.solids.values_mut() {
+            let n: usize = m.faces.iter().map(|f| f.indices.len() - 2).sum();
+            *m = modify::decimate(m, ((n as f64 * share) as usize).max(60));
+        }
+        self
     }
 
     /// The same, its picture upright along the solid's own y whichever way it is put.

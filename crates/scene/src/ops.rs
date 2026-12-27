@@ -62,6 +62,10 @@ impl Changes {
         self.create(id);
         self.quiet.insert(id.to_owned());
     }
+    /// Leaves out one that was created already.
+    fn hush(&mut self, id: &str) {
+        self.quiet.insert(id.to_owned());
+    }
     fn create(&mut self, id: &str) {
         // Deleted earlier in this batch: the ID was there before and is there after.
         if let Some(i) = self.deleted.iter().position(|d| d == id) {
@@ -982,6 +986,7 @@ pub fn apply_op_with(
         Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::HouseCreate(o) => geo::thing_ops::house_create(scene, &cx, o, ch)?,
+        Op::CityCreate(o) => geo::city_ops::city_create(scene, &cx, o, ch)?,
         Op::AnimalCreate(o) => geo::person_ops::animal_create(scene, &cx, o, ch)?,
         Op::CreatureCreate(o) => geo::creature_ops::creature_create(scene, &cx, o, ch)?,
         Op::CharacterCreate(o) => geo::person_ops::character_create(scene, &cx, o, ch)?,

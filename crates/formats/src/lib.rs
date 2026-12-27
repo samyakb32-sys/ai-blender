@@ -840,6 +840,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     if animated {
         let mut samplers = Vec::new();
         let mut channels = Vec::new();
+        let mut track_notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for ((node, path), track) in &scene.tracks {
             let replaced = match path {
                 engine3d_protocol::TrackPath::Translation => driven.contains(node.as_str()),
@@ -851,7 +852,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             }
             let (keys, note) = gltf_keys(scene, track);
             if let Some(note) = note {
-                warnings.push(format!("track '{node}'/{path:?}: {note}"));
+                let of = &mut track_notes.entry(note).or_default();
+                of.push(format!("'{node}'/{path:?}"));
             }
             let times: Vec<f32> = keys.iter().map(|(t, _)| *t).collect();
             let values: Vec<f32> = keys
@@ -872,6 +874,14 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             };
             samplers.push(json!({"input": input, "output": output, "interpolation": interp}));
             channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": node_index[node.as_str()], "path": target}}));
+        }
+        for (note, of) in track_notes {
+            // Whoever walks in from before frame 0 has twenty joints.
+            let more = match of.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            warnings.push(format!("track {}{more}: {note}", of[0]));
         }
         if let Some((times, per_node)) = &baked {
             let input = b.floats(times, "SCALAR", 1, None, true);

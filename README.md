@@ -148,7 +148,8 @@ PNGs on the same machine.
 
 ### Lights
 
-Four kinds, up to 16 lights in all (more are dropped, strongest first, with a warning):
+Four kinds, up to 128 lights in all. Of more, the suns stay and the lamps that shine brightest near
+the cameras. Up to 16 lamps cast shadows (`shadows: false` leaves one out). A warning tells of both:
 
 - `light.sun`: the sun at a height above the horizon (`elevation_deg`, `azimuth_deg`), with the
   strength and colour it has there. See [Sky](#sky).
@@ -215,7 +216,7 @@ width level; `roll_deg` turns it. A bigger light is softer, not brighter: `lumen
   transformed cosines). With a bulb as the yardstick, brightness over a floor
   matches Blender Cycles to within 1% (median).
 - With `quality: "high"` shadows are traced to the whole rectangle and pick up the colour of
-  glass. At `standard`, with `"bounce": false` or above 3 million triangles, they come from a
+  glass. At `standard`, with `"bounce": false` or above 8 million triangles, they come from a
   shadow map that takes the light for a disc of the same area: soft, but a long strip
   softens its shadows evenly in all directions, and wide ones can look grainy.
 - Rectangles only: no discs, no picture on the light.
@@ -321,7 +322,7 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   hidden, and `pixels_through_glass` says how much of it can be seen.
 - GLB files carry glass as `KHR_materials_transmission`, `KHR_materials_ior` and
   `KHR_materials_volume`.
-- Above 3 million triangles nothing is traced: the render warns, and reflections and glass
+- Above 3 million triangles (8 with bounced light) nothing is traced: the render warns, and reflections and glass
   show only the environment.
 
 ### See-through things and fading
@@ -463,7 +464,7 @@ unshadowed ambient light of `standard`, so a closed room is dark unless somethin
 Cost on a 4-core machine with llvmpipe, median of 7: the reading corner at 900x600 takes 2.3 s,
 or 1.3 s with `bounce` off and `ao` in its place; a table with four objects at 960x480 takes
 0.40 s or 0.34 s; twelve spheres with 780,000 triangles in all take 0.9 s more than without.
-Scenes over 3 million triangles skip it with a warning.
+Scenes over 8 million triangles skip it with a warning.
 
 Ambient occlusion is screen-space, computed on the CPU from the read-back depth before
 downsampling: 12 taps per pixel on a spiral within a world radius of a quarter of the
@@ -1136,6 +1137,39 @@ keyframes:
 - **Sun through windows** draws the panes and their bars on the floor, at every quality.
 - Not covered: round walls, balconies, dormers, sloping ceilings, pipes and sockets. At `standard` corners and
   door frames show soft blotches; `final` is cleaner (this living room at 900x600: about half a minute).
+
+### A whole city
+
+![Glass and stone towers, streets with traffic and trees, a park](docs/images/city.jpg)
+![A street corner at dusk with lit windows and street lamps](docs/images/city_dusk.jpg)
+*`examples/city.jsonl`: one `city.create` for each*
+
+```json
+{"op":"city.create","id":"town","people":8},
+{"op":"city.create","id":"night","lit":true,"blocks":[4,2],"floors":60,"seed":7},
+{"op":"city.create","id":"homes","style":"suburb","drive_on":"left"}
+```
+
+One command lays out streets with crossings, signs, lamps and signals, fills the blocks with
+buildings, plants trees and sends cars and people through it.
+
+- `style`: `downtown` (glass and stone towers, the tallest in the middle), `town` (houses in rows
+  with shops) or `suburb` (houses with gardens). `floors` is the height of the tallest, `blocks` how
+  many there are along x and z (1 to 8), `block_size` their size, `parks` how many are green.
+- `cars` drive from frame 0 to `to` (default 240), on the side of `drive_on`. They keep
+  their distance, stop at red and turn off; their wheels turn. `parked: false` empties the kerbs.
+- `people` (0 to 60, default 0) walk round their block, each in their own clothes. Everyone costs
+  about a second and 10 to 15 MB in files. They do not cross the roads.
+- `lit: true` is for the evening: windows, headlights and a lamp above every stretch of street.
+  With `light.sun` at `elevation_deg` -6 use `exposure_ev100` 5, as the automatic exposure makes a
+  day of it. By day, deep streets look best with `bounce: true` and about 12.
+- The answer tells how large it became, where the streets run and three good places for a camera.
+  Parts are called `town_building_3`, `town_car_7`, `town_person_2`, so that they can be changed,
+  followed or deleted like anything else. The same `seed` gives the same city.
+- Things of a kind share their meshes: nine blocks take 1 to 2 s to make. A picture takes
+  6 to 20 s without a graphics card, and longer with `bounce`, which then needs about 4 GB.
+- The buildings are empty inside (see `house.create`), and beyond the last street the land ends:
+  render with `ground: true` and a green `ground_color`, or make a `mesh.terrain`.
 
 ### Logos and drawings (SVG)
 

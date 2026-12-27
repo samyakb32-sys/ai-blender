@@ -95,10 +95,23 @@ fn props(list: Vec<E>) -> E {
     e("Properties70", Vec::new(), list)
 }
 
+/// Packed the way zlib itself does. The reader of Blender (ufbx) refuses what others write now
+/// and then, though it is allowed: a repeat that runs on from the lengths of the letters' codes
+/// into those of the distances' ("Bad DEFLATE data").
+fn zip(plain: &[u8]) -> Option<Vec<u8>> {
+    let mut out = vec![0; zlib_rs::compress_bound(plain.len())];
+    let (packed, code) = zlib_rs::compress_slice(&mut out, plain, zlib_rs::DeflateConfig::new(6));
+    let len = packed.len();
+    (code == zlib_rs::ReturnCode::Ok).then(|| {
+        out.truncate(len);
+        out
+    })
+}
+
 fn array(out: &mut Vec<u8>, tag: u8, count: usize, plain: Vec<u8>) {
     out.push(tag);
     out.extend((count as u32).to_le_bytes());
-    let small = (plain.len() > 128).then(|| miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+    let small = (plain.len() > 128).then(|| zip(&plain)).flatten();
     let packed = small.is_some();
     let bytes = small.unwrap_or(plain);
     out.extend(u32::from(packed).to_le_bytes());
@@ -1357,4 +1370,83 @@ fn lie(p: &UvPlace) -> ([[f64; 3]; 3], bool) {
 
 fn hex(v: f64) -> u8 {
     (image::to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    /// Whether a repeat runs across from the first table of code lengths into the second, in the
+    /// first block of a zlib stream.
+    fn crosses(zlib: &[u8]) -> bool {
+        const ORDER: [usize; 19] = [
+            16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+        ];
+        let data = &zlib[2..];
+        let mut at = 0;
+        let mut bits = |n: usize| {
+            let v = (0..n).fold(0, |v, i| {
+                let bit = usize::from(data[(at + i) / 8] >> ((at + i) % 8) & 1);
+                v | bit << i
+            });
+            at += n;
+            v
+        };
+        bits(1);
+        if bits(2) != 2 {
+            return false;
+        }
+        let (letters, far, count) = (bits(5) + 257, bits(5) + 1, bits(4) + 4);
+        let mut lengths = [0; 19];
+        for k in &ORDER[..count] {
+            lengths[*k] = bits(3);
+        }
+        let mut done = 0;
+        while done < letters + far {
+            let (mut code, mut first, mut found) = (0, 0, None);
+            for len in 1..8 {
+                code = code << 1 | bits(1);
+                let own: Vec<usize> = (0..19).filter(|k| lengths[*k] == len).collect();
+                if code < first + own.len() {
+                    found = Some(own[code - first]);
+                    break;
+                }
+                first = (first + own.len()) << 1;
+            }
+            let run = match found.expect("a code") {
+                16 => 3 + bits(2),
+                17 => 3 + bits(3),
+                18 => 11 + bits(7),
+                _ => 1,
+            };
+            if done < letters && done + run > letters {
+                return true;
+            }
+            done += run;
+        }
+        false
+    }
+
+    /// Heights of a walking foot, as another packer writes them and Blender does not read them.
+    const REFUSED: [u8; 57] = [
+        120, 156, 141, 142, 187, 9, 0, 48, 8, 68, 221, 33, 19, 164, 73, 145, 41, 51, 77, 192, 45,
+        21, 84, 208, 194, 31, 60, 196, 194, 123, 7, 144, 207, 94, 31, 121, 61, 163, 187, 167, 232,
+        159, 119, 4, 167, 112, 110, 213, 37, 201, 28, 249, 9, 67, 199, 32, 32,
+    ];
+
+    #[test]
+    fn numbers_are_packed_as_blender_reads_them() {
+        assert!(crosses(&REFUSED), "the check finds nothing");
+        let foot = miniz_oxide::inflate::decompress_to_vec_zlib(&REFUSED).unwrap();
+        let more = (0..400).map(|i| {
+            (0..61 + i % 7)
+                .map(|k| ((k * (i + 3)) as f32 * 0.013).sin() * (k / 9) as f32)
+                .flat_map(f32::to_le_bytes)
+                .collect()
+        });
+        for plain in std::iter::once(foot).chain(more) {
+            let own = super::zip(&plain).unwrap();
+            assert!(!crosses(&own));
+            let back = miniz_oxide::inflate::decompress_to_vec_zlib(&own).unwrap();
+            assert_eq!(back, plain);
+        }
+    }
 }

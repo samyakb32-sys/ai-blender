@@ -400,6 +400,7 @@ Sketches, handwriting, blackboards, explainer films, neon: drawing.create {id, a
 Labels, numbers, stripes, prints on things: node.decal {id, node, svg:\"<svg...>\" or path or texture, width, from:\"front|back|left|right|top\", shift:[right,up], wrap:true round a bottle}. Sticks to curved, walking and blowing things. texture.create takes svg too.
 Used, old, dirty, striped: node.paint {node:\"van\", layers:[{kind:\"wear\"}, {kind:\"rust\", amount:0.3}, {kind:\"mud\"}, {kind:\"dust\"}]} paints over a finished thing and all below it (kinds: wear scratches rust dirt dust mud moss snow streaks splatter; fill; band {from, to, color} a stripe between two planes; stroke {points, width, soft, toward, color} brush or spray; each with color, roughness, metallic, height, amount, scale, where:\"p.y < 0.6\", only:\"van_body\"); what was there stays below, again adds on top. For games, the web, phones: node.bake {id:\"mia_light\", node:\"mia\", triangles:8000, size:1024} turns a person, animal, car or any group into one light mesh with one material and one set of pictures; it takes the parts' place and still walks, talks and rolls. Then export glb. 
 Things in a real film or photo: texture.create {id:\"clip\", path:\"clip.mp4\", start?, seconds?} (videos need the program ffmpeg; single pictures: frames:[\"clip/*.jpg\"], fps:30) or {id, path:\"photo.jpg\"}, then camera.track {id:\"shot\", texture:\"clip\", height:1.6 (of the camera at first) or rect:{corners:[4 corners of something right-angled on the floor, as shares [x,y] of the picture from its top left], size:[across, deep] in metres}, marks:{spot:[0.4,0.8]}} finds the camera's moves and lens; the floor is y = 0, marks become empty nodes to put things on with parent (marks_on:\"floor\" keeps them on the floor); sun:{foot, top, tip} (a pole and the tip of its shadow, as places in the picture) makes the light. Then {kind:compose, layers:[{picture:\"clip.mp4\"},{camera:\"shot\", transparent:true, look:{ground:true, preset:\"sky\"}}]} lays the scene over it; a plain box named in without hides what is behind it, like a post in the film. \
+A whole city: city.create {id:\"town\", style: downtown|town|suburb, blocks:[3,3], floors, parks, cars, people:8, lit:true for the evening, drive_on: right|left, to:240, seed} makes streets, buildings, trees, lamps, signals, traffic that stops at red and people who walk; the answer tells where the streets run and where a camera sees most. Parts: town_building_3, town_car_7, town_person_2. \
 Furniture, vehicles, buildings: model.create {id:\"desk\", kind: chair|armchair|sofa|stool|bench|table|round_table|desk|bed|bookcase|cabinet|wardrobe|table_lamp|floor_lamp|street_lamp|car|van|truck|bus|sailboat|house|apartments|office|shop|barn|room|counter|kitchen|fridge|stove|washing_machine|washbasin|toilet|bathtub|television|laptop|phone|cup|glass|bottle|plate|bowl|tray|vase|potted_plant|book|picture|clock|rug|pillow|pendant_lamp|bin|fence|traffic_light|parasol|curtains|blanket|basket|wall_shelf|coat_rack|boots|teddy|toy_blocks|fireplace|monitor|candle|crate|barrel|chest|traffic_cone|ladder} makes one, finished, on y = 0, facing +Z (a house only from outside); optional: at, facing_deg, size [w,h,d], color, second_color, floors, lit:true, seed; replace:true puts it in the place of the one with this id (a lamp switched on, another colour). Its notes name what moves (doors, drawers, wheels: node.move {id:\"taxi\", path, wheels:[\"taxi_wheel_*\"], steers:[\"taxi_wheel_f*\"]}), its size, its materials, and where to sit. room = floor and three walls, open to +Z (ceiling, front_wall close it); put furniture in it. A house or flat to walk through: house.create {id:\"home\", rooms:[{name:\"hall\", from:[x,z], to:[x,z], storey?, floor: wood|tiles|stone|concrete|carpet, wall_color}], stairs:[{path:[[x,z],[x,z]]}], outside: plaster|bricks|boards|concrete, roof: gable|hip|flat|none, lamps}: rooms that touch share a wall, +Z is the front, each room is an empty node home_hall in its middle (parent for furniture; a plan: camera.frame {view:\"top\", cut:1.4} and render labels {node:\"home_hall\", text, side:\"on\"}), doors and windows come by themselves (or doors:[{between:[\"hall\",\"outside\"], kind: panels|glass|double|open, open_deg}], windows:[{room, side, count, wide, high, sill}]); to look in from above hide home_roof and the ceilings (home_ceiling_0, home_floor_1); people walk in with character.move on:\"home\". Small things: on:\"table\". A group again elsewhere: node.create {id:\"set\", children:[\"table\", \"chair_*\"]}, then node.copy {id:\"set\", to:\"set_2\", translation | by, rotation_euler_deg, mirror:\"x\", on}. \
 An animal: animal.create {id:\"rex\", kind: dog|cat|fox|horse|cow|deer} makes one with skeleton, coat and fur; optional: at, facing_deg, height (at the shoulder), weight, color, second_color, patches, stripes, eye_color, mane_color, fur (0 = none, light files), horns. character.move {character:\"rex\", steps} moves it with the gaits of its kind: walk, trot, run (gallops), jump {to, height}, stand, sit (dog, cat, fox), lie; look:[x,y,z] or a node turns the head. \
 A creature of your own: creature.create {id:\"smok\", kind: dragon|wyvern|dinosaur|lizard|alien|troll|spider|serpent} is only what it starts from; change what you like: height, legs 0|2|4|6|8, arms 0|2|4, upright, leg_length arm_length body_length bulk rump neck tail head muzzle ears spikes claws wings (1 = usual, 0 = none), eyes 0-8, eye_size, horns, horn_length, skin smooth|scales|leather|fur, color, belly_color, stripes, spots, suit_color (clothes). limbs:[{name:\"trunk\", on:\"head\", points:[[x,y,z,radius],..] in metres FROM that joint, mirror:true}] grows trunks, tusks, tentacles. character.move walks and runs it, crawls with 6 or 8 legs, slithers with none; with wings {kind:\"fly\", to:[[0,4,8],[5,0,15]]} takes off, flies and lands (to in the air: hovers there next). character.speak opens its mouth. \
@@ -591,11 +592,39 @@ fn sum_up(artifact: &mut Map<String, Value>) {
     }
     artifact.insert("objects".into(), json!(large));
     if !small.is_empty() {
-        artifact.insert("also_seen".into(), json!(small));
+        artifact.insert("also_seen".into(), json!(by_kind(&small)));
     }
     if unseen > 0 {
         artifact.insert("not_seen".into(), json!(unseen));
     }
+}
+
+/// Of a city there are hundreds: names alike up to a number are one, with how many there are.
+fn by_kind(names: &[Value]) -> Vec<String> {
+    let kind = |n: &str| {
+        let ends = n.match_indices('_').map(|(i, _)| i + 1);
+        let mut numbers = ends.filter(|i| n[*i..].starts_with(|c: char| c.is_ascii_digit()));
+        numbers.next().map(|i| n[..i].to_owned())
+    };
+    let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+    let mut count = std::collections::BTreeMap::<String, usize>::new();
+    if names.len() > 4 * MANY {
+        for k in names.iter().filter_map(|n| kind(n)) {
+            *count.entry(k).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for n in names {
+        let of = kind(n).and_then(|k| Some((count.get(&k).copied()?, k)));
+        let name = match of.filter(|(n, _)| *n > 3) {
+            Some((n, k)) => format!("{k}* ({n})"),
+            None => n.to_owned(),
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// The brief form of a protocol response (REVIEW.md A5). It is lossless for an agent's
@@ -1031,6 +1060,19 @@ mod tests {
         assert_eq!(a["also_seen"].as_array().unwrap().len(), 18);
         assert_eq!(a["also_seen"][0], "thing_20");
         assert_eq!(a["not_seen"], 30);
+        let part = |i: usize| ["wall", "roof"][i % 2];
+        let city: Vec<Value> = (0..100)
+            .map(|i| {
+                let name = match i {
+                    99 => "town_line".to_owned(),
+                    _ => format!("town_house_{}_{}", i / 2, part(i)),
+                };
+                json!({"node": name, "visible_pixels": 200 - i})
+            })
+            .collect();
+        let b = brief(&json!({"ok": true, "outputs": [{"artifacts": [{"objects": city}]}]}));
+        let a = &b["outputs"][0]["artifacts"][0];
+        assert_eq!(a["also_seen"], json!(["town_house_* (87)", "town_line"]));
         // Failures keep everything an agent needs to fix the call.
         let err = json!({"ok": false, "error": {"code": "UNKNOWN_NODE", "path": "/ops/0/id",
                          "candidates": ["box"], "hint": "h"}, "outputs": []});
