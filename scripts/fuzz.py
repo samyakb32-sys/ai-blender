@@ -115,6 +115,7 @@ START = [
      "kelvin": 2700},
     {"op": "ground.tracks", "id": "g_wt", "on": "tk_f", "by": "tk_b", "kind": "wet", "fine": 0.05},
     {"op": "flock.create", "id": "fk_a", "kind": "fish", "count": 4, "within": [3, 2, 3], "avoid": [], "flee": ["tk_b"], "to": 4},
+    {"op": "flock.create", "id": "fk_c", "kind": "pigeon", "count": 3, "at": [0, 3, 30], "rest": {"at": [0, 0, 30], "spread": 4, "from": 1, "until": 3, "shy": 2}, "flee": ["tk_b"], "avoid": [], "to": 4},
     {"op": "flock.create", "id": "fk_b", "node": "tk_b", "count": 3, "path": [[0, 3, 40], [5, 3, 40]], "order": "v", "to": 4},
     {"op": "ground.tracks", "id": "g_tk", "on": "tk_f", "by": "tk_b", "kind": "mud", "fine": 0.05},
     {"op": "grass.create", "id": "g_gr", "on": "sheet", "at": [0, 0], "radius": 3, "count": 300, "flowers": 5, "height": 0.1, "color": [0.1, 0.2, 0.05], "avoid": ["cork"], "clear": 0.05, "wind": [2, 0, 1], "to": 6},

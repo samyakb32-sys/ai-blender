@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use engine3d_geometry::flock::{body, Flock, Goal, Habit, Kind as Form, Order, Solid};
+use engine3d_geometry::flock::{body, legs, Flock, Goal, Habit, Kind as Form, Order, Solid};
+use engine3d_geometry::roost::{folded, seats, Rest, Stance};
 use engine3d_protocol::{self as p, ErrorInfo, FlockKind, FlockOrder, TrackPath};
 use glam::{DQuat, DVec3};
 
@@ -102,6 +103,8 @@ fn places(
     id: &str,
     (from, to): (i64, i64),
 ) -> Result<Vec<DVec3>, ErrorInfo> {
+    // Who walks does so from the hips.
+    let id = &super::follow_ops::carrier(scene, id);
     let all = poses(scene, cx, Some((from, to)), &[id])?;
     Ok(all
         .0
@@ -131,13 +134,25 @@ fn solid(
     ids.retain(|id| {
         scene.nodes[id].mesh.is_some() && scene.effectively_visible(id) && !not.contains(id)
     });
+    let all = shapes(scene, cx, (o, "avoid"), from, &ids)?;
+    Ok((!all.is_empty()).then(|| Solid::new(&all)))
+}
+
+/// The triangles of these nodes as they are in a frame.
+fn shapes(
+    scene: &Scene,
+    cx: &Ctx,
+    (o, field): (&p::FlockCreate, &str),
+    from: i64,
+    ids: &BTreeSet<String>,
+) -> Result<Vec<[DVec3; 3]>, ErrorInfo> {
     let list: Vec<&str> = ids.iter().map(String::as_str).collect();
     if list.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let pose: &Pose = &poses(scene, cx, Some((from, from)), &list)?.0[0];
     let mut all = Vec::new();
-    for id in &ids {
+    for id in ids {
         let node = &scene.nodes[id];
         let Some(mesh) = node.mesh.as_ref().and_then(|m| scene.meshes.get(m)) else {
             continue;
@@ -162,12 +177,87 @@ fn solid(
         }
         if all.len() > MOST_SOLID {
             let m = format!("more than {MOST_SOLID} triangles are in the way");
-            return Err(invalid(cx, "avoid", &o.id, m).with_hint(
+            return Err(invalid(cx, field, &o.id, m).with_hint(
                 "Name only what the flock comes near: avoid: [\"tower\"], or [] for nothing.",
             ));
         }
     }
-    Ok((!all.is_empty()).then(|| Solid::new(&all)))
+    Ok(all)
+}
+
+/// Where and when they sit.
+fn rest(
+    scene: &Scene,
+    cx: &Ctx,
+    (o, r): (&p::FlockCreate, &p::FlockRest),
+    (stance, size, count): (Stance, f64, usize),
+    (solid, goal, habit): (Option<&Solid>, &Goal, &Habit),
+    (from, fps): (i64, f64),
+    ch: &mut Changes,
+) -> Result<Rest, ErrorInfo> {
+    let bad = |f: &str, m: String| invalid(cx, &format!("rest/{f}"), &o.id, m);
+    let time = |f: i64| (f - from) as f64 / fps;
+    if r.from.is_some_and(|f| f < from) {
+        return Err(bad(
+            "from",
+            format!("the flock only begins in frame {from}"),
+        ));
+    }
+    if r.until.is_some_and(|u| u <= r.from.unwrap_or(from)) {
+        return Err(bad("until", "must come after they sit down".into()));
+    }
+    let (spread, near) = (r.spread, r.at);
+    if spread.is_some_and(|s| !(s > 0.0 && s < 1e5)) {
+        return Err(bad("spread", "must be more than 0 metres".into()));
+    }
+    if r.shy.is_some_and(|s| !(0.0..1e5).contains(&s)) {
+        return Err(bad("shy", "must be 0 or more metres".into()));
+    }
+    let late = r.from.map_or(0.0, time);
+    let near = match (near, goal) {
+        (Some(q), _) => DVec3::from_array(finite3(cx, "rest/at", q)?),
+        (None, Goal::Roam { at, .. }) => *at,
+        (None, Goal::Follow(all)) => all[((late * fps) as usize).min(all.len() - 1)],
+        (None, Goal::Path { points, step }) => {
+            points[((late * habit.speed / step) as usize).min(points.len() - 1)]
+        }
+    };
+    let mut ids = BTreeSet::new();
+    for (i, id) in r.on.iter().flatten().enumerate() {
+        require(scene, cx, &format!("rest/on/{i}"), id, Kind::Node)?;
+        ids.extend(subtree(scene, id));
+    }
+    ids.retain(|id| scene.nodes[id].mesh.is_some());
+    let on = if r.on.is_some() {
+        shapes(scene, cx, (o, "rest/on"), from, &ids)?
+    } else {
+        // The ground.
+        let w = 1e4f64;
+        let q = |x: f64, z: f64| DVec3::new(near.x + x * w, 0.0, near.z + z * w);
+        let c = [q(-1.0, -1.0), q(-1.0, 1.0), q(1.0, 1.0), q(1.0, -1.0)];
+        vec![[c[0], c[1], c[2]], [c[0], c[2], c[3]]]
+    };
+    let seed = seed(o.seed, &o.id);
+    let seats = seats(&on, solid, near, (count, size, spread), seed);
+    if seats.is_empty() {
+        return Err(bad("on", "there is no place to sit on it".into()).with_hint(
+            "They sit on what looks up and has room above it: a wire, a roof, a square. `rest.at` and `spread` say where; things over it that are no hindrance (grass) can be left out with `avoid`.",
+        ));
+    }
+    if seats.len() < count {
+        ch.warnings.push(format!(
+            "flock.create '{}': there is room for {} of {count} to sit, the others keep flying",
+            o.id,
+            seats.len()
+        ));
+    }
+    Ok(Rest {
+        seats,
+        from: r.from.map(time),
+        until: r.until.map(time),
+        stance,
+        shy: r.shy.unwrap_or(size * 6.0),
+    })
 }
 
 /// A part's name, its mesh, the part it hangs on and where, and how it swings.
@@ -186,6 +276,13 @@ fn designs(
     kind: Form,
     ch: &mut Changes,
 ) -> Result<Vec<Design>, ErrorInfo> {
+    let feet = || {
+        if o.rest.is_some() {
+            legs(kind)
+        } else {
+            Vec::new()
+        }
+    };
     let own = |name: &str| format!("{}_{name}", o.id);
     let colors: Vec<[f64; 3]> = match &o.colors {
         Some(c) if (1..=8).contains(&c.len()) => {
@@ -214,7 +311,7 @@ fn designs(
     let mut out = Vec::new();
     for (k, c) in colors.iter().enumerate() {
         let mut parts = Vec::new();
-        for part in body(kind, *c) {
+        for part in body(kind, *c).into_iter().chain(feet()) {
             let name = if part.name.is_empty() {
                 "body"
             } else {
@@ -358,10 +455,16 @@ pub fn flock_create(
         let long: f64 = line.windows(2).map(|w| w[0].distance(w[1])).sum();
         route = Some((line, long));
     }
+    // On the way they sit for so many frames.
+    let pause = o.rest.as_ref().and_then(|r| {
+        let until = r.until?;
+        Some(until.saturating_sub(r.from.unwrap_or(from)).clamp(0, 1000))
+    });
+    let pause = pause.unwrap_or(0);
     let to = match (o.to, &route) {
         (Some(t), _) => t,
         (None, Some((_, long))) => {
-            let time = long / given.unwrap_or(habit.speed) * fps;
+            let time = long / given.unwrap_or(habit.speed) * fps + pause as f64;
             from + (time.ceil() as i64).clamp(1, 1000)
         }
         _ => from.saturating_add(150),
@@ -376,7 +479,7 @@ pub fn flock_create(
     }
     let speed = match (given, &route, o.to) {
         (Some(v), ..) => v,
-        (None, Some((_, long)), Some(_)) => long / (shown as f64 / fps),
+        (None, Some((_, long)), Some(_)) => long / ((shown - pause).max(1) as f64 / fps),
         _ => habit.speed,
     };
     if !(0.3..=3.5).contains(&(speed / habit.speed)) {
@@ -448,6 +551,36 @@ pub fn flock_create(
     }
     let solid = solid(scene, cx, o, from, &own)?;
     let size = habit.size;
+    let mut low = 0.0f64;
+    let rest = match &o.rest {
+        None => None,
+        Some(r) => {
+            let stance = match &tree {
+                Some(t) => {
+                    let s = DVec3::from_array(t.root.local.scale) * (size / natural);
+                    for q in t.points(scene) {
+                        low = low.min((q * s).y);
+                    }
+                    Some(Stance {
+                        leg: -low,
+                        hip: DVec3::ZERO,
+                        pitch: 0.0,
+                        picks: false,
+                    })
+                }
+                None => Stance::of(kind, size),
+            };
+            let Some(stance) = stance else {
+                let m = "bats and fish do not sit down".to_owned();
+                return Err(bad("rest", m));
+            };
+            let by = (solid.as_ref(), &goal, &habit);
+            let whom = (stance, size, count);
+            Some(rest(scene, cx, (o, r), whom, by, (from, fps), ch)?)
+        }
+    };
+    let leg = rest.as_ref().map_or(0.0, |r| r.stance.leg);
+    let seated = rest.as_ref().map(|r| r.seats.len());
     let seed = seed(o.seed, &o.id);
     let flock = Flock {
         habit,
@@ -457,6 +590,7 @@ pub fn flock_create(
         goal,
         solid: solid.as_ref(),
         fear,
+        rest,
         frames: shown as usize + 1,
         fps,
         seed,
@@ -524,7 +658,70 @@ pub fn flock_create(
                     place,
                     ch,
                 )?;
-                if k > 0 {
+                let part = d.parts[k].0.as_str();
+                let fold = o.rest.as_ref().and_then(|_| folded(kind, part, usual));
+                if part.starts_with("leg") {
+                    let turn = |f: usize| {
+                        let [out, nose] = all[f][i].legs;
+                        let a = 1.4 * (1.0 - out) + nose * out;
+                        DQuat::from_rotation_x(a).to_array().to_vec()
+                    };
+                    let long = |f: usize| vec![0.5 + 0.5 * all[f][i].legs[0]; 3];
+                    let name = named(k);
+                    write_steps(
+                        scene,
+                        &name,
+                        TrackPath::Rotation,
+                        (from, 1),
+                        &steps(&turn),
+                        1e-3,
+                    );
+                    write_steps(
+                        scene,
+                        &name,
+                        TrackPath::Scale,
+                        (from, 1),
+                        &steps(&long),
+                        1e-3,
+                    );
+                } else if let Some((lie, small, shift)) = fold {
+                    let much = |f: usize| all[f][i].fold;
+                    let turn = |f: usize| {
+                        let a = all[f][i].swing[*which] * share;
+                        let fly = DQuat::from_axis_angle(*axis, a.to_radians());
+                        fly.slerp(lie, much(f)).normalize().to_array().to_vec()
+                    };
+                    let size = |f: usize| DVec3::ONE.lerp(small, much(f)).to_array().to_vec();
+                    let place = |f: usize| (*at + shift * much(f)).to_array().to_vec();
+                    let name = named(k);
+                    write_steps(
+                        scene,
+                        &name,
+                        TrackPath::Rotation,
+                        (from, 1),
+                        &steps(&turn),
+                        1e-4,
+                    );
+                    if small != DVec3::ONE {
+                        write_steps(
+                            scene,
+                            &name,
+                            TrackPath::Scale,
+                            (from, 1),
+                            &steps(&size),
+                            1e-3,
+                        );
+                        let near = usual * 1e-4;
+                        write_steps(
+                            scene,
+                            &name,
+                            TrackPath::Translation,
+                            (from, 1),
+                            &steps(&place),
+                            near,
+                        );
+                    }
+                } else if k > 0 {
                     let turn = |f: usize| {
                         let a = all[f][i].swing[*which] * share;
                         DQuat::from_axis_angle(*axis, a.to_radians())
@@ -542,7 +739,12 @@ pub fn flock_create(
                 }
             }
         }
-        let at = steps(&|f| all[f][i].at.to_array().to_vec());
+        // On legs as long as its own.
+        let at = steps(&|f| {
+            let s = &all[f][i];
+            let own = DVec3::Y * (grown - 1.0) * leg * s.legs[0];
+            (s.at + own).to_array().to_vec()
+        });
         if at
             .iter()
             .any(|q| !super::super::in_range(&[q[0], q[1], q[2]]))
@@ -564,5 +766,24 @@ pub fn flock_create(
         "flock.create: {count} nodes '{0}_1' to '{0}_{count}' below '{0}', about {size:.2} m each, {speed:.1} m/s, frames {from} to {to}",
         o.id
     ));
+    if let (Some(r), Some(seats)) = (&o.rest, seated) {
+        // When each first sits with folded wings.
+        let sits = |i: usize| all.iter().position(|q| q[i].fold >= 1.0);
+        let times: Vec<usize> = (0..seats).filter_map(sits).collect();
+        if times.len() < seats {
+            ch.warnings.push(format!(
+                "flock.create '{}': {} of {seats} are not down yet by frame {}; they need more time, or to start nearer to where they sit",
+                o.id,
+                seats - times.len(),
+                r.until.unwrap_or(to).min(to),
+            ));
+        } else if let Some(last) = times.iter().max().filter(|_| r.from.is_some()) {
+            ch.notes.push(format!(
+                "flock.create '{}': all {seats} sit by frame {}",
+                o.id,
+                from + *last as i64
+            ));
+        }
+    }
     Ok(())
 }

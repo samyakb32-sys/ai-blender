@@ -9,6 +9,7 @@ use glam::{DMat3, DQuat, DVec3};
 
 use crate::bvh::{Bvh, Tri};
 use crate::noise::random;
+use crate::roost::{idle, Landing, Rest, Seat, Stance};
 use crate::{Face, Mesh};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +203,28 @@ impl Build {
         }
         self.face(rows[0].iter().rev().copied().collect());
         self.face(rows[rows.len() - 1].clone());
+    }
+
+    /// A thin round stick between two places.
+    fn stick(&mut self, a: DVec3, b: DVec3, r: [f64; 2], color: [f64; 3]) {
+        const N: usize = 5;
+        let way = (b - a).normalize_or(DVec3::Y);
+        let x = way.any_orthonormal_vector();
+        let y = way.cross(x);
+        let rows = [(a, r[0]), (b, r[1])].map(|(q, r)| {
+            (0..N)
+                .map(|k| {
+                    let (s, c) = (k as f64 / N as f64 * TAU).sin_cos();
+                    self.point((q + (x * c + y * s) * r).to_array(), color)
+                })
+                .collect::<Vec<u32>>()
+        });
+        for k in 0..N {
+            let j = (k + 1) % N;
+            self.face(vec![rows[0][k], rows[0][j], rows[1][j], rows[1][k]]);
+        }
+        self.face(rows[0].iter().rev().copied().collect());
+        self.face(rows[1].clone());
     }
 
     /// A thin blade: `at(s, t)` is the middle of it and half its thickness, s from its root to
@@ -865,6 +888,47 @@ pub fn body(kind: Kind, color: [f64; 3]) -> Vec<Part> {
     }
 }
 
+/// Two thin legs with toes, which hang down from the body.
+pub fn legs(kind: Kind) -> Vec<Part> {
+    let size = kind.habit().size;
+    let Some(s) = Stance::of(kind, size) else {
+        return Vec::new();
+    };
+    let (color, wide, toe) = match kind {
+        Kind::Pigeon => ([0.42, 0.10, 0.08], 0.035, 0.050),
+        Kind::Crow => ([0.012, 0.012, 0.014], 0.030, 0.055),
+        Kind::Gull => ([0.62, 0.36, 0.26], 0.025, 0.040),
+        Kind::Goose => ([0.05, 0.045, 0.045], 0.032, 0.050),
+        Kind::Butterfly => ([0.018, 0.014, 0.012], 0.010, 0.010),
+        _ => ([0.28, 0.14, 0.07], 0.035, 0.060),
+    };
+    let leg = |x: f64| {
+        let mut b = Build::default();
+        let r = 0.0055 * size;
+        let foot = DVec3::NEG_Y * (s.leg - r);
+        b.stick(DVec3::ZERO, foot, [r * 2.2, r], color);
+        for a in [-0.6, 0.0, 0.6, PI] {
+            let way = DVec3::new(f64::sin(a) + 0.1 * x, 0.0, f64::cos(a));
+            let long = toe * size * if a == PI { 0.6 } else { 1.0 };
+            b.stick(
+                foot,
+                foot + way * long - DVec3::Y * r * 0.4,
+                [r, r * 0.6],
+                color,
+            );
+        }
+        b.m
+    };
+    let part = |name, x: f64| Part {
+        name,
+        mesh: leg(x),
+        on: Some(0),
+        at: s.hip + DVec3::X * x * wide * size,
+        turns: (DVec3::X, 0.0, 0),
+    };
+    vec![part("leg_l", 1.0), part("leg_r", -1.0)]
+}
+
 /// Where the flock as a whole wants to be.
 pub enum Goal {
     /// About here, within a box of this size.
@@ -900,6 +964,13 @@ impl Solid {
             normals: all.iter().map(normal).collect(),
         }
     }
+
+    /// How far it is to the first triangle that way, and which it is.
+    pub fn hit(&self, from: DVec3, way: DVec3, far: f64) -> Option<(f64, usize)> {
+        let (from, way) = (from.as_vec3(), way.as_vec3());
+        let hit = self.tree.trace(from, way, far as f32, false, |_| true)?;
+        Some((f64::from(hit.t), hit.tri as usize))
+    }
 }
 
 pub struct Flock<'a> {
@@ -913,6 +984,8 @@ pub struct Flock<'a> {
     pub solid: Option<&'a Solid>,
     /// What they keep away from, a place for every frame, and how far.
     pub fear: Vec<(Vec<DVec3>, f64)>,
+    /// Where and when they sit.
+    pub rest: Option<Rest>,
     pub frames: usize,
     pub fps: f64,
     pub seed: u64,
@@ -924,6 +997,31 @@ pub struct State {
     pub turn: DQuat,
     /// Degrees: wings up, or the tail to the side; and their outer part beyond.
     pub swing: [f64; 2],
+    /// How far the wings are folded, 0..1.
+    pub fold: f64,
+    /// How far the legs are out, 0..1, and how far they turn to hang down, radians.
+    pub legs: [f64; 2],
+}
+
+/// What one of them is about.
+#[derive(Debug, Clone, Copy)]
+enum Now {
+    Fly,
+    /// On its way to its seat, since then.
+    Come(f64),
+    Land(f64, Landing),
+    Sit,
+    Leave(f64),
+}
+
+/// The flock in between two steps.
+struct Crowd {
+    at: Vec<DVec3>,
+    speed: Vec<DVec3>,
+    /// Where those go who are about to sit.
+    aim: Vec<Option<DVec3>>,
+    /// Who is in the air with the others.
+    flies: Vec<bool>,
 }
 
 fn nth(all: &[DVec3], t: f64) -> DVec3 {
@@ -1016,11 +1114,7 @@ impl Flock<'_> {
 
     /// How far it is free to go, up to `far`.
     fn free(&self, from: DVec3, way: DVec3, far: f64) -> Option<(f64, usize)> {
-        let hit =
-            self.solid?
-                .tree
-                .trace(from.as_vec3(), way.as_vec3(), far as f32, false, |_| true)?;
-        Some((f64::from(hit.t), hit.tri as usize))
+        self.solid?.hit(from, way, far)
     }
 
     /// The way nearest to the one it goes that is open.
@@ -1085,19 +1179,109 @@ impl Flock<'_> {
         let mut lean = vec![0.0f64; n];
         let mut beat: Vec<f64> = (0..n).map(|i| self.rand(i, 5) * TAU).collect();
         let mut works = vec![1.0f64; n];
+        let rest = self.rest.as_ref();
+        let seat = |i: usize| rest.and_then(|r| r.seats.get(i));
+        let mut now = vec![Now::Fly; n];
+        let mut fold = vec![0.0f64; n];
+        // When each leaves, if it does.
+        let mut leave: Vec<f64> = (0..n)
+            .map(|i| {
+                let late = self.rand(i, 60) * 0.7;
+                rest.and_then(|r| r.until)
+                    .map_or(f64::INFINITY, |u| u + late)
+            })
+            .collect();
+        let sits = rest.is_some_and(|r| r.from.is_none());
+        if sits {
+            for i in 0..n {
+                if let (Some(s), Some(r)) = (seat(i), rest) {
+                    at[i] = r.stance.over(s.at, s.yaw, r.stance.pitch).0;
+                    speed[i] = DVec3::ZERO;
+                    now[i] = Now::Sit;
+                    (works[i], fold[i]) = (0.0, 1.0);
+                }
+            }
+        }
+        // The way of the flock stands still while most of them sit.
+        let waits = matches!(self.goal, Goal::Path { .. });
+        let mut clock = if sits && waits { 0.0 } else { start };
         let mut out = Vec::with_capacity(self.frames);
         for step in 0..=warm + (self.frames - 1) * per {
             let t = start + step as f64 * dt;
             if step >= warm && (step - warm).is_multiple_of(per) {
                 out.push(
                     (0..n)
-                        .map(|i| self.show(at[i], speed[i], lean[i], beat[i], works[i], t))
+                        .map(|i| {
+                            let s = self.show(at[i], speed[i], lean[i], beat[i], works[i], t);
+                            match (seat(i), rest) {
+                                (Some(q), Some(r)) => {
+                                    self.posed(s, i, (t, now[i], fold[i]), (q, &r.stance))
+                                }
+                                _ => s,
+                            }
+                        })
                         .collect(),
                 );
             }
-            let pulls: Vec<(DVec3, f64)> =
-                crate::par::map(n, |i| self.pull(i, t, ball * 1.3, &at, &speed));
-            for (i, (mut pull, hurry)) in pulls.into_iter().enumerate() {
+            if let Some(r) = rest {
+                self.change(r, t, &mut now, &mut leave, (&mut at, &mut speed));
+            }
+            let down = now
+                .iter()
+                .filter(|w| !matches!(w, Now::Fly | Now::Leave(_)));
+            if !waits || down.count() * 2 <= n {
+                clock += dt;
+            }
+            let crowd = Crowd {
+                aim: (0..n)
+                    .map(|i| match (now[i], seat(i)) {
+                        (Now::Come(_), Some(s)) => {
+                            let d = s.at.distance(at[i]);
+                            Some(s.at + DVec3::Y * 0.25 * d)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                flies: now
+                    .iter()
+                    .map(|w| !matches!(w, Now::Sit | Now::Land(..)))
+                    .collect(),
+                at,
+                speed,
+            };
+            let pulls: Vec<(DVec3, f64)> = crate::par::map(n, |i| {
+                if crowd.flies[i] {
+                    self.pull(i, (t, clock), ball * 1.3, &crowd)
+                } else {
+                    (DVec3::ZERO, 1.0)
+                }
+            });
+            (at, speed) = (crowd.at, crowd.speed);
+            for (i, (mut pull, mut hurry)) in pulls.into_iter().enumerate() {
+                // Up and away, quickly.
+                let mut young = 1.0;
+                match now[i] {
+                    Now::Sit => {
+                        fold[i] = (fold[i] + dt / 0.35).min(1.0);
+                        works[i] *= (1.0 - 9.0 * dt).max(0.0);
+                        lean[i] = 0.0;
+                        continue;
+                    }
+                    Now::Land(since, way) => {
+                        (at[i], speed[i]) = way.at(t + dt - since);
+                        works[i] += (1.0 - works[i]) * (7.0 * dt).min(1.0);
+                        beat[i] += TAU * h.beat * dt * 1.15;
+                        lean[i] *= (1.0 - 4.0 * dt).max(0.0);
+                        continue;
+                    }
+                    Now::Leave(since) => {
+                        fold[i] = (fold[i] - dt / 0.18).max(0.0);
+                        works[i] = 1.0;
+                        young = ((t - since) / 1.2).clamp(0.0, 1.0);
+                        hurry = hurry.max(1.5);
+                    }
+                    _ => {}
+                }
                 let most = h.turn * hurry;
                 if pull.length() > most {
                     pull *= most / pull.length();
@@ -1108,8 +1292,11 @@ impl Flock<'_> {
                 let fast = new.length().max(1e-9);
                 let own = v * (1.0 + 0.10 * self.wave(i, 30, t));
                 let wish = own * hurry.min(1.6);
-                new *= (fast + (wish - fast) * (1.5 * dt).min(1.0)).clamp(0.55 * v, 1.9 * v) / fast;
-                let steep = h.climb.to_radians().sin() * new.length();
+                new *= (fast + (wish - fast) * (1.5 * dt).min(1.0))
+                    .clamp(0.55 * v * young, 1.9 * v)
+                    / fast;
+                let climb = h.climb + (75.0 - h.climb).max(0.0) * (1.0 - young);
+                let steep = climb.to_radians().sin() * new.length();
                 if new.y.abs() > steep {
                     let flat = DVec3::new(new.x, 0.0, new.z).normalize_or(heading);
                     let level = (new.length_squared() - steep * steep).sqrt();
@@ -1140,20 +1327,159 @@ impl Flock<'_> {
         out
     }
 
-    /// What draws one of them where, and how hard it tries.
-    fn pull(&self, i: usize, t: f64, ball: f64, at: &[DVec3], speed: &[DVec3]) -> (DVec3, f64) {
+    /// Who comes down, lands, sits and leaves.
+    fn change(
+        &self,
+        r: &Rest,
+        t: f64,
+        now: &mut [Now],
+        leave: &mut [f64],
+        (at, speed): (&mut [DVec3], &mut [DVec3]),
+    ) {
         let h = &self.habit;
+        let v = h.speed;
+        let many = r.seats.len().min(self.count);
+        let scare = |p: DVec3| {
+            let near = self.fear.iter().map(|(places, _)| {
+                let d = p - nth(places, t * self.fps);
+                (d.length(), d)
+            });
+            near.min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|a| a.0 < r.shy)
+        };
+        for i in 0..many {
+            let seat = &r.seats[i];
+            let sits = r.stance.over(seat.at, seat.yaw, r.stance.pitch).0;
+            match now[i] {
+                Now::Fly => {
+                    let late = 1.6 * self.rand(i, 61);
+                    let due = r.from.is_some_and(|f| t >= f + late);
+                    if due && t + 1.5 < leave[i] {
+                        now[i] = Now::Come(t);
+                    }
+                }
+                Now::Come(since) => {
+                    if t >= leave[i] || scare(seat.at).is_some() {
+                        leave[i] = f64::NEG_INFINITY;
+                        now[i] = Now::Fly;
+                        continue;
+                    }
+                    let d = sits - at[i];
+                    let far = (1.6 * v).max(1.2 * (v * v / h.turn * 1.6 + h.size));
+                    let ahead = d.normalize_or_zero().dot(speed[i].normalize_or_zero());
+                    // The longer it takes, the less it minds a tight turn or a long way.
+                    let late = t - since;
+                    if d.length() < far * (1.0 + 0.4 * late) && ahead > 0.3 - 0.2 * late {
+                        let way = d.normalize_or(DVec3::NEG_Y);
+                        let to = d.length() - 0.3 * h.size;
+                        if self.free(at[i], way, to).is_none() {
+                            now[i] = Now::Land(t, Landing::new(at[i], speed[i], sits, h.size));
+                        }
+                    }
+                }
+                Now::Land(since, way) => {
+                    if t - since >= way.long {
+                        (at[i], speed[i]) = (sits, DVec3::ZERO);
+                        now[i] = Now::Sit;
+                    }
+                }
+                Now::Sit => {
+                    let fright = scare(at[i]);
+                    if fright.is_some() {
+                        // The others go when they see it go.
+                        for j in 0..many {
+                            let wave = at[j].distance(at[i]) / 14.0 + 0.3 * self.rand(j, 62);
+                            if matches!(now[j], Now::Sit) {
+                                leave[j] = leave[j].min(t + wave);
+                            }
+                        }
+                    } else if t < leave[i] {
+                        continue;
+                    }
+                    let away = fright.map_or(DVec3::ZERO, |f| f.1.normalize_or_zero());
+                    let ahead = DVec3::new(seat.yaw.sin(), 0.0, seat.yaw.cos());
+                    let side = self.rand(i, 63) * TAU;
+                    let own = DVec3::new(side.cos(), 0.0, side.sin());
+                    let way = ahead + away * 1.5 + own * 0.5;
+                    let way = DVec3::new(way.x, 0.0, way.z).normalize_or(ahead);
+                    speed[i] = (way * 0.45 + DVec3::Y * 0.5) * v * 0.6;
+                    leave[i] = f64::NEG_INFINITY;
+                    now[i] = Now::Leave(t);
+                }
+                Now::Leave(since) => {
+                    if t - since > 1.5 {
+                        now[i] = Now::Fly;
+                    }
+                }
+            }
+        }
+    }
+
+    /// As it lands, sits or leaves, in place of how it flies.
+    fn posed(
+        &self,
+        s: State,
+        i: usize,
+        (t, now, fold): (f64, Now, f64),
+        (seat, stance): (&Seat, &Stance),
+    ) -> State {
+        let yaw_of = |q: DQuat| {
+            let z = q * DVec3::Z;
+            z.x.atan2(z.z)
+        };
+        let (yaw, pitch) = idle(stance, seat, i, t, self.seed);
+        // How much of it is the seat's, the way it looks, and how far the legs are out.
+        let (much, yaw, pitch, legs) = match now {
+            Now::Land(since, way) => {
+                let x = (t - since) / way.long;
+                let was = yaw_of(s.turn);
+                let d = (yaw - was + PI).rem_euclid(TAU) - PI;
+                let rear = 0.75 * soft(0.45, 0.75, x) * (1.0 - soft(0.9, 1.0, x));
+                let pitch = pitch * soft(0.85, 1.0, x) + rear;
+                (
+                    soft(0.3, 0.7, x),
+                    was + d * soft(0.6, 1.0, x),
+                    pitch,
+                    soft(0.4, 0.75, x),
+                )
+            }
+            Now::Sit => (1.0, yaw, pitch, 1.0),
+            Now::Leave(since) => {
+                let x = soft(0.0, 0.4, t - since);
+                (1.0 - x, yaw, pitch, 1.0 - soft(0.1, 0.7, t - since))
+            }
+            _ => (0.0, yaw, pitch, 0.0),
+        };
+        let mut out = s;
+        if much > 0.0 {
+            let (at, turn) = stance.over(seat.at, yaw, pitch);
+            out.turn = s.turn.slerp(turn, much).normalize();
+            if matches!(now, Now::Sit) {
+                out.at = at;
+            }
+        }
+        out.fold = soft(0.0, 1.0, fold);
+        let nose = (out.turn * DVec3::Z).y.clamp(-1.0, 1.0).asin();
+        out.legs = [legs, nose];
+        out
+    }
+
+    /// What draws one of them where, and how hard it tries.
+    fn pull(&self, i: usize, (t, clock): (f64, f64), ball: f64, all: &Crowd) -> (DVec3, f64) {
+        let h = &self.habit;
+        let (at, speed) = (&all.at, &all.speed);
+        let aim = all.aim[i];
         let (p, me, v) = (at[i], speed[i], h.speed);
         let gap = h.gap * h.size;
         let mut pull = DVec3::ZERO;
         let mut hurry = 1.0f64;
-        if self.order == Order::Loose {
+        if self.order == Order::Loose || aim.is_some() {
             let far = gap * 3.2;
             let (mut ways, mut middle, mut sum) = (DVec3::ZERO, DVec3::ZERO, 0.0);
             for (j, q) in at.iter().enumerate() {
                 let d = *q - p;
                 let r = d.length();
-                if j == i || r > far {
+                if j == i || r > far || !all.flies[j] {
                     continue;
                 }
                 if r < gap {
@@ -1169,49 +1495,54 @@ impl Flock<'_> {
                 middle += d * w;
                 sum += w;
             }
-            if sum > 0.0 {
-                let like = if let Goal::Follow(_) = self.goal {
-                    0.4
-                } else {
-                    2.2
-                };
-                pull += (ways / sum - me) * like * (1.0 - 0.7 * h.wander);
-                pull += middle / sum / far * h.turn * 0.5;
-            }
-            // Some ahead, some behind: it draws out along its way, now more, now less.
-            let long = match self.goal {
-                Goal::Follow(_) => 0.0,
-                _ => ball / v * (1.1 + 0.6 * (t * 0.5).sin()),
-            };
-            let goal = self.goal(t + 0.3 + (self.rand(i, 50) * 2.0 - 1.0) * long);
-            let d = goal - p;
-            let r = d.length() / ball.max(1e-9);
-            if let Goal::Follow(_) = self.goal {
-                // With it, and about it.
-                let with = (self.goal(t + 0.2) - self.goal(t - 0.2)) / 0.4;
-                let wish = with + d / ball.max(1e-9) * v;
-                pull += (wish.clamp_length_max(1.6 * v) - me) * 1.6;
+            if let Some(to) = aim {
+                let d = (to - p).normalize_or(DVec3::NEG_Y);
+                pull = pull * 0.4 + (d * v - me) * 2.5;
             } else {
-                pull += (d.normalize_or_zero() * v - me * 0.4)
-                    * (0.25 + 1.3 * (r - 0.5).clamp(0.0, 2.0));
+                if sum > 0.0 {
+                    let like = if let Goal::Follow(_) = self.goal {
+                        0.4
+                    } else {
+                        2.2
+                    };
+                    pull += (ways / sum - me) * like * (1.0 - 0.7 * h.wander);
+                    pull += middle / sum / far * h.turn * 0.5;
+                }
+                // Some ahead, some behind: it draws out along its way, now more, now less.
+                let long = match self.goal {
+                    Goal::Follow(_) => 0.0,
+                    _ => ball / v * (1.1 + 0.6 * (t * 0.5).sin()),
+                };
+                let goal = self.goal(clock + 0.3 + (self.rand(i, 50) * 2.0 - 1.0) * long);
+                let d = goal - p;
+                let r = d.length() / ball.max(1e-9);
+                if let Goal::Follow(_) = self.goal {
+                    // With it, and about it.
+                    let with = (self.goal(clock + 0.2) - self.goal(clock - 0.2)) / 0.4;
+                    let wish = with + d / ball.max(1e-9) * v;
+                    pull += (wish.clamp_length_max(1.6 * v) - me) * 1.6;
+                } else {
+                    pull += (d.normalize_or_zero() * v - me * 0.4)
+                        * (0.25 + 1.3 * (r - 0.5).clamp(0.0, 2.0));
+                }
+                if r > 1.5 {
+                    hurry = (0.7 + r * 0.2).min(1.5);
+                }
+                let own = DVec3::new(
+                    self.wave(i, 10, t * 1.6),
+                    0.7 * self.wave(i, 12, t * 1.6),
+                    self.wave(i, 14, t * 1.6),
+                );
+                pull += own * h.turn * 0.9 * h.wander;
             }
-            if r > 1.5 {
-                hurry = (0.7 + r * 0.2).min(1.5);
-            }
-            let own = DVec3::new(
-                self.wave(i, 10, t * 1.6),
-                0.7 * self.wave(i, 12, t * 1.6),
-                self.wave(i, 14, t * 1.6),
-            );
-            pull += own * h.turn * 0.9 * h.wander;
         } else {
-            let (to, next) = (self.slot(i, t), self.slot(i, t + 0.1));
+            let (to, next) = (self.slot(i, clock), self.slot(i, clock + 0.1));
             let off = to - p;
             pull += off * 6.0 + ((next - to) / 0.1 - me) * 4.0;
             hurry = (next - to).length() / 0.1 / v;
             hurry = (hurry + off.dot(me.normalize_or_zero()) * 0.5 / gap).clamp(0.7, 1.5);
         }
-        if let Goal::Roam { at, room } = &self.goal {
+        if let (Goal::Roam { at, room }, None) = (&self.goal, aim) {
             let d = p - *at;
             for k in 0..3 {
                 let out = d[k].abs() - room[k] * 0.42;
@@ -1223,7 +1554,10 @@ impl Flock<'_> {
         for (places, far) in &self.fear {
             let d = p - nth(places, t * self.fps);
             let r = d.length();
-            if r < *far {
+            // Those who come down let it come nearer.
+            let calm = self.rest.as_ref().filter(|_| aim.is_some());
+            let far = calm.map_or(*far, |c| c.shy.min(*far));
+            if r < far {
                 let near = 1.0 - r / far;
                 pull += d.normalize_or(DVec3::Y) * h.turn * 5.0 * near.sqrt();
                 hurry = hurry.max(1.0 + 0.9 * near.sqrt());
@@ -1308,6 +1642,8 @@ impl Flock<'_> {
                     * DQuat::from_rotation_x(-up.to_radians()))
                 .normalize(),
                 swing: beats,
+                fold: 0.0,
+                legs: [0.0; 2],
             }
         } else {
             let hard = (v.length() / h.speed).clamp(0.5, 1.5);
@@ -1321,6 +1657,8 @@ impl Flock<'_> {
                     * DQuat::from_rotation_y(sway.to_radians()))
                 .normalize(),
                 swing: [bend * s, 0.0],
+                fold: 0.0,
+                legs: [0.0; 2],
             }
         }
     }
@@ -1389,6 +1727,7 @@ mod tests {
             goal,
             solid: None,
             fear: Vec::new(),
+            rest: None,
             frames: 240,
             fps: 30.0,
             seed: 3,

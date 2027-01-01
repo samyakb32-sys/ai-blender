@@ -2456,8 +2456,29 @@ the next, goes the way the others go, stays with them, and turns away before it 
 - They are nodes `gulls_1`, `gulls_2` ... with keys, so cameras can follow one and every kind of
   file has them.
 
-Not done: they do not land, perch or fold their wings, and things that move are only avoided if
-`flee` names them.
+Not done: things that move are only avoided if `flee` names them.
+
+**Coming down.** With `rest` they sit for a while, on a square, a roof, wires:
+
+![Pigeons peck on a square and burst up as a dog runs in; birds come down to three wires and sit in rows](docs/images/landing.jpg)
+*[`examples/landing.jsonl`](examples/landing.jsonl)*
+
+```json
+{"op": "flock.create", "id": "pigeons", "kind": "pigeon", "count": 50, "at": [0, 8, -8],
+ "rest": {"on": ["ground", "bench"], "at": [0, 0, 0]}, "flee": ["dog"], "to": 150}
+```
+
+- `on`: what they sit on, by default the ground at y = 0. They look for free places that face up,
+  with room above and between them, and sit across wires and ridges. `at` and `spread` say where.
+- `from`: the frame they begin to come down; left out, they sit there from the start. The answer
+  says by which frame all sit.
+- `until`: the frame they fly up. Sooner if something they `flee` comes nearer than `shy` metres
+  (six times their size): one goes, and the others follow like a wave.
+- They brake with the wings, put the legs out, fold the wings, look about, and peck on flat ground.
+- Birds and butterflies can, and things of your own (these stand as they are). Bats and fish not.
+
+Not done: they do not walk about or sit on what moves, and where they sit is taken as it is when
+the flock starts.
 
 #### Going limp: people, animals and creatures that fall
 

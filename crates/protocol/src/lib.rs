@@ -5526,6 +5526,31 @@ pub enum FlockOrder {
     Line,
 }
 
+/// Where and when a flock sits. Who comes near one of them (`flee`) makes them all fly up.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlockRest {
+    /// Nodes they sit on, as these are at the flock's `from`. Default: the ground at y = 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Vec<String>>,
+    /// About where. Default: below where the flock is then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 3]>,
+    /// How far from there at most, metres. Default: as much room as they need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f64>,
+    /// The frame they begin to come down. Left out: they sit there from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// The frame they fly up again. Left out: they stay, unless something they `flee` comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// How near something they `flee` may come before they fly up, metres. Default: six times
+    /// their size, 4 m for pigeons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shy: Option<f64>,
+}
+
 /// A flock of birds, a school of fish, butterflies, bats: each keeps its distance from the next,
 /// goes the way the others go and stays with them, turns away before it meets something, leans
 /// into turns, beats its wings or its tail and glides. What Blender calls boids. They become
@@ -5570,6 +5595,10 @@ pub struct FlockCreate {
     /// Nodes they keep away from, also while these move: a shark, a hawk, a child that runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flee: Option<Vec<String>>,
+    /// They sit for a while: on a roof, on wires, on a square. Birds and butterflies, and
+    /// things of your own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<FlockRest>,
     /// Nodes they go round, as these are at `from`. Default: everything that is there. `[]`:
     /// nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -38,6 +38,7 @@ pub mod par;
 pub mod particles;
 pub mod path;
 pub mod quads;
+pub mod roost;
 pub mod sculpt;
 pub mod sea;
 pub mod select;

@@ -133,6 +133,95 @@ fn a_flock_follows_and_one_of_your_own_flies() {
     assert!(at(&rt, 0, |id| id.starts_with("swarm")).is_empty());
 }
 
+/// How low each of them is at a frame, and where.
+fn feet(rt: &Runtime, id: &str, count: usize, frame: i64) -> Vec<[f64; 3]> {
+    let r = apply(
+        rt,
+        json!({"version":1,"scene":"s","outputs":[{"kind":"inspect","frame":frame}]}),
+    );
+    let nodes = r["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+    (1..=count)
+        .map(|i| {
+            let own = [format!("{id}_{i}_leg_l"), format!("{id}_{i}_leg_r")];
+            let legs = nodes.iter().filter(|n| own.iter().any(|o| n["id"] == **o));
+            let b: Vec<_> = legs.map(|n| &n["world_bounds"]).collect();
+            assert_eq!(b.len(), 2, "{id}_{i}");
+            let v = |b: &Value, s: &str, k: usize| b[s][k].as_f64().unwrap();
+            let mid = |k| {
+                b.iter()
+                    .map(|b| v(b, "min", k) + v(b, "max", k))
+                    .sum::<f64>()
+                    / 4.0
+            };
+            let low = b.iter().map(|b| v(b, "min", 1)).fold(f64::MAX, f64::min);
+            [mid(0), low, mid(2)]
+        })
+        .collect()
+}
+
+#[test]
+fn birds_come_down_to_wires_and_leave_again() {
+    let rt = Runtime::new(Config::default());
+    let wire = |k: f64| json!([[-7, 6.6, k], [0, 6.3, k], [7, 6.6, k]]);
+    let r = good(
+        &rt,
+        json!([
+            {"op":"mesh.tube","id":"a","path":wire(0.0),"radius":0.012},
+            {"op":"mesh.tube","id":"b","path":wire(0.8),"radius":0.012},
+            {"op":"node.create","id":"wire","mesh":"a"},
+            {"op":"node.create","id":"wire2","mesh":"b"},
+            {"op":"flock.create","id":"birds","kind":"bird","count":24,"at":[0,11,-6],
+                "rest":{"on":["wire","wire2"],"from":20,"until":280},"to":360,"seed":5}
+        ]),
+    );
+    let by = r["notes"][1].as_str().unwrap();
+    assert!(by.contains("all 24 sit by frame"), "{r:#}");
+    let sit = feet(&rt, "birds", 24, 275);
+    for p in &sit {
+        assert!((6.27..6.65).contains(&p[1]), "{p:?}");
+        let off = p[2].abs().min((p[2] - 0.8).abs());
+        assert!(off < 0.03, "{p:?}");
+    }
+    for (i, a) in sit.iter().enumerate() {
+        for b in &sit[..i] {
+            assert!(far(*a, *b) > 0.1, "{a:?} {b:?}");
+        }
+    }
+    let up = feet(&rt, "birds", 24, 350);
+    assert!(up.iter().zip(&sit).all(|(a, b)| far(*a, *b) > 1.0));
+    // Nobody jumps.
+    let all: Vec<_> = (0..=360).map(|f| at(&rt, f, one_of("birds_"))).collect();
+    assert!(all.iter().all(|a| a.len() == 24));
+    for (f, w) in all.windows(2).enumerate() {
+        for (a, b) in w[0].iter().zip(&w[1]) {
+            assert!(far(*a, *b) < 0.95, "{f} {}", far(*a, *b));
+        }
+    }
+}
+
+#[test]
+fn pigeons_sit_on_the_ground_until_a_dog_runs_in() {
+    let rt = Runtime::new(Config::default());
+    good(
+        &rt,
+        json!([
+            {"op":"animal.create","id":"dog","kind":"dog","at":[14,0,0],"facing_deg":-90},
+            {"op":"character.move","character":"dog","from":30,
+                "steps":[{"kind":"run","to":[-10,0,0],"speed":6}]},
+            {"op":"flock.create","id":"p","kind":"pigeon","count":20,"at":[0,8,0],"rest":{},
+                "flee":["dog"],"to":150,"seed":3}
+        ]),
+    );
+    let first = feet(&rt, "p", 20, 0);
+    assert!(first.iter().all(|p| p[1].abs() < 0.03), "{first:?}");
+    let still = feet(&rt, "p", 20, 40);
+    for (a, b) in first.iter().zip(&still) {
+        assert!(far(*a, *b) < 0.2, "{a:?} {b:?}");
+    }
+    let gone = feet(&rt, "p", 20, 150);
+    assert!(gone.iter().all(|p| p[1] > 0.5), "{gone:?}");
+}
+
 #[test]
 fn mistakes_are_named() {
     let rt = Runtime::new(Config::default());
@@ -159,6 +248,18 @@ fn mistakes_are_named() {
     bad(&rt, f(json!({"to":-5})), "/ops/0/to");
     bad(&rt, f(json!({"colors":[]})), "/ops/0/colors");
     bad(&rt, f(json!({"speed":0})), "/ops/0/speed");
+    bad(&rt, f(json!({"kind":"bat","rest":{}})), "/ops/0/rest");
+    let rest = |r: Value| f(json!({ "rest": r }));
+    bad(&rt, rest(json!({"on":["nobody"]})), "/ops/0/rest/on/0");
+    bad(&rt, rest(json!({"on":[]})), "/ops/0/rest/on");
+    bad(&rt, rest(json!({"from":-5})), "/ops/0/rest/from");
+    bad(
+        &rt,
+        rest(json!({"from":50,"until":50})),
+        "/ops/0/rest/until",
+    );
+    bad(&rt, rest(json!({"spread":0})), "/ops/0/rest/spread");
+    bad(&rt, rest(json!({"shy":-1})), "/ops/0/rest/shy");
     let n = json!({"version":1,"scene":"s","outputs":[{"kind":"inspect"}]});
     let r = apply(&rt, n);
     assert_eq!(r["outputs"][0]["inspect"]["counts"]["nodes"], 0, "{r:#}");

@@ -1856,6 +1856,68 @@
         }
       ]
     },
+    "FlockRest": {
+      "additionalProperties": false,
+      "description": "Where and when a flock sits. Who comes near one of them (`flee`) makes them all fly up.",
+      "properties": {
+        "at": {
+          "description": "About where. Default: below where the flock is then.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "The frame they begin to come down. Left out: they sit there from the start.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "Nodes they sit on, as these are at the flock's `from`. Default: the ground at y = 0.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "shy": {
+          "description": "How near something they `flee` may come before they fly up, metres. Default: six times\ntheir size, 4 m for pigeons.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "spread": {
+          "description": "How far from there at most, metres. Default: as much room as they need.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "The frame they fly up again. Left out: they stay, unless something they `flee` comes.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Floor": {
       "anyOf": [
         {
@@ -12831,6 +12893,17 @@
                 "array",
                 "null"
               ]
+            },
+            "rest": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FlockRest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "They sit for a while: on a roof, on wires, on a square. Birds and butterflies, and\nthings of your own."
             },
             "seed": {
               "description": "Another number, another flock.",

@@ -13,7 +13,7 @@ const MAX_FRAMES: i64 = super::move_ops::MAX_FRAMES as i64;
 
 /// What carries a node about: for a person, who walks inside a group that stands still, the
 /// topmost joint.
-fn carrier(scene: &Scene, id: &str) -> String {
+pub(super) fn carrier(scene: &Scene, id: &str) -> String {
     let below = subtree(scene, id);
     let skins = below.iter().filter_map(|n| scene.nodes[n].skin.as_ref());
     let joints: BTreeSet<&String> = skins.flat_map(|s| &scene.skins[s].joints).collect();
