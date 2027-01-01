@@ -57,6 +57,40 @@ prints which adapter it found.
 `apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
 on the first render, so requests without a render output never touch the GPU.
 
+## The studio: see the scene and change it
+
+![The studio: the list of objects, a park with a woman picked, her details, the commands and the timeline](docs/images/studio.jpg)
+
+```bash
+target/release/engine3d studio examples/cafe.jsonl --out out/
+```
+
+This prints an address, `http://127.0.0.1:7333/`; open it in a browser. Of a file only the
+operations are done, not its renders and exports. Without one the scene starts empty.
+
+- **To watch an agent work**, add `--studio` to `engine3d mcp` or `engine3d serve`. Everything it
+  builds appears as it goes, and what you change there is in its scene too. The address is printed
+  on standard error. The window lasts as long as that process.
+- **Look around** by dragging, zoom with the wheel or two fingers, or look through a camera.
+- **Pick** something in the picture or the list: the first click takes the whole thing (a person, a
+  car), a second one the part under the pointer. Then move, lift, turn or scale it by dragging, or
+  type numbers. Colours, roughness, lamps and cameras are changed on the right.
+- **Add** people, animals, trees, furniture, vehicles and buildings. Undo and redo work for
+  everything, an agent's steps included.
+- **Render** makes the real picture from where you look (quick, high or final). **Save** gives the
+  scene as commands (open it again with `engine3d studio FILE`), or as .blend, .glb, .fbx, .usdz, a
+  web page or .stl.
+- Every command, yours and the agent's, is listed below the picture; any can be typed there.
+- On a phone-sized screen the panels sit under the picture, one at a time.
+
+The picture in the middle is a quick one drawn by the browser (WebGL 2), as in the
+[web page](#scenes-as-one-web-page) export: no bounced light or mirrored things, and smoke and liquids
+as in GLB. Moving, hiding and recolouring show at once. Other changes make the view anew: about 4 s for the park above and 16 s for a city of 5,500 parts, on 4 cores without a graphics card. Meshes are not
+edited point by point there, and keys are set by command.
+
+The server answers only to this machine, and refuses requests that another web page in the same
+browser makes. `--port N` takes another port, `--port 0` any free one.
+
 ## Rendering
 
 A `render` output draws the committed revision offscreen and returns PNGs, one per
@@ -2739,7 +2773,8 @@ strict mode that fails instead of warning, and keeping the pose when a constrain
 ```
 
 Options: `--out DIR` (output root for exports and `path` arguments), `--assets DIR` (where
-imports are read from) and `--no-gpu`.
+imports are read from), `--no-gpu`, and `--studio` to
+[watch and change the scene](#the-studio-see-the-scene-and-change-it) in a browser meanwhile.
 
 | Tool | Does |
 |---|---|

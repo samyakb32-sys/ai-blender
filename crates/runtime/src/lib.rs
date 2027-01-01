@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-pub use engine3d_scene::ops::suggest;
+pub use engine3d_scene::{ops::suggest, TICKS_PER_FRAME};
 
 mod around;
 pub mod artifacts;
@@ -570,6 +570,11 @@ impl Session {
     /// The current immutable revision. Readers can hold it while writers continue.
     pub fn snapshot(&self) -> Arc<Scene> {
         Arc::clone(&self.scene)
+    }
+
+    /// What was done to it: one request a line, as in `log_jsonl`.
+    pub fn log(&self) -> &[String] {
+        &self.log
     }
 
     /// Replay log: a header line followed by one canonical request per line.
@@ -2023,6 +2028,29 @@ fn field_at_fault(op: &Value, message: &str) -> Option<String> {
 }
 
 /// Parse a request, attributing errors to the exact op or output that failed.
+/// For an op by a name there is none of: says so in `message`, and gives the names like it. All
+/// of them only where none is.
+fn unknown_op(op: &str, hint: String, message: &mut String) -> String {
+    let signatures = p::op_signatures();
+    let names = || signatures.iter().map(|(n, _)| &**n);
+    if names().any(|n| n == op) {
+        return hint; // the op is fine: it is a word inside it that is not
+    }
+    *message = format!("there is no op `{op}`");
+    if hint.starts_with("There is no") {
+        return hint;
+    }
+    let mut like = suggest(op, names());
+    if like.is_empty() {
+        let family = |n: &&str| n.split('.').next() == op.split('.').next();
+        like = names().filter(family).map(str::to_owned).collect();
+    }
+    if like.is_empty() {
+        like = names().map(str::to_owned).collect();
+    }
+    format!("There is: {}.", like.join(", "))
+}
+
 fn parse_request(mut value: Value) -> Result<Request, ErrorInfo> {
     if !value.is_object() {
         return Err(ErrorInfo::new(
@@ -2063,12 +2091,18 @@ fn parse_request(mut value: Value) -> Result<Request, ErrorInfo> {
                     let mut err = ErrorInfo::new(ErrorCode::InvalidOp, message).with_path(path);
                     err.hint = Some(if is_op {
                         err.op_index = Some(i);
-                        p::op_parse_hint(item)
+                        let hint = p::op_parse_hint(item);
+                        match item["op"].as_str() {
+                            Some(op) if err.message.starts_with("unknown variant `") => {
+                                unknown_op(op, hint, &mut err.message)
+                            }
+                            _ => hint,
+                        }
                     } else {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
                          {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb|html|fbx|usdz|usda|stl|3mf|obj|ply\",\"path\"?}, {\"kind\":\"check\"}."
+                         {\"kind\":\"export\",\"format\":\"glb|html|fbx|blend|usdz|usda|stl|3mf|obj|ply|svg\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);

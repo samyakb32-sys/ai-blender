@@ -26,7 +26,7 @@ use base64::Engine as _;
 use engine3d_runtime::Runtime;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// MCP protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -48,15 +48,16 @@ const STRUCTURED_SINCE: &str = "2025-06-18";
 const SHORT_HEX: usize = 12;
 
 pub struct McpServer {
-    rt: Runtime,
+    rt: Arc<Runtime>,
     /// Negotiated protocol revision (the newest until `initialize`).
     version: Mutex<&'static str>,
 }
 
 impl McpServer {
-    pub fn new(rt: Runtime) -> Self {
+    /// For a runtime of its own, or one that others use too (`Arc`).
+    pub fn new(rt: impl Into<Arc<Runtime>>) -> Self {
         Self {
-            rt,
+            rt: rt.into(),
             version: Mutex::new(PROTOCOL_VERSIONS[0]),
         }
     }

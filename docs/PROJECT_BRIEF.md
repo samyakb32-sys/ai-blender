@@ -48,7 +48,7 @@ same scene hash through each.
 | `render-wgpu` | Headless GPU renderer (wgpu): colour, object-ID and depth passes |
 | `mcp` | MCP stdio server: tools `apply`, `inspect`, `render`, `artifact` |
 | `python` | PyO3 module `engine3d` with type stubs |
-| `cli` | `engine3d apply / serve / mcp / schema / replay / gpu` |
+| `cli` | `engine3d apply / serve / mcp / studio / schema / replay / gpu`; the studio is a window in the browser to see and change a scene, also while an agent works |
 
 Also `bench/` (Python benchmark harness and an agent task suite) and `bridge/blender`
 (GLB + sidecar JSON, tested both ways with Blender 4.0.2).

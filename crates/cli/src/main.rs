@@ -4,6 +4,7 @@
 //! engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--brief]   apply request(s)
 //! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
 //! engine3d mcp [--out DIR] [--assets DIR]             MCP server (JSON-RPC over stdio)
+//! engine3d studio [FILE ..] [--port N] [--out DIR] [--assets DIR]   the scene in a window (the browser)
 //! engine3d schema [OP | --write DIR]                  print or write the JSON Schemas, or one op's
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
@@ -19,6 +20,9 @@
 //! `apply` and `serve` render on the GPU unless `--no-gpu` is given. The device is created
 //! on the first render, so runs without render outputs never touch the GPU.
 //!
+//! `studio` shows a scene while it is worked on and lets a person change it. `serve --studio` and
+//! `mcp --studio` open the same window onto what an agent does there.
+//!
 //! Input may be one JSON object or JSON lines (one request per line).
 //! In `serve` mode a line may also be a control message:
 //! `{"control":"ping"}`, `{"control":"close","scene":"s"}`, `{"control":"log","scene":"s"}`,
@@ -33,10 +37,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+mod studio;
+
 const USAGE: &str = "usage:
   engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu] [--brief]
-  engine3d serve [--out DIR] [--assets DIR] [--no-gpu]
-  engine3d mcp [--out DIR] [--assets DIR] [--no-gpu]
+  engine3d serve [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
+  engine3d mcp [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
+  engine3d studio [FILE ..] [--out DIR] [--assets DIR] [--no-gpu] [--port N]    see the scene and change it, in the browser
   engine3d schema [OP | --write DIR]    all of it, or one operation or output with its fields: schema mesh.box, schema render
   engine3d replay LOG
   engine3d gpu
@@ -51,6 +58,8 @@ struct Args {
     assets: Option<PathBuf>,
     gpu: bool,
     brief: bool,
+    studio: bool,
+    port: u16,
 }
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -62,6 +71,8 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         assets: None,
         gpu: true,
         brief: false,
+        studio: false,
+        port: 7333,
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -77,11 +88,63 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--assets" => a.assets = Some(value("--assets")?),
             "--no-gpu" => a.gpu = false,
             "--brief" => a.brief = true,
+            "--studio" => a.studio = true,
+            "--port" => {
+                let n = value("--port")?;
+                let n = n.to_str().and_then(|n| n.parse().ok());
+                a.port = n.ok_or("--port needs a number from 0 to 65535")?;
+            }
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => a.positional.push(arg.clone()),
         }
     }
     Ok(a)
+}
+
+/// The runtime, with a window onto it if asked for. Standard output belongs to the answers.
+fn shared(args: Args) -> Result<Arc<Runtime>, String> {
+    let rt = Arc::new(runtime(args.out, args.assets, args.gpu));
+    if args.studio {
+        let at = studio::start(Arc::clone(&rt), args.port)?;
+        eprintln!("studio: {at}");
+    }
+    Ok(rt)
+}
+
+fn cmd_studio(args: Args) -> Result<bool, String> {
+    let here = std::env::current_dir().ok();
+    let files: Result<Vec<String>, String> = (args.positional.iter())
+        .map(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")))
+        .collect();
+    let files = files?;
+    let rt = shared(Args {
+        out: args.out.or_else(|| here.clone()),
+        assets: args.assets.or(here),
+        studio: true,
+        ..args
+    })?;
+    eprintln!("Open it in a browser. Ctrl+C ends it; save the scene there first.");
+    for req in files.iter().flat_map(|t| requests(t)) {
+        // The first line of a log or of a saved recipe only tells what it is.
+        if req.starts_with("{\"engine3d_log\"") {
+            continue;
+        }
+        // What it builds is wanted here, not its pictures and files.
+        let resp = match serde_json::from_str::<serde_json::Value>(&req) {
+            Ok(mut v) if v.is_object() => {
+                v["outputs"] = serde_json::json!([]);
+                rt.apply_value(v)
+            }
+            _ => rt.apply_json(&req),
+        };
+        let failed = resp.outputs.iter().filter_map(|o| o.error.as_ref());
+        for e in resp.error.iter().chain(failed) {
+            eprintln!("{}: {}", resp.scene, e.message);
+        }
+    }
+    loop {
+        std::thread::park();
+    }
 }
 
 fn runtime(out: Option<PathBuf>, assets: Option<PathBuf>, gpu: bool) -> Runtime {
@@ -118,13 +181,13 @@ fn main() -> ExitCode {
     let result = match cmd.as_str() {
         "apply" => cmd_apply(args),
         "serve" => cmd_serve(args),
-        "mcp" => {
-            let server = engine3d_mcp::McpServer::new(runtime(args.out, args.assets, args.gpu));
-            server
+        "mcp" => shared(args).and_then(|rt| {
+            engine3d_mcp::McpServer::new(rt)
                 .serve(std::io::stdin().lock(), std::io::stdout().lock())
                 .map(|_| true)
                 .map_err(|e| e.to_string())
-        }
+        }),
+        "studio" => cmd_studio(args),
         "schema" => cmd_schema(args),
         "replay" => cmd_replay(args),
         "gpu" => cmd_gpu(),
@@ -249,7 +312,7 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
 }
 
 fn cmd_serve(args: Args) -> Result<bool, String> {
-    let rt = runtime(args.out, args.assets, args.gpu);
+    let rt = shared(args)?;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();

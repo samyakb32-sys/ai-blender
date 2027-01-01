@@ -801,7 +801,7 @@ const step = now => {
     view.at = add(view.at, d, k);
     if (moved > 1e-5) dirty = true;
   }
-  if (!dirty) return;
+  if (!dirty || settings.studio) return;
   dirty = false;
   show();
   paint(w, h);
@@ -907,6 +907,7 @@ Promise.all(loading).then(() => {
   play(settings.play);
   $("wait").hidden = true; $("bar").hidden = false;
   window.viewer = { view, goal, settings, nodes, set: (t, w) => { play(false); time = t; dirty = true; if (w) Object.assign(goal, w), Object.assign(view, w); }, draw: () => { show(); paint(canvas.width, canvas.height); } };
+  /*more*/
   requestAnimationFrame(step);
 }).catch(e => fail("The scene could not be shown: " + e.message + "."));
 })().catch(e => {

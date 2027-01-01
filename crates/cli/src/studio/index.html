@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>engine3d studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<header>
+  <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
+  <strong>engine3d</strong>
+  <select id="scene" aria-label="Scene"></select>
+  <span id="state" role="status"><i></i><b>Connecting</b></span>
+  <span class="gap"></span>
+  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <button id="add">Add</button>
+  <button id="save">Save</button>
+  <button id="picture" class="main">Render</button>
+</header>
+<main>
+  <section id="objects" class="panel" aria-label="Objects">
+    <label class="search"><input id="find" type="search" placeholder="Find an object" aria-label="Find an object"></label>
+    <div id="tree" role="tree" aria-label="Objects in the scene"></div>
+  </section>
+  <section id="stage" aria-label="3D view">
+    <div id="frames"></div>
+    <div id="empty"><h1>Nothing here yet</h1><p>What an AI agent builds appears here while it works. Or add something yourself.</p><button id="add2" class="main">Add something</button></div>
+    <div id="tools" role="toolbar" aria-label="Tools">
+      <button data-tool="look" aria-pressed="true" title="Select, and turn the view (Q)">Select</button>
+      <button data-tool="move" aria-pressed="false" title="Drag the selected object over the ground (G)">Move</button>
+      <button data-tool="lift" aria-pressed="false" title="Drag it up and down (H)">Lift</button>
+      <button data-tool="turn" aria-pressed="false" title="Drag to turn it (R)">Turn</button>
+      <button data-tool="size" aria-pressed="false" title="Drag to change its size (S)">Scale</button>
+    </div>
+    <div id="sight">
+      <select id="camera" aria-label="Look through"></select>
+      <select id="light" aria-label="Surroundings"><option value="sky">Outdoors</option><option value="studio">Studio light</option></select>
+      <button id="all" title="See everything (Home)">See all</button>
+    </div>
+    <div id="note" role="status"></div>
+  </section>
+  <section id="details" class="panel" aria-label="Details"></section>
+  <section id="commands" aria-label="Commands">
+    <div id="log" tabindex="0" aria-label="What was done"></div>
+    <form id="ask">
+      <textarea id="op" rows="2" spellcheck="false" autocapitalize="off" aria-label="Command" placeholder='{"op":"model.create","id":"chair","kind":"armchair","at":[1,0,0]}'></textarea>
+      <button class="main" title="Ctrl+Enter">Run</button>
+    </form>
+  </section>
+</main>
+<footer>
+  <button id="play" aria-label="Play">&#9654;&#65038;</button>
+  <div id="line"><div id="keys"></div><input id="time" type="range" min="0" max="0" value="0" step="1" aria-label="Frame"></div>
+  <label class="frame">Frame <input id="frame" type="number" min="0" value="0"></label><span id="end"></span>
+</footer>
+<nav aria-label="Panels"><button data-panel="objects" aria-pressed="true">Objects</button><button data-panel="details" aria-pressed="false">Details</button><button data-panel="commands" aria-pressed="false">Commands</button></nav>
+<dialog id="box"><div class="top"><h2 id="boxname"></h2><button id="shut" aria-label="Close">&#10005;</button></div><div id="boxbody"></div></dialog>
+<script src="studio.js"></script>
+</body>
+</html>
