@@ -213,7 +213,7 @@ pub fn liquid(
     // What is in the way, and where it is at every frame.
     let floats = falling(scene, cx, &o.floats, "floats")?;
     count(cx, "floats", floats.len(), 0)?;
-    soft_free(cx, &floats)?;
+    soft_free(scene, cx, &floats)?;
     let moved: BTreeSet<String> = can_fall(scene, cx, &floats, settle)?.into_keys().collect();
     let around = Around {
         field: "solids",

@@ -56,8 +56,25 @@ pub(super) fn check(
     cx: &Ctx,
     at: &dyn Fn(&str) -> String,
     s: &p::BodySettings,
+    limp: bool,
 ) -> Result<(), ErrorInfo> {
-    let (wrong, why): (&[(&str, bool)], &str) = if s.soft.is_some() {
+    let (wrong, why): (&[(&str, bool)], &str) = if limp {
+        if s.firmness.is_some_and(|f| !(0.0..=1.0).contains(&f)) {
+            let m = "firmness of a body with joints goes from 0, limp, to 1, stiff".to_owned();
+            return Err(invalid(cx, &at("firmness"), &s.node, m));
+        }
+        (
+            &[
+                ("shape", s.shape.is_some()),
+                ("strength", s.strength.is_some()),
+                ("anchored", s.anchored.is_some()),
+                ("soft", s.soft.is_some()),
+                ("pin_side", s.pin_side.is_some()),
+                ("detail", s.detail.is_some()),
+            ],
+            "is not for bodies that bend with their joints",
+        )
+    } else if s.soft.is_some() {
         (
             &[
                 ("bounce", s.bounce.is_some()),

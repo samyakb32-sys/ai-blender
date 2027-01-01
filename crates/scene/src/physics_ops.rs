@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 #[path = "glue_ops.rs"]
 mod glue_ops;
+#[path = "limp_ops.rs"]
+mod limp_ops;
 
 const MAX_BODIES: usize = 1000;
 const MAX_FRAMES: i64 = 3000;
@@ -562,9 +564,13 @@ fn pieces_of(scene: &Scene, id: &str) -> Vec<String> {
 /// A falling node: its ID, where it is named, and its settings.
 pub(super) type Named = (String, String, p::BodySettings);
 
-/// None of them soft: soft things do not float yet.
-pub(super) fn soft_free(cx: &Ctx, list: &[Named]) -> Result<(), ErrorInfo> {
+/// None of them soft or limp: those do not float yet.
+pub(super) fn soft_free(scene: &Scene, cx: &Ctx, list: &[Named]) -> Result<(), ErrorInfo> {
     for (id, field, s) in list {
+        if limp_ops::bends(scene, id) {
+            let m = format!("'{id}' bends with its joints; what floats is of one piece");
+            return Err(invalid(cx, field, id, m));
+        }
         let base = field.trim_end_matches("/node");
         let at = |f: &str| format!("{base}/{f}");
         for (field, given) in [
@@ -577,7 +583,7 @@ pub(super) fn soft_free(cx: &Ctx, list: &[Named]) -> Result<(), ErrorInfo> {
                 return Err(invalid(cx, &at(field), id, m));
             }
         }
-        soft_ops::check(cx, &at, s)?;
+        soft_ops::check(cx, &at, s, false)?;
     }
     Ok(())
 }
@@ -608,7 +614,7 @@ pub(super) fn can_fall(
                 return Err(invalid(cx, field, id, m)
                     .with_hint("List only the parent: its children move with it."));
             }
-            if scene.nodes[&n].skin.is_some() {
+            if scene.nodes[&n].skin.is_some() && !limp_ops::bends(scene, id) {
                 let m = format!("node '{n}' bends with its joints; it cannot fall as one piece");
                 return Err(invalid(cx, field, &n, m));
             }
@@ -833,16 +839,22 @@ pub fn simulate(
     glue_ops::mend(scene, &o.nodes, ch);
     let mut all = falling(scene, cx, &o.nodes, "nodes")?;
     count(cx, "nodes", all.len(), 1)?;
-    for (_, field, s) in &all {
+    let limp: BTreeSet<String> = (all.iter().map(|n| n.0.clone()))
+        .filter(|id| limp_ops::bends(scene, id))
+        .collect();
+    for (id, field, s) in &all {
         let base = field.trim_end_matches("/node");
-        soft_ops::check(cx, &|f| format!("{base}/{f}"), s)?;
+        soft_ops::check(cx, &|f| format!("{base}/{f}"), s, limp.contains(id))?;
     }
-    // Rigid ones first: their place in this list is that of their body.
-    all.sort_by_key(|n| n.2.soft.is_some());
-    let hard = all.partition_point(|n| n.2.soft.is_none());
+    // Rigid ones first: their place in this list is that of their body. Then soft ones, then
+    // those that bend with their joints.
+    let sort = |n: &Named| (limp.contains(&n.0), n.2.soft.is_some());
+    all.sort_by_key(sort);
+    let hard = all.partition_point(|n| sort(n) < (false, true));
+    let limp = all.partition_point(|n| sort(n) < (true, false));
     let from = o.from.unwrap_or(0);
     let to =
-        o.to.unwrap_or(from.saturating_add(match (settle, hard == all.len()) {
+        o.to.unwrap_or(from.saturating_add(match (settle, hard == limp) {
             (true, true) => 600,
             (true, false) => 240,
             _ => 120,
@@ -868,7 +880,8 @@ pub fn simulate(
 
     let carried = can_fall(scene, cx, &all, settle)?;
     let moved: BTreeSet<String> = carried.keys().cloned().collect();
-    let (bodies, soft) = all.split_at(hard);
+    let (bodies, soft) = all[..limp].split_at(hard);
+    let limp = &all[limp..];
 
     let around = Around {
         field: "obstacles",
@@ -902,31 +915,62 @@ pub fn simulate(
         softs.push(s);
         made.push(m);
     }
+    let mut limps = Vec::with_capacity(limp.len());
+    let mut joints = Vec::new();
+    let mut pieces: HashMap<String, usize> = HashMap::new();
+    for one in limp {
+        let made = limp_ops::make(
+            scene,
+            cx,
+            one,
+            (&poses, &mut parts),
+            (from, to, settle),
+            (friction, bounce),
+            world.len(),
+        )?;
+        lowest = lowest.min(made.lowest);
+        world.extend(made.bodies);
+        joints.extend(made.joints);
+        pieces.extend(made.of);
+        limps.push(made.limp);
+    }
+    let own_joints = joints.len();
+    if frames * world.len() as i64 > MAX_WORK {
+        let m = format!(
+            "{} things and bones over {frames} frames is too much at once: at most {MAX_WORK} together",
+            world.len()
+        );
+        return Err(cx.err(ErrorCode::InvalidValue, "to", m));
+    }
     let first_block = world.len();
     world.extend(around.bodies);
     glue_ops::share_mass(scene, &all, &glued, &mut world);
     let bursts = glue_ops::bursts(cx, o, (from, to))?;
 
-    let mut joints = Vec::new();
+    // The body a node that falls belongs to.
+    let falls = |id: &str| (pieces.get(id).or_else(|| carried.get(id))).copied();
+    let soft_one = |id: &str| {
+        let k = carried.get(id).filter(|_| !pieces.contains_key(id));
+        k.is_some_and(|k| (hard..hard + soft.len()).contains(k))
+    };
     for (i, j) in o.joints.iter().flatten().enumerate() {
         let at = |f: &str| format!("joints/{i}/{f}");
         require(scene, cx, &at("a"), &j.a, Kind::Node)?;
-        let Some(&a) = carried.get(&j.a) else {
+        let Some(a) = falls(&j.a) else {
             let m = format!("node '{}' does not fall here", j.a);
             return Err(invalid(cx, &at("a"), &j.a, m).with_hint("List it in nodes."));
         };
-        let is_soft = |k: usize| (hard..hard + soft.len()).contains(&k);
         let no_joint = |f: &str, id: &str| {
             let m = format!("node '{id}' is soft: joints hold rigid things only");
             invalid(cx, &at(f), id, m).with_hint("pin_side holds a side of a soft thing.")
         };
-        if is_soft(a) {
+        if soft_one(&j.a) {
             return Err(no_joint("a", &j.a));
         }
         let stuck = |k: usize| glued.iter().any(|g| g.bodies.contains(&k));
         let ends = [("a", Some(&j.a)), ("b", j.b.as_ref())];
         for (f, id) in ends.into_iter().filter_map(|(f, id)| Some((f, id?))) {
-            if carried.get(id).is_some_and(|k| stuck(*k)) {
+            if falls(id).is_some_and(&stuck) {
                 let m = format!("node '{id}' has a strength: joints hold what cannot break");
                 return Err(invalid(cx, &at(f), id, m));
             }
@@ -935,11 +979,11 @@ pub fn simulate(
             None => None,
             Some(b) => {
                 require(scene, cx, &at("b"), b, Kind::Node)?;
-                if carried.get(b).is_some_and(|k| is_soft(*k)) {
+                if soft_one(b) {
                     return Err(no_joint("b", b));
                 }
                 let of = around.of.get(b).map(|k| first_block + k);
-                let Some(k) = carried.get(b).copied().or(of) else {
+                let Some(k) = falls(b).or(of) else {
                     let m = format!("node '{b}' neither falls nor is in the way");
                     return Err(invalid(cx, &at("b"), b, m)
                         .with_hint("Leave b out to hold it to the world."));
@@ -970,8 +1014,15 @@ pub fn simulate(
         turn_drag: if settle { 3.0 } else { 0.3 },
         until_rest: settle,
     };
-    let done = run(&world);
-    for (i, (j, parted)) in o.joints.iter().flatten().zip(&done.parted).enumerate() {
+    let mut done = run(&world);
+    // Its own arm against its side is no fault of a limp body.
+    done.overlaps.retain(|(a, b, _)| {
+        !limps
+            .iter()
+            .any(|l| l.owns(*a) && b.is_some_and(|b| l.owns(b)))
+    });
+    let parted = &done.parted[own_joints..];
+    for (i, (j, parted)) in o.joints.iter().flatten().zip(parted).enumerate() {
         let (a, b) = (&j.a, j.b.as_deref().unwrap_or("the world"));
         match (j.breaks, parted) {
             (Some(_), Some(k)) => ch.warnings.push(format!(
@@ -985,6 +1036,9 @@ pub fn simulate(
         }
     }
     let name = |i: usize| -> String {
+        if let Some(n) = limps.iter().find_map(|l| l.name(i)) {
+            return format!("'{n}'");
+        }
         if i < first_block {
             return format!("'{}'", bodies[i].0);
         }
@@ -1014,6 +1068,17 @@ pub fn simulate(
         (from, settle),
         ch,
     );
+    for l in &limps {
+        limp_ops::store(
+            scene,
+            cx,
+            l,
+            &poses,
+            &done.bodies,
+            (from, settle, "nodes"),
+            ch,
+        )?;
+    }
     for (m, shapes) in made.into_iter().zip(&done.softs) {
         soft_ops::store(scene, cx, m, shapes, (from, settle), ch)?;
     }

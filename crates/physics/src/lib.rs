@@ -14,7 +14,7 @@ mod soft;
 use glam::{DQuat, DVec3};
 use rapier3d_f64::prelude as r;
 use rapier3d_f64::prelude::PhysicsWorld;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub use glue::{Burst, Glue, Held};
 pub use shape::{Form, Part};
@@ -85,6 +85,25 @@ pub enum JointKind {
         length: f64,
         give: Give,
     },
+    /// `at` does not count.
+    Limb(Limb),
+    /// Nothing holds them, but they go through each other.
+    Through,
+}
+
+/// How a bone hangs on another: turned about three axes, X the way it bends, Y along itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limb {
+    /// The joint in the bone's own space, and in that of the one it hangs on. Where both are
+    /// turned alike it is in the middle of its reach.
+    pub own: Place,
+    pub up: Place,
+    /// Radians to either side about each axis.
+    pub most: DVec3,
+    /// Radians it was turned as it let go.
+    pub hold: DVec3,
+    /// 0 is limp, 1 holds that pose as muscles do.
+    pub firm: f64,
 }
 
 /// How something springy moves: as the first body would if the other one stood still.
@@ -313,6 +332,13 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
     if !world.cloths.is_empty() {
         sim.integration_parameters.num_solver_iterations = 4;
     }
+    if world
+        .joints
+        .iter()
+        .any(|j| matches!(j.kind, JointKind::Limb(_)))
+    {
+        sim.integration_parameters.num_solver_iterations = 24;
+    }
 
     let floor = world.floor.map(|y| {
         let c = r::ColliderBuilder::new(r::SharedShape::halfspace(r::Vector::Y))
@@ -396,6 +422,10 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
             j.kind,
             JointKind::Rope { .. } | JointKind::Spring { .. }
         ));
+        if let JointKind::Limb(l) = j.kind {
+            let rub = flesh(&mut sim, a, world.gravity.length());
+            sim.insert_impulse_joint(b, a, dry(&l, rub));
+        }
         Some(sim.insert_impulse_joint(b, a, made))
     });
     let joints = joints.collect();
@@ -423,6 +453,24 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
 /// A joint between `b`, the side that stays, and `a`, from where they are.
 fn joint(j: &Joint, a: r::Pose, b: r::Pose, hangs: f64) -> r::GenericJoint {
     use r::{JointAxesMask as Mask, JointAxis as Axis};
+    if let JointKind::Limb(l) = j.kind {
+        let mut g = r::GenericJointBuilder::new(Mask::LOCKED_SPHERICAL_AXES)
+            .local_frame1(pose(l.up))
+            .local_frame2(pose(l.own));
+        // Flesh slows it down a little, muscles pull it back.
+        let turn = l.firm.max(0.0).sqrt() * 4.0 * std::f64::consts::TAU;
+        let slow = 3.0 + 1.6 * turn;
+        for (i, axis) in [Axis::AngX, Axis::AngY, Axis::AngZ].into_iter().enumerate() {
+            g = g
+                .limits(axis, [-l.most[i], l.most[i]])
+                .motor_position(axis, l.hold[i], turn * turn, slow)
+                .motor_model(axis, r::MotorModel::AccelerationBased);
+        }
+        return g.build();
+    }
+    if j.kind == JointKind::Through {
+        return r::GenericJointBuilder::new(Mask::empty()).build();
+    }
     // Both sides agree on a frame turned so that X runs along the axis.
     let frame = |axis: DVec3| {
         pose(Place {
@@ -471,6 +519,9 @@ fn joint(j: &Joint, a: r::Pose, b: r::Pose, hangs: f64) -> r::GenericJoint {
             let g = ends(to).motor_position(Axis::LinX, length, stiff, slow);
             (g, Axis::LinX)
         }
+        JointKind::Limb(_) | JointKind::Through => {
+            (r::GenericJointBuilder::new(Mask::empty()), Axis::AngX)
+        }
     };
     if let Some(Drive::Back(give)) = j.drive {
         let (stiff, slow) = give.terms(hangs);
@@ -478,6 +529,44 @@ fn joint(j: &Joint, a: r::Pose, b: r::Pose, hangs: f64) -> r::GenericJoint {
     }
     // Real newtons: the other way counts only how hard a body is to turn about its own middle.
     g.motor_model(along, r::MotorModel::ForceBased).build()
+}
+
+const RUB: f64 = 0.06;
+
+/// Makes a bone turn as calmly as one that is not much thinner than long, which keeps chains of
+/// light and heavy ones steady, and tells the pull its joint takes to move at all.
+fn flesh(sim: &mut PhysicsWorld, h: r::RigidBodyHandle, gravity: f64) -> f64 {
+    let Some(body) = sim.bodies.get_mut(h) else {
+        return 0.0;
+    };
+    body.recompute_mass_properties_from_colliders(&sim.colliders);
+    let own = body.mass_properties().local_mprops;
+    let (mass, about) = (own.mass(), w(own.principal_inertia()));
+    let long = (6.0 * about.max_element() / mass.max(1e-12)).sqrt();
+    let more = r::MassProperties::new(
+        own.local_com,
+        0.0,
+        v(DVec3::splat(about.max_element() * 0.5)),
+    );
+    body.set_additional_mass_properties(more, true);
+    mass * gravity * long * RUB
+}
+
+/// What a joint rubs, whatever way it turns.
+fn dry(l: &Limb, rub: f64) -> r::GenericJoint {
+    use r::{JointAxesMask as Mask, JointAxis as Axis};
+    let mut g = r::GenericJointBuilder::new(Mask::empty())
+        .local_frame1(pose(l.up))
+        .local_frame2(pose(l.own));
+    for axis in [Axis::AngX, Axis::AngY, Axis::AngZ] {
+        g = g
+            .motor_velocity(axis, 0.0, 1e6)
+            .motor_max_force(axis, rub)
+            .motor_model(axis, r::MotorModel::ForceBased);
+    }
+    let mut g = g.build();
+    g.set_contacts_enabled(false);
+    g
 }
 
 /// What a joint's spring has to move: the mass of a body, or its inertia about a hinge.
@@ -644,6 +733,7 @@ pub fn run(world: &World) -> Outcome {
     };
     record(&stage, &softs, &mut out);
     let mut calm = 0;
+    let mut lying = lying(world);
     let long = 1.0 / (world.frames_per_second * steps as f64);
     let draped: Vec<f64> = world
         .cloths
@@ -720,6 +810,9 @@ pub fn run(world: &World) -> Outcome {
             }
         }
         record(&stage, &softs, &mut out);
+        for (bones, slow) in &mut lying {
+            ease(&mut stage, &out, world, bones, slow);
+        }
         // Nothing has moved for a third of a second: it is over.
         calm = if still(&out, 1e-4 * unit, &draped) {
             calm + 1
@@ -734,6 +827,46 @@ pub fn run(world: &World) -> Outcome {
     }
     out.glued = glued.held();
     out
+}
+
+/// The bones of each limp body, and how many frames it has hardly moved.
+fn lying(world: &World) -> Vec<(Vec<usize>, usize)> {
+    let mut root: Vec<usize> = (0..world.bodies.len()).collect();
+    let ends = |j: &Joint| Some((j.a, j.b.filter(|_| matches!(j.kind, JointKind::Limb(_)))?));
+    for (a, b) in world.joints.iter().filter_map(ends) {
+        let (from, to) = (root[a], root[b]);
+        for r in root.iter_mut().filter(|r| **r == from) {
+            *r = to;
+        }
+    }
+    let mut all: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, r) in root.iter().enumerate() {
+        all.entry(*r).or_default().push(i);
+    }
+    let bodies = all.into_values().filter(|b| b.len() > 1);
+    bodies.map(|b| (b, 0)).collect()
+}
+
+/// A heap of bones creeps on for long: what hardly moves any more is slowed until it lies.
+fn ease(stage: &mut Stage, out: &Outcome, world: &World, bones: &[usize], slow: &mut usize) {
+    let fps = world.frames_per_second;
+    let near = bones
+        .iter()
+        .all(|i| match (&out.bodies[*i][..], &world.bodies[*i].motion) {
+            ([.., a, b], Motion::Free { held, .. }) => {
+                out.bodies[*i].len() > held.len() + 1
+                    && (a.at - b.at).length() * fps < 0.2
+                    && a.turn.angle_between(b.turn) * fps < 1.0
+            }
+            _ => false,
+        });
+    *slow = if near { *slow + 1 } else { 0 };
+    let drag = (*slow as f64 / fps * 15.0).min(15.0);
+    for i in bones {
+        let body = &mut stage.sim.bodies[stage.handles[*i]];
+        body.set_linear_damping(drag);
+        body.set_angular_damping(drag + world.turn_drag);
+    }
 }
 
 /// Whether a joint's motor will still start.

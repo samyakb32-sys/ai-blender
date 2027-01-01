@@ -212,6 +212,9 @@ START = [
     {"op": "camera.track", "id": "cx", "texture": "drawn", "vertical_fov_deg": 40, "horizon": [[0.1, 0.3], [0.9, 0.3]], "marks": {"mk_on": [0.5, 0.9]}, "marks_on": "floor", "sun": {"id": "cl", "foot": [0.4, 0.8], "top": [0.4, 0.5], "tip": [0.6, 0.75]}},
     {"op": "light.spot", "id": "ll", "position": [0, 4, 0]},
     {"op": "light.area", "id": "la", "position": [2, 3, 1], "target": [0, 0, 0], "size": [1, 2], "roll_deg": 20},
+    {"op": "animal.create", "id": "flop", "kind": "cat", "at": [14, 0.5, 0]},
+    {"op": "physics.simulate", "nodes": ["flop"], "obstacles": ["n_3"], "to": 40, "result": "settle"},
+    {"op": "physics.simulate", "nodes": [{"node": "eve", "release": 2, "firmness": 0.2, "velocity": [0, 1, 1]}, "n_1"], "obstacles": ["n_3"], "to": 6},
 ]  # fmt: skip
 
 

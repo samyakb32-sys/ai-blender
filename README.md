@@ -2088,7 +2088,31 @@ other on four processor cores that were busy with other work too). Bounced light
 - Needs a closed mesh. It does not touch itself, cloth or liquid.
 
 Not there yet: cloth that pushes other things.
-A falling node cannot be skinned or driven by a constraint.
+A falling node cannot be driven by a constraint.
+
+#### Going limp: people, animals and creatures that fall
+
+![A man walks to the top of a flight of stairs, goes limp and tumbles down to the ground](docs/images/limp.gif)
+*[`examples/limp.jsonl`](examples/limp.jsonl): `character.move`, then one `physics.simulate`*
+
+Name a character, an animal, a creature or anything else with a skeleton in `nodes`, and it falls
+as a rag doll:
+
+```json
+{"op":"physics.simulate","nodes":[{"node":"tom","release":44}],"to":170}
+```
+
+- Up to `release` it moves as before, then it goes on from that pose at that speed. `velocity`
+  and `spin_deg` add a push, `mass` is that of the whole body.
+- Knees, elbows, necks and tails bend only as far as they do in life. Fingers, toes, ears and
+  other small parts go with the bone they hang on.
+- `firmness` from 0 (limp, the default) to 1 (a stuffed toy) holds the pose it was let go in.
+- It lands on stairs, furniture and land, is hit by whatever else falls, and takes along what it
+  wears or carries. `joints` name its joints: `{"kind":"ball","a":"tom_hand_l","at":[0,2.4,0]}`
+  hangs it up by a hand.
+- The result is keyframes on its joints, so files carry it as any animation.
+  `"result":"settle"` stores one pose for a still picture: a dragon asleep, a doll thrown on a bed.
+- Hands do not reach out to break the fall, it does not get up again, and it does not float.
 
 ![A woman with a red cape runs through a wall of boxes](docs/images/hero.gif)
 *`examples/hero.jsonl`: `character.move`, then `physics.simulate` for the boxes and `mesh.drape` for the cape*

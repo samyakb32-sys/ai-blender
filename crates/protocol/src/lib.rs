@@ -1740,6 +1740,8 @@ pub struct BodySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft: Option<SoftKind>,
     /// Soft: 1 is usual for what it is made of, 2 twice as firm, 0.5 half. 0.05 to 20.
+    /// People, animals, creatures (all that bends with joints falls limp by itself): 0, the
+    /// default, is limp as a rag doll, 1 holds the pose it is let go in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmness: Option<f64>,
     /// Soft: this side stays with the node and follows its keyframes while the rest wobbles:
