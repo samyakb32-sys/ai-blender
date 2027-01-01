@@ -199,14 +199,14 @@ precision highp float; precision highp sampler2D;
 layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;
 layout(location=4) in vec4 joints; layout(location=5) in vec4 weights; layout(location=6) in mat4 place; layout(location=10) in float who;
 uniform mat4 seen; uniform bool skinned; uniform int first; uniform sampler2D bones;
-centroid out vec3 P; centroid out vec3 N; centroid out vec2 U; centroid out vec4 C; flat out float W;
+centroid out vec3 P; centroid out vec3 N; centroid out vec2 U; centroid out vec4 C; flat out float W; out vec2 spread;
 mat4 bone(float j){int i=(int(j)+first)*4;return mat4(texelFetch(bones,ivec2(i&1023,i>>10),0),texelFetch(bones,ivec2((i+1)&1023,(i+1)>>10),0),texelFetch(bones,ivec2((i+2)&1023,(i+2)>>10),0),texelFetch(bones,ivec2((i+3)&1023,(i+3)>>10),0));}
 void main(){
   mat4 m=place;
   if(skinned){vec4 w=weights/dot(weights,vec4(1.));m=bone(joints.x)*w.x+bone(joints.y)*w.y+bone(joints.z)*w.z+bone(joints.w)*w.w;}
   vec4 p=m*vec4(position,1.); P=p.xyz;
   mat3 n=mat3(m); N=mat3(cross(n[1],n[2]),cross(n[2],n[0]),cross(n[0],n[1]))*normal*sign(determinant(n));
-  U=uv; C=tint; W=who; gl_Position=seen*p;
+  U=spread=uv; C=tint; W=who; gl_Position=seen*p;
 }`;
 // Light from all around, with no picture: how bright it is that way, blurred for rough things.
 const AROUND = `
@@ -231,7 +231,8 @@ vec3 curve(vec3 c){
   if(tone==0){ // a film curve that keeps hues
     mat3 a=mat3(.59719,.076,.0284,.35458,.90834,.13383,.04823,.01566,.83777), b=mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602);
     c=a*c*1.15; c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.432951)+.238081); c=b*c;
-  }else if(tone==1){ float p=max(c.r,max(c.g,c.b)); if(p>.76){float n=1.-.0576/(p+.24-.76); c*=n/p; c=mix(vec3(n),c,1./(1.+.15*(p-n)));} }
+  }else if(tone==3)c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14); // as in our renders
+  else if(tone==1){ float p=max(c.r,max(c.g,c.b)); if(p>.76){float n=1.-.0576/(p+.24-.76); c*=n/p; c=mix(vec3(n),c,1./(1.+.15*(p-n)));} }
   c=clamp(c,0.,1.);
   return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));
 }
@@ -243,7 +244,7 @@ vec4 shown(vec3 c,float a){
 }`;
 const FRAGMENT = `#version 300 es
 precision highp float; precision highp sampler2D; precision highp sampler2DShadow;
-centroid in vec3 P; centroid in vec3 N; centroid in vec2 U; centroid in vec4 C; flat in float W; out vec4 color;
+centroid in vec3 P; centroid in vec3 N; centroid in vec2 U; centroid in vec4 C; flat in float W; in vec2 spread; out vec4 color;
 uniform vec3 eye; uniform bool straight; uniform vec3 ahead;
 uniform vec4 base; uniform vec3 glow; uniform vec4 surface; /* metal, rough, reflectance, coat */
 uniform vec4 clear; /* see-through, coat roughness, cut-out, normal strength */
@@ -252,13 +253,46 @@ uniform int has; uniform sampler2D baseMap, metalMap, normalMap, glowMap, occlus
 uniform mat3 uvs[5];
 uniform vec4 lampAt[${LIGHTS}]; uniform vec4 lampColor[${LIGHTS}]; uniform vec4 lampWay[${LIGHTS}]; uniform vec2 lampCone[${LIGHTS}]; uniform int lamps;
 uniform sampler2DShadow sunMap, skyMap; uniform mat4 sunSeen, skySeen; uniform float texel; uniform int shaded; uniform float skyShade;
+uniform mediump sampler2DArray viewMap; uniform vec3 viewAt[12]; uniform int views; uniform float viewScale; uniform bool baked; uniform int live; uniform sampler2DShadow liveMap, liveSun; uniform mat4 liveSeen;
 ${AROUND}${TONE}
+// What was seen from the nearest places that see this one, in place of a guessed sky.
+ivec2 from; vec2 much;
+vec4 seenFrom(int i,vec3 d,int k){return texture(viewMap,vec3(atan(d.z,d.x)/6.28318531,acos(clamp(d.y,-1.,1.))/3.14159265,float(i*4+k)));}
+void nearest(vec3 p){
+  from=ivec2(0); much=vec2(0.);
+  for(int i=0;i<views;i++){
+    vec3 d=p-viewAt[i]; float q=length(d),s=seenFrom(i,d/max(q,1e-4),0).a; float w=(smoothstep(1.3,1.02,q/max(s,1e-4))+1e-5)/(q*q*q+1e-3);
+    if(w>much.x){much.y=much.x;from.y=from.x;much.x=w;from.x=i;}else if(w>much.y){much.y=w;from.y=i;}
+  }
+  much/=max(much.x+much.y,1e-20);
+}
+vec3 light(vec3 d,float rough){
+  if(views==0)return around(d,rough);
+  float k=clamp(rough,0.,1.)*3.; int a=int(min(k,2.)); float u=k-float(a);
+  vec3 c=vec3(0.);
+  for(int j=0;j<2;j++)if(much[j]>.001)c+=much[j]*mix(seenFrom(from[j],d,a).rgb,seenFrom(from[j],d,a+1).rgb,u);
+  return c*viewScale;
+}
+float under(vec3 p,vec3 n){ // what moves stands above and takes some of the light kept here
+  vec4 q=liveSeen*vec4(p+n*texel*2.,1.); vec3 s=q.xyz*.5+.5; if(any(greaterThan(abs(q.xyz),vec3(1.))))return 1.;
+  float o=0.,a=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))*6.2832,wide=.14*length(vec3(liveSeen[0][0],liveSeen[1][0],liveSeen[2][0]))*.5;
+  for(int i=0;i<16;i++){float r=sqrt((float(i)+.5)/16.)*wide,t=a+float(i)*2.39996;o+=texture(liveMap,vec3(s.xy+r*vec2(cos(t),sin(t)),s.z-.0008));}
+  return mix(1.,o/16.,.5*max(n.y,0.));
+}
 vec2 at(int k){return (uvs[k]*vec3(U,1.)).xy;}
+// How fine a picture is read goes by this: U jumps at the edges of things, where it stays inside.
+#define seen(m,k) textureGrad(m,at(k),mat2(uvs[k])*dFdx(spread),mat2(uvs[k])*dFdy(spread))
 float turnBy(){return fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))*6.2832;}
 float sun(vec3 p,vec3 n){
   vec4 q=sunSeen*vec4(p+n*texel*2.,1.); vec3 s=q.xyz*.5+.5; if(any(greaterThan(abs(q.xyz),vec3(1.))))return 1.;
   float o=0.,a=turnBy();
-  for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*2.2/float(textureSize(sunMap,0).x),t=a+float(i)*2.39996;o+=texture(sunMap,vec3(s.xy+r*vec2(cos(t),sin(t)),s.z-.0004));}
+  for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*2.2/float(textureSize(sunMap,0).x),t=a+float(i)*2.39996;vec3 w=vec3(s.xy+r*vec2(cos(t),sin(t)),s.z-.0004);o+=texture(sunMap,w)*(live>0?texture(liveSun,w):1.);}
+  return o/12.;
+}
+float taken(vec3 p,vec3 n){ // how much of the sunlight that falls here something that moves keeps away
+  vec4 q=sunSeen*vec4(p+n*texel*2.,1.); vec3 s=q.xyz*.5+.5; if(any(greaterThan(abs(q.xyz),vec3(1.))))return 0.;
+  float o=0.,a=turnBy();
+  for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*2.2/float(textureSize(sunMap,0).x),t=a+float(i)*2.39996;vec3 w=vec3(s.xy+r*vec2(cos(t),sin(t)),s.z-.0004);o+=texture(sunMap,w)*(1.-texture(liveSun,w));}
   return o/12.;
 }
 float open(vec3 p,vec3 n){ // how much of the sky it sees, from a depth picture taken from above
@@ -271,24 +305,25 @@ float D(float nh,float a){float d=(nh*a-nh)*nh+1.;return a/(3.14159*d*d);}
 float V(float nv,float nl,float a){return .5/(nl*sqrt(nv*nv*(1.-a)+a)+nv*sqrt(nl*nl*(1.-a)+a)+1e-5);}
 vec2 split(float nv,float r){vec4 c=r*vec4(-1.,-.0275,-.572,.022)+vec4(1.,.0425,1.04,-.04);float a=min(c.x*c.x,exp2(-9.28*nv))*c.x+c.y;return vec2(-1.04,1.04)*a+c.zw;}
 void main(){
-  vec4 b=base*C; if((has&1)!=0)b*=texture(baseMap,at(0));
+  vec4 b=base*C; if((has&1)!=0)b*=seen(baseMap,0);
   if(clear.z>0.){ if(b.a<clear.z)discard; b.a=1.; }
   vec3 v=straight?-ahead:normalize(eye-P), n=normalize(N), g=n;
   if(!gl_FrontFacing){n=-n;g=-g;}
   float metal=surface.x, rough=surface.y;
-  if((has&2)!=0){vec4 m=texture(metalMap,at(1));metal*=m.b;rough*=m.g;}
+  if((has&2)!=0){vec4 m=seen(metalMap,1);metal*=m.b;rough*=m.g;}
   if((has&4)!=0){
     vec2 t=at(2); vec3 dp=dFdx(P),dq=dFdy(P); vec2 du=dFdx(t),dv=dFdy(t);
     vec3 x=cross(dq,n)*du.x+cross(n,dp)*dv.x, y=cross(dq,n)*du.y+cross(n,dp)*dv.y; float k=max(dot(x,x),dot(y,y));
-    if(k>0.){k=inversesqrt(k);vec3 m=texture(normalMap,t).xyz*2.-1.;m.xy*=clear.w;n=normalize(mat3(x*k,-y*k,n)*m);}
+    if(k>0.){k=inversesqrt(k);vec3 m=seen(normalMap,2).xyz*2.-1.;m.xy*=clear.w;n=normalize(mat3(x*k,-y*k,n)*m);}
   }
-  float o=1.; if((has&16)!=0)o=1.+occlusion*(texture(occlusionMap,at(4)).r-1.);
+  float o=1.; if((has&16)!=0)o=1.+occlusion*(seen(occlusionMap,4).r-1.);
   vec3 dn=fwidth(n); rough=clamp(sqrt(rough*rough+min(.25*dot(dn,dn),.18)),.045,1.);
   float a=rough*rough*rough*rough, nv=max(dot(n,v),1e-3), coat=surface.w, ca=pow(clamp(clear.y,.05,1.),4.);
   vec3 f0=mix(vec3(surface.z),b.rgb,metal), body=b.rgb*(1.-metal);
   float see=clear.x*(1.-metal);
   vec3 matte=vec3(0.), shine=vec3(0.);
-  float up=open(P,g), sky=mix(1.-skyShade,1.,up);
+  if(views>0)nearest(P+g*texel*2.);
+  float up=views>0?1.:open(P,g), sky=mix(1.-skyShade,1.,up);
   for(int i=0;i<lamps;i++){
     vec3 l; float e=1.;
     if(lampAt[i].w==0.)l=-lampWay[i].xyz; else{
@@ -303,18 +338,25 @@ void main(){
     matte+=light*(1.-f)*(1.-fc)/3.14159; shine+=light*(f*D(nh,a)*V(nv,nl,a)*(1.-fc)+fc*D(nh,ca)*V(nv,nl,ca));
   }
   vec3 r=reflect(-v,n); vec2 s=split(nv,rough); vec3 f=f0*s.x+s.y; float fc=coat*(.04+.96*pow(1.-nv,5.));
-  vec3 air=around(n,1.); // under a roof the light comes from walls, not from the blue sky
-  air=mix(dot(air,vec3(.2126,.7152,.0722))*vec3(1.03,1.,.95),air,.25+.75*up);
+  vec3 air=light(n,1.); // under a roof the light comes from walls, not from the blue sky
+  if(views==0)air=mix(dot(air,vec3(.2126,.7152,.0722))*vec3(1.03,1.,.95),air,.25+.75*up);
   matte+=air*(1.-f)*(1.-fc)*sky*o;
   float hid=mix(sky,1.,.35*(1.-rough))*o;
-  shine+=(around(r,rough)*f*(1.-fc)+around(r,clear.y)*fc)*hid;
+  shine+=(light(r,rough)*f*(1.-fc)+light(r,clear.y)*fc)*hid;
   shine+=fuzz*pow(1.-nv,3.)*air*sky;
-  vec3 e=glow; if((has&8)!=0)e*=texture(glowMap,at(3)).rgb;
+  vec3 e=glow; if((has&8)!=0)e*=seen(glowMap,3).rgb;
+  if(baked&&live>0){
+    e*=under(P,g);
+    if(shaded>0){ // the light kept here is the sun's and all the rest: what is left without the sun
+      float nl=dot(n,-lampWay[0].xyz);
+      if(nl>0.){vec3 s=lampColor[0].rgb*nl/3.14159*taken(P,g);e*=1.-s/max(lampColor[0].rgb*nl/3.14159+light(n,1.),vec3(1e-6));}
+    }
+  }
   vec3 c=body*matte*(1.-see)+shine+e; float alpha=b.a;
   if(see>0.){ // glass: what is behind shows through, tinted; its shine stays
     float left=1.-see*(1.-.25*pow(1.-nv,4.)); vec3 t=b.rgb*through;
     float dark=1.-dot(t,vec3(.2126,.7152,.0722)); alpha=clamp(max(left,dark*.85)+dot(f,vec3(.333))*.5,0.,1.);
-    c=body*matte*(1.-see)+shine+e+t*around(-v,rough)*dark*.35*see;
+    c=body*matte*(1.-see)+shine+e+t*light(-v,rough)*dark*.35*see;
     vec4 z=shown(c/max(alpha,.05),1.); color=vec4(z.rgb*alpha,alpha); return;
   }
   color=shown(c,alpha);
@@ -338,11 +380,11 @@ void main(){
 }`;
 const GROUND = `#version 300 es
 precision highp float; precision highp sampler2DShadow; centroid in vec3 P; centroid in vec3 N; centroid in vec2 U; centroid in vec4 C; flat in float W; out vec4 color;
-uniform sampler2DShadow sunMap, skyMap; uniform mat4 sunSeen, skySeen; uniform vec3 middle; uniform float reach; uniform float skyShade; uniform int shaded; uniform float sunShare;
+uniform sampler2DShadow sunMap, skyMap, liveSun; uniform int live; uniform mat4 sunSeen, skySeen; uniform vec3 middle; uniform float reach; uniform float skyShade; uniform int shaded; uniform float sunShare;
 void main(){
   float a=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))*6.2832,s=1.,k=1.;
   vec4 q=sunSeen*vec4(P,1.),w=skySeen*vec4(P,1.);
-  if(all(lessThan(abs(q.xyz),vec3(1.)))){s=0.;for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*3./float(textureSize(sunMap,0).x),t=a+float(i)*2.39996;s+=texture(sunMap,vec3(q.xy*.5+.5+r*vec2(cos(t),sin(t)),q.z*.5+.4994));}s/=12.;}
+  if(all(lessThan(abs(q.xyz),vec3(1.)))){s=0.;for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*3./float(textureSize(sunMap,0).x),t=a+float(i)*2.39996;vec3 l=vec3(q.xy*.5+.5+r*vec2(cos(t),sin(t)),q.z*.5+.4994);s+=texture(sunMap,l)*(live>0?texture(liveSun,l):1.);}s/=12.;}
   if(all(lessThan(abs(w.xyz),vec3(1.)))){k=0.;for(int i=0;i<16;i++){float r=sqrt((float(i)+.5)/16.)*.05,t=a+float(i)*2.39996;k+=texture(skyMap,vec3(w.xy*.5+.5+r*vec2(cos(t),sin(t)),w.z*.5+.499-r*.05));}k/=16.;}
   float light=mix(1.-skyShade,1.,k)*(1.-sunShare)+s*sunShare;
   color=vec4(0.,0.,0.,(1.-light)*.8*(1.-smoothstep(reach*.6,reach,distance(P,middle))));
@@ -370,7 +412,7 @@ for (const s of [main, shadow]) {
   gl.useProgram(s.p);
   SLOTS.forEach((n, i) => s.u[n] && gl.uniform1i(s.u[n], i));
 }
-for (const s of [main, shadow, pick, ground]) { gl.useProgram(s.p); if (s.u.bones) gl.uniform1i(s.u.bones, 5); if (s.u.sunMap) { gl.uniform1i(s.u.sunMap, 6); gl.uniform1i(s.u.skyMap, 7); } }
+for (const s of [main, shadow, pick, ground]) { gl.useProgram(s.p); if (s.u.bones) gl.uniform1i(s.u.bones, 5); if (s.u.sunMap) { gl.uniform1i(s.u.sunMap, 6); gl.uniform1i(s.u.skyMap, 7); } if (s.u.viewMap) { gl.uniform1i(s.u.viewMap, 8); gl.uniform1i(s.u.liveMap, 9); } if (s.u.liveSun) gl.uniform1i(s.u.liveSun, 10); }
 
 // ---- pictures and materials ------------------------------------------------------------------
 const white = gl.createTexture();
@@ -440,6 +482,11 @@ const facets = (p, idx) => {
 };
 const parts = [];  // what is drawn at once: one shape, one material, everywhere it stands
 const INSTANCE = 17;
+const driven = new Set(clips.flatMap(c => c.channels.map(c => c.node)));
+const moves = i => { // itself, or what it hangs on
+  const n = nodes[i];
+  return n.skin !== undefined || driven.has(n) || (n.mesh !== undefined && list("meshes")[n.mesh].primitives.some(p => p.targets)) || (n.up >= 0 && moves(n.up));
+};
 const make = (prim, users, alone) => {
   const g = prim.attributes, p = numbers(g.POSITION), idx = prim.indices === undefined ? null : numbers(prim.indices);
   const part = { mode: prim.mode ?? 4, count: idx ? idx.length : p.length / 3, users, skin: alone ? nodes[users[0]].skin : undefined, m: materials[prim.material ?? materials.length - 1], vao: gl.createVertexArray() };
@@ -461,6 +508,8 @@ const make = (prim, users, alone) => {
   const w = wearing(part.m);
   w.maps.forEach((t, i) => t && picture(t.index, i === 0 || i === 3));
   part.sheer = w.clear[0] > 0 || part.m.alphaMode === "BLEND";
+  part.baked = !!settings.views && /_lit\d+_*$/.test(part.m.name || "");
+  part.live = users.some(moves);
   parts.push(part);
 };
 {
@@ -473,7 +522,9 @@ const make = (prim, users, alone) => {
   }
   for (const [m, users] of by) for (const p of list("meshes")[m].primitives) {
     const m = materials[p.material ?? -1] || {}, sheer = m.alphaMode === "BLEND" || m.extensions?.KHR_materials_transmission;
-    if (sheer) users.forEach(u => make(p, [u], false)); else make(p, users, false);  // the far ones first
+    if (sheer) users.forEach(u => make(p, [u], false)); // the far ones first
+    else if (!settings.views) make(p, users, false);
+    else for (const live of [false, true]) { const some = users.filter(u => moves(u) === live); if (some.length) make(p, some, false); }
   }
 }
 const skins = list("skins").map(s => ({ joints: s.joints, back: s.inverseBindMatrices === undefined ? null : numbers(s.inverseBindMatrices), at: 0 }));
@@ -551,7 +602,46 @@ const depthMap = n => {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   return { t, f, n, seen: new Float32Array(16) };
 };
-const sunMap = depthMap(2048), skyMap = depthMap(512);
+const sunMap = depthMap(2048), skyMap = depthMap(512), liveMap = depthMap(settings.views ? 1024 : 1), liveSun = depthMap(settings.views ? 2048 : 1);
+// Light found beforehand from some places, in four degrees of blur: see `views` in web.rs.
+const probes = (() => {
+  const w = 64, h = 32, t = gl.createTexture(), at = settings.views?.at || [];
+  gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16F, at.length ? w : 1, at.length ? h : 1, Math.max(at.length * 4, 1));
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, v);
+  if (!at.length) return { t, at };
+  const data = atob(settings.views.data), byte = i => data.charCodeAt(i);
+  const way = (x, y, w, h) => { const a = (x + 0.5) / w * 2 * Math.PI, b = (y + 0.5) / h * Math.PI; return [Math.cos(a) * Math.sin(b), Math.cos(b), Math.sin(a) * Math.sin(b), Math.sin(b)]; };
+  const ways = [], rough = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) ways.push(way(x, y, w, h));
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 32; x++) rough.push(way(x, y, 32, 16));
+  at.forEach((_, p) => {
+    const sharp = new Float32Array(w * h * 4), small = new Float32Array(32 * 16 * 4);
+    for (let i = 0; i < w * h; i++) {
+      const o = (p * w * h + i) * 5, f = 2 ** (byte(o + 3) - 136);
+      for (let c = 0; c < 3; c++) sharp[i * 4 + c] = (byte(o + c) + 0.5) * f;
+      sharp[i * 4 + 3] = 2 ** (byte(o + 4) / 10) / 1000;
+      for (let c = 0; c < 4; c++) small[((i / w >> 1) * 32 + (i % w >> 1)) * 4 + c] += sharp[i * 4 + c] / 4;
+    }
+    const put = (k, d) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, p * 4 + k, w, h, 1, gl.RGBA, gl.FLOAT, d);
+    put(0, sharp);
+    [60, 8, 1].forEach((power, k) => {
+      const out = new Float32Array(w * h * 4);
+      ways.forEach((a, i) => {
+        let sum = 0, r = 0, g = 0, b = 0, far = 0;
+        for (let j = 0; j < 512; j++) {
+          const c = rough[j], d = a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+          if (d <= 0) continue;
+          const s = (power === 1 ? d : d ** power) * c[3];
+          sum += s; r += small[j * 4] * s; g += small[j * 4 + 1] * s; b += small[j * 4 + 2] * s; far += small[j * 4 + 3] * s;
+        }
+        out.set([r / sum, g / sum, b / sum, far / sum], i * 4);
+      });
+      put(k + 1, out);
+    });
+  });
+  return { t, at };
+})();
 const lampsNow = () => {
   const defs = doc.extensions?.KHR_lights_punctual?.lights || [], out = [];
   for (const n of nodes) {
@@ -631,7 +721,7 @@ const wear = (s, p) => {
   });
   if (u.uvs) gl.uniformMatrix3fv(u.uvs, false, w.maps.flatMap(uvMatrix));
   gl.uniform4fv(u.base, w.base); gl.uniform4fv(u.clear, w.clear); gl.uniform1i(u.has, has);
-  if (u.glow) { gl.uniform3fv(u.glow, w.glow); gl.uniform4fv(u.surface, w.surface); gl.uniform3fv(u.through, w.through); gl.uniform3fv(u.fuzz, w.fuzz); gl.uniform1f(u.occlusion, w.occlusion); }
+  if (u.glow) { gl.uniform3fv(u.glow, w.glow); gl.uniform4fv(u.surface, w.surface); gl.uniform3fv(u.through, w.through); gl.uniform3fv(u.fuzz, w.fuzz); gl.uniform1f(u.occlusion, w.occlusion); gl.uniform1i(u.baked, p.baked ? 1 : 0); }
   gl.disable(gl.CULL_FACE);
 };
 const draw = (s, p) => {
@@ -641,7 +731,7 @@ const draw = (s, p) => {
   gl.vertexAttrib4f(3, 1, 1, 1, 1);
   if (p.kind) gl.drawElementsInstanced(p.mode, p.count, p.kind, 0, p.users.length); else gl.drawArraysInstanced(p.mode, 0, p.count, p.users.length);
 };
-const cast = (map, way, up) => {  // a depth picture along a light
+const cast = (map, way, up, only) => {  // a depth picture along a light
   const w = eyeNow().place, eye = [w[12], w[13], w[14]], own = view.camera < 0;
   const d = own ? view.far : Math.max(Math.min(size(sub(middle, eye)), whole), near * 0.3);
   // Inside a house its far walls must be in it too; from outside, what one looks at, sharply.
@@ -657,6 +747,7 @@ const cast = (map, way, up) => {  // a depth picture along a light
   gl.uniformMatrix4fv(shadow.u.seen, false, map.seen);
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3);
   for (const p of parts) {
+    if (only !== undefined && p.live !== only) continue;
     if (p.sheer && (p.m.extensions?.KHR_materials_transmission || (p.m.pbrMetallicRoughness?.baseColorFactor?.[3] ?? 1) < 0.5)) continue;
     wear(shadow, p); gl.disable(gl.CULL_FACE); draw(shadow, p);
   }
@@ -683,13 +774,19 @@ const paint = (w, h) => {
   lamps.sort((a, b) => (a.kind !== 0) - (b.kind !== 0) || (a.kind === 0 ? Math.max(...b.c) - Math.max(...a.c) : Math.max(...b.c) / (1 + size(sub(b.at, view.at)) ** 2) - Math.max(...a.c) / (1 + size(sub(a.at, view.at)) ** 2)));
   const use = lamps.slice(0, LIGHTS), hasSun = use[0]?.kind === 0;
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
-  const texel = cast(sunMap, hasSun ? use[0].way : [0, -1, 0], [0, 1, 0]);
+  const live = probes.at.length && parts.some(p => p.live && !p.sheer) ? 1 : 0;
+  // With kept light, what moves has a shadow picture of its own: it shades surfaces that know the rest.
+  const sunWay = hasSun ? use[0].way : [0, -1, 0];
+  const texel = cast(sunMap, sunWay, [0, 1, 0], live ? false : undefined);
   cast(skyMap, [0, -1, 0], [0, 0, 1]);
+  if (live) { cast(liveMap, [0, -1, 0], [0, 0, 1], true); cast(liveSun, sunWay, [0, 1, 0], true); }
   const e = eyeNow(), seen = mul(e.lens, inverse(e.place)), eye = [e.place[12], e.place[13], e.place[14]];
   gl.bindFramebuffer(gl.FRAMEBUFFER, target);
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, sunMap.t); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, skyMap.t);
+  gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, probes.t); gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D, liveMap.t);
+  gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_2D, liveSun.t);
   gl.useProgram(back.p);
   surroundings(back.u);
   gl.uniformMatrix4fv(back.u.unseen, false, inverse(seen)); gl.uniform2f(back.u.pixels, w, h);
@@ -707,12 +804,14 @@ const paint = (w, h) => {
   const skyShade = 0.72;
   gl.uniformMatrix4fv(u.sunSeen, false, sunMap.seen); gl.uniformMatrix4fv(u.skySeen, false, skyMap.seen); gl.uniform1f(u.texel, texel); gl.uniform1f(u.skyShade, skyShade);
   gl.uniform1i(u.shaded, hasSun ? 1 : 0);
+  gl.uniform1i(u.views, probes.at.length); gl.uniform1i(u.live, live); gl.uniformMatrix4fv(u.liveSeen, false, liveMap.seen);
+  if (probes.at.length) { gl.uniform3fv(u.viewAt, probes.at.flat()); gl.uniform1f(u.viewScale, 1 / settings.exposure); }
   for (const p of parts) if (!p.sheer) { wear(main, p); draw(main, p); }
   if (settings.ground && !metering && box[0][1] <= eye[1]) {
     const r = whole * 2.2, mid = add(box[0], sub(box[1], box[0]), 0.5);
     gl.useProgram(ground.p);
     gl.uniformMatrix4fv(ground.u.seen, false, seen); gl.uniform1i(ground.u.skinned, 0);
-    gl.uniformMatrix4fv(ground.u.sunSeen, false, sunMap.seen); gl.uniformMatrix4fv(ground.u.skySeen, false, skyMap.seen);
+    gl.uniform1i(ground.u.live, live); gl.uniformMatrix4fv(ground.u.sunSeen, false, sunMap.seen); gl.uniformMatrix4fv(ground.u.skySeen, false, skyMap.seen);
     gl.uniform3f(ground.u.middle, mid[0], box[0][1], mid[2]); gl.uniform1f(ground.u.reach, r); gl.uniform1f(ground.u.skyShade, skyShade); gl.uniform1f(ground.u.sunShare, air.share);
     gl.bindVertexArray(floor);
     [[r, 0, 0, 0], [0, 1, 0, 0], [0, 0, r, 0], [mid[0], box[0][1] - whole * 0.0005, mid[2], 1]].forEach((c, k) => gl.vertexAttrib4f(6 + k, ...c));

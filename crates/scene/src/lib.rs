@@ -14,6 +14,7 @@ pub mod framing;
 pub mod gait;
 pub mod game;
 pub mod lamp;
+pub mod lit;
 pub mod model;
 pub mod ops;
 pub mod sky;

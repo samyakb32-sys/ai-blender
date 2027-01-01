@@ -559,6 +559,9 @@ def fuzz_ops(server, rng, end):
                     if rng.random() < 0.4:  # made ready for a game engine
                         part["game"] = rng.choice(["unity", "unreal", "godot", {"lods": [0.5, 0.1]},
                             {"engine": "unreal", "lods": [0.3]}, {"collision": rng.choice(["hull", "box", "mesh", "none"])}])
+                    elif rng.random() < 0.15:  # its light kept in pictures
+                        part["baked_light"] = rng.choice([True, {"size": 256, "samples": 4}, {"maps": 1, "samples": 4, "size": 512},
+                            {"size": 256, "samples": 4, "frame": rng.randint(-3, 60), "preset": rng.choice(["sky", "studio", "none"])}])
                     if rng.random() < 0.5:
                         part["clips"] = {"a": [0, 12.5], "b": {"from": rng.randint(1, 60), "to": 61}}
                     r = server.apply(scene, [], [part])

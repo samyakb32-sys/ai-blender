@@ -20,6 +20,65 @@
       ],
       "type": "string"
     },
+    "BakeLight": {
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "description": "The moment whose light it is. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maps": {
+          "description": "How many pictures at most, 1 to 8. Default 4; small scenes need only one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "preset": {
+          "description": "The light all around, as in a render: `sky`, `studio` or `none`. Default: that of\n`render.settings` or of `page`, or `sky` where the sun shines.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "samples": {
+          "description": "Light paths for each place, 4 to 1024. Default 24; more make it cleaner and take longer.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Texels along each side of a picture, 256 to 4096. Default 2048.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BakedLight": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/BakeLight"
+        }
+      ],
+      "description": "Whether light is baked, or how."
+    },
     "BeardKind": {
       "enum": [
         "none",
@@ -15811,6 +15870,17 @@
                 "boolean",
                 "null"
               ]
+            },
+            "baked_light": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BakedLight"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "glb, html: find the light on everything that stands still (sun, sky, lamps and light that\nbounces, as at `quality: \"final\"`) and keep it in pictures on the surfaces. The file then\nlooks lit like that in any viewer and on any phone. `true`, or an object."
             },
             "clips": {
               "additionalProperties": {

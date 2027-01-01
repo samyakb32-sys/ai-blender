@@ -20,6 +20,15 @@ pub fn mean(png: &[u8]) -> Option<[f64; 3]> {
     Some(sum.map(|v| v / count))
 }
 
+/// A square picture of RGB bytes as a JPEG, for photos and light.
+pub fn jpeg(rgb: &[u8], size: u32, quality: u8) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(rgb, size, size, image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// A PNG as it is; JPEG, TGA and BMP turned into one. TGA is known by its name only.
 pub fn to_png(bytes: Vec<u8>, name: &str) -> Result<Vec<u8>, String> {
     if bytes.starts_with(PNG) {

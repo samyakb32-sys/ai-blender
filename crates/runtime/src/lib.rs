@@ -29,6 +29,7 @@ mod colours;
 mod compose;
 mod film;
 mod labels;
+mod lit;
 mod meter;
 mod moving;
 mod opened;
@@ -156,6 +157,29 @@ pub struct RenderJob {
     pub drawn: Option<Drawn>,
     /// Colours of the finished picture.
     pub grade: Option<Grade>,
+    /// Light wanted at places of the scene besides the picture (with `samples` only).
+    pub baked: Option<Arc<Baked>>,
+}
+
+/// Light to be found at places of a scene.
+#[derive(Debug, Default)]
+pub struct Baked {
+    pub spots: Vec<engine3d_scene::lit::Spot>,
+    /// Paths from each.
+    pub samples: u32,
+    /// Views from between the surfaces, at most.
+    pub views: usize,
+    found: Mutex<Option<engine3d_scene::lit::Found>>,
+}
+
+impl Baked {
+    pub fn keep(&self, found: engine3d_scene::lit::Found) {
+        *self.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+    }
+
+    fn take(&self) -> Option<engine3d_scene::lit::Found> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 pub use p::CloudKind;
@@ -977,6 +1001,18 @@ impl Runtime {
         };
         let scene = gamed.as_ref().unwrap_or(scene);
         let page = req.format == p::ExportFormat::Html;
+        if req.baked_light.as_ref().is_some_and(|b| b.how().is_some()) {
+            let m = match req.format {
+                p::ExportFormat::Glb | p::ExportFormat::Html if req.game.is_none() => None,
+                p::ExportFormat::Glb | p::ExportFormat::Html => Some(
+                    "baked_light does not go with `game`: the lighter copies would be lit apart",
+                ),
+                _ => Some("baked_light goes with glb and html"),
+            };
+            if let Some(m) = m {
+                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/baked_light"));
+            }
+        }
         if req.format != p::ExportFormat::Glb && !page {
             return self.export_other(scene, req, result);
         }
@@ -993,6 +1029,12 @@ impl Runtime {
         } else {
             None
         };
+        // Last, as it takes the longest.
+        let lit = match req.baked_light.as_ref().and_then(|b| b.how()) {
+            None => None,
+            Some(how) => Some(self.lit(scene, req, &how, result)?),
+        };
+        let scene = lit.as_ref().map_or(scene, |l| &l.0);
         let clips = clips(scene, req)?;
         let out = engine3d_formats::export_glb(
             scene,
@@ -1003,6 +1045,10 @@ impl Runtime {
         )?;
         let mut warnings = out.warnings;
         if let Some(looks) = looks {
+            let looks = match &lit {
+                Some((_, found)) => web::lit(looks, found),
+                None => looks,
+            };
             let bytes = engine3d_formats::web::page(&out.bytes, &looks)
                 .map_err(|m| ErrorInfo::new(ErrorCode::Internal, m))?;
             web::weigh(&mut warnings, bytes.len());
@@ -1619,6 +1665,7 @@ impl Runtime {
             drawn,
             grade: req.grade.as_ref().and_then(grade_of),
             past: None,
+            baked: None,
         };
         let apart = |j: usize| (job.time(j) - job.time(j - 1)).abs();
         if last.clip || frames.len() > 1 && (1..frames.len()).all(|j| apart(j) <= 4.0) {
@@ -1665,6 +1712,7 @@ impl Runtime {
             }
             job.exposure_ev100 = Some(evs[0]);
         }
+        job.baked = last.baked.clone();
         let evs = keyed.or(evs.map(|e| e.evs));
         let steady = evs.as_ref().is_none_or(|e| e.iter().all(|v| *v == e[0]));
         if !steady && views.is_empty() {

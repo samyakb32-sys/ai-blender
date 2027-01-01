@@ -226,13 +226,13 @@ pub(crate) fn spots(part: &Mesh, points: &[(DVec3, DVec3)]) -> Vec<Spot> {
 }
 
 /// Pictures decoded once each.
-pub(super) struct Pictures<'a> {
+pub(crate) struct Pictures<'a> {
     scene: &'a Scene,
     read: BTreeMap<String, Option<Arc<Picture>>>,
 }
 
 impl<'a> Pictures<'a> {
-    pub(super) fn new(scene: &'a Scene) -> Self {
+    pub(crate) fn new(scene: &'a Scene) -> Self {
         Pictures {
             scene,
             read: BTreeMap::new(),
@@ -249,7 +249,7 @@ impl<'a> Pictures<'a> {
         read.clone()
     }
 
-    pub(super) fn paint(&mut self, m: &Material) -> Paint {
+    pub(crate) fn paint(&mut self, m: &Material) -> Paint {
         let picture = self.get(m, "base_color");
         let kind = if m.transmission > 0.5 || m.blends() && picture.is_none() {
             onto::Kind::Glass
@@ -276,7 +276,7 @@ impl<'a> Pictures<'a> {
 }
 
 /// The corners of a part's triangles as they are drawn, in the order of its faces.
-pub(super) fn corners(mesh: &Mesh) -> Vec<Corner> {
+pub(crate) fn corners(mesh: &Mesh) -> Vec<Corner> {
     let d = mesh.to_draw_mesh();
     let corner = |&i: &u32| {
         let i = i as usize;
@@ -291,7 +291,7 @@ pub(super) fn corners(mesh: &Mesh) -> Vec<Corner> {
 }
 
 /// With the coordinates in the pictures.
-pub(super) fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
+pub(crate) fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
     if !place.is_plain() {
         for c in &mut all {
             c.uv = DVec2::from_array(place.at(c.uv.as_dvec2().to_array())).as_vec2();
@@ -300,7 +300,7 @@ pub(super) fn placed(mut all: Vec<Corner>, place: &UvPlace) -> Vec<Corner> {
     all
 }
 
-pub(super) fn is_hair(mesh: &Mesh) -> bool {
+pub(crate) fn is_hair(mesh: &Mesh) -> bool {
     let tag = mesh.faces.first().and_then(|f| f.tag.as_deref());
     matches!(tag, Some("hair" | "fur"))
 }

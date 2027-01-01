@@ -19,7 +19,12 @@ pub struct Page {
     pub ground: bool,
     /// Turns slowly until someone touches it.
     pub spin: bool,
-    /// 0 a film curve, 1 neutral, 2 none.
+    /// What light is multiplied with, where that is known already.
+    pub exposure: Option<f64>,
+    /// What is seen from some places, 64 x 32 directions each: light times `exposure`, and how
+    /// far away it comes from. For mirrors and for things that move.
+    pub views: Vec<([f32; 3], Vec<[f32; 4]>)>,
+    /// 0 a film curve, 1 neutral, 2 none, 3 the film curve of the renders (with kept light).
     pub tone: u8,
 }
 
@@ -41,7 +46,8 @@ pub fn page(file: &[u8], page: &Page) -> Result<Vec<u8>, String> {
     let settings = json!({
         "camera": page.camera, "look": if page.sky { "sky" } else { "studio" },
         "background": page.background.map(|c| c.map(shown)), "ground": page.ground,
-        "spin": page.spin, "tone": page.tone, "play": true,
+        "spin": page.spin, "tone": page.tone, "play": true, "exposure": page.exposure,
+        "views": views(&page.views),
     });
     // Nothing in them may end the element they stand in.
     let settings = settings.to_string().replace('<', "\\u003c");
@@ -62,6 +68,23 @@ pub fn page(file: &[u8], page: &Page) -> Result<Vec<u8>, String> {
     }
     out.push_str(rest);
     Ok(out.into_bytes())
+}
+
+/// Four bytes for the light at each place, one for how far away: see `probes` in the script.
+fn views(all: &[([f32; 3], Vec<[f32; 4]>)]) -> Value {
+    if all.is_empty() {
+        return Value::Null;
+    }
+    let mut bytes = Vec::new();
+    for [r, g, b, far] in all.iter().flat_map(|v| &v.1) {
+        let most = r.max(*g).max(*b).clamp(1e-6, 1e6);
+        let power = most.log2().floor() as i32 + 1;
+        let part = |v: &f32| (v * 256.0 / 2f32.powi(power)).clamp(0.0, 255.0) as u8;
+        bytes.extend([part(r), part(g), part(b), (power + 128) as u8]);
+        bytes.push(((far.max(1e-3) * 1000.0).log2() * 10.0).clamp(0.0, 255.0) as u8);
+    }
+    let at: Vec<[f32; 3]> = all.iter().map(|v| v.0).collect();
+    json!({"at": at, "data": base64::engine::general_purpose::STANDARD.encode(bytes)})
 }
 
 /// What numbers are for, which says how exactly they must be kept.

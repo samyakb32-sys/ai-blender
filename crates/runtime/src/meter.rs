@@ -129,6 +129,8 @@ pub struct Last {
     pub clip: bool,
     /// Time spent on measuring.
     pub ms: f64,
+    /// See [`crate::RenderJob::baked`].
+    pub baked: Option<std::sync::Arc<crate::Baked>>,
 }
 
 /// Whether a picture without daylight is lit by lamps that burn steadily.

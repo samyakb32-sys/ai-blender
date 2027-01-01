@@ -500,6 +500,26 @@ fn gloss(
     Some((l, schlick(f0, vh) * (both / one), chance))
 }
 
+impl Path {
+    /// As it leaves the camera.
+    fn new() -> Path {
+        Path {
+            weight: 1.0,
+            depth: 0,
+            straight: true,
+            inside: Inside::default(),
+            turn: (0.0, 0.0),
+            rough: 0.0,
+            split: false,
+            crossed: Crossed::default(),
+            whole: 0,
+            gone: 0,
+            panels: false,
+            wave: 0.0,
+        }
+    }
+}
+
 fn level(c: Vec3) -> f32 {
     c.element_sum() / 3.0
 }
@@ -592,7 +612,7 @@ impl Tracer<'_> {
                         for k in from..from + many(i) {
                             let mut dice = Dice::half(i as u32, k);
                             let (org, dir) = ray(x, y as u32, &mut dice);
-                            p.add(k, &self.walk(extra, org, dir, &mut dice));
+                            p.add(k, &self.walk(extra, (org, dir), None, &mut dice));
                         }
                         p
                     })
@@ -872,31 +892,239 @@ impl Tracer<'_> {
         }
     }
 
-    /// One path from the camera.
-    fn walk(&self, x: &Extra, org: Vec3, dir: Vec3, dice: &mut Dice) -> Walk {
+    /// The light a white matt surface would send on at places of the scene, and how far off that
+    /// may be, squared: less than nothing for places inside of things. First what comes straight
+    /// from lamps, then the rest.
+    pub fn sent(
+        &self,
+        extra: &Extra,
+        spots: &[engine3d_scene::lit::Spot],
+        samples: u32,
+    ) -> Vec<[([f32; 3], f32); 2]> {
+        const ROW: usize = 1024;
+        let level = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let one = |i: usize| {
+            let s = &spots[i];
+            let [at, n, geo] = [s.at, s.normal, s.face].map(Vec3::from_array);
+            let skin = self.scene.skin(at);
+            let p = Path::new();
+            // What is known of the surface, but for its look.
+            let Ok((_, mut s)) = self.meet(at + geo * (skin * 4.0), -geo, &p) else {
+                return [([0.0; 3], 0.0); 2];
+            };
+            (s.pos, s.n, s.even, s.geo) = (at, n, n, geo);
+            let (side, other) = n.any_orthonormal_pair();
+            let over = |(u, v): (f32, f32)| {
+                let (sin, cos) = (v * std::f32::consts::TAU).sin_cos();
+                let out = (1.0 - u).max(1e-6).sqrt();
+                (side * (cos * u.sqrt()) + other * (sin * u.sqrt()) + n * out).normalize()
+            };
+            // What is inside of something, as a wall behind its skirting board, has no light to
+            // tell of: it would only darken what is beside it.
+            let inside = (0..8).filter(|k| {
+                let d = over(crate::gi::spread(*k, 8, (0.5, 0.3)));
+                match self.meet(at + geo * skin, d, &p) {
+                    Ok((h, s)) => !s.front || h.t < 0.002,
+                    Err(_) => false,
+                }
+            });
+            if inside.count() > 5 {
+                return [([0.0; 3], -1.0); 2];
+            }
+            let b = Lobes {
+                v: geo,
+                matt: Vec3::ONE,
+                matt_chance: 1.0,
+                sheen: Vec3::ZERO,
+                sheen_rough: 1.0,
+                f0: (Vec3::ZERO, 0.0),
+                rough: 1.0,
+                gloss: 0.0,
+                gloss_chance: 0.0,
+                lacquer: 0.0,
+                lacquer_rough: 1.0,
+                lacquer_chance: 0.0,
+                mirror: Vec3::ZERO,
+                glass: 0.0,
+            };
+            let (mut sum, mut square) = ([Vec3::ZERO; 2], [0.0f32; 2]);
+            for k in 0..samples {
+                let mut dice = Dice::half(i as u32, k);
+                let dice = &mut dice;
+                let mut c = self.lamps(extra, &s, &b, b.matt, dice);
+                let mut rest = self.seen_light(extra, &s, &b, b.matt, dice);
+                if let Some(known) = &extra.caustics {
+                    c += known.at(at, n, dice.side()) * std::f32::consts::FRAC_1_PI;
+                }
+                let d = over(dice.two());
+                if d.dot(geo) > 0.0 {
+                    let chance = d.dot(n).max(1e-3) * std::f32::consts::FRAC_1_PI;
+                    let from = (at + geo * skin, d);
+                    rest += self.walk(extra, from, Some(chance), dice).light;
+                }
+                for (k, c) in [c, rest].into_iter().enumerate() {
+                    if c.is_finite() {
+                        sum[k] += c;
+                        square[k] += level(c).powi(2);
+                    }
+                }
+            }
+            let n = samples as f32;
+            [0, 1].map(|k| {
+                let mean = sum[k] / n;
+                let off = (square[k] / n - level(mean).powi(2)).max(0.0) / (n - 1.0).max(1.0);
+                (mean.to_array(), off)
+            })
+        };
+        let rows = par::map(spots.len().div_ceil(ROW), |r| {
+            let all = r * ROW..((r + 1) * ROW).min(spots.len());
+            all.map(one).collect::<Vec<_>>()
+        });
+        rows.into_iter().flatten().collect()
+    }
+
+    /// What one sees from a few places in the free space before the surfaces, far from each other:
+    /// the light from everywhere, and how far away it comes from.
+    pub fn views(
+        &self,
+        extra: &Extra,
+        spots: &[engine3d_scene::lit::Spot],
+        most: usize,
+    ) -> Vec<engine3d_scene::lit::View> {
+        use engine3d_scene::lit::{View, VIEW};
+        let way = |s: f32, t: f32| {
+            let (around, down) = (s * std::f32::consts::TAU, t * std::f32::consts::PI);
+            let (sin, cos) = around.sin_cos();
+            Vec3::new(cos * down.sin(), down.cos(), sin * down.sin())
+        };
+        let free = |at: Vec3, d: Vec3| match self.meet(at, d, &Path::new()) {
+            Ok((h, s)) => (h.t, s.front),
+            Err(_) => (1e4, true),
+        };
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for s in spots {
+            (lo, hi) = (lo.min(s.at.into()), hi.max(s.at.into()));
+        }
+        let long = (hi - lo).length();
+        // Half the way to what is opposite, but not far out into the open; not inside of things.
+        let count = spots.len().min(600);
+        let some: Vec<(Vec3, Vec3)> = (0..count)
+            .map(|i| &spots[i * spots.len() / count])
+            .map(|s| (s.at.into(), s.face.into()))
+            .collect();
+        let sees = |a: Vec3, b: Vec3| {
+            let far = a.distance(b);
+            free(a, (b - a) / far.max(1e-6)).0 > far * 0.98
+        };
+        let eye = self.eye.truncate();
+        let places: Vec<Option<(Vec3, Vec<f32>)>> = par::map(count, |i| {
+            let (at, n) = some[i];
+            let from = at + n * self.scene.skin(at) * 2.0;
+            let (far, _) = free(from, n);
+            let at = from + n * (far * 0.5).min(long * 0.15);
+            let all = (0..14).map(|k| {
+                let d = crate::gi::spread(k, 14, (0.3, 0.6));
+                free(
+                    at,
+                    way(d.0, (1.0 - 2.0 * d.1).acos() / std::f32::consts::PI),
+                )
+            });
+            let all: Vec<(f32, bool)> = all.collect();
+            let tight = all.iter().filter(|a| a.0 < long * 0.02).count();
+            if tight > 3 || all.iter().any(|a| !a.1) {
+                return None;
+            }
+            // How well it knows what is around each of the others.
+            let knows = |(p, out): &(Vec3, Vec3)| {
+                if (at - p).dot(*out) <= 0.0 || !sees(at, p + out * self.scene.skin(*p) * 2.0) {
+                    return 0.0;
+                }
+                1.0 / (1.0 + (at.distance(*p) / (long * 0.2)).powi(2))
+            };
+            Some((at, some.iter().map(knows).collect()))
+        });
+        // What the camera sees matters most.
+        let weights: Vec<f32> = par::map(count, |i| {
+            let (p, out) = some[i];
+            let seen = self.eye.w > 0.5
+                && (eye - p).dot(out) > 0.0
+                && sees(eye, p + out * self.scene.skin(p) * 2.0);
+            if seen {
+                6.0
+            } else {
+                1.0
+            }
+        });
+        // Always the one that adds the most to those so far.
+        let all: f32 = weights.iter().sum();
+        let mut known = vec![0.0f32; count];
+        let mut chosen: Vec<Vec3> = Vec::new();
+        while chosen.len() < most {
+            let adds = |knows: &[f32]| -> f32 {
+                let each = knows.iter().zip(&known).zip(&weights);
+                each.map(|((k, old), w)| (k - old).max(0.0) * w).sum()
+            };
+            let each = places.iter().flatten().map(|p| (adds(&p.1), p));
+            let Some((gain, best)) = each.max_by(|a, b| a.0.total_cmp(&b.0)) else {
+                break;
+            };
+            if gain < all * 0.004 {
+                break;
+            }
+            chosen.push(best.0);
+            known = known.iter().zip(&best.1).map(|(a, b)| a.max(*b)).collect();
+        }
+        let [w, h] = VIEW;
+        let view = |(k, at): (usize, Vec3)| {
+            let light = par::map(w * h, |i| {
+                let (mut sum, mut far) = (Vec3::ZERO, 0.0);
+                const TIMES: u32 = 48;
+                for j in 0..TIMES {
+                    let mut dice = Dice::new((k * w * h + i) as u32, j);
+                    let (u, v) = dice.two();
+                    let d = way(
+                        ((i % w) as f32 + u) / w as f32,
+                        ((i / w) as f32 + v) / h as f32,
+                    );
+                    // As a mirror there would see it: the sky itself, not what a camera is shown.
+                    sum += self.walk(extra, (at, d), Some(1e9), &mut dice).light;
+                    if j < 8 {
+                        far += free(at, d).0.min(1e4) / 8.0;
+                    }
+                }
+                let c = sum / TIMES as f32;
+                [c.x, c.y, c.z, far]
+            });
+            View {
+                at: at.to_array(),
+                light,
+            }
+        };
+        chosen.into_iter().enumerate().map(view).collect()
+    }
+
+    /// One path from the camera, or from a matt surface that was so likely to send it this way.
+    fn walk(
+        &self,
+        x: &Extra,
+        (org, dir): (Vec3, Vec3),
+        from: Option<f32>,
+        dice: &mut Dice,
+    ) -> Walk {
         let mut w = Walk::default();
         let (mut org, mut dir) = (org, dir);
         let mut t = Vec3::ONE;
-        let mut p = Path {
-            weight: 1.0,
-            depth: 0,
-            straight: true,
-            inside: Inside::default(),
-            turn: (0.0, 0.0),
-            rough: 0.0,
-            split: false,
-            crossed: Crossed::default(),
-            whole: 0,
-            gone: 0,
-            panels: false,
-            wave: 0.0,
-        };
+        let mut p = Path::new();
+        if from.is_some() {
+            (p.straight, p.rough) = (false, 1.0);
+        }
         // How likely the last surface was to send the ray this way; none after a mirror.
-        let mut last: Option<f32> = None;
+        let mut last: Option<f32> = from;
         // Beyond a matt surface and something that gathers light: lamps seen there have sent
         // photons instead.
         let mut barred = false;
-        let (mut matt_so_far, mut noted, mut first) = (0, false, true);
+        let started = from.is_some();
+        let (mut matt_so_far, mut noted, mut first) = (usize::from(started), started, !started);
         let (mut met, mut sheets) = (0, 0);
         while met < LONGEST && sheets < SHEETS {
             let add = |w: &mut Walk, c: Vec3| {

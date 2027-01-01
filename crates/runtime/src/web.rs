@@ -7,6 +7,12 @@ use engine3d_scene::{Light, Scene};
 /// Above this a phone takes long to open it.
 const HEAVY: usize = 40_000_000;
 
+/// Whether the sun shines.
+pub(crate) fn sunny(scene: &Scene) -> bool {
+    let sun = |l: &Light| matches!(l, Light::Directional { lux, moon: None, .. } if *lux > 5000.0);
+    scene.lights.values().any(|l| sun(l))
+}
+
 pub(crate) fn page(
     scene: &Scene,
     asked: Option<&p::WebPage>,
@@ -31,9 +37,7 @@ pub(crate) fn page(
             Some("sky") => true,
             Some(_) => false,
             // As bright as the sun outdoors.
-            None => scene.lights.values().any(
-                |l| matches!(&**l, Light::Directional { lux, moon: None, .. } if *lux > 5000.0),
-            ),
+            None => sunny(scene),
         },
     };
     if let Some(c) = asked.background {
@@ -48,6 +52,8 @@ pub(crate) fn page(
         sky,
         background: asked.background.or(render.background),
         ground: asked.ground.or(render.ground).unwrap_or(true),
+        exposure: None,
+        views: Vec::new(),
         spin: asked.spin,
         tone: match render.tonemap.as_deref() {
             Some("neutral") => 1,
@@ -55,6 +61,17 @@ pub(crate) fn page(
             _ => 0,
         },
     })
+}
+
+/// With what is known of its light.
+pub(crate) fn lit(page: Page, found: &engine3d_scene::lit::Found) -> Page {
+    let view = |v: &engine3d_scene::lit::View| (v.at, v.light.clone());
+    Page {
+        exposure: Some(1.0),
+        tone: if page.tone == 0 { 3 } else { page.tone },
+        views: found.views.iter().map(view).collect(),
+        ..page
+    }
 }
 
 /// The page is packed: what the plain file weighs says nothing about it.

@@ -8813,6 +8813,49 @@ pub struct ExportRequest {
     /// object with `engine`, `lods` and `collision`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<Game>,
+    /// glb, html: find the light on everything that stands still (sun, sky, lamps and light that
+    /// bounces, as at `quality: "final"`) and keep it in pictures on the surfaces. The file then
+    /// looks lit like that in any viewer and on any phone. `true`, or an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked_light: Option<BakedLight>,
+}
+
+/// Whether light is baked, or how.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BakedLight {
+    On(bool),
+    How(BakeLight),
+}
+
+impl BakedLight {
+    pub fn how(&self) -> Option<BakeLight> {
+        match self {
+            BakedLight::On(on) => on.then(BakeLight::default),
+            BakedLight::How(h) => Some(h.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BakeLight {
+    /// Texels along each side of a picture, 256 to 4096. Default 2048.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    /// How many pictures at most, 1 to 8. Default 4; small scenes need only one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maps: Option<u32>,
+    /// Light paths for each place, 4 to 1024. Default 24; more make it cleaner and take longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
+    /// The moment whose light it is. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<f64>,
+    /// The light all around, as in a render: `sky`, `studio` or `none`. Default: that of
+    /// `render.settings` or of `page`, or `sky` where the sun shines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 /// The game engine a file is for, or an object.

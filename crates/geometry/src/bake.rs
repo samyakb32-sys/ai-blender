@@ -704,6 +704,64 @@ pub fn fill(map: &mut [Vec3], mut known: Vec<bool>, n: usize, rounds: usize) {
     }
 }
 
+/// Takes the grain out of light that was found at the texels of a picture, each with how far off
+/// it may be, squared: every round looks twice as far for places that lie in the same surface and
+/// are as bright, as far as one can tell (Dammertz 2010, Schied 2017). `soft` light has no
+/// sharp edges that could get lost.
+pub fn calm(light: &mut Vec<(Vec3, f32)>, spots: &[Option<(Vec3, Vec3)>], on: &Texels, soft: bool) {
+    let (rounds, sure, same) = if soft { (6, 8.0, 0.06) } else { (5, 3.0, 0.01) };
+    let n = on.size as isize;
+    let level = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    for round in 0..rounds {
+        let step = 1isize << round;
+        let reach = on.texel() * step as f32;
+        let old = std::mem::take(light);
+        // One texel alone says little about how far off it is.
+        let off = |i: usize| -> f32 {
+            let (x, y) = (i as isize % n, i as isize / n);
+            let (mut sum, mut all) = (0.0, 0.0);
+            for (dx, dy) in (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y))) {
+                let (a, b) = (x + dx, y + dy);
+                let j = (b * n + a) as usize;
+                if (0..n).contains(&a) && (0..n).contains(&b) && spots[j].is_some() {
+                    sum += old[j].1;
+                    all += 1.0;
+                }
+            }
+            sum / f32::max(all, 1.0)
+        };
+        *light = par::map(old.len(), |i| {
+            let Some((p, out)) = spots[i] else {
+                return old[i];
+            };
+            let (x, y) = (i as isize % n, i as isize / n);
+            let own = level(old[i].0);
+            let wide = sure * off(i).sqrt() + same * own + 1e-6;
+            let (mut sum, mut spread, mut all) = (old[i].0 * 0.140_625, 0.0f32, 0.140_625f32);
+            spread += old[i].1 * all * all;
+            for (dx, dy) in (-2..=2).flat_map(|y| (-2..=2).map(move |x| (x, y))) {
+                let (a, b) = (x + dx * step, y + dy * step);
+                if dx == 0 && dy == 0 || !(0..n).contains(&a) || !(0..n).contains(&b) {
+                    continue;
+                }
+                let j = (b * n + a) as usize;
+                let Some((q, way)) = spots[j] else { continue };
+                let to = q - p;
+                if to.length_squared() > (4.0 * reach).powi(2) {
+                    continue;
+                }
+                let share = |d: isize| [0.375f32, 0.25, 0.0625][d.unsigned_abs()];
+                let mut w = share(dx) * share(dy) * way.dot(out).max(0.0).powi(32);
+                w *= (-to.dot(out).abs() / reach - (level(old[j].0) - own).abs() / wide).exp();
+                sum += old[j].0 * w;
+                spread += old[j].1 * w * w;
+                all += w;
+            }
+            (sum / all, spread / (all * all))
+        });
+    }
+}
+
 /// How the numbers of a map are kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kept {
@@ -759,6 +817,36 @@ mod tests {
             Mesh::torus(0.5, 0.2, 48, 24),
             Mesh::cylinder(0.3, 1.0, 48),
         ]
+    }
+
+    #[test]
+    fn grain_goes_and_the_edge_of_a_shadow_stays() {
+        let on = Texels::new(&atlas(&Mesh::cuboid([1.0, 1.0, 1.0])), 128);
+        let n = on.size;
+        // The top: dark on one side, light on the other, with grain.
+        let places: Vec<Option<(Vec3, Vec3)>> = (0..n * n)
+            .map(|i| on.place(i).map(|(_, p, [_, _, out])| (p, out)))
+            .collect();
+        let truth = |p: Vec3| if p.x > 0.02 { 1.0 } else { 0.1 };
+        let mut light: Vec<(Vec3, f32)> = places
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let grain = ((i * 7919) % 101) as f32 / 50.0 - 1.0;
+                let c = s.map_or(0.0, |s| truth(s.0) * (1.0 + 0.3 * grain));
+                (Vec3::splat(c), (0.17 * c) * (0.17 * c))
+            })
+            .collect();
+        let off = |light: &[(Vec3, f32)]| -> f32 {
+            let top = places.iter().zip(light);
+            let top = top.filter_map(|(s, l)| s.filter(|s| s.1.y > 0.9).map(|s| (s, l)));
+            let all: Vec<f32> = top.map(|(s, l)| (l.0.x - truth(s.0)).powi(2)).collect();
+            (all.iter().sum::<f32>() / all.len() as f32).sqrt()
+        };
+        let before = off(&light);
+        calm(&mut light, &places, &on, false);
+        let after = off(&light);
+        assert!(after < before * 0.35, "{before} then {after}");
     }
 
     #[test]

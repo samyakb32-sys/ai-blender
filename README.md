@@ -3030,6 +3030,30 @@ all inside.
 - Other programs show all copies and shapes on top of each other: use it for engines only.
 - Names and shapes were checked in Blender, not inside the engines themselves.
 
+### Light kept in the file (baked light)
+
+![The same web page on a phone twice: a room with grey walls and no light from the floor, and with warm light bounced off the sunlit boards](docs/images/baked.jpg)
+*The page of `examples/baked.jsonl` on a phone, without and with `baked_light`*
+
+```json
+{"kind":"export","format":"html","path":"room.html","baked_light":true}
+```
+
+- A phone or a game cannot follow light around a room. `baked_light` follows it once, as `quality:"final"`
+  does, and keeps what arrives in pictures on the surfaces: sun, sky, lamps, soft shadows and light bounced from
+  wall to wall. It goes with `html` and `glb`; the scene itself stays as it is.
+- Or an object: `{"size":2048,"maps":4,"samples":24,"frame":0,"preset":"sky"}`. `size` is that of a picture (256 to
+  4096), `maps` the most of them (1 to 8), `samples` the paths per spot (4 to 1024, more is cleaner and slower),
+  `frame` the moment whose light is kept, `preset` what is around, by default that of the page.
+- What moves, bends or changes its look, glass, hair and what glows keep their own materials and are lit by
+  the viewer; the answer names them. In a web page they are lit and mirrored from views stored at up to 12 places in
+  the scene, and throw a shadow on what is baked. Other viewers show no such shadow.
+- The light is that of one moment: lamps that change later change only what is not baked.
+- Lamps stay in a `glb` for what moves, dimmed so that an exposure of 1 looks right. In an engine, keep them
+  away from the baked things or leave them out: these have a black base colour, so only their shine would change.
+- Lamp shades let no light through here, unlike in a render.
+
+
 ### Blender files (.blend)
 
 ![The same desk rendered by Blender and here, and then changed here](docs/images/blend_file.jpg)
