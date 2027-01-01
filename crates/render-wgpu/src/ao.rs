@@ -22,6 +22,8 @@ use crate::par;
 pub struct AoParams {
     /// tan(vertical fov / 2); without perspective half the height of the picture in metres.
     pub tan_v: f32,
+    /// How far the middle of the picture is off what is straight ahead, in halves of it.
+    pub lean: [f32; 2],
     /// No perspective.
     pub flat: bool,
     /// Width / height.
@@ -69,8 +71,8 @@ pub fn apply(rb: &mut Readback, p: &AoParams) {
         let d = depth(i);
         let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
         [
-            (2.0 * x / w as f32 - 1.0) * tan_h * grown(d),
-            (1.0 - 2.0 * y / h as f32) * p.tan_v * grown(d),
+            (2.0 * x / w as f32 - 1.0 + p.lean[0]) * tan_h * grown(d),
+            (1.0 - 2.0 * y / h as f32 + p.lean[1]) * p.tan_v * grown(d),
             -d,
         ]
     });
@@ -276,6 +278,7 @@ mod tests {
             &mut rb,
             &AoParams {
                 tan_v,
+                lean: [0.0; 2],
                 flat: false,
                 aspect: 1.0,
                 radius: 1.0,
@@ -319,6 +322,7 @@ mod tests {
             &mut rb,
             &AoParams {
                 tan_v: 0.35,
+                lean: [0.0; 2],
                 flat: false,
                 aspect: 1.5,
                 radius: 0.9,

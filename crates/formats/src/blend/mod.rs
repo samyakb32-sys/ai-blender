@@ -332,6 +332,8 @@ impl Writer<'_> {
                 &[if c.ortho_height.is_some() { 50.0 } else { long }],
             )
             .f("ortho_scale", &[c.ortho_height.unwrap_or(6.0)])
+            .f("shiftx", &[c.shift[0]])
+            .f("shifty", &[c.shift[1]])
             .f("drawsize", &[0.5])
             .f("sensor_x", &[36.0])
             .f("sensor_y", &[high])

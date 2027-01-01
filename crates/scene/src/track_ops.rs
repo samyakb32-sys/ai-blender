@@ -749,6 +749,8 @@ pub fn camera_track(
         even: !moves.is_empty(),
         gentle: false,
         filmed: true,
+        shift: [0.0; 2],
+        upright: false,
         moves,
     };
 

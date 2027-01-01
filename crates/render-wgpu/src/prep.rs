@@ -851,7 +851,8 @@ pub fn fine_maps(
     let step = |r: f64| 2f64.powf((r.log2() * 4.0).ceil() / 4.0);
     let (eye, ahead) = (DVec3::from_array(cam.eye), cam.ahead());
     let away = (DVec3::from_array(cam.target) - eye).length();
-    let wide = (1.0 + aspect * aspect).sqrt();
+    let [aside, rise] = cam.shifted();
+    let wide = (1.0 + aspect * aspect).sqrt() + 2.0 * aside.hypot(rise);
     let mut balls: Vec<(DVec3, f64)> = Vec::new();
     if let Some(high) = cam.ortho_height {
         let near = eye + ahead * (all.center() - eye).dot(ahead);
@@ -1372,6 +1373,8 @@ mod tests {
             even: false,
             gentle: false,
             filmed: false,
+            shift: [0.0; 2],
+            upright: false,
         };
         let dir = DVec3::new(-1.0, -1.0, -0.4).normalize();
         let maps = |half: f64, c: &engine3d_scene::Camera| {

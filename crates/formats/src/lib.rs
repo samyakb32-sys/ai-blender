@@ -783,6 +783,22 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 "perspective": {"yfov": cam.vertical_fov_deg.to_radians(), "znear": cam.near, "zfar": cam.far},
             }),
         });
+        let shift = cam.shifted();
+        let swings = scene.cameras.get(id).is_some_and(|c| {
+            let at = |k: &engine3d_scene::model::CameraKey| c.at(Some(k.ticks as f64)).shifted();
+            let all = || c.moves.iter().map(at);
+            let off = |a: f64, b: f64| (a - b).abs() > 1e-4;
+            all().any(|s| off(s[0], shift[0]) || off(s[1], shift[1]))
+        });
+        if swings {
+            warnings.push(format!(
+                "camera '{id}' is upright and moves, so its lens shifts; the file has one shift"
+            ));
+        }
+        if shift != [0.0; 2] {
+            let last = cameras.len() - 1;
+            cameras[last]["extras"] = json!({ engine3d_import::gltf::SHIFT_EXTRA: shift });
+        }
         let world = cam.view().inverse();
         let (_, r, t) = world.to_scale_rotation_translation();
         nodes.push(json!({"name": id, "camera": cameras.len() - 1, "translation": t.to_array(), "rotation": r.normalize().to_array()}));

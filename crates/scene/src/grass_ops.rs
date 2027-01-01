@@ -118,8 +118,13 @@ fn eye(cam: &Camera, ground: &Ground, tall: f64) -> Eye {
     let flat = |v: DVec3| DVec2::new(v.x, v.z);
     let below = ground.at(flat(e)).or_else(|| ground.at(flat(t)));
     let high = (e.y - below.map_or(0.0, |b| b.0)).max(0.1);
-    let way = (t - e).normalize_or(DVec3::X);
-    let up = (cam.vertical_fov_deg.to_radians() / 2.0).min(1.5);
+    let (way, [aside, rise]) = match cam.upright || cam.shift != [0.0; 2] {
+        true => (cam.ahead(), cam.shifted()),
+        false => ((t - e).normalize_or(DVec3::X), [0.0; 2]),
+    };
+    let wide = 1.0 + 2.0 * aside.abs().max(rise.abs());
+    let up = ((cam.vertical_fov_deg.to_radians() / 2.0).tan() * wide).atan();
+    let up = up.min(1.5);
     // The lowest line of sight, below the horizon.
     let low = -way.y.asin() + up;
     let around = Eye {

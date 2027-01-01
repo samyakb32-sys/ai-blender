@@ -783,6 +783,8 @@ impl<'a> Reader<'a> {
             fov_y_deg: 2.0 * (high / (2.0 * long.max(1e-6))).atan().to_degrees(),
             // In tenths of the unit of the file.
             ortho_height: flat.then_some(high * 0.1 * self.metres),
+            shift: ["horizontalApertureOffset", "verticalApertureOffset"]
+                .map(|name| self.number(prim, name).unwrap_or(0.0) / high.max(1e-6)),
             near,
             far: (clip[1] * self.metres).max(near * 2.0),
         };

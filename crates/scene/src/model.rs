@@ -738,6 +738,17 @@ pub struct Camera {
     /// Found from a film or photo, whose floor is at y = 0 whatever is put there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub filmed: bool,
+    /// The picture is this much further to the right and up, in heights of the picture, while
+    /// the camera looks the same way (lens shift).
+    #[serde(skip_serializing_if = "unmoved")]
+    pub shift: [f64; 2],
+    /// It stays level, and what it looks at is in the middle by a shift.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
+}
+
+fn unmoved(shift: &[f64; 2]) -> bool {
+    *shift == [0.0; 2]
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -824,30 +835,91 @@ impl Camera {
 
     /// World-to-view matrix (right-handed, camera looks down -Z).
     pub fn view(&self) -> DMat4 {
-        DMat4::look_at_rh(
-            DVec3::from_array(self.eye),
-            DVec3::from_array(self.target),
-            DVec3::from_array(self.up),
-        )
+        let up = DVec3::from_array(self.up);
+        let eye = DVec3::from_array(self.eye);
+        match self.level() {
+            Some((flat, _)) => DMat4::look_to_rh(eye, flat.normalize(), up),
+            None => DMat4::look_at_rh(eye, DVec3::from_array(self.target), up),
+        }
+    }
+
+    /// For one that stays level: the way to what it looks at along the ground, and how far
+    /// that is above it.
+    fn level(&self) -> Option<(DVec3, f64)> {
+        if !self.upright {
+            return None;
+        }
+        let up = DVec3::from_array(self.up).try_normalize()?;
+        let way = DVec3::from_array(self.target) - DVec3::from_array(self.eye);
+        let rise = way.dot(up);
+        let flat = way - up * rise;
+        // Too steep: as any other.
+        (flat.length() * Self::STEEPEST >= rise.abs() && flat.length() > 1e-9)
+            .then_some((flat, rise))
+    }
+
+    /// How far above it what an upright camera looks at may be, for a metre along the ground.
+    pub const STEEPEST: f64 = 3.0;
+
+    /// Shift of its picture to the right and up, in heights of the picture.
+    pub fn shifted(&self) -> [f64; 2] {
+        let [x, y] = self.shift;
+        let rise = self
+            .level()
+            .map_or(0.0, |(flat, rise)| match self.ortho_height {
+                Some(high) => rise / high,
+                None => {
+                    let half = (self.vertical_fov_deg.to_radians() * 0.5).tan();
+                    rise / flat.length() / (2.0 * half)
+                }
+            });
+        [x, y + rise]
+    }
+
+    /// A plain one in the same place that shows the same: no longer upright, but shifted.
+    pub fn settled(&self) -> Camera {
+        let (shift, ahead) = (self.shifted(), self.ahead());
+        let eye = DVec3::from_array(self.eye);
+        let far = (DVec3::from_array(self.target) - eye).dot(ahead);
+        Camera {
+            target: match self.upright {
+                true => (eye + ahead * far).to_array(),
+                false => self.target,
+            },
+            shift,
+            upright: false,
+            ..self.clone()
+        }
     }
 
     /// Which way it looks.
     pub fn ahead(&self) -> DVec3 {
+        if let Some((flat, _)) = self.level() {
+            return flat.normalize();
+        }
         (DVec3::from_array(self.target) - DVec3::from_array(self.eye)).normalize_or(DVec3::NEG_Z)
     }
 
     /// View-to-clip matrix with depth in 0..1 (wgpu convention).
     pub fn projection(&self, aspect: f64) -> DMat4 {
+        let [right, up] = self.shifted();
         if let Some(high) = self.ortho_height {
             let (x, y) = (high * 0.5 * aspect, high * 0.5);
-            return DMat4::orthographic_rh(-x, x, -y, y, self.near, self.far);
+            let mut m = DMat4::orthographic_rh(-x, x, -y, y, self.near, self.far);
+            m.w_axis.x -= right * 2.0 / aspect;
+            m.w_axis.y -= up * 2.0;
+            return m;
         }
-        DMat4::perspective_rh(
+        let mut m = DMat4::perspective_rh(
             self.vertical_fov_deg.to_radians(),
             aspect,
             self.near,
             self.far,
-        )
+        );
+        // What is ahead goes the other way.
+        m.z_axis.x += right * 2.0 / aspect;
+        m.z_axis.y += up * 2.0;
+        m
     }
 }
 

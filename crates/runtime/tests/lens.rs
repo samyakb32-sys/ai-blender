@@ -238,3 +238,60 @@ fn lights_and_cameras_can_go() {
     );
     assert_eq!(gone["scene_hash"], empty.as_str());
 }
+
+#[test]
+fn a_shifted_lens_goes_through_every_file() {
+    let rt = Runtime::new(Config::default());
+    let cams = json!([
+        {"op": "mesh.box", "id": "box", "size": [1, 1, 1]},
+        {"op": "node.create", "id": "a", "mesh": "box"},
+        {"op": "camera.look_at", "id": "side", "eye": [3, 1.7, 8], "target": [0, 1, 0], "shift": [0.3, -0.2]},
+        {"op": "camera.look_at", "id": "up", "eye": [3, 1.7, 8], "target": [0, 4, 0], "upright": true}]);
+    let shifts = |r: &Value| -> Vec<[f64; 2]> {
+        let list = r["outputs"][0]["inspect"]["cameras"].as_array().unwrap();
+        let of = |c: &Value| [0, 1].map(|i| c["shift"][i].as_f64().unwrap());
+        list.iter().map(of).collect()
+    };
+    let r = run(&rt, "s", cams, json!([{"kind": "inspect"}]));
+    assert_eq!(r["ok"], true, "{r}");
+    let was = shifts(&r);
+    // 2.3 m up over 8.54 m, as a share of the height seen there.
+    let rise = 2.3 / 73f64.sqrt() / (2.0 * 25f64.to_radians().tan());
+    assert!(
+        (was[0][0] - 0.3).abs() < 1e-9 && (was[1][1] - rise).abs() < 0.2,
+        "{was:?}"
+    );
+    for format in ["glb", "blend", "fbx", "usda"] {
+        let out = json!([{"kind": "export", "format": format, "inline": true}]);
+        let r = run(&rt, "s", json!([]), out);
+        let art = &r["outputs"][0]["artifacts"][0];
+        assert!(art["data_base64"].is_string(), "{format}: {r}");
+        let told = r["outputs"][0]["warnings"].to_string();
+        assert_eq!(told.contains("shifted lens"), format == "glb", "{told}");
+        let name = format!("from_{format}");
+        let ops = json!([{"op": "scene.import", "format": format, "data_base64": art["data_base64"], "lights_and_cameras": true}]);
+        let r = run(&rt, &name, ops, json!([{"kind": "inspect"}]));
+        assert_eq!(r["ok"], true, "{format}: {r}");
+        for (a, b) in shifts(&r).iter().zip(&was) {
+            let off = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+            assert!(off < 1e-4, "{format}: {a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn an_upright_camera_cannot_look_almost_straight_up() {
+    let rt = Runtime::new(Config::default());
+    let cam = |target: Value, more: Value| {
+        let mut c = json!({"op": "camera.look_at", "id": "c", "eye": [0, 1, 0], "target": target});
+        for (k, v) in more.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        run(&rt, "u", json!([c]), json!([]))
+    };
+    let r = cam(json!([0, 9, 1]), json!({"upright": true}));
+    assert_eq!(r["error"]["code"], "INVALID_VALUE", "{r}");
+    let r = cam(json!([0, 1, 9]), json!({"shift": [7, 0]}));
+    assert_eq!(r["error"]["path"], "/ops/0/shift/0", "{r}");
+    assert_eq!(cam(json!([0, 2, 1]), json!({"upright": true}))["ok"], true);
+}

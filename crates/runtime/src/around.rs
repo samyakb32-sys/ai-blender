@@ -9,6 +9,9 @@ use std::f64::consts::{PI, TAU};
 /// fades into the next: glow and the like end at the edge of a picture.
 const HALF: f64 = 50.0;
 
+/// Names of the six cameras.
+pub const SIDES: [&str; 6] = ["0", "1", "2", "3", "4", "5"];
+
 /// The way ahead at eye level, to the right and up.
 fn level(cam: &Camera) -> [DVec3; 3] {
     let up = DVec3::from_array(cam.up).normalize_or(DVec3::Y);
@@ -40,6 +43,8 @@ pub fn sides(cam: &Camera) -> [Camera; 6] {
         up: up.to_array(),
         vertical_fov_deg: HALF * 2.0,
         ortho_height: None,
+        shift: [0.0; 2],
+        upright: false,
         moves: Vec::new(),
         ..cam.clone()
     })

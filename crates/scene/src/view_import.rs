@@ -213,6 +213,8 @@ pub fn camera(scene: &Scene, doc: &Document, node: usize, under: &DMat4) -> Opti
         even: false,
         gentle: false,
         filmed: false,
+        shift: lens.shift.map(|v| or(v, 0.0).clamp(-10.0, 10.0)),
+        upright: false,
     };
     // Its way, frame by frame, if it or anything above it moves.
     if !doc.moving().contains(&node) {

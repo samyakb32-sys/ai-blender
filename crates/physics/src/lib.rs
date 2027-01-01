@@ -10,6 +10,7 @@ pub mod rope;
 mod shape;
 pub mod smoke;
 mod soft;
+mod tear;
 
 use glam::{DQuat, DVec3};
 use rapier3d_f64::prelude as r;
@@ -19,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 pub use glue::{Burst, Glue, Held};
 pub use shape::{Form, Part};
 pub use soft::Soft;
+pub use tear::Torn;
 
 /// Where a body is: position and turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,6 +172,8 @@ pub struct Cloth {
     pub gusts: f64,
     /// Whether air that stands still slows it down, as a parachute. Not needed to come to rest.
     pub air: bool,
+    /// Share of its length a thread stretches before it tears. None: never.
+    pub tears: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +204,8 @@ pub struct Outcome {
     pub bodies: Vec<Vec<Place>>,
     /// Points of every cloth at every frame.
     pub cloths: Vec<Vec<Vec<DVec3>>>,
+    /// How each cloth came apart. Its points at every frame are then those of the torn one.
+    pub torn: Vec<Option<Torn>>,
     /// Points of every soft body at every frame; empty if it could not be filled with cells.
     pub softs: Vec<Vec<Vec<DVec3>>>,
     /// Pairs that start inside each other, and how deep; `None` is the floor.
@@ -324,8 +330,13 @@ fn stage(world: &World, cache: &mut shape::Cache) -> (Stage, glue::Glued) {
     let rate = if world.cloths.is_empty() {
         240.0 * (0.1 / smallest).sqrt().clamp(1.0, 3.0)
     } else {
-        // Twice this gives the same folds at twice the time.
-        120.0
+        // Twice this gives the same folds at twice the time. A storm pulls light cloth along
+        // within a hundredth of a second, which takes finer steps.
+        let gale = |c: &Cloth| {
+            let wind = c.wind.length() * (1.0 + 0.5 * c.gusts);
+            pull_of_air(wind, 1.0 / 120.0, c.weight) / MOST_PULL
+        };
+        120.0 * world.cloths.iter().map(gale).fold(1.0, f64::max).min(4.0)
     };
     let steps = (rate / world.frames_per_second).ceil().max(1.0) as usize;
     sim.integration_parameters.dt = 1.0 / (world.frames_per_second * steps as f64);
@@ -702,9 +713,11 @@ pub fn run(world: &World) -> Outcome {
     let overlaps = overlaps(world, &mut cache);
     let (mut stage, mut glued) = stage(world, &mut cache);
     let (steps, unit) = (stage.steps, stage.unit);
+    let tears = tear::Tears::default();
     let mut cloth_handles = Vec::new();
     for c in &world.cloths {
-        cloth_handles.push(insert_cloth(&mut stage.sim, c));
+        let handle = insert_cloth(&mut stage.sim, c);
+        cloth_handles.push(tear::Sheet::new(handle, c.points.len()));
     }
 
     let mut softs = soft::Softs::new(&world.softs);
@@ -712,26 +725,27 @@ pub fn run(world: &World) -> Outcome {
     let mut out = Outcome {
         bodies: vec![Vec::with_capacity(world.frames + 1); world.bodies.len()],
         cloths: vec![Vec::new(); world.cloths.len()],
+        torn: vec![None; world.cloths.len()],
         softs: vec![Vec::new(); world.softs.len()],
         overlaps,
         glued: Vec::new(),
         parted: vec![None; world.joints.len()],
         at_rest: false,
     };
-    let record = |stage: &Stage, softs: &soft::Softs, out: &mut Outcome| {
+    let record = |stage: &Stage, sheets: &[tear::Sheet], softs: &soft::Softs, out: &mut Outcome| {
         let sim = &stage.sim;
         for (i, o) in out.bodies.iter_mut().enumerate() {
             o.push(stage.place(i));
         }
-        for (h, o) in cloth_handles.iter().zip(&mut out.cloths) {
-            let points = h.and_then(|h| sim.soft_bodies.get(h));
-            o.push(points.map_or(Vec::new(), |s| s.particle_positions().map(w).collect()));
+        for (s, o) in sheets.iter().zip(&mut out.cloths) {
+            o.push(s.places(&sim.soft_bodies));
         }
         for (s, o) in softs.list.iter().zip(&mut out.softs) {
             o.extend(s.as_ref().map(soft::Jelly::points));
         }
     };
-    record(&stage, &softs, &mut out);
+    record(&stage, &cloth_handles, &softs, &mut out);
+    let tearing = world.cloths.iter().any(|c| c.tears.is_some());
     let mut calm = 0;
     let mut lying = lying(world);
     let long = 1.0 / (world.frames_per_second * steps as f64);
@@ -760,10 +774,16 @@ pub fn run(world: &World) -> Outcome {
             }
         }
         for (c, h) in world.cloths.iter().zip(&cloth_handles) {
-            if c.release == Some(frame) {
-                if let Some(s) = h.and_then(|h| stage.sim.soft_bodies.get_mut(h)) {
-                    for i in &c.pins {
-                        s.set_particle_pinned(*i as usize, false);
+            if c.release != Some(frame) {
+                continue;
+            }
+            for piece in &h.pieces {
+                let Some(s) = stage.sim.soft_bodies.get_mut(piece.handle) else {
+                    continue;
+                };
+                for (i, point) in piece.points.iter().enumerate() {
+                    if c.pins.contains(&h.own(*point)) {
+                        s.set_particle_pinned(i, false);
                     }
                 }
             }
@@ -791,25 +811,42 @@ pub fn run(world: &World) -> Outcome {
                 }
             }
             for (c, h) in world.cloths.iter().zip(&cloth_handles) {
-                if let Some(s) = h.and_then(|h| stage.sim.soft_bodies.get_mut(h)) {
-                    if let Some([from, to]) = c.led.get(frame..frame + 2) {
-                        for ((i, a), b) in c.pins.iter().zip(from).zip(to) {
-                            s.set_particle_kinematic_target(*i as usize, v(a.lerp(*b, t)));
+                let led: HashMap<u32, r::Vector> = match c.led.get(frame..frame + 2) {
+                    Some([from, to]) => {
+                        let ways = from.iter().zip(to).map(|(a, b)| v(a.lerp(*b, t)));
+                        c.pins.iter().copied().zip(ways).collect()
+                    }
+                    _ => HashMap::new(),
+                };
+                for piece in &h.pieces {
+                    let Some(s) = stage.sim.soft_bodies.get_mut(piece.handle) else {
+                        continue;
+                    };
+                    if !led.is_empty() {
+                        for (i, point) in piece.points.iter().enumerate() {
+                            if let Some(to) = led.get(&h.own(*point)) {
+                                s.set_particle_kinematic_target(i, *to);
+                            }
                         }
                     }
-                    blow(c, s, time);
+                    blow(c, s, time, long);
                 }
             }
             let now = (frame, (step - 1) as f64 / steps as f64, t);
             softs.advance(&mut stage.sim, &world.softs, long, now);
             let before = (!world.glued.is_empty()).then(|| glue::speeds(&stage.sim));
-            stage.sim.step();
+            if tearing {
+                stage.sim.step_with_events(&(), &tears);
+                tear::follow(&tears, &mut cloth_handles, frame);
+            } else {
+                stage.sim.step();
+            }
             stage.part(world, long, frame, &mut out);
             if let Some(before) = before {
                 glued.after(world, &mut stage, &before, frame);
             }
         }
-        record(&stage, &softs, &mut out);
+        record(&stage, &cloth_handles, &softs, &mut out);
         for (bones, slow) in &mut lying {
             ease(&mut stage, &out, world, bones, slow);
         }
@@ -826,6 +863,9 @@ pub fn run(world: &World) -> Outcome {
         }
     }
     out.glued = glued.held();
+    for (k, s) in cloth_handles.iter().enumerate() {
+        out.torn[k] = s.finish(&world.cloths[k], &stage.sim.soft_bodies, &mut out.cloths[k]);
+    }
     out
 }
 
@@ -888,7 +928,7 @@ fn still(out: &Outcome, near: f64, draped: &[f64]) -> bool {
             .zip(draped)
             .all(|(c, near)| {
                 let [.., a, b] = &c[..] else { return true };
-                a.iter().zip(b).all(|(a, b)| (*a - *b).length() <= *near)
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (*a - *b).length() <= *near)
             })
 }
 
@@ -904,8 +944,17 @@ fn wave(turns: f64) -> f64 {
     }
 }
 
-/// Push of the wind on each point of a cloth, by the way its faces look.
-fn blow(c: &Cloth, s: &mut r::SoftBody, time: f64) {
+/// The share of its speed against the air that a sheet of `weight` loses in `long` seconds.
+fn pull_of_air(speed: f64, long: f64, weight: f64) -> f64 {
+    1.2 * speed * long / weight
+}
+
+/// Most of that a step can have: with more, cloth would be thrown to and fro, ever faster.
+const MOST_PULL: f64 = 0.6;
+
+/// Push of the wind on each point of a cloth, by the way its faces look, for a step of `long`
+/// seconds.
+fn blow(c: &Cloth, s: &mut r::SoftBody, time: f64, long: f64) {
     if c.wind == DVec3::ZERO && !c.air {
         return;
     }
@@ -929,13 +978,14 @@ fn blow(c: &Cloth, s: &mut r::SoftBody, time: f64) {
     let at: Vec<DVec3> = s.particle_positions().map(w).collect();
     let speed: Vec<DVec3> = s.particle_velocities().map(w).collect();
     let mut force = vec![DVec3::ZERO; n];
-    for t in &c.triangles {
+    for t in s.boundary() {
         let [a, b, d] = t.map(|i| i as usize);
         let area = (at[b] - at[a]).cross(at[d] - at[a]) / 2.0;
         let middle = (at[a] + at[b] + at[d]) / 3.0;
         let flow = c.wind + swirl(middle) - (speed[a] + speed[b] + speed[d]) / 3.0;
         // Pressure of moving air on a plate: density times speed squared.
-        let push = area.normalize_or_zero() * flow.dot(area) * flow.length() * 1.2;
+        let most = MOST_PULL / pull_of_air(flow.length(), long, c.weight).max(MOST_PULL);
+        let push = area.normalize_or_zero() * flow.dot(area) * flow.length() * 1.2 * most;
         for i in [a, b, d] {
             force[i] += push / 3.0;
         }
@@ -962,11 +1012,18 @@ fn insert_cloth(sim: &mut PhysicsWorld, c: &Cloth) -> Option<r::SoftBodyHandle> 
     }
     let bend = 1.0 + 25.0 * c.stiffness * c.stiffness;
     let material = r::SoftBodyMaterial {
+        tear_strain: c.tears,
+        // A jolt of a single step tears nothing.
+        tear_smoothing: if c.tears.is_some() { 0.004 } else { 0.0 },
         edge_softness: r::SpringCoefficients::new(1000.0, 1.0),
         bend_softness: r::SpringCoefficients::new(bend, 1.0),
         ..Default::default()
     };
-    let builder = r::SoftBodyBuilder::trimesh(points, c.triangles.clone())?
+    let builder = r::SoftBodyBuilder::trimesh(points, c.triangles.clone())?;
+    let threads = builder.edges.len() + builder.bend_edges.len();
+    let threads = if c.tears.is_some() { threads } else { 0 };
+    let builder = builder
+        .edge_tear_resistance(tear::uneven(threads))
         // On, it would hold the sheet's first shape, as jelly does.
         .shape_matching(false)
         .masses(masses)

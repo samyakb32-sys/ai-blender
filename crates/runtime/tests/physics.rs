@@ -623,3 +623,31 @@ fn snow_stays_on_a_person() {
     let low = &v["outputs"][0]["inspect"]["nodes"][0]["world_bounds"]["min"][1];
     assert!(low.as_f64().unwrap() > 1.0, "{low}");
 }
+
+#[test]
+fn cloth_tears_and_its_files_still_play() {
+    let rt = rt();
+    let scene = |tear: Value| {
+        json!([
+            {"op":"mesh.plane","id":"m","size":[1,1],"divisions":14},
+            {"op":"node.create","id":"flag","mesh":"m","translation":[0,1,0],"rotation_euler_deg":[90,0,0]},
+            {"op":"mesh.sphere","id":"ball_m","radius":0.15},
+            {"op":"node.create","id":"ball","mesh":"ball_m","translation":[0,1,1]},
+            {"op":"node.move","id":"ball","path":[[0,1,1],[0,1,-1.5]],"from":0,"to":15},
+            {"op":"mesh.drape","id":"torn","node":"flag","to":20,"gusts":0,"tear":tear,
+             "pins":[[-0.5,1.5,0],[0.5,1.5,0],[-0.5,0.5,0],[0.5,0.5,0]]}])
+    };
+    let r = run(
+        &rt,
+        scene(json!(0.1)),
+        json!([{"kind":"inspect"}, {"kind":"export","format":"glb"}]),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let told = r["outputs"][0]["warnings"].to_string() + &r["warnings"].to_string();
+    assert!(told.contains("the cloth tore from frame"), "{r}");
+    for bad in [0.0, 3.0] {
+        let r = run(&self::rt(), scene(json!(bad)), json!([]));
+        assert_eq!(r["error"]["code"], "INVALID_VALUE", "{r}");
+        assert_eq!(r["error"]["path"], "/ops/5/tear", "{r}");
+    }
+}

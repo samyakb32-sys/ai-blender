@@ -650,6 +650,16 @@ impl Writer<'_> {
             tuple(&[c.near, c.far])
         ));
         o.line(format_args!("float focalLength = {}", num(long)));
+        if c.shift != [0.0; 2] {
+            // In the unit of the apertures.
+            let up = c.ortho_height.map_or(high, |m| m * 10.0);
+            for (name, by) in ["horizontal", "vertical"].iter().zip(c.shift) {
+                o.line(format_args!(
+                    "float {name}ApertureOffset = {}",
+                    num(by * up)
+                ));
+            }
+        }
         if let Some(m) = c.ortho_height {
             // In tenths of a metre.
             let up = m * 10.0;

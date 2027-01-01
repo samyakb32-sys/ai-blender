@@ -713,6 +713,27 @@ Images become textures with `texture.create`, then go in material slots:
   renders, and shows colours only. `gif` and `video` work as well (a video does not carry the note).
 - Cameras without perspective are written to and read from GLB, FBX and USD. A zoom is in none of these files.
 
+### Straight walls and pictures in depth
+
+![A street with leaning towers, and the same with upright ones](docs/images/upright.jpg)
+![A table, a chair and a lamp for red and cyan glasses](docs/images/stereo.jpg)
+*`examples/tear.jsonl`*
+
+```json
+{"op":"camera.look_at","id":"street","eye":[57.5,1.7,76],"target":[30,22,20],"upright":true}
+{"kind":"render","camera":"street","stereo":"red_cyan"}
+{"kind":"render","camera":"street","stereo":{"mode":"side_by_side","eyes":0.064}}
+```
+
+- `upright` keeps what is upright in the world upright in the picture, as architects photograph: the camera
+  stays level and the lens is shifted. `shift` `[right, up]` does it by hand, in heights of the picture.
+- Blender shows the same picture from our `.blend`, FBX and USD files. glTF has no word for a shifted lens; only
+  engine3d and its web pages read it from a GLB (a warning says so). A file holds one shift, so an upright camera
+  that moves up and down is not exact in it.
+- `stereo` is `red_cyan`, `side_by_side` (headsets, phone viewers), `cross_eyed` or `top_bottom`; also as `gif`,
+  `apng` and `video`. `size` is that of one eye. It takes two renders, and does not go with `panorama`, `labels`,
+  other `passes` or cameras without perspective.
+
 ### Painting things all around
 
 ![A cereal box, a mug, a paper house and the sheet it is folded from](docs/images/unwrap.jpg)
@@ -1732,6 +1753,19 @@ Name a last frame and the motion itself is kept:
   keep the motion; other mesh ops take the shape at rest and say so. In GLB the shapes are
   morph targets, which Blender plays to within 0.1 mm.
 - 90 frames of a 1681-point curtain take about 4 s here.
+
+![A red ball breaks through a paper screen](docs/images/tear.gif)
+*`examples/tear.jsonl`*
+
+```json
+{"op":"mesh.drape","id":"torn","node":"screen","pins":[[-1.2,0.25,0],[1.2,0.25,0]],"tear":0.12,"stiffness":0.7,"to":50}
+```
+
+- `tear` lets it rip where it is stretched by more than this share of its length: 0.05 for paper, 0.1 for old
+  linen, 0.3 for a flag that only frays in a storm. The answer says when it tore and into how many pieces.
+  It tears between its points, so the more `divisions`, the finer. A flat sheet gets its points a little
+  out of line, which makes the edges ragged.
+- It stays one mesh whose points are double where it will tear, so files with it play in other programs too.
 
 Checked against the textbook in `crates/physics`: free fall, bounce height, sliding on a slope,
 a pendulum's period, how far a hanging sheet leans in the wind. A second run of the same request

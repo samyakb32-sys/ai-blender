@@ -17,6 +17,8 @@ use serde_json::Value;
 /// Key in a material's `extras` for light under the surface: glTF has no field for it.
 pub const SUBSURFACE_EXTRA: &str = "engine3d_subsurface";
 
+/// Shift of a camera's lens, which glTF has no word for.
+pub const SHIFT_EXTRA: &str = "lens_shift";
 /// Key there for how thin the film gets on top, in nanometres.
 pub const FILM_EXTRA: &str = "engine3d_film_least_nm";
 
@@ -656,6 +658,7 @@ fn read_cameras(doc: &Value, warnings: &mut Vec<String>) -> (Vec<GCamera>, Vec<O
             name: c["name"].as_str().map(str::to_owned),
             fov_y_deg: fov.to_degrees(),
             ortho_height: flat.map(|m| m.abs() * 2.0),
+            shift: [0, 1].map(|i| c["extras"][SHIFT_EXTRA][i].as_f64().unwrap_or(0.0)),
             near,
             far: lens["zfar"].as_f64().unwrap_or(near.max(0.1) * 1e4),
         });

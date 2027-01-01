@@ -69,6 +69,7 @@ run example_creatures example examples/creatures.jsonl INVALID_VALUE
 run example_city example examples/city.jsonl INVALID_VALUE
 run example_sculpt example examples/sculpt.jsonl INVALID_VALUE
 run example_lens example examples/lens.jsonl UNKNOWN_NODE
+run example_tear example examples/tear.jsonl INVALID_VALUE
 run example_exr example examples/exr.jsonl INVALID_VALUE
 run example_limp example examples/limp.jsonl INVALID_VALUE
     run example_flock example examples/flock.jsonl INVALID_VALUE

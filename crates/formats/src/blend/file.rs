@@ -57,7 +57,7 @@ ImageTile: ImageTile *next, *prev; int tile_number, gen_x, gen_y; char gen_type,
 ImagePackedFile: ImagePackedFile *next, *prev; PackedFile *packedfile; int view, tile_number; char filepath[1024]
 PackedFile: int size, seek; void *data
 Lamp: ID id; AnimData *adt; short type, flag; int mode; float r, g, b, energy_new, radius, spotsize, spotblend; short area_shape; float area_size, area_sizey, area_sizez, area_spread, sun_angle, bias, clipsta, clipend, cascade_max_dist, cascade_exponent, cascade_fade; int cascade_count; float contact_dist, contact_bias, contact_thickness, diff_fac, volume_fac, spec_fac, att_dist, shadow_softness_factor, shadow_trace_distance
-Camera: ID id; AnimData *adt; char type; short flag; float passepartalpha, clipsta, clipend, lens, ortho_scale, drawsize, sensor_x, sensor_y; char sensor_fit, panorama_type; CameraDOFSettings dof
+Camera: ID id; AnimData *adt; char type; short flag; float passepartalpha, clipsta, clipend, lens, ortho_scale, drawsize, sensor_x, sensor_y, shiftx, shifty; char sensor_fit, panorama_type; CameraDOFSettings dof
 CameraDOFSettings: float focus_distance, aperture_fstop, aperture_ratio
 World: ID id; float horr, horg, horb, miststa, mistdist, aodist, aoenergy; int probe_resolution; short use_nodes; bNodeTree *nodetree
 ColorManagedViewSettings: int flag; char look[64], view_transform[64]; float exposure, gamma

@@ -326,6 +326,8 @@ pub struct GCamera {
     pub fov_y_deg: f64,
     /// Without perspective: metres from the bottom of the picture to its top.
     pub ortho_height: Option<f64>,
+    /// Shift of the lens to the right and up, in heights of the picture.
+    pub shift: [f64; 2],
     pub near: f64,
     pub far: f64,
 }

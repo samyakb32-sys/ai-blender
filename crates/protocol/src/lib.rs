@@ -2045,6 +2045,12 @@ pub struct MeshDrape {
     /// Default 0.5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friction: Option<f64>,
+    /// It tears where its threads are stretched by more than this share of their length, 0.01 to 2:
+    /// paper 0.05, old linen 0.1, good cotton 0.3, which only frays in a storm. Default: it never does. For a banner someone
+    /// runs through, a sail in a storm, a sheet with too much on it. Its `divisions` are how
+    /// finely it can tear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tear: Option<f64>,
     /// Metres it stays clear of things, default 1/200 of its size, at most the way
     /// between its points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4177,6 +4183,14 @@ pub struct CameraLookAt {
     /// Default 1000 m, and in pictures as far as there is something to see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far: Option<f64>,
+    /// The lines of buildings stay upright: the camera stays level, and `target` comes to the middle
+    /// of the picture by a shift of the lens, as architects photograph. For towers, rooms and streets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upright: Option<bool>,
+    /// Shift of the lens to the right and up in heights of the picture, `[0, 0.25]`: another part
+    /// of the view while the camera looks the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<[f64; 2]>,
     /// The heights of `eye` and `target` are above these nodes, such as a terrain: 1.7 is how one
     /// sees it standing there. A target beside them keeps its height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7100,6 +7114,59 @@ pub enum CloudKind {
     Wisps,
 }
 
+/// A picture in depth: how it is put together, or an object.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Stereo {
+    Mode(StereoMode),
+    Look(StereoLook),
+}
+
+impl Stereo {
+    pub fn look(&self) -> StereoLook {
+        match self {
+            Stereo::Mode(mode) => StereoLook {
+                mode: Some(*mode),
+                ..Default::default()
+            },
+            Stereo::Look(l) => *l,
+        }
+    }
+}
+
+/// How the pictures of the two eyes are put together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StereoMode {
+    /// One picture for glasses with a red glass on the left and a cyan one on the right.
+    #[default]
+    RedCyan,
+    /// The left eye's picture on the left, as headsets, 3D televisions and phone viewers take
+    /// it. Twice as wide as `size`.
+    SideBySide,
+    /// The left eye's picture on the right: seen in depth without anything by squinting.
+    CrossEyed,
+    /// The left eye's picture on top. Twice as high as `size`.
+    TopBottom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StereoLook {
+    /// `red_cyan` (default), `side_by_side`, `cross_eyed` or `top_bottom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<StereoMode>,
+    /// Metres between the eyes: more is deeper. Default: a thirtieth of `distance`, which is
+    /// pleasant at any size. 0.064 is that of people, so that things have their true size in a
+    /// headset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eyes: Option<f64>,
+    /// Metres ahead at which things seem to be at the screen; nearer ones stand in front of it.
+    /// Default: to the camera's `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f64>,
+}
+
 /// Hazy air: how far one sees in metres, or an object.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -7507,9 +7574,11 @@ impl RenderSettings {
             .drawn
             .or_else(|| self.drawn.clone().filter(|_| !r.panorama));
         r.grade = r.grade.or_else(|| self.grade.clone());
-        r.labels = r
-            .labels
-            .or_else(|| self.labels.clone().filter(|_| !r.panorama));
+        r.labels = r.labels.or_else(|| {
+            self.labels
+                .clone()
+                .filter(|_| !r.panorama && r.stereo.is_none())
+        });
         r
     }
 }
@@ -7768,6 +7837,28 @@ impl RenderRequest {
             let m = "ground_color must be linear RGB with values from 0 to 1".to_owned();
             return Err(bad(&format!("/ground_color/{i}"), m));
         }
+        if let Some(s) = self.stereo {
+            for (wrong, name, why) in [
+                (self.panorama, "stereo", "does not go with panorama"),
+                (
+                    self.passes.is_some(),
+                    "passes",
+                    "do not go with stereo, which shows colours only",
+                ),
+                (self.labels.is_some(), "labels", "do not go with stereo"),
+            ] {
+                if wrong {
+                    return Err(bad(&format!("/{name}"), format!("{name} {why}")));
+                }
+            }
+            let s = s.look();
+            for (v, name) in [(s.eyes, "eyes"), (s.distance, "distance")] {
+                if v.is_some_and(|v| !(1e-6..=1e6).contains(&v)) {
+                    let m = format!("{name} must be metres above 0");
+                    return Err(bad(&format!("/stereo/{name}"), m));
+                }
+            }
+        }
         if self.panorama {
             for (wrong, name, why) in [
                 (
@@ -7886,6 +7977,11 @@ pub struct RenderRequest {
     /// no `focus`, `drawn` or vignette.
     #[serde(default)]
     pub panorama: bool,
+    /// A picture in depth for both eyes: `"red_cyan"` for coloured glasses, `"side_by_side"` for
+    /// headsets and phone viewers, or an object with `mode`, `eyes` and `distance`. `size` is that
+    /// of one eye. Also as `gif`, `apng` or `video`. Takes two renders; shows colours only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo: Option<Stereo>,
     /// Width and height in pixels, default `[512,512]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
@@ -9106,6 +9202,9 @@ pub struct CameraReport {
     /// Metres from bottom to top of a camera without perspective, whose angle does not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ortho_height: Option<f64>,
+    /// Shift of the lens to the right and up in heights of the picture, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<[f64; 2]>,
     /// The eye, target and up the agent authored, present only when a constraint
     /// drives this camera (then `eye`, `target` and `up` are the solved values).
     #[serde(default, skip_serializing_if = "Option::is_none")]

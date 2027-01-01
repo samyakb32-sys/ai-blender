@@ -1002,6 +1002,18 @@ pub fn apply_op_with(
                     cam.near = 0.0;
                 }
             }
+            if let Some(shift) = o.shift {
+                if let Some(i) = shift.iter().position(|v| !(-5.0..=5.0).contains(v)) {
+                    let m = "a shift is in heights of the picture, from -5 to 5";
+                    let e = cx.err(ErrorCode::InvalidValue, &format!("shift/{i}"), m);
+                    return Err(e.with_id(&o.id));
+                }
+                cam.shift = shift;
+            }
+            if o.upright == Some(true) {
+                cam.upright = true;
+                level_enough(&cx, &cam, "upright").map_err(|e| e.with_id(&o.id))?;
+            }
             scene.cameras.insert(o.id.clone(), Arc::new(cam));
             if existed {
                 ch.update(&o.id)
@@ -1323,6 +1335,20 @@ fn new_id_at(scene: &Scene, cx: &Ctx, field: &str, id: &str) -> Result<(), Error
     Ok(())
 }
 
+/// An upright camera cannot look up or down steeply.
+fn level_enough(cx: &Ctx, cam: &Camera, field: &str) -> Result<(), ErrorInfo> {
+    let up = DVec3::from_array(cam.up).normalize_or(DVec3::Y);
+    let way = DVec3::from_array(cam.target) - DVec3::from_array(cam.eye);
+    let rise = way.dot(up);
+    if cam.upright && rise.abs() > (way - up * rise).length() * Camera::STEEPEST {
+        let m = "an upright camera cannot look up or down by more than 71 degrees";
+        return Err(cx
+            .err(ErrorCode::InvalidValue, field, m)
+            .with_hint("Stand further away, or leave `upright` out."));
+    }
+    Ok(())
+}
+
 /// For ops that create or replace (lights, cameras): returns whether it existed.
 /// Validate and build a look-at camera (shared by `camera.look_at` and `camera.frame`).
 #[allow(clippy::too_many_arguments)]
@@ -1379,6 +1405,8 @@ fn make_camera(
         even: false,
         gentle: false,
         filmed: false,
+        shift: [0.0; 2],
+        upright: false,
     })
 }
 
@@ -1492,6 +1520,13 @@ fn move_camera(
             cam.near.max(f64::MIN_POSITIVE),
             cam.far,
         )
+        .and_then(|k| {
+            let k = Camera {
+                upright: cam.upright,
+                ..k
+            };
+            level_enough(cx, &k, "target").map_err(|e| e.with_id(&o.camera))
+        })
         .map_err(|mut e| {
             e.message = format!("key {i} (frame {}): {}", k.frame, e.message);
             e.path = Some(format!("/ops/{}/keys/{i}", cx.index));

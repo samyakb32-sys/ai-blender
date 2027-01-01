@@ -120,6 +120,16 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
     Ok(doc)
 }
 
+/// `FilmOffsetX` and `FilmOffsetY` are in inches.
+fn shift(c: &ufbx::Camera) -> [f64; 2] {
+    let high = c.film_size_inch.y;
+    ["FilmOffsetX", "FilmOffsetY"].map(|name| {
+        let by = c.element.props.find_prop(name);
+        by.filter(|_| high > 0.0)
+            .map_or(0.0, |p| p.value_vec4.x / high)
+    })
+}
+
 fn camera(doc: &mut Document, c: &ufbx::Camera) -> Option<usize> {
     // As Blender writes and reads it: the width of the picture in metres.
     let flat = (c.projection_mode != ufbx::ProjectionMode::Perspective).then(|| {
@@ -142,6 +152,7 @@ fn camera(doc: &mut Document, c: &ufbx::Camera) -> Option<usize> {
         name: name(&c.element),
         fov_y_deg: c.field_of_view_deg.y,
         ortho_height: flat,
+        shift: shift(c),
         near,
         far: if c.far_plane > near {
             c.far_plane

@@ -131,6 +131,11 @@ fn stand_back(cam: &engine3d_scene::model::Camera, by: f64) -> engine3d_scene::m
     if by == 0.0 {
         return cam.clone();
     }
+    // What is up in its picture stays there.
+    let cam = &match cam.upright {
+        true => cam.settled(),
+        false => cam.clone(),
+    };
     let eye = DVec3::from_array(cam.eye) - cam.ahead() * by;
     engine3d_scene::model::Camera {
         eye: eye.to_array(),
@@ -144,6 +149,13 @@ fn stand_back(cam: &engine3d_scene::model::Camera, by: f64) -> engine3d_scene::m
 fn half(cam: &engine3d_scene::model::Camera) -> f64 {
     let wide = || (cam.vertical_fov_deg.to_radians() * 0.5).tan();
     cam.ortho_height.map_or_else(wide, |m| m * 0.5)
+}
+
+/// How far the middle of the picture is off what is straight ahead, to the right and up, in
+/// halves of the picture.
+fn lean(cam: &engine3d_scene::model::Camera, aspect: f64) -> [f32; 2] {
+    let [x, y] = cam.shifted();
+    [(2.0 * x / aspect) as f32, (2.0 * y) as f32]
 }
 
 fn seen_by(cam: &engine3d_scene::model::Camera, aspect: f64) -> blur::Seen {
@@ -675,6 +687,7 @@ fn render(
         color: d.line_color.map(|c| output::srgb_level(c as f32)),
         stroke: ((h as f32 / 110.0).max(3.0) * ss as f32).round(),
         tan_v: 0.0,
+        lean: [0.0; 2],
         flat: false,
         strands,
     });
@@ -1339,6 +1352,7 @@ fn render(
                     }
                     let ao = (job.ao && !bare && !draw.bounds.is_empty()).then(|| ao::AoParams {
                         tan_v: half(cam) as f32,
+                        lean: lean(cam, aspect),
                         flat: cam.ortho_height.is_some(),
                         aspect: aspect as f32,
                         radius: ao::radius_for((draw.bounds.max - draw.bounds.min).length() * 0.5),
@@ -1347,7 +1361,10 @@ fn render(
                     });
                     let lens = job.focus.as_ref().map(|f| {
                         let eye = DVec3::from_array(cam.eye);
-                        let ahead = (DVec3::from_array(cam.target) - eye).normalize_or_zero();
+                        let ahead = match cam.upright {
+                            true => cam.ahead(),
+                            false => (DVec3::from_array(cam.target) - eye).normalize_or_zero(),
+                        };
                         let aim = focus.flatten().unwrap_or(DVec3::from_array(cam.target));
                         let far = f.distance.map(|d| d + back[ci]);
                         let far = far.unwrap_or((aim - eye).dot(ahead));
@@ -1437,6 +1454,7 @@ fn render(
                         ao,
                         drawn: drawn.as_ref().map(|d| drawn::Params {
                             tan_v: half(cam) as f32,
+                            lean: lean(cam, aspect),
                             flat: cam.ortho_height.is_some(),
                             ..d.clone()
                         }),

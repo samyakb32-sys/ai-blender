@@ -1201,6 +1201,7 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
                         cam.ortho_height = fit.ortho_height;
                         cam.target = fit.center.to_array();
                         cam.up = *up;
+                        (cam.shift, cam.upright) = ([0.0; 2], false);
                     }
                     _ => unreachable!("only look_at and frame drive cameras"),
                 }

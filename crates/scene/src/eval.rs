@@ -472,6 +472,7 @@ pub fn inspect(
                         up: clean3(solved_up(c)),
                         vertical_fov_deg: c.vertical_fov_deg,
                         ortho_height: c.ortho_height,
+                        shift: (c.shifted() != [0.0; 2]).then(|| c.shifted()),
                         base,
                     }
                 })

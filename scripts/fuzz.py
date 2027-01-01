@@ -90,7 +90,7 @@ START = [
     {"op": "node.create", "id": "pudding", "mesh": "m_c", "translation": [-3, 2, 0]},
     {"op": "mesh.drape", "id": "m_h", "node": "sheet", "seconds": 0.2},
     {"op": "node.create", "id": "sheet2", "mesh": "m_f", "parent": "n_1", "translation": [0, 3, 0]},
-    {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5},
+    {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5, "tear": 0.05},
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
     {"op": "mesh.liquid", "id": "m_qf", "fill": [{"at": [0, 6, 0], "size": [1, 0.5, 1]}], "within": {"min": [-0.6, 5.6, -0.6], "max": [0.6, 7, 0.6]}, "walls": True, "foam": 2, "floats": [{"node": "cork", "density": 300}], "to": 3, "detail": 16},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
@@ -210,7 +210,7 @@ START = [
     {"op": "character.hold", "character": "eve", "node": "pot", "hand": "both", "from": 5, "carry": "up"},
     {"op": "character.hold", "character": "eve", "node": "pot", "from": 5, "bring": [{"at": "mouth", "from": 30, "to": 40, "tilt_deg": 45}]},
     {"op": "character.hold", "character": "eve", "node": "pot", "hand": "left", "from": 5, "carry": "ear"},
-    {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0]},
+    {"op": "camera.look_at", "id": "cc", "eye": [3, 3, 5], "target": [0, 0, 0], "upright": True, "shift": [0.1, -0.2]},
     {"op": "camera.move", "camera": "cc", "keys": [{"frame": 0}, {"frame": 9, "eye": [1, 3, 5]}]},
     {"op": "camera.frame", "id": "cp", "view": "top", "cut": 0.5, "aspect": 2, "margin": 0.1, "ortho": True},
     {"op": "camera.look_at", "id": "co", "eye": [3, 3, 5], "target": [0, 0, 0], "ortho_height": 4, "near": 1},
@@ -819,11 +819,15 @@ def fuzz_films(server, rng, end):
         cut["passes"] = rng.sample(["color", "object_id", "depth", "base_color", "normal", "surface", "exr"], rng.randint(1, 4))
         cut |= {k: v for k, v in {"ground": True, "quality": rng.choice(["high", "final"]), "samples": 4, "drawn": "cartoon", "grade": "noir"}.items() if rng.random() < 0.4}
         if rng.random() < 0.3:
+            cut["stereo"] = rng.choice(["red_cyan", "side_by_side", {"mode": "top_bottom", "eyes": 10 ** rng.uniform(-4, 2)}, {"distance": 10 ** rng.uniform(-3, 4)}])
+            if rng.random() < 0.8:
+                del cut["passes"]
+        if rng.random() < 0.3:
             cut["exposure_ev100"] = rng.choice([9, [[0, 12], [5, 8.5]], [[3, 8]], [], [[4, 1], [2, 3]], [[0, 1e9]]])
         if rng.random() < 0.3:
             clip = {"from": rng.randint(0, 3), "to": rng.randint(3, 9), "step": rng.randint(1, 4)}
             cut |= {rng.choice(["gif", "apng", "video"]): clip, "size": [64, 64]}
-            del cut["passes"]
+            cut.pop("passes", None)
         if rng.random() < 0.4:
             size = rng.choice([[32, 32], [96, 48], [40, 120]])
             good = {"text": "Hi", "at": [0, 0, 0], "side": "top", "from": 2, "to": 6}

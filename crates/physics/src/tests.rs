@@ -275,6 +275,7 @@ fn sheet(n: usize, side: f64, y: f64) -> Cloth {
         release: None,
         gusts: 0.0,
         air: false,
+        tears: None,
     }
 }
 
@@ -902,6 +903,99 @@ fn a_turned_wheel_just_above_a_wide_floor_does_not_touch_it() {
                 let y = o.bodies[0][5].at.y;
                 assert!((y - 0.24).abs() < 1e-3, "{wide} {deep} {y}");
             }
+        }
+    }
+}
+
+/// A sheet on edge, held at two sides, that a heavy ball flies through.
+fn hit(tears: Option<f64>) -> (World, Outcome) {
+    let mut c = sheet(16, 1.0, 0.0);
+    for p in &mut c.points {
+        *p = DVec3::new(p.x, 1.0 + p.z, 0.0);
+    }
+    c.pins = (0..17 * 17)
+        .filter(|i| i % 17 == 0 || i % 17 == 16)
+        .collect();
+    c.tears = tears;
+    let ball = Body {
+        parts: vec![ball_part(0.15)],
+        motion: Motion::Led(
+            (0..=30)
+                .map(|f| at(0.0, 1.0, 1.0 - f64::from(f) / 10.0))
+                .collect(),
+        ),
+        friction: 0.3,
+        bounce: 0.0,
+        density: 1000.0,
+        mass: None,
+    };
+    let mut w = world(vec![ball], 30);
+    w.cloths = vec![c];
+    let out = run(&w);
+    (w, out)
+}
+
+#[test]
+fn cloth_that_tears_stays_one_mesh_from_the_start() {
+    let (w, out) = hit(Some(0.15));
+    let torn = out.torn[0].as_ref().expect("the ball goes through");
+    let c = &w.cloths[0];
+    let n = c.points.len();
+    assert!(torn.from.len() > n && torn.first > 3, "{}", torn.first);
+    assert!(torn
+        .from
+        .iter()
+        .take(n)
+        .enumerate()
+        .all(|(i, k)| *k == i as u32));
+    // The same triangles, each with the corners it had.
+    assert_eq!(torn.triangles.len(), c.triangles.len());
+    for (now, was) in torn.triangles.iter().zip(&c.triangles) {
+        assert_eq!(now.map(|i| torn.from[i as usize]), *was);
+    }
+    for f in &out.cloths[0] {
+        assert_eq!(f.len(), torn.from.len());
+        assert!(f.iter().all(|p| p.is_finite() && p.length() < 6.0));
+    }
+    // Until it tears, parted points lie on each other; at the end they do not.
+    let apart = |f: &[DVec3]| {
+        let far = |(i, k): (usize, &u32)| (f[i] - f[*k as usize]).length();
+        torn.from.iter().enumerate().map(far).fold(0.0, f64::max)
+    };
+    assert_eq!(apart(&out.cloths[0][torn.first - 1]), 0.0);
+    assert!(apart(out.cloths[0].last().unwrap()) > 0.05);
+    // Held points stay where they are held.
+    for i in &c.pins {
+        let end = out.cloths[0].last().unwrap()[*i as usize];
+        assert!((end - c.points[*i as usize]).length() < 1e-3, "{end}");
+    }
+    assert_eq!(hit(Some(0.15)).1.torn, out.torn);
+}
+
+#[test]
+fn cloth_that_does_not_tear_keeps_its_points() {
+    let (w, out) = hit(None);
+    assert_eq!(out.torn, vec![None]);
+    assert!(out.cloths[0]
+        .iter()
+        .all(|f| f.len() == w.cloths[0].points.len()));
+}
+
+#[test]
+fn light_cloth_holds_out_in_a_storm() {
+    for wind in [14.0, 30.0, 60.0] {
+        let mut c = sheet(12, 1.0, 0.0);
+        for p in &mut c.points {
+            *p = DVec3::new(p.x + 0.5, 2.0 + p.z, 0.0);
+        }
+        c.pins = (0..13).map(|j| j * 13).collect();
+        (c.wind, c.gusts, c.air) = (DVec3::new(wind, 0.0, 2.0), 1.0, true);
+        let mut w = world(Vec::new(), 40);
+        w.cloths = vec![c];
+        let out = run(&w);
+        for p in out.cloths[0].iter().flatten() {
+            let far = (*p - DVec3::new(0.0, 2.0, 0.0)).length();
+            assert!(far < 1.5, "in a wind of {wind} m/s a point is {far} m away");
         }
     }
 }

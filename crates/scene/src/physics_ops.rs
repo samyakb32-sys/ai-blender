@@ -4,9 +4,10 @@ use super::super::{finite, finite3, new_id, require, Changes, Ctx};
 use super::{in_range, positive, soft_ops, OUT_OF_RANGE};
 use crate::eval::Pose;
 use crate::model::{Kind, MeshAsset, Moves, Node, Scene, Track, TICKS_PER_FRAME};
-use engine3d_geometry::{triangulate_polygon, Mesh};
+use engine3d_geometry::{triangulate_polygon, Face, Mesh};
 use engine3d_physics::{
-    run, Body, Cloth, Drive, Form, Give, Joint, JointKind, Motion, Outcome, Part, Place, World,
+    run, Body, Cloth, Drive, Form, Give, Joint, JointKind, Motion, Outcome, Part, Place, Torn,
+    World,
 };
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo, Interpolation, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -64,18 +65,23 @@ pub(in crate::ops) fn subtree(scene: &Scene, id: &str) -> Vec<String> {
 
 pub(super) fn triangles(mesh: &Mesh) -> Vec<[u32; 3]> {
     let mut out = Vec::with_capacity(mesh.triangle_count());
-    for (i, f) in mesh.faces.iter().enumerate() {
-        match f.indices[..] {
-            [a, b, c] => out.push([a, b, c]),
-            _ => {
-                let at = |i: &u32| DVec3::from_array(mesh.positions[*i as usize]);
-                let points: Vec<DVec3> = f.indices.iter().map(at).collect();
-                let cut = triangulate_polygon(&points, mesh.face_normal(i));
-                out.extend(cut.iter().map(|t| t.map(|k| f.indices[k as usize])));
-            }
-        }
+    for i in 0..mesh.faces.len() {
+        out.extend(cut_up(mesh, i));
     }
     out
+}
+
+/// The triangles of a face.
+fn cut_up(mesh: &Mesh, face: usize) -> Vec<[u32; 3]> {
+    let f = &mesh.faces[face];
+    if let [a, b, c] = f.indices[..] {
+        return vec![[a, b, c]];
+    }
+    let at = |i: &u32| DVec3::from_array(mesh.positions[*i as usize]);
+    let points: Vec<DVec3> = f.indices.iter().map(at).collect();
+    let cut = triangulate_polygon(&points, mesh.face_normal(face));
+    let of = |t: &[u32; 3]| t.map(|k| f.indices[k as usize]);
+    cut.iter().map(of).collect()
 }
 
 /// Position, turn and stretch of a matrix; None if it is skewed or mirrored by more than one
@@ -1463,10 +1469,16 @@ pub fn drape(
     let gusts = ranged(cx, "gusts", gusts, 1.0, &o.id)?;
     let stiffness = ranged(cx, "stiffness", o.stiffness.unwrap_or(0.3), 1.0, &o.id)?;
     let weight = positive(cx, "weight", o.weight.unwrap_or(0.2), &o.id)?;
+    if let Some(t) = o.tear.filter(|t| !(0.01..=2.0).contains(t)) {
+        let m = format!("tear must be 0.01 to 2, the share its threads stretch, got {t}");
+        return Err(invalid(cx, "tear", &o.id, m));
+    }
     let friction = ranged(cx, "friction", o.friction.unwrap_or(0.5), 10.0, &o.id)?;
     let wind = vector(cx, "wind", o.wind.unwrap_or([0.0; 3]), 60.0)?;
     let pull = gravity(cx, o.gravity)?;
     let mesh = &scene.meshes[&mesh_id].mesh;
+    let uneven = o.tear.and_then(|_| unevenly_woven(mesh));
+    let mesh = uneven.as_ref().unwrap_or(mesh);
     if mesh.positions.len() > MAX_CLOTH {
         let m = format!(
             "the cloth has {} points, at most {MAX_CLOTH} can be simulated",
@@ -1613,6 +1625,7 @@ pub fn drape(
             wind,
             gusts,
             air: play,
+            tears: o.tear,
         }],
         softs: Vec::new(),
         gravity: pull,
@@ -1623,6 +1636,23 @@ pub fn drape(
         until_rest: !play,
     };
     let mut done = run(&world);
+    let sheet = match &done.torn[0] {
+        Some(torn) => {
+            let when = match play {
+                true => format!(" from frame {}", from + torn.first as i64 - before as i64),
+                false => String::new(),
+            };
+            ch.warnings.push(format!(
+                "mesh.drape '{}': the cloth tore{when}; it ends in {} piece{}",
+                o.id,
+                torn.pieces,
+                if torn.pieces == 1 { "" } else { "s" }
+            ));
+            torn_mesh(mesh, torn)
+        }
+        None => Mesh::clone(mesh),
+    };
+    let mesh = &sheet;
     let end = done.cloths[0]
         .last()
         .filter(|e| e.len() == mesh.positions.len());
@@ -1657,9 +1687,7 @@ pub fn drape(
             }
             keys.push(((from + (i - before) as i64) * TICKS_PER_FRAME, points));
         }
-        for f in &mut mesh.faces {
-            f.tag = Some("cloth".to_owned());
-        }
+        cloth_tags(&mut mesh);
         let b = mesh.local_bounds();
         // Less than can be seen: a tenth of the gap to what it lies on, or so.
         let near = (b.max - b.min).max_element() / 2000.0;
@@ -1680,14 +1708,161 @@ pub fn drape(
     for (p, q) in mesh.positions.iter_mut().zip(end) {
         *p = back.transform_point3(*q).to_array();
     }
-    for f in &mut mesh.faces {
-        f.tag = Some("cloth".to_owned());
-    }
+    cloth_tags(&mut mesh);
     if !in_range(&mesh) {
         return Err(invalid(cx, "", &o.id, OUT_OF_RANGE));
     }
     scene.meshes.insert(o.id.clone(), MeshAsset::new(mesh));
     put_on(scene, o, &node, ch)
+}
+
+/// Faces are `cloth`, but those at a tear, which [`torn_mesh`] has marked.
+fn cloth_tags(mesh: &mut Mesh) {
+    for f in &mut mesh.faces {
+        if f.tag.as_deref() != Some("torn") {
+            f.tag = Some("cloth".to_owned());
+        }
+    }
+}
+
+/// A flat sheet with its inner points a little out of line, pictures on it staying where they
+/// are: it tears along its edges, which in an even grid makes stairs. None if it is not flat.
+fn unevenly_woven(mesh: &Mesh) -> Option<Mesh> {
+    let at = |i: u32| DVec3::from_array(mesh.positions[i as usize]);
+    let first = mesh.faces.first()?;
+    let [a, b, c] = first.indices.get(..3)?.try_into().ok()?;
+    let (o, x, y) = (at(a), at(b) - at(a), at(c) - at(a));
+    let up = x.cross(y).try_normalize()?;
+    let low = mesh
+        .positions
+        .iter()
+        .fold(DVec3::INFINITY, |m, p| m.min(DVec3::from_array(*p)));
+    let top = mesh
+        .positions
+        .iter()
+        .fold(DVec3::NEG_INFINITY, |m, p| m.max(DVec3::from_array(*p)));
+    let near = 1e-6 * (top - low).length();
+    let off = |p: &[f64; 3]| (DVec3::from_array(*p) - o).dot(up).abs() > near;
+    if mesh.positions.iter().any(off) {
+        return None;
+    }
+    // Where a place of the plane is in the picture, as the first face has it.
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let uv = |p: DVec3| -> Option<[f64; 2]> {
+        let [ua, ub, uc] = first.uvs.get(..3)?.try_into().ok()?;
+        let (px, py) = ((p - o).dot(x), (p - o).dot(y));
+        let whole = xx * yy - xy * xy;
+        let (s, t) = ((px * yy - py * xy) / whole, (py * xx - px * xy) / whole);
+        let one = |k: usize| {
+            let [a, b, c]: [f64; 3] = [ua, ub, uc].map(|w: [f32; 2]| w[k].into());
+            a + s * (b - a) + t * (c - a)
+        };
+        Some([one(0), one(1)])
+    };
+    // How many faces have each edge, and the shortest edge at each point.
+    let mut edges: HashMap<[u32; 2], usize> = HashMap::new();
+    let mut short = vec![f64::INFINITY; mesh.positions.len()];
+    for f in &mesh.faces {
+        for (k, &a) in f.indices.iter().enumerate() {
+            let b = f.indices[(k + 1) % f.indices.len()];
+            *edges.entry([a.min(b), a.max(b)]).or_default() += 1;
+            let long = (at(a) - at(b)).length();
+            for i in [a, b] {
+                short[i as usize] = short[i as usize].min(long);
+            }
+        }
+        for (i, w) in f.indices.iter().zip(&f.uvs) {
+            let is = uv(at(*i))?;
+            if (is[0] - f64::from(w[0]))
+                .abs()
+                .max((is[1] - f64::from(w[1])).abs())
+                > 1e-4
+            {
+                return None;
+            }
+        }
+    }
+    for (e, n) in edges {
+        if n != 2 {
+            for i in e {
+                short[i as usize] = 0.0;
+            }
+        }
+    }
+    let mut out = mesh.clone();
+    let side = x.normalize();
+    for (i, (p, short)) in out.positions.iter_mut().zip(&short).enumerate() {
+        // Two well mixed numbers from the count, from -1 to 1.
+        let mut h = (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x2545_f491;
+        h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+        h ^= h >> 13;
+        let [s, t] = [h & 0xffff, h >> 16].map(|n| f64::from(n) / 32767.5 - 1.0);
+        let by = (side * s + up.cross(side) * t) * (0.24 * short);
+        *p = (DVec3::from_array(*p) + by).to_array();
+    }
+    for f in &mut out.faces {
+        for (i, w) in f.indices.iter().zip(&mut f.uvs) {
+            if let Some(is) = uv(DVec3::from_array(out.positions[*i as usize])) {
+                *w = is.map(|v| v as f32);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The sheet with its points parted where it has torn. Faces with more corners than three stay
+/// whole unless the tear goes through them.
+fn torn_mesh(mesh: &Mesh, torn: &Torn) -> Mesh {
+    let own = |i: &u32| torn.from[*i as usize];
+    let mut parted = vec![false; mesh.positions.len()];
+    for i in torn.from.iter().skip(mesh.positions.len()) {
+        parted[*i as usize] = true;
+    }
+    let mut out = Mesh {
+        positions: torn
+            .from
+            .iter()
+            .map(|i| mesh.positions[*i as usize])
+            .collect(),
+        colors: match mesh.colors.is_empty() {
+            true => Vec::new(),
+            false => torn.from.iter().map(|i| mesh.colors[*i as usize]).collect(),
+        },
+        faces: Vec::with_capacity(mesh.faces.len()),
+        ..mesh.clone()
+    };
+    let mut next = torn.triangles.iter();
+    for (k, f) in mesh.faces.iter().enumerate() {
+        let parts: Vec<&[u32; 3]> = next.by_ref().take(cut_up(mesh, k).len()).collect();
+        let tag = match f.indices.iter().any(|i| parted[*i as usize]) {
+            true => Some("torn".to_owned()),
+            false => None,
+        };
+        // Every corner as the first triangle has it that has it.
+        let corner = |k: u32| parts.iter().copied().flatten().find(|i| own(i) == k);
+        let whole: Option<Vec<u32>> = f.indices.iter().map(|k| corner(*k).copied()).collect();
+        let whole = whole.filter(|w| parts.iter().copied().flatten().all(|i| w.contains(i)));
+        if let Some(indices) = whole {
+            out.faces.push(Face {
+                indices,
+                uvs: f.uvs.clone(),
+                tag,
+            });
+            continue;
+        }
+        for t in parts {
+            let uv = |i: &u32| {
+                let k = f.indices.iter().position(|k| *k == own(i))?;
+                f.uvs.get(k).copied()
+            };
+            out.faces.push(Face {
+                indices: t.to_vec(),
+                uvs: t.iter().filter_map(uv).collect(),
+                tag: tag.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// Leaves out the shapes that lie on the straight way between others.

@@ -34,6 +34,7 @@ mod moving;
 mod opened;
 mod plate;
 pub mod progress;
+mod stereo;
 mod titles;
 mod video;
 mod web;
@@ -990,6 +991,13 @@ impl Runtime {
             return Ok(());
         }
         result.warnings.extend(warnings);
+        for (id, c) in &scene.cameras {
+            if c.shifted() != [0.0; 2] {
+                result.warnings.push(format!(
+                    "camera '{id}' has a shifted lens, which glTF has no word for: engine3d and its web pages read it back, other programs show the picture unshifted (blend, fbx and usdz keep it)"
+                ));
+            }
+        }
         let art = self.store(
             out.bytes,
             "model/gltf-binary",
@@ -1164,6 +1172,12 @@ impl Runtime {
         };
         let size = req.size.unwrap_or(usual_size(req));
         let other = req.frames.is_some() || req.passes.is_some();
+        // What both eyes' pictures make together.
+        let whole = req
+            .stereo
+            .as_ref()
+            .map(|s| s.look().mode.unwrap_or_default());
+        let size = whole.map_or(size, |mode| stereo::size(mode, size));
         let (moving, clip) = self.clip_frames([&req.gif, &req.apng, &req.video], other, size)?;
         let frames = moving.or(req.frames.clone()).unwrap_or_else(|| vec![0]);
         let out = self.pictures(scene, req, &frames, &[], &mut Default::default(), result)?;
@@ -1430,6 +1444,9 @@ impl Runtime {
         if req.panorama {
             return self.all_around(scene, req, &cameras, frames, times, size, result);
         }
+        if let Some(s) = &req.stereo {
+            return self.both_eyes(scene, req, s.look(), &cameras, frames, times, size, result);
+        }
         // Every frame must solve before anything is rendered, so a failed frame leaves
         // no partial set of images. Constrained cameras and spot lights are kept per frame.
         let aims = engine3d_scene::constrain::has_views(scene);
@@ -1617,7 +1634,7 @@ impl Runtime {
             _ => None,
         };
         if let Some(meter::Read { evs, day }) = &evs {
-            if job.cameras.len() > 1 {
+            if job.cameras.len() > 1 && !stereo::together(&job.cameras) {
                 return self.one_by_one(scene, req, &job.cameras, frames, times, result);
             }
             // Behind walls all light but the sun's own patches is bounced light.
@@ -1760,7 +1777,7 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<RenderOutput, ErrorInfo> {
         let n = around::side_size(size[0]);
-        let names = [0, 1, 2, 3, 4, 5].map(|i| format!("{i}"));
+        let names = around::SIDES.map(str::to_owned);
         let mut six = p::RenderRequest {
             panorama: false,
             camera: None,
@@ -1822,6 +1839,97 @@ impl Runtime {
                     frame: *frame,
                     pass: "color".to_owned(),
                     png,
+                    objects: vec![],
+                });
+                out.stats.images = made + 1;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `pictures` for two eyes.
+    #[allow(clippy::too_many_arguments)]
+    fn both_eyes(
+        &self,
+        scene: &Scene,
+        req: &p::RenderRequest,
+        how: p::StereoLook,
+        cameras: &[String],
+        frames: &[i64],
+        times: &[f64],
+        size: [u32; 2],
+        result: &mut OutputResult,
+    ) -> Result<RenderOutput, ErrorInfo> {
+        let names = stereo::EYES.map(str::to_owned);
+        let two = p::RenderRequest {
+            stereo: None,
+            camera: None,
+            cameras: Some(names.to_vec()),
+            size: Some(size),
+            ..req.clone()
+        };
+        let mode = how.mode.unwrap_or_default();
+        let mut out = RenderOutput::default();
+        for camera in cameras {
+            if scene.cameras[camera.as_str()].ortho_height.is_some() {
+                let m = format!("camera '{camera}' has no perspective, so both eyes see the same");
+                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/stereo"));
+            }
+            let mut last = meter::Last {
+                clip: frames.len() > 1,
+                ..Default::default()
+            };
+            // The same for a whole clip: depth that changes by itself tires the eyes.
+            let mut first: Option<[f64; 2]> = None;
+            for (j, frame) in frames.iter().enumerate() {
+                let time = times.get(j).copied().unwrap_or(*frame as f64);
+                let pose = engine3d_scene::Pose::try_evaluate_nodes(scene, Some(time), &[])?;
+                let views = engine3d_scene::constrain::solve_views(scene, &pose);
+                let views = views.map_err(|e| e.info)?;
+                let cam = views.cameras.get(camera.as_str());
+                let cam = cam.unwrap_or(&scene.cameras[camera.as_str()]);
+                let [apart, distance] = *first.get_or_insert_with(|| {
+                    let way =
+                        glam::DVec3::from_array(cam.target) - glam::DVec3::from_array(cam.eye);
+                    let far = how.distance.unwrap_or(way.dot(cam.ahead()).max(1e-6));
+                    [how.eyes.unwrap_or(far / 30.0), far]
+                });
+                let mut with = scene.clone();
+                for (name, eye) in names.iter().zip(stereo::eyes(cam, apart, distance)) {
+                    with.cameras.insert(name.clone(), Arc::new(eye));
+                }
+                let mut notes = OutputResult {
+                    warnings: vec![],
+                    ..result.clone()
+                };
+                let one = self.pictures(&with, &two, &[*frame], &[time], &mut last, &mut notes)?;
+                for w in notes.warnings {
+                    if !result.warnings.contains(&w) {
+                        result.warnings.push(w);
+                    }
+                }
+                for w in one.warnings {
+                    if !out.warnings.contains(&w) {
+                        out.warnings.push(w);
+                    }
+                }
+                let internal = |m: String| ErrorInfo::new(ErrorCode::Internal, m);
+                let [left, right] = &one.images[..] else {
+                    return Err(internal("not two pictures for two eyes".to_owned()));
+                };
+                let all = stereo::join(mode, [&left.png, &right.png], size);
+                let png = moving::still(&all.map_err(internal)?, stereo::size(mode, size));
+                let made = out.images.len();
+                if made == 0 {
+                    out.stats = one.stats;
+                } else {
+                    merge_stats(&mut out.stats, &one.stats);
+                }
+                out.images.push(RenderedImage {
+                    camera: camera.clone(),
+                    frame: *frame,
+                    pass: "color".to_owned(),
+                    png: png.map_err(internal)?,
                     objects: vec![],
                 });
                 out.stats.images = made + 1;

@@ -54,11 +54,11 @@ const looking = (eye, at, up) => {
   const y = cross(z, x);
   return new Float32Array([...x, 0, ...y, 0, ...z, 0, ...eye, 1]);
 };
-const lens = (yfov, aspect, near, far) => {
+const lens = (yfov, aspect, near, far, [x, y] = [0, 0]) => {  // x, y: shifted by so many heights of the picture
   const f = 1 / Math.tan(yfov / 2);
-  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 2 * x / aspect, 2 * y, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
 };
-const flat = (w, h, near, far) => new Float32Array([1 / w, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 2 / (near - far), 0, 0, 0, (far + near) / (near - far), 1]);
+const flat = (w, h, near, far, [x, y] = [0, 0]) => new Float32Array([1 / w, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 2 / (near - far), 0, -2 * x * h / w, -2 * y, (far + near) / (near - far), 1]);
 const between = (a, b, t) => {  // two turns, the short way
   let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   const s = d < 0 ? -1 : 1;
@@ -607,12 +607,12 @@ const cameras = nodes.filter(n => n.camera !== undefined).map(n => ({ node: n.in
 const clear = eye => 0.6 * Math.hypot(...[0, 1, 2].map(k => Math.max(box[0][k] - eye[k], eye[k] - box[1][k], 0)));  // nothing is nearer than this
 const eyeNow = () => {
   if (view.camera >= 0) {
-    const n = nodes[cameras[view.camera].node], w = new Float32Array(n.world), c = list("cameras")[n.camera], a = aspect();
+    const n = nodes[cameras[view.camera].node], w = new Float32Array(n.world), c = list("cameras")[n.camera], a = aspect(), by = (c.extras && c.extras.lens_shift) || [0, 0];
     for (const k of [0, 4, 8]) { const l = Math.hypot(w[k], w[k + 1], w[k + 2]) || 1; for (let j = 0; j < 3; j++) w[k + j] /= l; }
-    if (c.orthographic) { const o = c.orthographic, h = Math.max(o.ymag, o.xmag / a); return { place: w, lens: flat(h * a, h, -whole * 4, o.zfar), straight: true }; }
+    if (c.orthographic) { const o = c.orthographic, h = Math.max(o.ymag, o.xmag / a); return { place: w, lens: flat(h * a, h, -whole * 4, o.zfar, by.map(v => v * o.ymag / h)), straight: true }; }
     // As wide as it was made for, also on a phone held upright.
     const y = c.perspective.yfov, want = c.perspective.aspectRatio || 1.5, fov = a < want ? 2 * Math.atan(Math.tan(y / 2) * Math.min(want / a, 2.2)) : y;
-    return { place: w, lens: lens(fov, a, Math.max(c.perspective.znear, whole / 5000, clear([w[12], w[13], w[14]])), Math.max(c.perspective.zfar || 0, whole * 6)), straight: false };
+    return { place: w, lens: lens(fov, a, Math.max(c.perspective.znear, whole / 5000, clear([w[12], w[13], w[14]])), Math.max(c.perspective.zfar || 0, whole * 6), by.map(v => v * Math.tan(y / 2) / Math.tan(fov / 2))), straight: false };
   }
   const c = Math.cos(view.pitch), way = [Math.sin(view.yaw) * c, Math.sin(view.pitch), Math.cos(view.yaw) * c];
   const eye = add(view.at, way, view.far);

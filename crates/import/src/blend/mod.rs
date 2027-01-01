@@ -1063,12 +1063,6 @@ impl<'a> Reader<'a, '_> {
         if let Some(i) = self.cameras.get(&c.id()) {
             return Some(*i);
         }
-        if c.f("shiftx").abs() > 1e-6 || c.f("shifty").abs() > 1e-6 {
-            self.note(
-                &o.name(),
-                "is shifted sideways or up (lens shift), which was left out",
-            );
-        }
         // The sensor's width or height is what the lens is for.
         let wide = match c.n("sensor_fit") {
             0 => self.aspect >= 1.0,
@@ -1092,6 +1086,8 @@ impl<'a> Reader<'a, '_> {
             fov_y_deg: fov.to_degrees().clamp(0.1, 179.0),
             ortho_height: (c.n("type") == 1)
                 .then(|| (c.f("ortho_scale") * across * self.unit).max(1e-6)),
+            // In widths or heights, whichever the lens is for.
+            shift: ["shiftx", "shifty"].map(|s| c.f(s) / across),
             near: (c.f("clipsta") * self.unit).max(1e-4),
             far: (c.f("clipend") * self.unit).max(1e-3),
         });

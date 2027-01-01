@@ -8800,6 +8800,14 @@
                 "null"
               ]
             },
+            "tear": {
+              "description": "It tears where its threads are stretched by more than this share of their length, 0.01 to 2:\npaper 0.05, old linen 0.1, good cotton 0.3, which only frays in a storm. Default: it never does. For a banner someone\nruns through, a sail in a storm, a sheet with too much on it. Its `divisions` are how\nfinely it can tear.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "thickness": {
               "description": "Metres it stays clear of things, default 1/200 of its size, at most the way\nbetween its points.",
               "format": "double",
@@ -11070,6 +11078,19 @@
                 "null"
               ]
             },
+            "shift": {
+              "description": "Shift of the lens to the right and up in heights of the picture, `[0, 0.25]`: another part\nof the view while the camera looks the same way.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "target": {
               "items": {
                 "format": "double",
@@ -11089,6 +11110,13 @@
               "minItems": 3,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "upright": {
+              "description": "The lines of buildings stay upright: the camera stays level, and `target` comes to the middle\nof the picture by a shift of the lens, as architects photograph. For towers, rooms and streets.",
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -15637,6 +15665,17 @@
                 "null"
               ]
             },
+            "stereo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stereo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A picture in depth for both eyes: `\"red_cyan\"` for coloured glasses, `\"side_by_side\"` for\nheadsets and phone viewers, or an object with `mode`, `eyes` and `distance`. `size` is that\nof one eye. Also as `gif`, `apng` or `video`. Takes two renders; shows colours only."
+            },
             "tonemap": {
               "description": "`aces` (default): filmic, rolls off and desaturates bright colours. `neutral`\n(Khronos PBR Neutral): keeps base colours as set, for product and colour-critical images.\n`agx`: Blender's default view transform since 4.0, photographic; matches Blender renders.\n`standard`: no curve; colours exactly as they are, cut off at white (Blender's Standard).",
               "type": [
@@ -18209,6 +18248,75 @@
         }
       ],
       "description": "A point `[x,y,z]`, or the name of a node: where that is when the steps begin."
+    },
+    "Stereo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StereoMode"
+        },
+        {
+          "$ref": "#/$defs/StereoLook"
+        }
+      ],
+      "description": "A picture in depth: how it is put together, or an object."
+    },
+    "StereoLook": {
+      "additionalProperties": false,
+      "properties": {
+        "distance": {
+          "description": "Metres ahead at which things seem to be at the screen; nearer ones stand in front of it.\nDefault: to the camera's `target`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "eyes": {
+          "description": "Metres between the eyes: more is deeper. Default: a thirtieth of `distance`, which is\npleasant at any size. 0.064 is that of people, so that things have their true size in a\nheadset.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StereoMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`red_cyan` (default), `side_by_side`, `cross_eyed` or `top_bottom`."
+        }
+      },
+      "type": "object"
+    },
+    "StereoMode": {
+      "description": "How the pictures of the two eyes are put together.",
+      "oneOf": [
+        {
+          "const": "red_cyan",
+          "description": "One picture for glasses with a red glass on the left and a cyan one on the right.",
+          "type": "string"
+        },
+        {
+          "const": "side_by_side",
+          "description": "The left eye's picture on the left, as headsets, 3D televisions and phone viewers take\nit. Twice as wide as `size`.",
+          "type": "string"
+        },
+        {
+          "const": "cross_eyed",
+          "description": "The left eye's picture on the right: seen in depth without anything by squinting.",
+          "type": "string"
+        },
+        {
+          "const": "top_bottom",
+          "description": "The left eye's picture on top. Twice as high as `size`.",
+          "type": "string"
+        }
+      ]
     },
     "TerrainKind": {
       "description": "What a landscape is like.",

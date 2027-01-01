@@ -380,3 +380,97 @@ fn stars_and_streaks_come_from_bright_lamps() {
     let [a, b] = [side, above].map(|p| at(four.clone(), p));
     assert!(a > 3.0 && b > 3.0, "{a} beside, {b} above");
 }
+
+#[test]
+fn two_eyes_make_one_picture() {
+    let Some(rt) = runtime_with(2, Config::default()) else {
+        return;
+    };
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "two", "ops": [
+            {"op": "mesh.box", "id": "m", "size": [0.5, 3, 0.1]},
+            {"op": "material.create", "id": "white", "base_color": "#ffffff"},
+            {"op": "node.create", "id": "near", "mesh": "m", "material": "white", "translation": [-0.5, 0, 2]},
+            {"op": "node.create", "id": "far", "mesh": "m", "material": "white", "translation": [0.5, 0, -2]},
+            {"op": "light.sun", "id": "sun"},
+            {"op": "camera.look_at", "id": "c", "eye": [0, 0, 5], "target": [0, 0, 0]}], "outputs": []}),
+    );
+    let picture = |stereo: Value| {
+        let out =
+            json!({"camera": "c", "size": [96, 64], "stereo": stereo, "background": [0, 0, 0]});
+        let (_, png) = render(&rt, "two", out);
+        image::load_from_memory(&png[0]).unwrap().to_rgb8()
+    };
+    let sizes = [
+        ("red_cyan", (96, 64)),
+        ("side_by_side", (192, 64)),
+        ("cross_eyed", (192, 64)),
+        ("top_bottom", (96, 128)),
+    ];
+    let pics = sizes.map(|(mode, size)| {
+        let p = picture(json!({"mode": mode}));
+        assert_eq!(p.dimensions(), size, "{mode}");
+        p
+    });
+    // The first bright pixel of a row from `x0`.
+    let edge = |p: &image::RgbImage, x0: u32, y: u32| {
+        (0..96).find(|x| p.get_pixel(x0 + x, y)[1] > 60).unwrap() as i32
+    };
+    // What is near is further right for the left eye.
+    let (beside, over) = (&pics[1], &pics[3]);
+    let (l, r) = (edge(beside, 0, 32), edge(beside, 96, 32));
+    assert!(l > r, "{l} {r}");
+    assert_eq!((edge(&pics[2], 96, 32), edge(&pics[2], 0, 32)), (l, r));
+    assert_eq!((edge(over, 0, 32), edge(over, 0, 96)), (l, r));
+    // For glasses: red from the left eye, the rest from the right one.
+    let edges = |k: usize| (0..96).find(|x| pics[0].get_pixel(*x, 32)[k] > 60).unwrap() as i32;
+    assert_eq!((edges(1), edges(2)), (r, r));
+    assert!(edges(0) > r, "{} {r}", edges(0));
+
+    for more in [
+        json!({"passes": ["color", "depth"]}),
+        json!({"panorama": true}),
+        json!({"stereo": {"eyes": -1}}),
+    ] {
+        let mut out = json!({"kind": "render", "camera": "c", "size": [96, 64], "stereo": true});
+        for (k, v) in more.as_object().unwrap() {
+            out[k] = v.clone();
+        }
+        let r = rt.apply_value(json!({"version": 1, "scene": "two", "ops": [], "outputs": [out]}));
+        let r = serde_json::to_value(r).unwrap();
+        assert!(r.to_string().contains("\"error\""), "{more}: {r}");
+    }
+}
+
+/// A tall thing with straight sides, seen from below: they stay upright and side by side.
+#[test]
+fn upright_cameras_keep_walls_upright() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    apply(
+        &rt,
+        json!({"version": 1, "scene": "tall", "ops": [
+            {"op": "mesh.box", "id": "m", "size": [2, 12, 2]},
+            {"op": "material.create", "id": "white", "base_color": "#ffffff", "emissive": [1, 1, 1]},
+            {"op": "node.create", "id": "tower", "mesh": "m", "material": "white", "translation": [0, 6, 0]},
+            {"op": "camera.look_at", "id": "plain", "eye": [0, 1, 8], "target": [0, 5, 0], "vertical_fov_deg": 50},
+            {"op": "camera.look_at", "id": "upright", "eye": [0, 1, 8], "target": [0, 5, 0], "vertical_fov_deg": 50, "upright": true}], "outputs": []}),
+    );
+    for quality in ["standard", "high", "final"] {
+        let width = |camera: &str, y: u32| {
+            let mut out = json!({"camera": camera, "size": [120, 90], "quality": quality, "background": [0, 0, 0]});
+            if quality == "final" {
+                out["samples"] = json!(4);
+            }
+            let (_, png) = render(&rt, "tall", out);
+            let p = image::load_from_memory(&png[0]).unwrap().to_rgb8();
+            (0..120).filter(|x| p.get_pixel(*x, y)[1] > 100).count() as i32
+        };
+        let (low, high) = (width("upright", 80), width("upright", 20));
+        assert!((low - high).abs() <= 1, "{quality}: {low} {high}");
+        let (low, high) = (width("plain", 80), width("plain", 20));
+        assert!(low > high + 2, "{quality}: {low} {high}");
+    }
+}

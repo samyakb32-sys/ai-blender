@@ -791,6 +791,8 @@ fn lens(c: &engine3d_import::document::GCamera) -> Vec<E> {
                 double("FilmWidth", wide / 25.4),
                 double("FilmHeight", high / 25.4),
                 double("FilmAspectRatio", wide / high),
+                double("FilmOffsetX", c.shift[0] * high / 25.4),
+                double("FilmOffsetY", c.shift[1] * high / 25.4),
                 choice("ApertureMode", 3),
                 choice("GateFit", 2),
                 prop("FieldOfView", "FieldOfView", "", "A", vec![P::F64(across)]),

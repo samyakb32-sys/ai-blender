@@ -25,6 +25,8 @@ pub struct Params {
     pub stroke: f32,
     /// tan(vertical fov / 2); without perspective half the height of the picture in metres.
     pub tan_v: f32,
+    /// How far the middle of the picture is off what is straight ahead, in halves of it.
+    pub lean: [f32; 2],
     /// No perspective.
     pub flat: bool,
     /// Per object: whether it is made of thin strands (hair and fur have no lines inside, nor
@@ -115,8 +117,8 @@ impl Shape<'_> {
             return Some(glam::Vec3::new(gx, gy, -1.0).normalize());
         }
         let (px, py) = (
-            (x as f32 + 0.5 - w * 0.5) * per,
-            (y as f32 + 0.5 - h * 0.5) * per,
+            (x as f32 + 0.5 - w * 0.5 * (1.0 - self.p.lean[0])) * per,
+            (y as f32 + 0.5 - h * 0.5 * (1.0 + self.p.lean[1])) * per,
         );
         Some(glam::Vec3::new(gx, gy, q - gx * px - gy * py).normalize_or_zero())
     }

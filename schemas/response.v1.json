@@ -580,6 +580,19 @@
             "null"
           ]
         },
+        "shift": {
+          "description": "Shift of the lens to the right and up in heights of the picture, if it has one.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "target": {
           "items": {
             "format": "double",
@@ -8790,6 +8803,14 @@
                 "null"
               ]
             },
+            "tear": {
+              "description": "It tears where its threads are stretched by more than this share of their length, 0.01 to 2:\npaper 0.05, old linen 0.1, good cotton 0.3, which only frays in a storm. Default: it never does. For a banner someone\nruns through, a sail in a storm, a sheet with too much on it. Its `divisions` are how\nfinely it can tear.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "thickness": {
               "description": "Metres it stays clear of things, default 1/200 of its size, at most the way\nbetween its points.",
               "format": "double",
@@ -11060,6 +11081,19 @@
                 "null"
               ]
             },
+            "shift": {
+              "description": "Shift of the lens to the right and up in heights of the picture, `[0, 0.25]`: another part\nof the view while the camera looks the same way.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "target": {
               "items": {
                 "format": "double",
@@ -11079,6 +11113,13 @@
               "minItems": 3,
               "type": [
                 "array",
+                "null"
+              ]
+            },
+            "upright": {
+              "description": "The lines of buildings stay upright: the camera stays level, and `target` comes to the middle\nof the picture by a shift of the lens, as architects photograph. For towers, rooms and streets.",
+              "type": [
+                "boolean",
                 "null"
               ]
             },

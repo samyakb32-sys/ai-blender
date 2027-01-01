@@ -625,6 +625,26 @@ impl Mesh {
         v / 6.0
     }
 
+    /// Cloth that will tear has its points double where it does. Until they part they are shaded
+    /// as one: for each that lies on another, which.
+    fn still_whole(&self) -> HashMap<u32, u32> {
+        let torn = self
+            .faces
+            .iter()
+            .filter(|f| f.tag.as_deref() == Some("torn"));
+        let mut first: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut out = HashMap::new();
+        for &i in torn.flat_map(|f| &f.indices) {
+            let one = *first
+                .entry(self.positions[i as usize].map(f64::to_bits))
+                .or_insert(i);
+            if one != i {
+                out.insert(i, one);
+            }
+        }
+        out
+    }
+
     /// Triangulate into the drawing form. Corner normals are smoothed across faces that
     /// meet at less than [`AUTO_SMOOTH_DEG`] (angle-weighted), so cylinders look round
     /// while box edges stay sharp. Beside a bevel, flat faces keep their own normal. Concave faces are ear-clipped.
@@ -632,6 +652,8 @@ impl Mesh {
         let normals: Vec<DVec3> = (0..self.faces.len()).map(|i| self.face_normal(i)).collect();
         // Angle-weighted face normals around each vertex.
         let mut around: Vec<Vec<(u32, DVec3)>> = vec![Vec::new(); self.positions.len()];
+        let same = self.still_whole();
+        let at = |i: u32| same.get(&i).copied().unwrap_or(i) as usize;
         for (fi, f) in self.faces.iter().enumerate() {
             let k = f.indices.len();
             if k < 3 {
@@ -643,7 +665,7 @@ impl Mesh {
                 let b = DVec3::from_array(self.positions[f.indices[(c + 1) % k] as usize]);
                 let w = (a - p).angle_between(b - p);
                 if w.is_finite() {
-                    around[f.indices[c] as usize].push((fi as u32, normals[fi] * w));
+                    around[at(f.indices[c])].push((fi as u32, normals[fi] * w));
                 }
             }
         }
@@ -657,7 +679,8 @@ impl Mesh {
             let t = self.faces[f].tag.as_deref()?;
             Some(t.strip_prefix(APART).unwrap_or(t))
         };
-        let cloth = |f: usize| matches!(tag(f), Some("cloth" | "liquid" | "hair" | "bark"));
+        let cloth =
+            |f: usize| matches!(tag(f), Some("cloth" | "torn" | "liquid" | "hair" | "bark"));
         let mut out = DrawMesh::default();
         for (fi, f) in self.faces.iter().enumerate() {
             let apart = f.tag.as_ref().is_some_and(|t| t.starts_with(APART));
@@ -674,7 +697,7 @@ impl Mesh {
             for (k, p) in pts.iter().enumerate() {
                 // Where a bevel meets other faces it follows them, so flat faces stay flat.
                 let (mut n, mut bevels) = (DVec3::ZERO, DVec3::ZERO);
-                for (gi, wn) in &around[f.indices[k] as usize] {
+                for (gi, wn) in &around[at(f.indices[k])] {
                     let gi = *gi as usize;
                     if gi == fi || normals[gi].dot(nf) >= cos_limit || (cloth(gi) && cloth(fi)) {
                         if tag(gi) == Some("bevel") {
