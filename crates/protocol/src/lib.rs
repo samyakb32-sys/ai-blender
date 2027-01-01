@@ -4690,6 +4690,13 @@ pub enum CreatureKind {
     Spider,
     /// No legs.
     Serpent,
+    /// Two legs, a beak, feathers and wings that fold: an eagle. With other colours and lengths
+    /// a gull, a parrot, a raven, a stork.
+    Bird,
+    /// A bird with a large round head.
+    Owl,
+    /// Four legs; the front of an eagle, the back of a lion.
+    Griffin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4701,6 +4708,18 @@ pub enum CreatureSkin {
     Leather,
     /// Short hair.
     Fur,
+    /// Feathers that lie over each other, and wings with long ones.
+    Feathers,
+}
+
+/// What wings are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WingKind {
+    /// Skin between long fingers, as of bats and dragons.
+    Skin,
+    /// Long feathers, as of birds; they fold flat against the body.
+    Feathers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4836,10 +4855,21 @@ pub struct CreatureCreate {
     /// How far the wings are open as it stands: 0 folded, 1 spread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wings_open: Option<f64>,
+    /// What they are made of. Default `skin`; `feathers` for those with feathers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing_kind: Option<WingKind>,
+    /// Length of a beak in place of muzzle and teeth, 0 (none) to 4: short ones are hooked as an
+    /// eagle's, from 2 on they are straight as a stork's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beak: Option<f64>,
+    /// Length of a fan of long feathers at the tail, 0 (none) to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_feathers: Option<f64>,
     /// What its skin is like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<CreatureSkin>,
-    /// Length of the hair with `skin` `fur`: 1 as usual, up to 3; 0 is a short coat, only a picture.
+    /// Length of hair or feathers with `skin` `fur` or `feathers`: 1 as usual, up to 3; 0 is a
+    /// short coat, only a picture, and no feathers on the body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fur: Option<f64>,
     /// Linear colour of the skin.
@@ -4863,9 +4893,21 @@ pub struct CreatureCreate {
     /// Linear colour of horns, claws and spikes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horn_color: Option<[f64; 3]>,
-    /// Linear colour of the skin of the wings.
+    /// Linear colour of the skin or the feathers of the wings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wing_color: Option<[f64; 3]>,
+    /// Linear colour of head and neck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_color: Option<[f64; 3]>,
+    /// Linear colour of the beak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beak_color: Option<[f64; 3]>,
+    /// Linear colour of the long feathers of the tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_color: Option<[f64; 3]>,
+    /// Linear colour of the lower legs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg_color: Option<[f64; 3]>,
     /// Linear colour of a suit it wears all over but for head, hands and feet. An alien has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suit_color: Option<[f64; 3]>,
@@ -10134,7 +10176,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         }
         "creature" | "creature.add" | "creature.make" | "monster.create" | "dragon.create"
         | "alien.create" | "dinosaur.create" | "monster" | "dragon" | "character.creature"
-        | "animal.dragon" => "creature.create",
+        | "animal.dragon" | "eagle.create" | "owl.create" | "griffin.create" | "animal.bird"
+        | "animal.owl" => "creature.create",
         "animal.move" | "animal.walk" | "animal.trot" | "animal.run" | "animal.gallop"
         | "animal.jump" | "animal.sit" | "animal.lie" | "animal.animate" => "character.move",
         "character.walk" | "character.run" | "character.jump" | "character.sit"

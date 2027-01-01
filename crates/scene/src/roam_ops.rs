@@ -426,7 +426,13 @@ fn travel(steps: &[Step], from: (DVec3, f64), m: &Manner, fps: f64) -> Option<Tr
                     points.push(q);
                 }
                 points.extend(way);
-                let (line, at) = stride::curve(&points, m.tall.max(0.5 * m.room), 1.0);
+                // In the air there are no stairs to keep to: it sweeps round its points.
+                let level: Vec<DVec3> = if m.room > 0.0 {
+                    points.iter().map(|p| p.with_y(0.0)).collect()
+                } else {
+                    points.clone()
+                };
+                let (line, at) = stride::curve(&level, m.tall.max(0.5 * m.room), 1.0);
                 // Heights: at rest at each point, and the arc on top.
                 let mut line = line;
                 let count = (line.len() - 1).max(1) as f64;
@@ -951,16 +957,25 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
         let tips: Vec<DVec3> = (1..=FINGERS)
             .map(|k| at(format!("wing_tip_{k}")) - fan)
             .collect();
-        let back = (tips[0].cross(tips[FINGERS - 1]) * -x).normalize_or(DVec3::Y);
+        let quills = b.at.contains_key(&format!("wing_quill_1_{side}"));
+        // Skin hangs with its lower side out when folded, feathers lie with the upper one out.
+        let side_out = if quills { x } else { -x };
+        let back = (tips[0].cross(tips[FINGERS - 1]) * side_out).normalize_or(DVec3::Y);
         let names = ["wing", "wing_fore"].map(str::to_owned);
         let mut ways = vec![elbow - root, fan - elbow];
-        ways.extend(tips);
+        ways.extend(tips.iter().copied());
         let names = names
             .into_iter()
             .chain((1..=FINGERS).map(|k| format!("wing_{k}")));
         for (k, (name, way)) in names.zip(ways).enumerate() {
             driven.push(format!("{name}_{side}"));
-            bones.push((k, x, way, back));
+            bones.push((k, x, way, SPREAD[k], back));
+        }
+        // The long feathers of its arms point backwards, whichever way the bones go.
+        for k in (1..).take_while(|k| b.at.contains_key(&format!("wing_quill_{k}_{side}"))) {
+            driven.push(format!("wing_quill_{k}_{side}"));
+            let to = [0.20 - 0.012 * f64::from(k), 0.0, -0.98];
+            bones.push((6, x, tips[FINGERS - 1], to, back));
         }
     }
     let lean = {
@@ -1029,16 +1044,16 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
         for back in &limbs {
             row.push(q * pitched(back * air * mix(0.45, 1.0, quick)));
         }
-        for (k, x, way, skin) in &bones {
+        for (k, x, way, to, skin) in &bones {
             // The tips follow the shoulder.
-            let lag = [0.0, 0.45, 0.8, 0.9, 1.0, 0.8][*k];
+            let lag = [0.0, 0.45, 0.8, 0.9, 1.0, 0.8, 0.5][*k];
             let a = 0.16 + 0.78 * power * (phase - lag).cos();
-            let a = a * [0.85, 1.0, 1.1, 1.1, 1.05, 0.7][*k];
+            let a = a * [0.85, 1.0, 1.1, 1.1, 1.05, 0.7, 0.8][*k];
             // Drawn in on its way up.
             let fold = 0.42 * power * (-(phase - 0.3).sin()).max(0.0);
-            let fold = fold * [0.6, -0.5, 1.0, 0.9, 0.6, 0.2][*k];
+            let fold = fold * [0.6, -0.5, 1.0, 0.9, 0.6, 0.2, 0.0][*k];
             let flap = DQuat::from_rotation_z(a * x) * DQuat::from_rotation_y(fold * x);
-            let [sx, sy, sz] = SPREAD[*k];
+            let [sx, sy, sz] = *to;
             let to = (flap * DVec3::new(sx * x, sy, sz), flap * DVec3::Y);
             let open = carried((*way, *skin), to);
             row.push(q * DQuat::IDENTITY.slerp(open, air));

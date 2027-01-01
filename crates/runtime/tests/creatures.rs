@@ -64,7 +64,8 @@ fn smooth(film: &[Spots], names: &[&str], most: f64) {
 #[test]
 fn each_kind_stands_on_the_ground_as_high_as_asked() {
     for kind in [
-        "dragon", "wyvern", "dinosaur", "lizard", "alien", "troll", "spider", "serpent",
+        "dragon", "wyvern", "dinosaur", "lizard", "alien", "troll", "spider", "serpent", "bird",
+        "owl", "griffin",
     ] {
         let rt = new(json!({"kind":kind,"height":1.5,"horns":0,"spikes":0,"wings":0,"ears":0}));
         let v = run(
@@ -195,7 +196,14 @@ fn a_snake_goes_where_its_neck_went() {
 
 #[test]
 fn it_takes_off_flies_and_lands() {
-    for (kind, legs) in [("dragon", 4), ("wyvern", 2), ("spider", 8), ("serpent", 0)] {
+    for (kind, legs) in [
+        ("dragon", 4),
+        ("wyvern", 2),
+        ("spider", 8),
+        ("serpent", 0),
+        ("bird", 2),
+        ("griffin", 4),
+    ] {
         let rt = new(json!({"kind":kind,"wings":1.2,"height":2}));
         let built = film(&rt, 0..1).remove(0);
         let v = go(
@@ -235,7 +243,7 @@ fn it_takes_off_flies_and_lands() {
             (2..15).contains(&turns),
             "{kind} beats {turns} times ({legs} legs)"
         );
-        smooth(&film, &["c_hips", "c_chest"], 0.09);
+        smooth(&film, &["c_hips", "c_chest"], 0.035);
     }
 }
 
@@ -323,6 +331,45 @@ fn v_height(rt: &Runtime, at: [f64; 2]) -> f64 {
     v["outputs"][0]["inspect"]["heights"][0].as_f64().unwrap()
 }
 
+/// The box round one part: lowest and highest corner.
+fn span(rt: &Runtime, node: &str) -> [[f64; 3]; 2] {
+    let v = run(rt, json!([]), json!([{"kind":"inspect","nodes":[node]}]));
+    let b = &v["outputs"][0]["inspect"]["nodes"][0]["world_bounds"];
+    ["min", "max"].map(|e| {
+        [0, 1, 2].map(|k| {
+            b[e][k]
+                .as_f64()
+                .unwrap_or_else(|| panic!("no bounds of {node}: {v}"))
+        })
+    })
+}
+
+#[test]
+fn birds_wear_feathers_and_fold_their_wings() {
+    for kind in ["bird", "owl", "griffin"] {
+        let wide = |open: f64| {
+            let rt = new(json!({"kind":kind,"height":1,"wings_open":open}));
+            let [low, high] = span(&rt, "c_feathers");
+            assert!(low[1] > -0.01, "{kind}'s feathers hang to {}", low[1]);
+            assert!((low[0] + high[0]).abs() < 0.06, "{kind} is lopsided");
+            high[0] - low[0]
+        };
+        let (shut, open) = (wide(0.0), wide(1.0));
+        assert!(open > 3.0 * shut, "{kind}: {shut} m shut, {open} m open");
+    }
+    // Any creature can have them; without, there are none.
+    let rt = new(json!({"kind":"dragon","wing_kind":"feathers"}));
+    let at = &film(&rt, 0..1)[0];
+    assert!(at.contains_key("c_feathers") && !at.contains_key("c_wings"));
+    let at = &film(&new(json!({"kind":"dragon"})), 0..1)[0];
+    assert!(!at.contains_key("c_feathers"));
+    let at = &film(
+        &new(json!({"kind":"bird","fur":0,"wings":0,"tail_feathers":0})),
+        0..1,
+    )[0];
+    assert!(!at.contains_key("c_feathers"), "{:?}", at.keys());
+}
+
 #[test]
 fn mistakes_are_named() {
     let rt = Runtime::new(Config::default());
@@ -332,6 +379,8 @@ fn mistakes_are_named() {
         (json!({"height":-1}), "height"),
         (json!({"eyes":40}), "eyes"),
         (json!({"wings":9}), "wings"),
+        (json!({"kind":"bird","beak":9}), "beak"),
+        (json!({"tail_feathers":-1}), "tail_feathers"),
         (
             json!({"limbs":[{"name":"x","on":"nose","points":[[0,1,0,0.1],[0,2,0,0.1]]}]}),
             "limbs/0/on",

@@ -66,6 +66,7 @@ run example_wave example examples/wave.jsonl INVALID_VALUE
 run example_follow example examples/follow.jsonl INVALID_VALUE
 run example_animals example examples/animals.jsonl INVALID_VALUE
 run example_creatures example examples/creatures.jsonl INVALID_VALUE
+run example_birds example examples/birds.jsonl INVALID_VALUE
 run example_city example examples/city.jsonl INVALID_VALUE
 run example_sculpt example examples/sculpt.jsonl INVALID_VALUE
 run example_lens example examples/lens.jsonl UNKNOWN_NODE

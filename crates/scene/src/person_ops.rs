@@ -436,7 +436,9 @@ pub(super) fn place(
             made.push(t);
         }
         match part.surface {
-            people::Surface::Strands => material.alpha_cutoff = Some(0.5),
+            people::Surface::Strands | people::Surface::Feathers => {
+                material.alpha_cutoff = Some(0.5);
+            }
             people::Surface::Skin { repeat } => {
                 material.place.scale = [repeat; 2];
                 material.roughness = 1.0;
@@ -515,6 +517,11 @@ fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsse
         }
         Surface::Strands => {
             let [color, bump] = STRANDS.get_or_init(|| look::strands().map(made)).clone();
+            vec![("base_color", "_color", color), ("normal", "_bump", bump)]
+        }
+        Surface::Feathers => {
+            static FEATHERS: OnceLock<[TextureAsset; 2]> = OnceLock::new();
+            let [color, bump] = FEATHERS.get_or_init(|| look::feathers().map(made)).clone();
             vec![("base_color", "_color", color), ("normal", "_bump", bump)]
         }
         Surface::Skin { .. } => {

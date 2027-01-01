@@ -1227,7 +1227,7 @@ keyframes:
 ```
 
 - `kind` is only what it starts from: `dragon`, `wyvern`, `dinosaur`, `lizard`, `alien`, `troll`, `spider`,
-  `serpent`. Everything can be changed: `height` in metres, `legs` (0, 2, 4, 6, 8), `arms` (0, 2, 4), `upright`;
+  `serpent`, `bird`, `owl`, `griffin`. Everything can be changed: `height` in metres, `legs` (0, 2, 4, 6, 8), `arms` (0, 2, 4), `upright`;
   lengths and sizes against the usual 1: `leg_length`, `arm_length`, `body_length`, `bulk`, `rump`, `neck`, `neck_deg`,
   `tail`, `head`, `muzzle`, `brow`, `eyes` (0 to 8), `eye_size`, `pupil`, `teeth`, `ears`, `horns`, `horn_length`, `spikes`,
   `claws`, `wings`, `wings_open`; `skin` (`smooth`, `scales`, `leather`, `fur` with its length `fur`), `stripes`, `spots`, and a
@@ -1241,9 +1241,30 @@ keyframes:
   eight legs crawl, no legs slither along their own track. With wings they `fly` to points in the air,
   through several, or on the spot (`speed` 0); they take off, bank, glide and land where the way ends on the ground.
   With `on`, heights in `to` count from the ground there.
-- Not covered: feathers, several heads, face shapes, hands that hold things, bodies that bump into each
+- Not covered: several heads, face shapes, hands that hold things, bodies that bump into each
   other. A creature takes a few seconds to make and is 7 to 9 MB
   in a GLB, one with fur about 22 (`fur` 0 leaves it a picture).
+
+#### Birds and feathers
+
+![An eagle, an owl, a red parrot and a raven on a log](docs/images/birds.jpg)
+![A griffin with spread wings](docs/images/griffin.jpg)
+*`examples/birds.jsonl`: one `creature.create` each*
+
+```json
+{"op":"creature.create","id":"eagle","kind":"bird","height":0.8,"head_color":[0.8,0.78,0.72],"tail_color":[0.8,0.78,0.72]},
+{"op":"creature.create","id":"owl","kind":"owl","height":0.5,"at":[1,0,0]},
+{"op":"character.move","character":"eagle","steps":[{"kind":"fly","to":[[0,2.5,5],[2,3,12]]}]}
+```
+
+- `kind` `bird`, `owl` and `griffin` come with feathers; `skin:"feathers"` covers any other creature, and
+  `wing_kind:"feathers"` gives only its wings long ones.
+- Every feather is one of its own, lying over the next. The long ones of the wings turn with the arm: they
+  fold against the body at rest and spread in flight.
+- `beak` is its length: about 1 is hooked like an eagle's, from 2 on straight like a stork's. `tail_feathers` is the
+  length of the fan. `head_color`, `beak_color`, `tail_color` and `leg_color` make other birds of it.
+- The feathers are the part `eagle_feathers`. `fur` 0 takes those of the body away and leaves wings and tail.
+- Not covered: feathers that the wind moves, feathers on meshes of your own, birds that perch with closed toes.
 
 ### Ready-made furniture, vehicles and buildings
 

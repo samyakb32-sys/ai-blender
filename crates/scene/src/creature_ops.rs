@@ -3,7 +3,7 @@
 use super::super::{Changes, Ctx};
 use super::person_ops::{color, place, seed, within, Made};
 use crate::model::Scene;
-use engine3d_people::animal::creature::{creature, Eye, Limb, Spec, Start};
+use engine3d_people::animal::creature::{creature, Eye, Limb, Plumage, Spec, Start};
 use engine3d_people::look::Cover;
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::DVec3;
@@ -39,6 +39,9 @@ fn spec(cx: &Ctx, o: &p::CreatureCreate) -> Result<Spec, ErrorInfo> {
         p::CreatureKind::Troll => Start::Troll,
         p::CreatureKind::Spider => Start::Spider,
         p::CreatureKind::Serpent => Start::Serpent,
+        p::CreatureKind::Bird => Start::Bird,
+        p::CreatureKind::Owl => Start::Owl,
+        p::CreatureKind::Griffin => Start::Griffin,
     });
     let legs = s.legs;
     s.legs = count(cx, "legs", o.legs, &[0, 2, 4, 6, 8], s.legs)?;
@@ -53,6 +56,29 @@ fn spec(cx: &Ctx, o: &p::CreatureCreate) -> Result<Spec, ErrorInfo> {
     } else if legs != 2 {
         s.arms = 2;
         s.upright = if s.wings > 0.0 { 0.35 } else { 0.8 };
+    }
+    // Before the lengths: what is given wins.
+    if let Some(v) = o.skin {
+        s.plumage = None;
+        s.cover = match v {
+            p::CreatureSkin::Smooth => None,
+            p::CreatureSkin::Scales => Some(Cover::Scales),
+            p::CreatureSkin::Leather => Some(Cover::Leather),
+            p::CreatureSkin::Fur => Some(Cover::Fur),
+            p::CreatureSkin::Feathers => {
+                s.plumage = Some(Plumage::Whole);
+                s.quills = true;
+                None
+            }
+        };
+    }
+    if let Some(v) = o.wing_kind {
+        s.quills = v == p::WingKind::Feathers;
+    }
+    if o.beak.is_some_and(|b| b > 0.0) && s.beak <= 0.0 {
+        (s.muzzle, s.jaws, s.teeth) = (0.0, 0.62, 0.0);
+    } else if o.beak == Some(0.0) && s.beak > 0.0 {
+        (s.muzzle, s.jaws) = (0.6, 1.0);
     }
     s.arms = count(cx, "arms", o.arms, &[0, 2, 4], s.arms)?;
     s.eyes = count(cx, "eyes", o.eyes, &[0, 1, 2, 3, 4, 5, 6, 7, 8], s.eyes)?;
@@ -79,6 +105,8 @@ fn spec(cx: &Ctx, o: &p::CreatureCreate) -> Result<Spec, ErrorInfo> {
         ("claws", o.claws, 0.0, 2.0, &mut s.claws),
         ("fur", o.fur, 0.0, 3.0, &mut s.fur),
         ("wings", o.wings, 0.0, 3.0, &mut s.wings),
+        ("beak", o.beak, 0.0, 4.0, &mut s.beak),
+        ("tail_feathers", o.tail_feathers, 0.0, 4.0, &mut s.fan),
         ("wings_open", o.wings_open, 0.0, 1.0, &mut s.wings_open),
         ("stripes", o.stripes, 0.0, 1.0, &mut s.stripes),
         ("spots", o.spots, 0.0, 1.0, &mut s.spots),
@@ -94,6 +122,11 @@ fn spec(cx: &Ctx, o: &p::CreatureCreate) -> Result<Spec, ErrorInfo> {
         s.belly = pale(0.45, [0.75, 0.62, 0.40]);
         s.second = c.map(|v| v * 0.25);
         s.wing_color = pale(0.25, [0.75, 0.45, 0.25]);
+        if s.quills {
+            s.wing_color = c.map(|v| v * 0.85);
+            s.fan_color = s.wing_color;
+            s.head_color = None;
+        }
     }
     for (name, given, to) in [
         ("color", o.color, &mut s.color),
@@ -102,27 +135,27 @@ fn spec(cx: &Ctx, o: &p::CreatureCreate) -> Result<Spec, ErrorInfo> {
         ("eye_color", o.eye_color, &mut s.eye_color),
         ("horn_color", o.horn_color, &mut s.horn_color),
         ("wing_color", o.wing_color, &mut s.wing_color),
+        ("beak_color", o.beak_color, &mut s.beak_color),
+        ("tail_color", o.tail_color, &mut s.fan_color),
     ] {
         if let Some(c) = color(cx, name, given)? {
             *to = c;
         }
     }
-    if let Some(c) = color(cx, "suit_color", o.suit_color)? {
-        s.suit = Some(c);
+    for (name, given, to) in [
+        ("suit_color", o.suit_color, &mut s.suit),
+        ("head_color", o.head_color, &mut s.head_color),
+        ("leg_color", o.leg_color, &mut s.leg_color),
+    ] {
+        if let Some(c) = color(cx, name, given)? {
+            *to = Some(c);
+        }
     }
     if let Some(v) = o.pupil {
         s.pupil = match v {
             p::Pupil::Round => Eye::Round,
             p::Pupil::Slit => Eye::Slit,
             p::Pupil::Bar => Eye::Bar,
-        };
-    }
-    if let Some(v) = o.skin {
-        s.cover = match v {
-            p::CreatureSkin::Smooth => None,
-            p::CreatureSkin::Scales => Some(Cover::Scales),
-            p::CreatureSkin::Leather => Some(Cover::Leather),
-            p::CreatureSkin::Fur => Some(Cover::Fur),
         };
     }
     s.seed = seed(o.seed, &o.id);

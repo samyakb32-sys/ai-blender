@@ -101,8 +101,20 @@ fn reach(name: &str, bent: f64) -> Reach {
 /// Bones that always go with the one they hang on.
 fn goes_along(scene: &Scene, name: &str, joint: &str) -> bool {
     let small = [
-        "jaw", "ear", "thumb", "index", "middle", "ring", "pinky", "toe", "wing_tip", "wing_1",
-        "wing_2", "wing_3", "wing_4",
+        "jaw",
+        "ear",
+        "thumb",
+        "index",
+        "middle",
+        "ring",
+        "pinky",
+        "toe",
+        "wing_tip",
+        "wing_quill",
+        "wing_1",
+        "wing_2",
+        "wing_3",
+        "wing_4",
     ];
     let blade = name.starts_with("shoulder")
         && (scene.nodes[joint].children.iter()).any(|c| c.contains("_arm_"));

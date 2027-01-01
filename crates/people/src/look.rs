@@ -24,6 +24,8 @@ pub enum Surface {
     Hide { shine: f64 },
     /// By [`scales`] or [`leather`].
     Covered(Cover),
+    /// Cut out of [`feathers`].
+    Feathers,
 }
 
 /// What the skin of a creature is like.
@@ -155,6 +157,73 @@ pub fn strands() -> [Picture; 2] {
         color.push(byte(solid[i]));
     }
     let bumps = bumps(&high, W, 0.8, 0.2);
+    let of = |channels, bytes| Picture {
+        wide: W as u32,
+        channels,
+        bytes,
+    };
+    [of(4, color), of(3, bumps)]
+}
+
+/// Two feathers from their roots (above) to their tips: on the left a round one, on the right a
+/// long one whose left side is narrow. Colour with alpha, and bumps.
+pub fn feathers() -> [Picture; 2] {
+    const W: usize = 512;
+    const H: usize = 512;
+    let mut high = vec![0.0; W * H];
+    let mut color = Vec::with_capacity(W * H * 4);
+    for (i, height) in high.iter_mut().enumerate() {
+        let long = i % W >= W / 2;
+        let u = ((i % (W / 2)) as f64 + 0.5) / (W / 2) as f64;
+        let v = ((i / W) as f64 + 0.5) / H as f64;
+        // The shaft, and how far beside it one is, 1 at the edge.
+        let (shaft, wide, narrow) = if long {
+            (0.36, 0.62, 0.33)
+        } else {
+            (0.5, 0.48, 0.48)
+        };
+        let d = u - shaft;
+        let (half, steep) = if d < 0.0 { (narrow, 1.0) } else { (wide, 0.8) };
+        let (rise, fall) = if long { (0.10, 0.20) } else { (0.34, 0.42) };
+        let root = (v / rise).clamp(0.0, 1.0);
+        let end = ((1.0 - v) / fall).clamp(0.0, 1.0);
+        let round = (root * (2.0 - root)).sqrt().max(0.12) * (end * (2.0 - end)).sqrt();
+        let x = d.abs() / (half * round).max(1e-6);
+        // Barbs run outwards and towards the tip; here and there they part.
+        let along = v - d.abs() / half * 0.10 * steep;
+        let side = i64::from(d < 0.0) + if long { 2 } else { 0 };
+        let many = if long { 120.0 } else { 64.0 };
+        let barb = (along * many).fract();
+        let nth = (along * many).floor() as i64;
+        let frayed = 0.06 * random([nth, side, 3], 17);
+        let gap = {
+            let n = (along * 9.0).floor() as i64;
+            let at = random([n, side, 5], 17);
+            let off = ((along * 9.0).fract() - at).abs();
+            let deep = random([n, side, 7], 17);
+            if deep > 0.55 && off < 0.05 * (x - 0.45).max(0.0) * 2.0 {
+                0.0
+            } else {
+                1.0
+            }
+        };
+        let quill = (1.0 - (d.abs() / (0.016 * (1.25 - v))).powi(2))
+            .max(0.0)
+            .sqrt();
+        let solid = if x < 1.0 - frayed { gap } else { 0.0 };
+        let line = 0.5 - 0.5 * (TAU * barb).cos();
+        *height = f64::max(0.35 * line + 0.25 * (1.0 - x.min(1.0)), 1.6 * quill);
+        let down = 1.0 - 0.16 * step(0.35, 0.0, v);
+        let edge = 0.20 * step(0.62, 0.95, x);
+        let tone = (0.66 + edge + 0.16 * line + 0.05 * random([nth, side, 9], 17)) * down;
+        let tone = tone + (1.0 - tone) * 0.55 * quill;
+        color.extend([srgb(tone); 3]);
+        color.push(byte(f64::max(
+            solid,
+            f64::from(u8::from(quill > 0.3 && v < 0.97)),
+        )));
+    }
+    let bumps = bumps(&high, W, 0.55, 0.55);
     let of = |channels, bytes| Picture {
         wide: W as u32,
         channels,

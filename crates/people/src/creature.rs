@@ -16,6 +16,10 @@ use engine3d_geometry::Mesh;
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use std::f64::consts::{PI, TAU};
 
+#[path = "plumes.rs"]
+mod plumes;
+pub use plumes::Plumage;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eye {
     Round,
@@ -70,8 +74,21 @@ pub struct Spec {
     /// 0 folded, 1 spread.
     pub wings_open: f64,
     pub cover: Option<Cover>,
-    /// How long fur is.
+    /// How long fur and feathers are.
     pub fur: f64,
+    pub plumage: Option<Plumage>,
+    /// Wings with feathers and not with skin.
+    pub quills: bool,
+    /// Length of the beak; with one there are no muzzle and teeth.
+    pub beak: f64,
+    /// Length of the long feathers of the tail.
+    pub fan: f64,
+    pub fan_color: Color,
+    pub beak_color: Color,
+    /// Of head and neck.
+    pub head_color: Option<Color>,
+    /// Of the lower legs of one with feathers.
+    pub leg_color: Option<Color>,
     pub color: Color,
     pub belly: Color,
     pub second: Color,
@@ -326,7 +343,33 @@ pub fn creature(s: &Spec) -> (Animal, Vec<Apart>) {
     });
     let size = s.height / top;
     let apart = own(&mut m, s, size);
-    let wings = wings(&mut m, &plan);
+    let mut plumes = plumes::Plumes::default();
+    let wings = if s.quills {
+        plumes::wings(&mut plumes, &mut m, &plan);
+        Graft::default()
+    } else {
+        wings(&mut m, &plan)
+    };
+    if s.fan > 0.0 {
+        // At the end of a short tail, or right behind the hips.
+        let last = line.len() - 1;
+        let i = if s.tail > 0.0 { last - 1 } else { last };
+        let (l, before) = (&line[i], &line[i - 2]);
+        let way = (l.at - before.at).normalize_or(DVec3::NEG_Z);
+        let way = (way * 0.15 - plan.dir - DVec3::Y * 0.08).normalize();
+        let up = (plan.back - way * plan.back.dot(way)).normalize_or(DVec3::Y);
+        let at = if s.tail > 0.0 {
+            line[last - (last / 6).min(LINKS)].at
+        } else {
+            l.at - plan.dir * 0.5 * l.r
+        };
+        let r = if s.tail > 0.0 { 0.35 } else { 0.5 } * wide[1];
+        // Not so steep that it would drag on the ground.
+        let steepest = (0.10 - at.y) / (0.85 * s.fan);
+        let way = on(0.0, way.y.max(steepest.min(0.2)), way.z).normalize();
+        let up = (up - way * up.dot(way)).normalize_or(DVec3::Y);
+        plumes::fan(&mut plumes, s, (at, way, up, r), l.joint);
+    }
 
     let longest = line.last().map_or(0.0, |l| l.along).max(1.0);
     let detail = (longest * 75.0).clamp(170.0, 340.0) as u32;
@@ -338,6 +381,34 @@ pub fn creature(s: &Spec) -> (Animal, Vec<Apart>) {
     color(&mut mesh, s, &line);
     let points = mesh.positions.iter();
     let mut weights: Vec<Weights> = points.map(|p| m.weights(DVec3::from_array(*p))).collect();
+    if let Some(c) = s.head_color {
+        plumes::tint(&mut mesh, &m, &weights, c, |j| {
+            ["head", "jaw", "neck_2"].contains(&j)
+        });
+    }
+    if let Some(c) = s.leg_color {
+        let low: &[&str] = if s.plumage == Some(Plumage::Front) {
+            &["elbow", "wrist", "paw"]
+        } else {
+            &[
+                "knee", "foot", "toe", "hock", "elbow", "wrist", "paw", "leg",
+            ]
+        };
+        plumes::tint(&mut mesh, &m, &weights, c, |j| {
+            low.iter().any(|n| j.starts_with(n))
+        });
+    }
+    if let Some(of) = s.plumage {
+        let beak = (from(0.95 * k, -0.25 * k, 0.0), 0.36 * k * s.beak.min(1.0));
+        plumes::coat(
+            &mut plumes,
+            (&m, s, of),
+            (&mesh, &weights),
+            (ahead, dir),
+            (&gazes, beak),
+        );
+    }
+    plumes::beak(&mut m, s, k, &from, (head, jaw));
     if let Some(cloth) = s.suit {
         dress(&mut mesh, &m, &weights, cloth);
     }
@@ -353,8 +424,10 @@ pub fn creature(s: &Spec) -> (Animal, Vec<Apart>) {
             let eye = step(1.25, 2.4, eye.fold(f64::INFINITY, f64::min));
             eye * step(0.8, 2.0, (nose - p).length() / b.muzzle_r[1])
         };
-        let bare =
-            |j: &super::Joint| s.suit.is_some() && !BARE.iter().any(|b| j.name.starts_with(b));
+        let bare = |j: &super::Joint| {
+            let dressed = s.suit.is_some() && !BARE.iter().any(|b| j.name.starts_with(b));
+            dressed || s.plumage.is_some_and(|of| plumes::covers(&j.name, of))
+        };
         let pelt = super::Pelt {
             locks: 24000,
             wide: 2.2,
@@ -390,7 +463,7 @@ pub fn creature(s: &Spec) -> (Animal, Vec<Apart>) {
     };
     let mut inner = Sheet::default();
     if !mesh.faces.is_empty() {
-        if s.legs <= 4 {
+        if s.legs <= 4 && s.beak <= 0.0 {
             let sides = lips.cut(&mut mesh, &mut weights);
             inner = lips.inside(&sides, |p| field(&m.clay, p));
             mouth(&mut m, &b, &lips, &smile, &sides);
@@ -464,6 +537,7 @@ pub fn creature(s: &Spec) -> (Animal, Vec<Apart>) {
             ..plain("fur", hair.mesh("fur"), 0.75)
         });
     }
+    parts.extend(plumes.part("feathers"));
     if !inner.faces.is_empty() {
         parts.push(plain("mouth", inner.mesh("mouth"), 0.4));
     }
@@ -687,7 +761,11 @@ fn skull(m: &mut Model, b: &Build, s: &Spec, from: super::From, head: usize) -> 
 fn gazes(m: &Model, b: &Build, s: &Spec, from: super::From) -> Vec<Gaze> {
     let k = b.skull;
     let o = from(0.0, 0.0, 0.0);
-    let long = step(0.2, 1.2, s.muzzle);
+    // Hunted ones and hunters by day look sideways as well, an owl ahead.
+    let long = match s.beak > 0.0 {
+        true => step(1.6, 1.1, s.head) * 0.8,
+        false => step(0.2, 1.2, s.muzzle),
+    };
     let mut out = Vec::new();
     let mut put = |to: DVec3, way: DVec3, r: f64, slant: f64| {
         let at = m.surface(o, to);
@@ -898,7 +976,8 @@ fn stand(m: &mut Model, p: &Plan) {
     let bent = 1.0 - u;
     let h = p.hips.0;
     for (x, of) in sides() {
-        let out = p.wide[1] * 0.62 * x;
+        let bird = s.plumage == Some(Plumage::Whole) && s.beak > 0.0;
+        let out = p.wide[1] * if bird { 0.50 } else { 0.62 } * x;
         let hip = on(out, h.y - 0.02, h.z);
         let knee = on(out * 1.05, h.y * 0.53, h.z + 0.04 + 0.17 * bent);
         let ankle = on(
@@ -912,8 +991,11 @@ fn stand(m: &mut Model, p: &Plan) {
         let low = m.joint(format!("knee_{of}"), Some(top), knee);
         let foot_of = m.joint(format!("foot_{of}"), Some(low), ankle);
         let toe = m.joint(format!("toe_{of}"), Some(foot_of), ball);
-        m.put(Form::Limb(hip, 0.165 * r, knee, 0.088 * r), 0.09, top);
+        let thigh = if bird { 0.13 } else { 0.165 };
+        m.put(Form::Limb(hip, thigh * r, knee, 0.088 * r), 0.09, top);
         let calf = knee.lerp(ankle, 0.3) - DVec3::Z * 0.02;
+        // Nothing but skin and bone below the knee of a bird.
+        let r = if bird { 0.55 * r } else { r };
         m.put(Form::Limb(knee, 0.086 * r, calf, 0.085 * r), 0.03, low);
         chain(m, 0.03);
         m.put(Form::Limb(calf, 0.085 * r, ankle, 0.052 * r), 0.03, low);
@@ -925,6 +1007,16 @@ fn stand(m: &mut Model, p: &Plan) {
         );
         chain(m, 0.02);
         foot(m, s, toe, ball, 0.068 * r, DVec3::Z);
+        if bird {
+            // One toe points backwards, all are long.
+            let pad = on(ball.x, 0.06 * r, ball.z);
+            for a in [0.0, 0.52, -0.52, PI] {
+                let way = on(a.sin(), 0.0, a.cos());
+                let tip = pad + way * r * if a == PI { 0.20 } else { 0.30 };
+                m.put(Form::Limb(pad, 0.05 * r, tip, 0.036 * r), 0.02, toe);
+                claw(m, s, tip, way, 0.032 * r, toe);
+            }
+        }
     }
 }
 
@@ -1426,7 +1518,8 @@ fn color(mesh: &mut Mesh, s: &Spec, line: &[Place]) {
             }
             let share = step(0.25, 0.62, under) * trunk;
             let gap = (a / 0.085).rem_euclid(1.0);
-            let plates = 1.0 - 0.30 * step(0.16, 0.0, gap.min(1.0 - gap)) * step(0.5, 1.0, share);
+            let lines = if s.plumage.is_some() { 0.0 } else { 0.30 };
+            let plates = 1.0 - lines * step(0.16, 0.0, gap.min(1.0 - gap)) * step(0.5, 1.0, share);
             c = c.lerp(belly * plates as f32, share as f32);
             c *= 1.0 + 0.10 * noise(p * 11.0, s.seed.wrapping_add(8), None) as f32;
             // What has a colour of its own keeps it.
@@ -1448,6 +1541,9 @@ pub enum Start {
     Troll,
     Spider,
     Serpent,
+    Bird,
+    Owl,
+    Griffin,
 }
 
 impl Spec {
@@ -1483,6 +1579,14 @@ impl Spec {
             wings: 1.2,
             wings_open: 0.6,
             fur: 1.0,
+            plumage: None,
+            quills: false,
+            beak: 0.0,
+            fan: 0.0,
+            fan_color: [0.10, 0.055, 0.03],
+            beak_color: [0.62, 0.36, 0.04],
+            head_color: None,
+            leg_color: None,
             cover: Some(Cover::Scales),
             color: [0.20, 0.035, 0.022],
             belly: [0.50, 0.30, 0.13],
@@ -1645,6 +1749,101 @@ impl Spec {
                 second: [0.30, 0.12, 0.03],
                 stripes: 0.8,
                 eye_color: [0.01, 0.004, 0.004],
+                ..dragon
+            },
+            Start::Bird => Self {
+                height: 0.8,
+                legs: 2,
+                upright: 0.34,
+                leg: 0.62,
+                body: 0.72,
+                bulk: 0.95,
+                rump: 0.86,
+                neck: 0.42,
+                neck_deg: 62.0,
+                tail: 0.16,
+                head: 0.95,
+                muzzle: 0.0,
+                jaws: 0.62,
+                brow: 0.9,
+                eye: 0.95,
+                pupil: Eye::Round,
+                teeth: 0.0,
+                horns: 0,
+                spikes: 0.0,
+                claws: 1.0,
+                wings: 1.0,
+                wings_open: 0.0,
+                cover: None,
+                plumage: Some(Plumage::Whole),
+                quills: true,
+                beak: 1.0,
+                fan: 0.9,
+                color: [0.085, 0.045, 0.022],
+                belly: [0.16, 0.09, 0.045],
+                second: [0.018, 0.011, 0.007],
+                wing_color: [0.12, 0.066, 0.033],
+                fan_color: [0.10, 0.055, 0.028],
+                leg_color: Some([0.62, 0.38, 0.06]),
+                eye_color: [0.72, 0.42, 0.05],
+                horn_color: [0.06, 0.05, 0.045],
+                ..dragon
+            },
+            Start::Owl => Self {
+                height: 0.45,
+                upright: 0.72,
+                leg: 0.45,
+                body: 0.78,
+                bulk: 1.05,
+                neck: 0.10,
+                head: 1.75,
+                brow: 0.35,
+                eye: 1.5,
+                beak: 0.5,
+                wings: 0.70,
+                fan: 0.55,
+                color: [0.30, 0.19, 0.10],
+                belly: [0.62, 0.52, 0.38],
+                second: [0.06, 0.035, 0.02],
+                wing_color: [0.27, 0.17, 0.09],
+                fan_color: [0.27, 0.17, 0.09],
+                leg_color: Some([0.50, 0.42, 0.30]),
+                spots: 0.05,
+                stripes: 0.8,
+                eye_color: [0.85, 0.42, 0.02],
+                beak_color: [0.10, 0.085, 0.07],
+                ..Self::of(Start::Bird)
+            },
+            Start::Griffin => Self {
+                height: 2.1,
+                legs: 4,
+                body: 1.05,
+                neck: 0.85,
+                neck_deg: 66.0,
+                tail: 1.0,
+                head: 1.15,
+                muzzle: 0.0,
+                jaws: 0.62,
+                brow: 1.0,
+                teeth: 0.0,
+                ears: 0.9,
+                horns: 0,
+                spikes: 0.0,
+                pupil: Eye::Round,
+                wings: 1.35,
+                wings_open: 0.0,
+                cover: Some(Cover::Fur),
+                fur: 0.8,
+                plumage: Some(Plumage::Front),
+                quills: true,
+                beak: 1.05,
+                color: [0.36, 0.21, 0.085],
+                belly: [0.52, 0.36, 0.18],
+                second: [0.03, 0.018, 0.01],
+                head_color: Some([0.62, 0.50, 0.34]),
+                wing_color: [0.20, 0.11, 0.05],
+                leg_color: Some([0.55, 0.34, 0.06]),
+                horn_color: [0.05, 0.045, 0.04],
                 ..dragon
             },
             Start::Serpent => Self {
