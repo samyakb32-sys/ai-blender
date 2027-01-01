@@ -77,6 +77,22 @@ impl Moves {
         (i - 1, i, (ticks - a as f64) / (b - a) as f64)
     }
 
+    /// How many points move from each key to the next, if what moves mostly stays where it then
+    /// is (tracks in snow): files are small with only those steps in them.
+    pub fn stays(&self) -> Option<usize> {
+        if !self.skins.is_empty() {
+            return None;
+        }
+        let first = &self.keys.first()?.1;
+        let count =
+            |a: &[[f32; 3]], b: &[[f32; 3]]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let steps: usize = (self.keys.windows(2))
+            .map(|w| count(&w[0].1, &w[1].1))
+            .sum();
+        let whole: usize = self.keys.iter().map(|k| count(first, &k.1)).sum();
+        (steps * 3 < whole).then_some(steps)
+    }
+
     pub fn at(&self, ticks: f64) -> Vec<[f64; 3]> {
         let (a, b, t) = self.around(ticks);
         let (a, b) = (&self.keys[a].1, &self.keys[b].1);

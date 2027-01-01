@@ -351,10 +351,15 @@ fn wheels(
 
 /// The ground below a point, looking down from this height (or from the sky).
 pub(super) fn ground(on: &Bvh, x: f64, z: f64, from: Option<f64>) -> Option<f64> {
-    let look = |from: f64| {
+    let down = |x: f64, from: f64, z: f64| {
         let org = DVec3::new(x, from, z).as_vec3();
         on.trace(org, Vec3::NEG_Y, f32::MAX, false, |_| true)
             .map(|h| f64::from(org.y) - f64::from(h.t))
+    };
+    // Exactly along the side of a triangle it may slip through between two of them.
+    let look = |from: f64| {
+        let by = 2e-5 * x.abs().max(z.abs()).max(1.0);
+        down(x, from, z).or_else(|| down(x + by, from, z + 0.7 * by))
     };
     match from {
         Some(y) => look(y),

@@ -30,7 +30,11 @@ impl Below {
                 continue;
             };
             let world = pose.world[id];
-            let points: Vec<DVec3> = (mesh.mesh.positions.iter())
+            let now = match (&mesh.moves, pose.ticks) {
+                (Some(m), Some(t)) if m.skins.is_empty() => Some(m.at(t)),
+                _ => scene.shaped_points(id, pose.ticks),
+            };
+            let points: Vec<DVec3> = (now.as_ref().unwrap_or(&mesh.mesh.positions).iter())
                 .map(|q| world.transform_point3(DVec3::from_array(*q)))
                 .collect();
             for t in triangles(&mesh.mesh) {

@@ -41,6 +41,7 @@ pub mod subdivide;
 pub mod surf;
 pub mod sweep;
 pub mod text;
+pub mod tread;
 pub mod tree;
 mod triangulate;
 pub mod unwrap;

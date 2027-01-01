@@ -11638,6 +11638,98 @@
         },
         {
           "additionalProperties": false,
+          "description": "Ground that remembers what went over it: footprints, paw prints, tyre tracks, the furrow of\na ball, the hole where something fell. Have everything move first, then this.\n\n`snow`, `sand` and `mud` lie `depth` thick on the node `on`: whatever walks or rolls on it\nsinks in down to the firm ground, and what it presses away comes up beside. The node gets\nthe new mesh `id`, finer where something goes, which changes as it does. `wet` and `paint`\nleave the ground as it is and make a node `id` with the prints.",
+          "properties": {
+            "by": {
+              "$ref": "#/$defs/Names",
+              "description": "What leaves tracks: people, animals, cars, balls, with all that belongs to them."
+            },
+            "color": {
+              "description": "Linear colour of the material made.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "depth": {
+              "description": "How thick it lies, metres. Default: snow 0.07, sand 0.035, mud 0.05. In\ndeep snow (0.2) feet plough furrows. Not for `wet`, `paint`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fine": {
+              "description": "Size of the finest triangles, metres. Default 0.015, larger for long tracks.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame. Default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/TrackKind"
+            },
+            "material": {
+              "description": "For the prints of `wet` and `paint`, or for ground that has none yet. Default: one of its\nown, `{id}_mat`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "The node that is the ground: a plane, a floor, a `mesh.terrain`.",
+              "type": "string"
+            },
+            "op": {
+              "const": "ground.tracks",
+              "type": "string"
+            },
+            "rim": {
+              "description": "How much of what is pressed away comes up at the edges, 0 to 1. Default: snow 0.3,\nsand 0.7, mud 0.6.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame. Default: when everything has stopped moving.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "on",
+            "by",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Ready-made furniture, vehicles and buildings, on the ground and facing +Z. Makes a group\n`id` with parts `{id}_wood`, `{id}_cloth` ... and materials `{id}_wood_mat` ... that\n`material.update` changes. What moves is a node of its own: wheels (`{id}_wheel_fl`, for\n`node.move`), doors and drawers (`track.set`). The answer's note names them.",
           "properties": {
             "at": {
@@ -17432,6 +17524,29 @@
         "boundary_edges"
       ],
       "type": "object"
+    },
+    "TrackKind": {
+      "description": "What the ground is, or what is left on it.",
+      "oneOf": [
+        {
+          "enum": [
+            "snow",
+            "sand",
+            "mud"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "wet",
+          "description": "Wet prints on a dry floor.",
+          "type": "string"
+        },
+        {
+          "const": "paint",
+          "description": "Coloured prints on a floor: paint, mud carried indoors.",
+          "type": "string"
+        }
+      ]
     },
     "TrackLength": {
       "additionalProperties": false,

@@ -327,6 +327,11 @@ pub fn export(
 
     let text = std::mem::take(&mut w.o.text);
     let mut warnings = g.warnings.clone();
+    if w.moved > 9_000_000 {
+        warnings.push(
+            "USD keeps every point of what changes its shape for each frame, which makes this file large; GLB and FBX keep only what changes".to_string(),
+        );
+    }
     let pictures: Vec<(String, Vec<u8>)> = images
         .into_iter()
         .zip(&doc.images)
@@ -442,6 +447,23 @@ pub(crate) fn zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, ErrorInfo> {
 /// Mesh faces that are drawn.
 fn faces(mesh: &Mesh) -> impl Iterator<Item = &engine3d_geometry::Face> {
     mesh.faces.iter().filter(|f| f.indices.len() >= 3)
+}
+
+/// The normal of each point, if all corners there have the same one.
+fn per_point(mesh: &Mesh, corners: &[[f32; 3]]) -> Option<Vec<[f32; 3]>> {
+    let mut all: Vec<Option<[f32; 3]>> = vec![None; mesh.positions.len()];
+    let at = faces(mesh).flat_map(|f| f.indices.iter());
+    for (i, n) in at.zip(corners) {
+        let has = all.get_mut(*i as usize)?.get_or_insert(*n);
+        if has.iter().zip(n).any(|(a, b)| (a - b).abs() > 1e-4) {
+            return None;
+        }
+    }
+    Some(
+        all.into_iter()
+            .map(|n| n.unwrap_or([0.0, 1.0, 0.0]))
+            .collect(),
+    )
 }
 
 fn extent(points: &[[f64; 3]]) -> String {
@@ -738,6 +760,9 @@ impl Writer<'_> {
             let liquid = !moves.skins.is_empty();
             let mut lines: [Vec<(f64, String)>; 5] = Default::default();
             let normal = "normal3f[] normals";
+            // One normal for each point says it all where nothing has sharp edges.
+            let mut shapes = moves.keys.iter().filter_map(|k| p.asset.at(k.0 as f64));
+            let smooth = shapes.all(|s| per_point(&s.mesh, &normals(&s.mesh)).is_some());
             for k in &moves.keys {
                 let Some(now) = p.asset.at(k.0 as f64) else {
                     continue;
@@ -745,7 +770,9 @@ impl Writer<'_> {
                 let t = self.code(k.0 as f64 / engine3d_scene::TICKS_PER_FRAME as f64 / self.rate);
                 let now = &*now.mesh;
                 lines[0].push((t, points(&now.positions)));
-                lines[1].push((t, flat(&normals(now))));
+                let corners_n = normals(now);
+                let few = smooth.then(|| per_point(now, &corners_n)).flatten();
+                lines[1].push((t, flat(few.as_ref().unwrap_or(&corners_n))));
                 lines[2].push((t, extent(&now.positions)));
                 if liquid {
                     lines[3].push((t, counts(now)));
@@ -753,7 +780,8 @@ impl Writer<'_> {
                 }
             }
             self.o.open("normal3f[] normals (");
-            self.o.line("interpolation = \"faceVarying\"");
+            let how = if smooth { "vertex" } else { "faceVarying" };
+            self.o.line(format_args!("interpolation = \"{how}\""));
             self.o.close(")");
             for (name, keys) in ["point3f[] points", normal, "float3[] extent"]
                 .iter()

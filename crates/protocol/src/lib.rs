@@ -192,6 +192,8 @@ pub enum Op {
     DrawingCreate(DrawingCreate),
     #[serde(rename = "grass.create")]
     GrassCreate(GrassCreate),
+    #[serde(rename = "ground.tracks")]
+    GroundTracks(GroundTracks),
     #[serde(rename = "model.create")]
     ModelCreate(ModelCreate),
     #[serde(rename = "house.create")]
@@ -341,6 +343,7 @@ impl Op {
             Op::ModelSvg(_) => "model.svg",
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
+            Op::GroundTracks(_) => "ground.tracks",
             Op::ModelCreate(_) => "model.create",
             Op::HouseCreate(_) => "house.create",
             Op::CityCreate(_) => "city.create",
@@ -5088,6 +5091,61 @@ pub struct DrawingCreate {
     pub redraw_to: Option<i64>,
 }
 
+/// What the ground is, or what is left on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    Snow,
+    Sand,
+    Mud,
+    /// Wet prints on a dry floor.
+    Wet,
+    /// Coloured prints on a floor: paint, mud carried indoors.
+    Paint,
+}
+
+/// Ground that remembers what went over it: footprints, paw prints, tyre tracks, the furrow of
+/// a ball, the hole where something fell. Have everything move first, then this.
+///
+/// `snow`, `sand` and `mud` lie `depth` thick on the node `on`: whatever walks or rolls on it
+/// sinks in down to the firm ground, and what it presses away comes up beside. The node gets
+/// the new mesh `id`, finer where something goes, which changes as it does. `wet` and `paint`
+/// leave the ground as it is and make a node `id` with the prints.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroundTracks {
+    pub id: String,
+    /// The node that is the ground: a plane, a floor, a `mesh.terrain`.
+    pub on: String,
+    /// What leaves tracks: people, animals, cars, balls, with all that belongs to them.
+    pub by: Names,
+    pub kind: TrackKind,
+    /// First frame. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame. Default: when everything has stopped moving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// How thick it lies, metres. Default: snow 0.07, sand 0.035, mud 0.05. In
+    /// deep snow (0.2) feet plough furrows. Not for `wet`, `paint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// How much of what is pressed away comes up at the edges, 0 to 1. Default: snow 0.3,
+    /// sand 0.7, mud 0.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim: Option<f64>,
+    /// Size of the finest triangles, metres. Default 0.015, larger for long tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fine: Option<f64>,
+    /// For the prints of `wet` and `paint`, or for ground that has none yet. Default: one of its
+    /// own, `{id}_mat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// Linear colour of the material made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+}
+
 /// A meadow: grass and flowers on the ground, thick near a camera and ever thinner, with wider
 /// blades, away from it, so that all of it looks full. Makes a node `id`, its mesh `{id}_mesh` and
 /// material `{id}_mat`. It takes the colour of the ground and grows only where that is green, not
@@ -9189,6 +9247,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "drawing.create" => {
             r#"{"op":"drawing.create","id":"note","at":[0,1.2,0],"pen":"chalk","strokes":[{"text":"Hello"},{"points":[[-0.2,-0.1],[0.2,-0.1]],"arrow":true}],"from":0,"to":60}"#
         }
+        "ground.tracks" => {
+            r#"{"op":"ground.tracks","id":"snow","on":"ground","by":"tom","kind":"snow","to":120}"#
+        }
         "grass.create" => {
             r#"{"op":"grass.create","id":"meadow","on":"land","view":"cam","flowers":8,"avoid":["house"]}"#
         }
@@ -9332,6 +9393,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.grass" | "grass" | "grass.add" | "node.grass" | "mesh.lawn" | "lawn.create"
         | "mesh.meadow" | "meadow.create" | "mesh.flowers" | "flowers.create" | "terrain.grass"
         | "ground.cover" => "grass.create",
+        "ground.footprints" | "mesh.footprints" | "node.footprints" | "footprints"
+        | "mesh.tracks" | "ground.snow" | "ground.deform" | "snow.tracks" | "tyre.tracks"
+        | "tire.tracks" | "dynamic.paint" | "node.tracks" | "ground.trail" => "ground.tracks",
         "mesh.fur" | "hair.create" | "node.hair" | "mesh.strands" | "particles.hair"
         | "mesh.fibers" => "mesh.hair",
         "particles.create" | "particles.emit" | "particle.create" | "mesh.sparks" | "mesh.rain"

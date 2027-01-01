@@ -288,7 +288,7 @@ pub fn mesh_terrain(
 }
 
 /// Fine detail of a kind of ground over 10 m; the mesh brings the colour.
-fn ground_look(
+pub(super) fn ground_look(
     scene: &mut Scene,
     cx: &Ctx,
     id: &str,
@@ -348,6 +348,16 @@ fn ground_look(
             "base_color": "0.89*(0.45 + 0.3*big + 0.15*small + 0.25*worn + 0.9*(pits - 0.5))",
             "roughness": "0.88",
             "height": "0.16*big + 0.05*small + 0.12*worn + 0.02*pits",
+        }),
+        // Lumpy, with wet places between.
+        "mud" => json!({
+            "let": {
+                "lumps": "noise(uv*vec3(28,28,1), 4)",
+                "grit": "noise(uv*vec3(170,170,1) + 2, 2)",
+            },
+            "base_color": "1 + 0.7*(lumps - 0.5) + 0.4*(grit - 0.5)",
+            "roughness": "0.35 + 0.5*smoothstep(0.35, 0.6, lumps)",
+            "height": "0.05*lumps + 0.006*grit",
         }),
         "snow" => json!({
             "let": {

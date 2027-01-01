@@ -98,6 +98,8 @@ pub(super) mod swing_ops;
 pub(super) mod thing_ops;
 #[path = "track_ops.rs"]
 pub(super) mod track_ops;
+#[path = "tread_ops.rs"]
+pub(super) mod tread_ops;
 #[path = "tree_ops.rs"]
 pub(super) mod tree_ops;
 #[path = "view_import.rs"]

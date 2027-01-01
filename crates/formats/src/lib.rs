@@ -416,7 +416,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     let mut draw_maps: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     // Moving meshes: one morph target per key, full on at its time, so blending the two
     // around a time is the straight line between them.
-    let mut morphs: BTreeMap<&str, (Vec<i64>, Vec<Value>)> = BTreeMap::new();
+    // Where most stays as it then is, each has only what changed since the last and stays on.
+    let mut morphs: BTreeMap<&str, (Vec<i64>, Vec<Value>, bool)> = BTreeMap::new();
     let mut shaped: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let shown: std::collections::BTreeSet<&str> = (scene.nodes.iter())
         .filter(|(id, _)| scene.effectively_visible(id))
@@ -462,15 +463,25 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 pairs.map(|(a, b)| a - b).collect()
             };
             let mut targets = Vec::with_capacity(times.len());
+            let stays = moves.stays().is_some();
+            let before = b.bin.len();
+            let mut last = (d.positions.clone(), d.normals.clone());
             for t in &times {
                 let shape = asset.at(*t as f64).map(|a| a.mesh.to_draw_mesh());
                 let mut shape = shape.unwrap_or_default();
                 shape.pick(&kept);
-                let p = b.floats(&less(&shape.positions, &d.positions), "VEC3", 3, None, true);
-                let n = b.floats(&less(&shape.normals, &d.normals), "VEC3", 3, None, false);
+                let p = less(&shape.positions, &last.0);
+                let n = less(&shape.normals, &last.1);
+                let (p, n) = if stays {
+                    last = (shape.positions, shape.normals);
+                    (b.offsets(&p, true), b.offsets(&n, false))
+                } else {
+                    let p = b.floats(&p, "VEC3", 3, None, true);
+                    (p, b.floats(&n, "VEC3", 3, None, false))
+                };
                 targets.push(json!({"POSITION": p, "NORMAL": n}));
             }
-            let size = targets.len() * d.positions.len() * 24;
+            let size = b.bin.len() - before;
             if size > 100_000_000 {
                 warnings.push(format!(
                     "mesh '{id}' moves through {} shapes of {} points, {} MB of the file; make it with less detail or fewer frames for a smaller one",
@@ -479,7 +490,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                     size / 1_000_000
                 ));
             }
-            morphs.insert(id, (times, targets));
+            morphs.insert(id, (times, targets, stays));
         }
         if let Some(named) = &asset.shapes {
             let less = |a: &[[f32; 3]], b: &[[f32; 3]]| -> Vec<f32> {
@@ -614,7 +625,7 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                         prim["attributes"]["WEIGHTS_0"] = json!(wa);
                     }
                     let mut made = json!({"name": mesh_id});
-                    if let Some((times, targets)) = morphs.get(mesh_id.as_str()) {
+                    if let Some((times, targets, _)) = morphs.get(mesh_id.as_str()) {
                         prim["targets"] = json!(targets);
                         made["weights"] = json!(vec![0.0; times.len()]);
                         let name =
@@ -941,7 +952,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         let mut weights: BTreeMap<&str, usize> = BTreeMap::new();
         for id in &order {
             let mesh = scene.nodes[*id].mesh.as_deref();
-            let Some((mesh, (times, _))) = mesh.and_then(|m| Some((m, morphs.get(m)?))) else {
+            let Some((mesh, (times, _, stays))) = mesh.and_then(|m| Some((m, morphs.get(m)?)))
+            else {
                 continue;
             };
             if nodes[node_index[id]].get("mesh").is_none() {
@@ -954,7 +966,9 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                     .collect();
                 let n = times.len();
                 let on: Vec<f32> = (0..n * n)
-                    .map(|i| f32::from(u8::from(i / n == i % n)))
+                    .map(|i| (i / n, i % n))
+                    .map(|(at, k)| at == k || (*stays && k < at))
+                    .map(|on| f32::from(u8::from(on)))
                     .collect();
                 let input = b.floats(&at, "SCALAR", 1, None, true);
                 let output = b.floats(&on, "SCALAR", 1, None, false);

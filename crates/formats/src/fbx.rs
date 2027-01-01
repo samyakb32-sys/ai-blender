@@ -1061,7 +1061,8 @@ impl Writer<'_> {
                 ));
                 return Ok(Shape { id, channels });
             }
-            self.moved += moves.keys.len() * mesh.positions.len() * 3;
+            let stays = moves.stays();
+            self.moved += stays.unwrap_or(moves.keys.len() * mesh.positions.len()) * 3;
             if self.moved > MOST_MOVED {
                 return Err(ErrorInfo::new(
                     ErrorCode::InvalidValue,
@@ -1073,7 +1074,7 @@ impl Writer<'_> {
                 )
                 .with_hint("Export usdz, which has moving points, bake fewer keys, or set animation to false."));
             }
-            // One shape for each key, on at its time alone.
+            // One shape for each key, on at its time alone; or what it changes, on from then.
             let deformer = self.add("Deformer", &part.id, "Deformer", "BlendShape", {
                 vec![int("Version", 100)]
             });
@@ -1082,16 +1083,24 @@ impl Writer<'_> {
                 |t: i64| self.g.rate.recip() * t as f64 / engine3d_scene::TICKS_PER_FRAME as f64;
             let times: Vec<f64> = moves.keys.iter().map(|k| at(k.0)).collect();
             for (k, (tick, points)) in moves.keys.iter().enumerate() {
-                let by: Vec<[f32; 3]> = points
-                    .iter()
-                    .zip(&mesh.positions)
-                    .map(|(a, b)| [0, 1, 2].map(|i| (f64::from(a[i]) - b[i]) as f32))
-                    .collect();
+                let by: Vec<[f32; 3]> = if stays.is_some() && k > 0 {
+                    let last = &moves.keys[k - 1].1;
+                    let pairs = points.iter().zip(last);
+                    pairs.map(|(a, b)| [0, 1, 2].map(|i| a[i] - b[i])).collect()
+                } else {
+                    let pairs = points.iter().zip(&mesh.positions);
+                    pairs
+                        .map(|(a, b)| [0, 1, 2].map(|i| (f64::from(a[i]) - b[i]) as f32))
+                        .collect()
+                };
                 let name = format!("frame {}", tick / engine3d_scene::TICKS_PER_FRAME);
                 let on = f64::from(u8::from(k == 0));
                 let channel = self.shape(deformer, &name, &by, on);
                 let mut keys: Keys = Vec::new();
                 for (j, on) in [(k.wrapping_sub(1), 0.0), (k, 100.0), (k + 1, 0.0)] {
+                    if j > k && stays.is_some() {
+                        break;
+                    }
                     keys.extend(times.get(j).map(|t| (*t, vec![on])));
                 }
                 let name = "DeformPercent";

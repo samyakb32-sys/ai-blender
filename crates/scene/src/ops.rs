@@ -1006,6 +1006,7 @@ pub fn apply_op_with(
         Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
         Op::DrawingCreate(o) => geo::draw_ops::create(scene, &cx, o, ch, assets)?,
         Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
+        Op::GroundTracks(o) => geo::tread_ops::ground_tracks(scene, &cx, o, ch)?,
         Op::ModelCreate(o) => geo::thing_ops::model_create(scene, &cx, o, ch)?,
         Op::HouseCreate(o) => geo::thing_ops::house_create(scene, &cx, o, ch)?,
         Op::CityCreate(o) => geo::city_ops::city_create(scene, &cx, o, ch)?,

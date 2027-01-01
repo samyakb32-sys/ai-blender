@@ -275,7 +275,7 @@ impl<'a> Lines<'a> {
 fn refine(
     m: &mut Mesh,
     free: &mut Vec<bool>,
-    lines: Option<&Lines>,
+    near: Option<&(dyn Fn([DVec3; 3]) -> bool + Sync)>,
     (fine, most): (f64, usize),
     born: &mut Born,
 ) -> Result<(), Trouble> {
@@ -294,7 +294,7 @@ fn refine(
             free[i]
                 && !done[i]
                 && sides(f).into_iter().any(|e| long(e) > fine)
-                && lines.is_none_or(|l| l.touches([0, 1, 2].map(|k| at(f.indices[k]))))
+                && near.is_none_or(|near| near([0, 1, 2].map(|k| at(f.indices[k]))))
         });
         for (i, f) in m.faces.iter().enumerate() {
             if !wanted[i] {
@@ -588,6 +588,18 @@ fn relief(w: &Work, p: DVec3, seen: Option<&Seen>) -> f64 {
     }
 }
 
+/// Cuts a mesh of triangles finer where `near` says so: no side there is longer than `fine`.
+/// `free` tells which faces may be cut; `most` is how many there may be.
+pub fn finer(
+    m: &mut Mesh,
+    mut free: Vec<bool>,
+    near: &(dyn Fn([DVec3; 3]) -> bool + Sync),
+    fine: f64,
+    most: usize,
+) -> Result<(), Trouble> {
+    refine(m, &mut free, Some(near), (fine, most), &mut Born::new())
+}
+
 /// Works the strokes into the mesh, or the brush all over it if there are none. `free` tells
 /// which faces may change; `most` is how many triangles there may be.
 pub fn work(
@@ -626,7 +638,9 @@ pub fn work(
         }
     }
     let mut born = Born::new();
-    refine(&mut m, &mut open, lines, (w.fine, most), &mut born)?;
+    let touched = lines.map(|l| |t: [DVec3; 3]| l.touches(t));
+    let touched = (touched.as_ref()).map(|t| t as &(dyn Fn([DVec3; 3]) -> bool + Sync));
+    refine(&mut m, &mut open, touched, (w.fine, most), &mut born)?;
     // Once more, on what is rounder now.
     let spots = match paths {
         Some(paths) => Some(lay(&m, paths, w, f64::INFINITY)?),

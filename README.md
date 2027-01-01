@@ -2090,6 +2090,34 @@ other on four processor cores that were busy with other work too). Bounced light
 Not there yet: cloth that pushes other things.
 A falling node cannot be driven by a constraint.
 
+#### Footprints, paw prints and tyre tracks
+
+![Footprints of a man and a dog in snow, and the trail of a lizard over a dune](docs/images/tracks.jpg)
+*[`examples/tracks.jsonl`](examples/tracks.jsonl): `character.move`, then one `ground.tracks`*
+
+`ground.tracks` makes ground that remembers what went over it. Have everything move first, then:
+
+```json
+{"op": "ground.tracks", "id": "snow", "on": "ground", "by": ["tom", "dog"], "kind": "snow"}
+```
+
+- `kind`: `snow`, `sand` and `mud` lie `depth` thick (0.07, 0.035, 0.05 m) on the node `on`, a
+  plane, a floor or a `mesh.terrain`. Feet, paws, wheels, bellies, tails, balls and fallen things
+  press it down to the firm ground, what they push away comes up beside (`rim`), and sand slides
+  back where it is too steep. In deep snow (0.2) feet plough furrows.
+- `wet` and `paint` leave prints on a dry floor: a node of its own, `id`.
+- The tracks appear as they are made, so they are right in every frame of a film. `from` and `to`
+  are found by themselves.
+- Ground without a material gets the grain of its kind; `color` changes its colour.
+- `fine` is the size of the triangles where something goes (0.015 m; paws on a floor 0.005).
+  Elsewhere the ground stays as coarse as it is.
+- Files have the tracks too. GLB, FBX and web pages keep only what changes from moment to moment:
+  3 m of a lizard's trail over a large dune is 21 MB. USD has to keep the whole ground each time
+  and gets large: 238 MB there (said in a warning).
+
+Not done: prints of wheels have no tread pattern, prints do not dry or melt, and who walks
+there later (made after the tracks) walks on top of the snow.
+
 #### Going limp: people, animals and creatures that fall
 
 ![A man walks to the top of a flight of stairs, goes limp and tumbles down to the ground](docs/images/limp.gif)
@@ -2930,7 +2958,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
