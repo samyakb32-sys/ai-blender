@@ -479,8 +479,12 @@
           ]
         },
         "to": {
+          "description": "Default: as long as anything in the scene moves.",
           "format": "int64",
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "turn": {
           "description": "Goes round with it as it turns, so that it stays behind a runner or a car. Default false.",
@@ -491,8 +495,7 @@
         }
       },
       "required": [
-        "node",
-        "to"
+        "node"
       ],
       "type": "object"
     },
@@ -1928,6 +1931,17 @@
         }
       },
       "type": "object"
+    },
+    "FollowArg": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/CameraFollow"
+        }
+      ],
+      "description": "Schema only: the name of a node or the full object."
     },
     "Formula": {
       "anyOf": [
@@ -14826,12 +14840,13 @@
             "follow": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/CameraFollow"
+                  "$ref": "#/$defs/FollowArg"
                 },
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Just the name of a node goes along with it as long as it moves."
             },
             "keys": {
               "items": {

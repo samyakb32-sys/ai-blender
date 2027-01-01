@@ -2516,7 +2516,7 @@ keyframes take them. They are not pushed back.
 - `camera.move` gives a camera keys (`frame`, `eye`, `target`, `vertical_fov_deg`) which it passes
   smoothly, or an `orbit` round its target: `{"orbit":{"to":90}}` is a turntable. It goes into GLB
   files, and `constraint.look_at` can still aim it.
-- `"follow":{"node":"ida","to":200}` takes the camera along with a node or a person: point it
+- `"follow":"ida"` takes the camera along with a node or a person as long as anything moves, `{"node":"ida","to":200}` up to a frame: point it
   with `camera.look_at` at where they are at frame `from` (default 0), and it keeps that view.
   `turn` stays behind their back as they turn; `smooth` (default 0.5 s) evens out steps and jolts,
   without lagging behind. Send it after the motion. It does not avoid walls.

@@ -411,3 +411,27 @@ fn mistakes_are_named() {
     );
     assert_eq!(v["error"]["path"], "/ops/0/steps/2/speed", "{v}");
 }
+
+#[test]
+fn a_camera_goes_along_by_name_alone() {
+    let rt = Runtime::new(Config::default());
+    let keys = |follow: Value| {
+        let v = run(
+            &rt,
+            json!([{"op":"mesh.box","id":"m"},{"op":"node.create","id":"n","mesh":"m"},
+              {"op":"node.move","id":"n","path":[[0,0,0],[0,0,9]],"to":60},
+              {"op":"camera.look_at","id":"cam","eye":[3,1,0],"target":[0,0,0]},
+              {"op":"camera.move","camera":"cam","follow":follow},
+              {"op":"node.delete","id":"n"},{"op":"mesh.delete","id":"m"}]),
+            json!([]),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        v["scene_hash"].clone()
+    };
+    // As long as it moves, which is until frame 60.
+    assert_eq!(keys(json!("n")), keys(json!({"node":"n","to":60})));
+    assert_ne!(keys(json!("n")), keys(json!({"node":"n","to":30})));
+    let op = json!({"op":"camera.move","camera":"cam","follow":"nobody"});
+    let v = run(&rt, json!([op]), json!([]));
+    assert_eq!(v["error"]["path"], "/ops/0/follow/node", "{v}");
+}

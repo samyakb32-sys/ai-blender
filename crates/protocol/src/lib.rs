@@ -4473,7 +4473,9 @@ pub struct CameraFollow {
     /// Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<i64>,
-    pub to: i64,
+    /// Default: as long as anything in the scene moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
     /// Goes round with it as it turns, so that it stays behind a runner or a car. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<bool>,
@@ -4493,7 +4495,13 @@ pub struct CameraMove {
     pub keys: Vec<CameraKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbit: Option<CameraOrbit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Just the name of a node goes along with it as long as it moves.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient::follow"
+    )]
+    #[schemars(with = "Option<lenient::FollowArg>")]
     pub follow: Option<CameraFollow>,
     /// Straight and even between the keys. Default false: smooth, starting and ending gently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7085,7 +7093,7 @@ pub struct HistoryStep {}
 /// Shorthands agents commonly write, accepted alongside the canonical forms. Requests
 /// still serialise to the canonical form, so logs and replays stay uniform.
 mod lenient {
-    use super::Operand;
+    use super::{CameraFollow, Operand};
     use schemars::JsonSchema;
     use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
     use serde::Deserialize;
@@ -7107,6 +7115,41 @@ mod lenient {
     pub enum KeyArg {
         Pair(i64, Vec<f64>),
         Object { frame: i64, value: Vec<f64> },
+    }
+
+    /// Schema only: the name of a node or the full object.
+    #[allow(dead_code)]
+    #[derive(JsonSchema)]
+    #[serde(untagged)]
+    pub enum FollowArg {
+        Node(String),
+        Full(CameraFollow),
+    }
+
+    pub fn follow<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CameraFollow>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<CameraFollow>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("the ID of a node or {\"node\": ID, \"to\": frame, ...}")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(CameraFollow {
+                    node: v.to_owned(),
+                    from: None,
+                    to: None,
+                    turn: None,
+                    smooth: None,
+                }))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                CameraFollow::deserialize(de::value::MapAccessDeserializer::new(map)).map(Some)
+            }
+        }
+        d.deserialize_any(V)
     }
 
     struct OperandVisitor;

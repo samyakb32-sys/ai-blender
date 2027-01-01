@@ -58,14 +58,17 @@ pub fn keys(
 ) -> Result<Vec<CameraKey>, ErrorInfo> {
     require(scene, cx, "follow/node", &f.node, Kind::Node)?;
     let from = f.from.unwrap_or(0);
-    let long =
-        f.to.checked_sub(from)
-            .filter(|n| (1..=MAX_FRAMES).contains(n) && from.unsigned_abs() <= 1_000_000);
+    let to = f.to.unwrap_or_else(|| {
+        let tracks = scene.tracks.values().chain(scene.shape_tracks.values());
+        let last = tracks.filter_map(|t| t.keys.last().map(|k| k.0)).max();
+        let last = last.unwrap_or(0).div_euclid(TICKS_PER_FRAME);
+        last.clamp(from.saturating_add(1), from.saturating_add(MAX_FRAMES))
+    });
+    let long = to
+        .checked_sub(from)
+        .filter(|n| (1..=MAX_FRAMES).contains(n) && from.unsigned_abs() <= 1_000_000);
     let Some(long) = long else {
-        let m = format!(
-            "to must be 1 to {MAX_FRAMES} frames after from ({from}), got {}",
-            f.to
-        );
+        let m = format!("to must be 1 to {MAX_FRAMES} frames after from ({from}), got {to}");
         return Err(invalid(cx, "follow/to", &o.camera, m));
     };
     let calm = ranged(cx, "follow/smooth", f.smooth.unwrap_or(0.5), 5.0, &o.camera)?;
@@ -102,8 +105,8 @@ pub fn keys(
     }
     if at.windows(2).all(|w| w[0] == w[1]) && turned.windows(2).all(|w| w[0] == w[1]) {
         ch.warnings.push(format!(
-            "camera.move: '{}' stands still from frame {from} to {}, so the camera does too; give it its motion first",
-            f.node, f.to
+            "camera.move: '{}' stands still from frame {from} to {to}, so the camera does too; give it its motion first",
+            f.node
         ));
     }
     let start = more as usize;
