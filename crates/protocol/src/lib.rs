@@ -224,6 +224,8 @@ pub enum Op {
     JointsSwing(JointsSwing),
     #[serde(rename = "character.hold")]
     CharacterHold(CharacterHold),
+    #[serde(rename = "character.ride")]
+    CharacterRide(CharacterRide),
     #[serde(rename = "camera.move")]
     CameraMove(CameraMove),
     #[serde(rename = "camera.track")]
@@ -367,6 +369,7 @@ impl Op {
             Op::CharacterPlay(_) => "character.play",
             Op::JointsSwing(_) => "joints.swing",
             Op::CharacterHold(_) => "character.hold",
+            Op::CharacterRide(_) => "character.ride",
             Op::CameraMove(_) => "camera.move",
             Op::CameraTrack(_) => "camera.track",
             Op::CameraFrame(_) => "camera.frame",
@@ -6355,6 +6358,78 @@ pub struct JointsSwing {
     pub collide: Option<bool>,
 }
 
+/// Sit a person on an animal, a creature, a bicycle or any other node and have them go along with
+/// it: astride, feet in stirrups or on pedals that turn with the way, hands at reins or
+/// handlebar, the back steadier than the mount and bowed when it is fast. Animals and creatures
+/// get a saddle, bridle and reins. Call it after the mount's own `character.move` or
+/// `node.move`; the person needs not stand near it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterRide {
+    /// The rider: the skinned mesh node, its hips joint, or a group that holds either.
+    #[serde(alias = "id", alias = "rider")]
+    pub character: String,
+    /// What is ridden: an animal, a creature, `model.create` bicycle, or any node.
+    #[serde(alias = "mount", alias = "node")]
+    pub on: String,
+    /// First frame in the saddle, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame that goes along, default: as long as the mount moves. After it the rider stays
+    /// where they are then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Climb on from the ground in the 2.4 s (72 frames) before `from`: a foot in the stirrup,
+    /// the other leg over the back. The rider must stand beside the mount then, and the mount
+    /// wait until `from`. Default no: in the saddle from `from` on.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "mount_up")]
+    pub get_on: Option<bool>,
+    /// Climb down again in the 2.4 s after `to`, and stand beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "dismount")]
+    pub get_off: Option<bool>,
+    /// Where one sits, in the mount's own coordinates. Default: behind the shoulders, before
+    /// wings, on a part named `.._saddle`, or the middle of its top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<[f64; 3]>,
+    /// Which hands hold on, default `both`. The others lie on the thighs, free for
+    /// `character.hold` (a lance, a flag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands: Option<RideHands>,
+    /// Left and right handle, in the mount's own coordinates. Default: the ends of a part named
+    /// `.._steering`, else reins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grips: Option<[[f64; 3]; 2]>,
+    /// Left and right foot rest, in the mount's own coordinates: below the balls of the feet.
+    /// Default: a part named `.._pedals`, else down the flanks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feet: Option<[[f64; 3]; 2]>,
+    /// How far the back bends forward; default by the kind of mount and its speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean_deg: Option<f64>,
+    /// Saddle, bridle and reins, default yes for animals and creatures unless they have them or
+    /// `seat` is given: `<on>_saddle`, `<on>_bridle`, `<on>_reins`.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "saddle")]
+    pub tack: Option<bool>,
+    /// Colour of its leather, default brown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tack_color: Option<[f64; 3]>,
+    /// Colour of the cloth under the saddle, default red.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_color: Option<[f64; 3]>,
+    /// Which joints are the feet and hands, where that is not found by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<CharacterJoints>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RideHands {
+    Both,
+    Left,
+    Right,
+    None,
+}
+
 /// Have a character take a thing in its hand, carry it and put it down. The arm reaches out in
 /// the 0.8 s before `from`; back and knees bend as far as is needed; the fingers close until
 /// they touch. Then the thing goes along with the character, upright. Call it after the
@@ -10023,6 +10098,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "joints.swing" => {
             r#"{"op":"joints.swing","nodes":["tail_1"],"stiffness":0.3,"wind":[2,0,0]}"#
         }
+        "character.ride" => {
+            r#"{"op":"character.ride","character":"mia","on":"horse","hands":"left"}"#
+        }
         "character.hold" => {
             r#"{"op":"character.hold","character":"mia","node":"cup","hand":"right","from":60,"to":200,"put":[1,0.75,3],"bring":[{"at":"mouth","from":110,"to":125}]}"#
         }
@@ -10232,6 +10310,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "joints.simulate" | "joints.sway" | "hair.swing" | "hair.simulate" | "character.hair"
         | "character.swing" | "bones.swing" | "spring_bones" | "node.swing" | "chain.simulate"
         | "constraint.spring" | "joints.spring" | "rope.simulate" => "joints.swing",
+        "character.mount" | "character.sit_on" | "character.drive" | "animal.ride"
+        | "creature.ride" | "horse.ride" | "bicycle.ride" | "node.ride" | "ride"
+        | "rider.create" => "character.ride",
         "character.grab" | "character.grip" | "character.pick_up" | "character.pickup"
         | "character.carry" | "character.take" | "character.give" | "character.attach"
         | "character.reach" | "character.drink" | "character.eat" | "character.sip"

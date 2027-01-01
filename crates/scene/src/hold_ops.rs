@@ -19,6 +19,9 @@ use engine3d_protocol::{self as p, ErrorInfo, TrackPath};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "ride_ops.rs"]
+pub mod ride_ops;
+
 /// Seconds to reach out, to lift, to put down, and to let go.
 const REACH: f64 = 0.8;
 const LIFT: f64 = 0.7;

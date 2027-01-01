@@ -1266,6 +1266,33 @@ keyframes:
 - The feathers are the part `eagle_feathers`. `fur` 0 takes those of the body away and leaves wings and tail.
 - Not covered: feathers that the wind moves, feathers on meshes of your own, birds that perch with closed toes.
 
+#### Riders
+
+`character.ride` puts somebody on a horse, a bicycle, a dragon or any object, and takes them along.
+
+![A horse, a bicycle and a dragon with their riders](docs/images/riders.jpg)
+*[`examples/riders.jsonl`](examples/riders.jsonl)*
+
+```json
+{"op":"animal.create","id":"horse","kind":"horse"}
+{"op":"character.move","character":"horse","from":76,"steps":[{"kind":"walk","to":[0,0,2]},{"kind":"run","to":[0,0,12]}]}
+{"op":"character.create","id":"mia","at":[0.85,0,0.25],"facing_deg":-90,"bottom":"trousers"}
+{"op":"character.ride","character":"mia","on":"horse","from":76,"get_on":true}
+```
+
+- Move the mount first: `character.move` for animals and creatures, `node.move` for a bicycle. Call
+  `character.ride` again after changing that move.
+- Animals and creatures get saddle, stirrups, bridle and reins that fit them (`tack:false` leaves them out). On
+  a winged one the rider sits before the wings; spines under the saddle are taken off.
+- On a bicycle the feet turn the pedals as fast as it goes, and the back bends until the hands reach the bar. The
+  handlebar of a ready-made bicycle steers along with `node.move`.
+- `get_on` climbs up in the 72 frames before `from` from whichever side the rider stands on; `get_off` climbs
+  down after `to`.
+- `hands:"left"` keeps the right one free for `character.hold`: a lance, a flag.
+- For other objects give `seat`, and `grips` and `feet` if there is something to hold and stand on.
+- Not covered: rising to the trot, two people on one mount with their own reins, a bicycle that is pushed or
+  leans against something, sitting sideways. Getting on takes a fixed time.
+
 ### Ready-made furniture, vehicles and buildings
 
 ![A taxi drives past a house, a shop and flats with lit windows at dusk](docs/images/street.gif)

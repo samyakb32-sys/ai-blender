@@ -276,7 +276,7 @@ pub fn bicycle(k: &mut Kit, o: &Look, notes: &mut Notes) {
     }
     notes.seats.push([0.0, 0.975, -0.3]);
     notes.moves.push(
-        "ride it with node.move, `wheels`: [\"{}_wheel_*\"]; `{}_steering` turns about Y, `{}_pedals` about X; \
+        "move it with node.move, `wheels`: [\"{}_wheel_*\"] (the bar steers by itself), then put somebody on it with character.ride; `{}_steering` turns about Y, `{}_pedals` about X; \
          it has no stand: it keeps upright by itself"
             .into(),
     );

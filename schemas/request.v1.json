@@ -14832,6 +14832,172 @@
         },
         {
           "additionalProperties": false,
+          "description": "Sit a person on an animal, a creature, a bicycle or any other node and have them go along with\nit: astride, feet in stirrups or on pedals that turn with the way, hands at reins or\nhandlebar, the back steadier than the mount and bowed when it is fast. Animals and creatures\nget a saddle, bridle and reins. Call it after the mount's own `character.move` or\n`node.move`; the person needs not stand near it.",
+          "properties": {
+            "character": {
+              "description": "The rider: the skinned mesh node, its hips joint, or a group that holds either.",
+              "type": "string"
+            },
+            "feet": {
+              "description": "Left and right foot rest, in the mount's own coordinates: below the balls of the feet.\nDefault: a part named `.._pedals`, else down the flanks.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame in the saddle, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "get_off": {
+              "description": "Climb down again in the 2.4 s after `to`, and stand beside it.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "get_on": {
+              "description": "Climb on from the ground in the 2.4 s (72 frames) before `from`: a foot in the stirrup,\nthe other leg over the back. The rider must stand beside the mount then, and the mount\nwait until `from`. Default no: in the saddle from `from` on.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "grips": {
+              "description": "Left and right handle, in the mount's own coordinates. Default: the ends of a part named\n`.._steering`, else reins.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "hands": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RideHands"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which hands hold on, default `both`. The others lie on the thighs, free for\n`character.hold` (a lance, a flag)."
+            },
+            "joints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CharacterJoints"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which joints are the feet and hands, where that is not found by itself."
+            },
+            "lean_deg": {
+              "description": "How far the back bends forward; default by the kind of mount and its speed.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "on": {
+              "description": "What is ridden: an animal, a creature, `model.create` bicycle, or any node.",
+              "type": "string"
+            },
+            "op": {
+              "const": "character.ride",
+              "type": "string"
+            },
+            "pad_color": {
+              "description": "Colour of the cloth under the saddle, default red.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seat": {
+              "description": "Where one sits, in the mount's own coordinates. Default: behind the shoulders, before\nwings, on a part named `.._saddle`, or the middle of its top.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "tack": {
+              "description": "Saddle, bridle and reins, default yes for animals and creatures unless they have them or\n`seat` is given: `<on>_saddle`, `<on>_bridle`, `<on>_reins`.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "tack_color": {
+              "description": "Colour of its leather, default brown.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame that goes along, default: as long as the mount moves. After it the rider stays\nwhere they are then.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "character",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Lets a camera move: past `keys`, in an `orbit`, or along with a node (`follow`). Replaces its\nearlier way; none of them: it stands still again, as after another `camera.look_at` or\n`camera.frame`. To stay where it is and only turn after a node: `constraint.look_at`.",
           "properties": {
             "camera": {
@@ -18205,6 +18371,15 @@
         }
       },
       "type": "object"
+    },
+    "RideHands": {
+      "enum": [
+        "both",
+        "left",
+        "right",
+        "none"
+      ],
+      "type": "string"
     },
     "RoadSide": {
       "enum": [

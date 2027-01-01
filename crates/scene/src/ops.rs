@@ -1044,6 +1044,10 @@ pub fn apply_op_with(
             geo::hold_ops::character_hold(scene, &cx, o, ch)?;
             geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
         }
+        Op::CharacterRide(o) => {
+            geo::hold_ops::ride_ops::character_ride(scene, &cx, o, ch)?;
+            geo::swing_ops::hair_follows(scene, &cx, &o.character)?;
+        }
         Op::CharacterSpeak(o) => {
             geo::speak_ops::character_speak(scene, &cx, o, ch, assets)?;
         }

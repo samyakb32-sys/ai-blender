@@ -234,6 +234,8 @@ struct Wheel {
     /// From the frame of what it carries to that of the wheel's parent.
     into: DQuat,
     local: DQuat,
+    /// The fork that steers in its stead, with the same two turns.
+    fork: Option<(String, DQuat, DQuat)>,
 }
 
 /// Which way the node's own front, up and left are.
@@ -338,11 +340,20 @@ fn wheels(
         }
         let parent = scene.nodes[id].parent.as_ref().expect("below the node");
         let at = carrier.inverse().transform_point3(hub).dot(axes.z_axis);
+        let into = |n: &str| (turn(&pose.world[n]).inverse() * turn(carrier)).normalize();
+        // The front wheel of a bicycle turns with fork and handlebar.
+        let fork = parent.ends_with("_steering") && below.contains(parent);
+        let fork = fork.then(|| scene.nodes[parent].parent.as_ref()).flatten();
+        let fork = fork.map(|up| {
+            let own = DQuat::from_array(pose.local[parent].rotation);
+            (parent.clone(), into(up), own)
+        });
         out.push(Wheel {
             id: id.clone(),
             radius: reach,
-            ahead: steers.iter().any(|s| s.1 == *id).then_some(at),
-            into: (turn(&pose.world[parent]).inverse() * turn(carrier)).normalize(),
+            ahead: (fork.is_some() || steers.iter().any(|s| s.1 == *id)).then_some(at),
+            fork,
+            into: into(parent),
             local: DQuat::from_array(pose.local[id].rotation),
         });
     }
@@ -390,13 +401,23 @@ fn roll(
     ch: &mut Changes,
 ) {
     for w in wheels {
+        let steer = |bend: &f64| w.ahead.map_or(0.0, |a| (a * bend).atan());
+        if let Some((fork, into, own)) = &w.fork {
+            let turn = |bend: &f64| {
+                let q = DQuat::from_axis_angle(axes.y_axis, steer(bend));
+                (*into * q * into.inverse() * *own).to_array().to_vec()
+            };
+            let turns: Vec<Vec<f64>> = bends.iter().map(turn).collect();
+            write_track(scene, fork, TrackPath::Rotation, from, &turns, 1e-5);
+            ch.update(fork);
+        }
         let mut last = DQuat::from_array([0.0; 4]);
         let turns: Vec<Vec<f64>> = gone
             .iter()
             .zip(bends)
             .map(|(s, bend)| {
                 let roll = DQuat::from_axis_angle(axes.x_axis, s / w.radius);
-                let steer = w.ahead.map_or(0.0, |a| (a * bend).atan());
+                let steer = if w.fork.is_some() { 0.0 } else { steer(bend) };
                 let q = DQuat::from_axis_angle(axes.y_axis, steer) * roll;
                 let q = w.into * q * w.into.inverse() * w.local;
                 last = if last.dot(q) < 0.0 { -q } else { q }.normalize();
@@ -432,6 +453,7 @@ impl Drive {
     pub fn named(&self, old: &str, new: &str) -> Drive {
         let wheel = |w: &Wheel| Wheel {
             id: format!("{new}{}", &w.id[old.len()..]),
+            fork: None,
             ..*w
         };
         Drive {
