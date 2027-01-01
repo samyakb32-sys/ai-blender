@@ -261,6 +261,7 @@ fn measure(
         drawn: None,
         grade: None,
         progress: None,
+        tell: None,
         past: None,
         ..job.clone()
     };

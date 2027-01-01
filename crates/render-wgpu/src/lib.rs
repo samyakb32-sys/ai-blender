@@ -1424,6 +1424,7 @@ fn render(
                             u64::from(w * h) * u64::from(samples),
                         );
                         extra.count = called.is_some();
+                        extra.tell = job.tell;
                         if let Some(b) = &job.baked {
                             b.keep(engine3d_scene::lit::Found {
                                 light: t.sent(&extra, &b.spots, b.samples),

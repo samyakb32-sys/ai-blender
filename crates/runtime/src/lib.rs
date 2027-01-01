@@ -103,6 +103,8 @@ impl std::fmt::Debug for Past {
 pub struct RenderJob {
     /// Is told whenever a frame is begun.
     pub progress: Option<Arc<progress::Teller>>,
+    /// Who is told how far one long picture is, if it is the only one.
+    pub tell: Option<fn(&str)>,
     pub cameras: Vec<String>,
     pub frames: Vec<i64>,
     /// The times shown, in frames, if they lie between the `frames` (slow motion).
@@ -933,6 +935,19 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
         use engine3d_formats::still::Kind;
+        // A name without an ending gets the one of its format: no program opens it else.
+        let bare = req.path.as_deref().filter(|p| {
+            let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+            !name.is_empty() && !name.contains('.')
+        });
+        let ending = serde_json::to_value(req.format).ok();
+        if let (Some(path), Some(Value::String(ending))) = (bare, ending) {
+            let named = p::ExportRequest {
+                path: Some(format!("{path}.{ending}")),
+                ..req.clone()
+            };
+            return self.export(scene, &named, result);
+        }
         let plays = matches!(
             req.format,
             p::ExportFormat::Glb
@@ -1614,11 +1629,13 @@ impl Runtime {
         let bounce = whole || req.bounce.unwrap_or(high_quality);
         // Layers and films say themselves how far they are.
         let tell = self.config.progress;
+        let alone = tell.filter(|_| times.is_empty() && frames.len() == 1);
         let tell = tell.filter(|_| times.is_empty() && frames.len() > 1);
         // Something to see through is made of two pictures.
         let all = frames.len() * (1 + usize::from(req.transparent));
         let mut job = RenderJob {
             progress: tell.map(|t| Arc::new(progress::Teller::new(t, "render", all))),
+            tell: alone,
             cameras,
             frames: frames.to_vec(),
             times: times.to_vec(),
@@ -1713,6 +1730,9 @@ impl Runtime {
             job.exposure_ev100 = Some(evs[0]);
         }
         job.baked = last.baked.clone();
+        if job.baked.is_some() {
+            job.tell = self.config.progress;
+        }
         let evs = keyed.or(evs.map(|e| e.evs));
         let steady = evs.as_ref().is_none_or(|e| e.iter().all(|v| *v == e[0]));
         if !steady && views.is_empty() {

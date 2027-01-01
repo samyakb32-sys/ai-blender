@@ -9026,7 +9026,8 @@ pub struct ExportRequest {
     /// Without it there is one, `default`, with everything.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub clips: std::collections::BTreeMap<String, Clip>,
-    /// File path relative to the output root. Without it the artifact is kept in memory only.
+    /// File path relative to the output root; a name without an ending gets that of its format.
+    /// Without it the artifact is kept in memory only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Include the bytes as base64 in the response.

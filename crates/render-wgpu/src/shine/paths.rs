@@ -9,6 +9,7 @@
 //!
 //! What is left of the noise is taken out by `denoise.rs`.
 
+use engine3d_runtime::progress::Teller;
 use glam::{DMat4, DVec3, Vec3};
 
 use super::caustics::Caustics;
@@ -541,6 +542,8 @@ pub struct Extra<'a> {
     caustics: Option<Caustics>,
     /// Which objects a pixel shows is counted, for masks.
     pub count: bool,
+    /// Who is told how far it is.
+    pub tell: Option<fn(&str)>,
 }
 
 impl<'a> Extra<'a> {
@@ -553,6 +556,7 @@ impl<'a> Extra<'a> {
             bright: Bright::new(&t.light.around),
             smoke,
             count: false,
+            tell: None,
         }
     }
 
@@ -602,27 +606,34 @@ impl Tracer<'_> {
             let org = near + (right * c + up * s) * f64::from(lens.radius);
             (org.as_vec3(), (sharp - org).normalize().as_vec3())
         };
-        let round = |pixels: &[Pixel], many: &(dyn Fn(usize) -> u32 + Sync)| -> Vec<Pixel> {
-            let rows = par::map(h as usize, |y| {
-                (0..w)
-                    .map(|x| {
-                        let i = y * w as usize + x as usize;
-                        let mut p = pixels[i].clone();
-                        let from = p.count() as u32;
-                        for k in from..from + many(i) {
-                            let mut dice = Dice::half(i as u32, k);
-                            let (org, dir) = ray(x, y as u32, &mut dice);
-                            p.add(k, &self.walk(extra, (org, dir), None, &mut dice));
-                        }
-                        p
-                    })
-                    .collect::<Vec<_>>()
-            });
-            rows.into_iter().flatten().collect()
-        };
         let first = ((samples as f32 * FIRST) as u32).max(2).next_multiple_of(2);
+        let work = (samples.max(first) * h) as usize;
+        let teller = extra.tell.map(|t| Teller::of_work(t, "path tracing", work));
+        let round =
+            |pixels: &[Pixel], steps: u32, many: &(dyn Fn(usize) -> u32 + Sync)| -> Vec<Pixel> {
+                let rows = par::map(h as usize, |y| {
+                    let row = (0..w)
+                        .map(|x| {
+                            let i = y * w as usize + x as usize;
+                            let mut p = pixels[i].clone();
+                            let from = p.count() as u32;
+                            for k in from..from + many(i) {
+                                let mut dice = Dice::half(i as u32, k);
+                                let (org, dir) = ray(x, y as u32, &mut dice);
+                                p.add(k, &self.walk(extra, (org, dir), None, &mut dice));
+                            }
+                            p
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(t) = &teller {
+                        t.made(steps as usize, "");
+                    }
+                    row
+                });
+                rows.into_iter().flatten().collect()
+            };
         let empty = vec![Pixel::default(); (w * h) as usize];
-        let pixels = round(&empty, &|_| first);
+        let pixels = round(&empty, first, &|_| first);
         // The rest where it is needed most.
         let (w, h) = (w as usize, h as usize);
         let noise: Vec<f32> = pixels.iter().map(Pixel::noise).collect();
@@ -634,7 +645,7 @@ impl Tracer<'_> {
             ((n * 0.5).round() as u32) * 2
         };
         let pixels = if left > 0.0 && mean > 0.0 {
-            round(&pixels, &many)
+            round(&pixels, samples - first, &many)
         } else {
             pixels
         };
@@ -976,9 +987,17 @@ impl Tracer<'_> {
                 (mean.to_array(), off)
             })
         };
+        let teller = extra
+            .tell
+            .map(|t| Teller::of_work(t, "baking light", spots.len()));
         let rows = par::map(spots.len().div_ceil(ROW), |r| {
             let all = r * ROW..((r + 1) * ROW).min(spots.len());
-            all.map(one).collect::<Vec<_>>()
+            let n = all.len();
+            let found = all.map(one).collect::<Vec<_>>();
+            if let Some(t) = &teller {
+                t.made(n, "");
+            }
+            found
         });
         rows.into_iter().flatten().collect()
     }

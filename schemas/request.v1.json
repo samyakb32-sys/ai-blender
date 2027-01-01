@@ -16543,7 +16543,7 @@
               "description": "html: how the page looks and starts."
             },
             "path": {
-              "description": "File path relative to the output root. Without it the artifact is kept in memory only.",
+              "description": "File path relative to the output root; a name without an ending gets that of its format.\nWithout it the artifact is kept in memory only.",
               "type": [
                 "string",
                 "null"

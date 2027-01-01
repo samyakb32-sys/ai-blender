@@ -69,3 +69,18 @@ fn the_schema_knows_outputs_too() {
         assert!(!ok && best.contains(meant), "{name}: {said}");
     }
 }
+
+#[test]
+fn a_file_without_an_ending_gets_that_of_its_format() {
+    let dir = std::env::temp_dir().join(format!("engine3d-endings-{}", std::process::id()));
+    let ask = r#"{"version":1,"scene":"s","ops":[{"op":"mesh.box","id":"b","size":[1,1,1]},{"op":"node.create","id":"n","mesh":"b"}],
+        "outputs":[{"kind":"export","format":"glb","path":"out/box"},{"kind":"export","format":"stl","path":"out/box"},
+        {"kind":"export","format":"3mf","path":"box"},{"kind":"export","format":"obj","path":"own.name"}]}"#
+        .replace('\n', " ");
+    let (ok, said) = engine3d(&["apply", "-", "--out", dir.to_str().unwrap()], &ask);
+    assert!(ok, "{said}");
+    for name in ["out/box.glb", "out/box.stl", "box.3mf", "own.name"] {
+        assert!(dir.join(name).is_file(), "{name}: {said}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
