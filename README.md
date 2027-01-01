@@ -122,6 +122,8 @@ PNGs on the same machine.
   From there one more is half as bright. Sunny outdoors is 14 to 15, overcast 12 to 13, dusk 8
   to 10, a lit room at night 5 to 8, a street at night 3 to 6, moonlight -2 to 1.
   Indoors by day (a roof overhead, little sky in sight) it is measured, as a camera does: 7 to 11.
+  So it is in rooms lit by lamps alone (`preset` `none`, or `sky` with `light.moon`): 2 to 7, darker
+  without `bounce`. Lamps that change over time keep one exposure, by the brightest moment.
 - **Anti-aliasing**: the colour pass uses 4x MSAA. The ID and depth passes are not
   multisampled, so every pixel holds one exact object ID.
 

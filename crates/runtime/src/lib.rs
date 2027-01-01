@@ -1546,16 +1546,18 @@ impl Runtime {
             }
             _ => None,
         };
-        if let Some(evs) = &evs {
+        if let Some(meter::Read { evs, day }) = &evs {
             if job.cameras.len() > 1 {
                 return self.one_by_one(scene, req, &job.cameras, frames, times, result);
             }
             // Behind walls all light but the sun's own patches is bounced light.
-            job.bounce = req.bounce.unwrap_or(true);
-            job.ao &= !job.bounce;
+            if *day {
+                job.bounce = req.bounce.unwrap_or(true);
+                job.ao &= !job.bounce;
+            }
             job.exposure_ev100 = Some(evs[0]);
         }
-        let evs = keyed.or(evs);
+        let evs = keyed.or(evs.map(|e| e.evs));
         let steady = evs.as_ref().is_none_or(|e| e.iter().all(|v| *v == e[0]));
         if !steady && views.is_empty() {
             views.resize_with(frames.len(), Default::default);

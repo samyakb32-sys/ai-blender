@@ -1,5 +1,6 @@
-//! Exposure indoors by day. Outdoors it follows from the lights; behind walls only the picture
-//! tells how much of the daylight gets there, so a small one is made first, as a camera does.
+//! Exposure indoors. Outdoors it follows from the lights; behind walls only the picture tells
+//! how much of the daylight gets there, and how much of their own light lamps and walls throw
+//! about, so a small one is made first, as a camera does.
 
 use engine3d_scene::model::Light;
 use engine3d_scene::{Pose, Scene};
@@ -130,15 +131,37 @@ pub struct Last {
     pub ms: f64,
 }
 
-/// The exposure at each picture of `job` if its camera is indoors at any of them, by day: what
-/// was asked for, or what is measured. `eyes`: where the camera is at each.
+/// Whether a picture without daylight is lit by lamps that burn steadily.
+fn lamps_only(scene: &Scene, job: &RenderJob) -> bool {
+    let mut all = scene.lights.values();
+    let night = all.any(|l| matches!(**l, Light::Directional { moon: Some(_), .. }));
+    // Other skies bring a sun along, and the studio its own light.
+    (job.preset == "none" || job.preset == "sky" && night)
+        && job.hdri.is_none()
+        && scene.volumes.is_empty()
+        && scene.changers(engine3d_scene::Kind::Light).is_empty()
+        && scene
+            .lights
+            .values()
+            .any(|l| !matches!(**l, Light::Directional { .. }))
+}
+
+/// Exposures, and whether it is day.
+pub struct Read {
+    pub evs: Vec<f64>,
+    pub day: bool,
+}
+
+/// The exposure at each picture of `job` if its camera is indoors at any of them: what was
+/// asked for, or what is measured. By lamplight what it looks at counts, as rooms are often
+/// seen from where a wall was left out. `eyes`: where the camera is and looks at each.
 pub fn read(
     renderer: &dyn RenderBackend,
     scene: &dyn Fn(usize) -> Scene,
     job: &RenderJob,
     eyes: &[[DVec3; 2]],
     last: &mut Last,
-) -> Result<Option<Vec<f64>>, ErrorInfo> {
+) -> Result<Option<Read>, ErrorInfo> {
     let n = eyes.len();
     let photo = |h: &(engine3d_protocol::Hdri, _)| h.0.color.is_none();
     let day = job.hdri.as_ref().is_some_and(photo) || {
@@ -147,7 +170,7 @@ pub fn read(
             .values()
             .any(|l| matches!(**l, Light::Directional { moon: None, .. }))
     };
-    if !day || n == 0 {
+    if n == 0 || !day && (job.exposure_ev100.is_some() || !lamps_only(&scene(0), job)) {
         return Ok(None);
     }
     let still = eyes.iter().all(|e| *e == eyes[0]);
@@ -163,13 +186,21 @@ pub fn read(
     }
     let mut inside = Vec::new();
     for k in &keys {
-        inside.extend(indoors(&scene(*k), job.time(*k), &[eyes[*k][0]]));
+        let [eye, target] = eyes[*k];
+        let spot = if day {
+            eye
+        } else {
+            // Not in the wall that it looks at.
+            target + (eye - target).clamp_length_max(0.4)
+        };
+        inside.extend(indoors(&scene(*k), job.time(*k), &[spot]));
     }
     if !inside.contains(&true) {
         return Ok(None);
     }
     if let Some(asked) = job.exposure_ev100 {
-        return Ok(Some(vec![asked; n]));
+        let evs = vec![asked; n];
+        return Ok(Some(Read { evs, day }));
     }
     let mut evs = Vec::new();
     for (k, inside) in keys.iter().zip(inside) {
@@ -177,7 +208,7 @@ pub fn read(
             Some((at, ev)) if *at == eyes[*k] => *ev,
             _ => {
                 let start = std::time::Instant::now();
-                let ev = measure(renderer, &scene(*k), job, *k, inside)?;
+                let ev = measure(renderer, &scene(*k), job, *k, (inside, day))?;
                 last.ms += (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
                 ev
             }
@@ -194,7 +225,8 @@ pub fn read(
         let t = (job.time(j) - job.time(keys[i])) / span.max(1e-9);
         evs[i] + (evs[i + 1] - evs[i]) * t.clamp(0.0, 1.0)
     });
-    Ok(Some(all.collect()))
+    let evs = all.collect();
+    Ok(Some(Read { evs, day }))
 }
 
 /// What picture `j` needs: rendered small, until it is neither black nor burnt out.
@@ -203,7 +235,7 @@ fn measure(
     scene: &Scene,
     job: &RenderJob,
     j: usize,
-    inside: bool,
+    (inside, day): (bool, bool),
 ) -> Result<f64, ErrorInfo> {
     let [w, h] = job.size.map(f64::from);
     let by = 96.0 / w.max(h);
@@ -219,7 +251,7 @@ fn measure(
         transparent: false,
         ao: false,
         reflections: false,
-        bounce: inside,
+        bounce: if day { inside } else { job.bounce },
         glow: false,
         glare: None,
         focus: None,
@@ -238,10 +270,18 @@ fn measure(
     if !inside {
         return Ok(outdoors);
     }
-    // Daylight in a room is some thirty times weaker than outside it.
-    let mut ev = outdoors - 5.0;
+    // Daylight in a room is some thirty times weaker than outside it. Lamps are all there is.
+    let (first, least, most) = if day {
+        (5.0, 13.0, 0.0)
+    } else {
+        (-1.5, 3.0, 7.0)
+    };
+    let wanted = if day { DAY } else { EVENING };
+    // What is burnt tells only that it is too bright, not by how much.
+    let near = if day { 0.7 } else { 0.25 };
+    let mut ev = outdoors - first;
     let mut done = ev;
-    for _ in 0..5 {
+    for _ in 0..if day { 5 } else { 8 } {
         let one = RenderJob {
             exposure_ev100: Some(ev),
             ..small.clone()
@@ -250,9 +290,9 @@ fn measure(
         let Some(image) = out.images.first() else {
             break;
         };
-        let step = off(&image.png)?;
-        done = (ev + step).clamp(outdoors - 13.0, outdoors);
-        if step.abs() < 0.7 || (done - ev).abs() < 0.05 {
+        let step = off(&image.png, wanted)?;
+        done = (ev + step).clamp(outdoors - least, outdoors + most);
+        if step.abs() < near || (done - ev).abs() < 0.05 {
             break;
         }
         ev = done;
@@ -260,8 +300,13 @@ fn measure(
     Ok((done * 100.0).round() / 100.0)
 }
 
+/// How light a room should be: one of light walls, somewhat darker than out in the sun, and by
+/// lamplight darker again.
+const DAY: f64 = 0.20;
+const EVENING: f64 = 0.10;
+
 /// By how many stops a picture is too bright. Windows are left out: they may burn out.
-fn off(png: &[u8]) -> Result<f64, ErrorInfo> {
+fn off(png: &[u8], wanted: f64) -> Result<f64, ErrorInfo> {
     let bad = |m| ErrorInfo::new(ErrorCode::Internal, m);
     let rgba = engine3d_import::image::read(png, "")
         .map_err(bad)?
@@ -272,12 +317,18 @@ fn off(png: &[u8]) -> Result<f64, ErrorInfo> {
         .map(|p| 0.2126 * light(p[0]) + 0.7152 * light(p[1]) + 0.0722 * light(p[2]))
         .collect();
     all.sort_by(f64::total_cmp);
+    // By lamplight there is no window: a tenth of the picture may be near white, no more.
+    let high = all.get(all.len() * 9 / 10).copied().unwrap_or(0.0);
+    let most = if wanted == EVENING {
+        (high / 0.55).log2()
+    } else {
+        f64::NEG_INFINITY
+    };
     let burnt = all.iter().filter(|v| **v > 0.80).count() as f64 / all.len().max(1) as f64;
     if burnt > 0.6 {
         return Ok(3.0);
     }
     let kept: Vec<f64> = all.into_iter().filter(|v| *v <= 0.80).collect();
     let mean = kept.iter().map(|v| (v + 0.002).ln()).sum::<f64>() / kept.len().max(1) as f64;
-    // A room of light walls, somewhat darker than out in the sun.
-    Ok((mean.exp() / 0.20).log2())
+    Ok((mean.exp() / wanted).log2().max(most))
 }

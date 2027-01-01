@@ -249,3 +249,32 @@ fn exposure_can_change_in_a_clip() {
         assert!(v["ok"] == false || v["outputs"][0]["ok"] == false, "{v}");
     }
 }
+
+#[test]
+fn a_room_by_lamplight_is_neither_dark_nor_burnt_out() {
+    let Some(rt) = runtime() else { return };
+    room(&rt, "s", json!([{"room":"r","side":"front","count":2}]));
+    let lamp = |lumens: f64| {
+        let ops = json!([{"op":"light.point","id":"lamp","parent":"h","position":[2.5,2.2,2],
+            "lumens":lumens,"kelvin":2700}]);
+        apply(&rt, json!({"version":1,"scene":"s","ops":ops}));
+    };
+    let gone = json!([{"op":"light.delete","id":"sun"}]);
+    apply(&rt, json!({"version":1,"scene":"s","ops":gone}));
+    let mut evs = Vec::new();
+    for (lumens, bounce) in [(800.0, true), (800.0, false), (3200.0, true)] {
+        lamp(lumens);
+        let more = json!({"preset":"none","ground":false,"bounce":bounce});
+        let s = &shots(&rt, "s", more)[0];
+        assert!(
+            (0.05..0.5).contains(&s.mean()),
+            "{lumens} {bounce} {}",
+            s.mean()
+        );
+        let burnt = s.pixels.iter().filter(|p| **p > 0.9).count();
+        assert!(burnt * 8 < s.pixels.len(), "{lumens} {bounce} {burnt}");
+        evs.push(s.ev);
+    }
+    // Four times the light, two stops.
+    assert!((evs[2] - evs[0] - 2.0).abs() < 0.4, "{evs:?}");
+}

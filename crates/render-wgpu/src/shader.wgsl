@@ -667,7 +667,9 @@ fn point_shadow_factor(ps: vec4<f32>, world_pos: vec3<f32>, n: vec3<f32>, light_
         vec2<f32>(0.975, 0.756), vec2<f32>(0.200, 0.786));
     var sum = 0.0;
     for (var i = 0; i < 8; i = i + 1) {
-        let d = v + (t1 * disk[i].x + t2 * disk[i].y) * texel * 1.5;
+        // On the surface's own plane, or one that the light grazes would shade itself.
+        let w = v + (t1 * disk[i].x + t2 * disk[i].y) * texel * 1.5;
+        let d = w * clamp(dot(v, n) / min(dot(w, n), -1e-6), 0.7, 1.3);
         let a = abs(d);
         let major = max(a.x, max(a.y, a.z));
         // Depth a perspective face with these planes stores at that view distance.
