@@ -3002,6 +3002,34 @@ all inside.
 - FBX is read with ufbx (C code, compiled in) and USD with openusd (Rust). Both can be left out:
   see [Requirements and licences](#requirements-and-licences).
 
+### Files for game engines
+
+![The same table, chair and walking woman with all triangles, a fifth and a fourteenth of them, and the simple shapes a game collides with](docs/images/game.jpg)
+*The table, chair and woman of `examples/game.jsonl`, one level at a time*
+
+```json
+{"kind":"export","format":"fbx","path":"yard.fbx","game":"unity"}
+```
+
+- `game` makes a `glb`, `fbx`, `blend`, `usda` or `usdz` ready for an engine: lighter copies of each mesh
+  for far away, and simple shapes to collide with. The scene itself stays as it is. Or an object:
+  `{"engine":"unreal","lods":[0.5,0.2],"collision":"hull"}`.
+
+| `engine` | Lighter copies | Shapes to collide with |
+|---|---|---|
+| `unity` | `door_LOD0`, `door_LOD1` ...: names Unity makes an LOD Group of when it reads an FBX | `door_collider0`: give it a Mesh Collider, take its renderer away |
+| `unreal` | none unless asked for, since it makes its own | `UCX_door_00`, which it takes as the collision of `door` |
+| `godot` | none unless asked for, since it makes its own | `door_solid0-convcolonly`, which it makes into a static body |
+
+- `lods` are shares of the triangles, `[0.5, 0.2, 0.07]` by default. People and animals keep their bones,
+  walks and face shapes in every copy. Meshes under 120 triangles get none.
+- `collision`: `pieces` (default) gives each part of a thing a rounded-out shape, at most 16 a mesh with about
+  32 corners, so one can crawl under a table; `hull` and `box` give one a mesh, `mesh` the mesh itself with at most
+  1000 triangles, `none` nothing. Land, open and more than 20 m wide, keeps its surface with at
+  most 4000 triangles. What bends with a skeleton, what changes shape and small bits get none.
+- Other programs show all copies and shapes on top of each other: use it for engines only.
+- Names and shapes were checked in Blender, not inside the engines themselves.
+
 ### Blender files (.blend)
 
 ![The same desk rendered by Blender and here, and then changed here](docs/images/blend_file.jpg)

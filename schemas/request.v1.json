@@ -651,6 +651,37 @@
       ],
       "description": "Clouds: how much of the sky they cover, or an object."
     },
+    "Collision": {
+      "description": "What things collide with.",
+      "oneOf": [
+        {
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pieces",
+          "description": "Up to 16 rounded-out pieces a mesh: one passes between the legs of a table. Land stays as\nit lies, lighter. The default.",
+          "type": "string"
+        },
+        {
+          "const": "hull",
+          "description": "One shape around each mesh.",
+          "type": "string"
+        },
+        {
+          "const": "box",
+          "description": "One box around each mesh.",
+          "type": "string"
+        },
+        {
+          "const": "mesh",
+          "description": "The mesh itself, with at most 1000 triangles: for ground, rooms and roads that stand still.",
+          "type": "string"
+        }
+      ]
+    },
     "CollisionShape": {
       "description": "What stands in for a mesh when things collide.",
       "oneOf": [
@@ -1752,6 +1783,72 @@
         }
       ],
       "description": "A number, a linear RGB colour, or a formula such as\n`\"mix(#b0b4b8, #6b2f14, smoothstep(0.4, 0.6, noise(p * 8)))\"`."
+    },
+    "Game": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GameEngine"
+        },
+        {
+          "$ref": "#/$defs/GameFiles"
+        }
+      ],
+      "description": "The game engine a file is for, or an object."
+    },
+    "GameEngine": {
+      "oneOf": [
+        {
+          "const": "unity",
+          "description": "Copies `door_LOD0`, `door_LOD1`, which Unity makes an LOD Group of; shapes `door_collider0`.",
+          "type": "string"
+        },
+        {
+          "const": "unreal",
+          "description": "Shapes `UCX_door_00`, which Unreal takes as the collision of `door`.",
+          "type": "string"
+        },
+        {
+          "const": "godot",
+          "description": "Shapes `door_solid0-convcolonly`, which Godot makes into static bodies.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "As for Unity.",
+          "type": "string"
+        }
+      ]
+    },
+    "GameFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "collision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Collision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "engine": {
+          "$ref": "#/$defs/GameEngine",
+          "default": "other"
+        },
+        "lods": {
+          "description": "Lighter copies as shares of the triangles, falling. Default `[0.5, 0.2, 0.07]`; none for\nUnreal and Godot, which make their own. `[]` for none.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "GearKind": {
       "oneOf": [
@@ -15741,6 +15838,17 @@
                 "number",
                 "null"
               ]
+            },
+            "game": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Game"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "glb, fbx, blend, usd: ready for a game engine, with lighter copies for far away and simple\nshapes to collide with, named as it expects: `\"unity\"`, `\"unreal\"`, `\"godot\"`, `\"other\"`, or an\nobject with `engine`, `lods` and `collision`."
             },
             "inline": {
               "default": false,

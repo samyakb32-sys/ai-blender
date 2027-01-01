@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 #[path = "geo_ops.rs"]
 mod geo;
+pub(crate) use geo::bake_ops::spots;
 pub use geo::stand_ops::measure as heights;
 pub use geo::{MAX_PATTERN, MAX_SEGMENTS};
 #[path = "constraint_ops.rs"]

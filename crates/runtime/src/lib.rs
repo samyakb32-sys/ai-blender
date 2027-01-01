@@ -909,6 +909,18 @@ impl Runtime {
         result: &mut OutputResult,
     ) -> Result<(), ErrorInfo> {
         use engine3d_formats::still::Kind;
+        let plays = matches!(
+            req.format,
+            p::ExportFormat::Glb
+                | p::ExportFormat::Fbx
+                | p::ExportFormat::Blend
+                | p::ExportFormat::Usda
+                | p::ExportFormat::Usdz
+        );
+        if req.game.is_some() && !plays {
+            let m = "game goes with glb, fbx, blend, usda and usdz";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/game"));
+        }
         if req.page.is_some() && req.format != p::ExportFormat::Html {
             let m = "page goes with html";
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/page"));
@@ -955,6 +967,15 @@ impl Runtime {
             }
         };
         let scene = picked.as_ref().unwrap_or(scene);
+        let gamed = match &req.game {
+            None => None,
+            Some(g) => {
+                let (made, told) = engine3d_scene::game::ready(scene, &g.files())?;
+                result.warnings.extend(told);
+                Some(made)
+            }
+        };
+        let scene = gamed.as_ref().unwrap_or(scene);
         let page = req.format == p::ExportFormat::Html;
         if req.format != p::ExportFormat::Glb && !page {
             return self.export_other(scene, req, result);

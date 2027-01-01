@@ -180,7 +180,7 @@ type Spot = ([usize; 3], [f64; 3]);
 
 /// For each point and the way out there, the nearest place on the part that looks the same way:
 /// a sleeve's does not lie on the side it hangs beside.
-fn spots(part: &Mesh, points: &[(DVec3, DVec3)]) -> Vec<Spot> {
+pub(crate) fn spots(part: &Mesh, points: &[(DVec3, DVec3)]) -> Vec<Spot> {
     let out = normals(part);
     let at = |i: u32| DVec3::from_array(part.positions[i as usize]);
     let mut faces: Vec<Vec<u32>> = vec![Vec::new(); part.positions.len()];

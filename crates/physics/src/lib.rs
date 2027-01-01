@@ -10,6 +10,7 @@ pub mod rope;
 mod shape;
 pub mod smoke;
 mod soft;
+pub mod solid;
 mod tear;
 
 use glam::{DQuat, DVec3};

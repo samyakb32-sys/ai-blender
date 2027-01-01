@@ -556,6 +556,9 @@ def fuzz_ops(server, rng, end):
                 check_outputs(server, server.apply(scene, [], [*INSPECT, checks, GLB]), request, scene)
                 if rng.random() < 0.3:  # one part alone, its motion cut in two
                     part = {**GLB, "nodes": [gen.text("node", "node.update")]}
+                    if rng.random() < 0.4:  # made ready for a game engine
+                        part["game"] = rng.choice(["unity", "unreal", "godot", {"lods": [0.5, 0.1]},
+                            {"engine": "unreal", "lods": [0.3]}, {"collision": rng.choice(["hull", "box", "mesh", "none"])}])
                     if rng.random() < 0.5:
                         part["clips"] = {"a": [0, 12.5], "b": {"from": rng.randint(1, 60), "to": 61}}
                     r = server.apply(scene, [], [part])

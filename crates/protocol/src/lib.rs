@@ -8808,6 +8808,75 @@ pub struct ExportRequest {
     /// html: how the page looks and starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<WebPage>,
+    /// glb, fbx, blend, usd: ready for a game engine, with lighter copies for far away and simple
+    /// shapes to collide with, named as it expects: `"unity"`, `"unreal"`, `"godot"`, `"other"`, or an
+    /// object with `engine`, `lods` and `collision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<Game>,
+}
+
+/// The game engine a file is for, or an object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Game {
+    Engine(GameEngine),
+    Files(GameFiles),
+}
+
+impl Game {
+    pub fn files(&self) -> GameFiles {
+        match self {
+            Game::Engine(engine) => GameFiles {
+                engine: *engine,
+                ..Default::default()
+            },
+            Game::Files(f) => f.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GameEngine {
+    /// Copies `door_LOD0`, `door_LOD1`, which Unity makes an LOD Group of; shapes `door_collider0`.
+    Unity,
+    /// Shapes `UCX_door_00`, which Unreal takes as the collision of `door`.
+    Unreal,
+    /// Shapes `door_solid0-convcolonly`, which Godot makes into static bodies.
+    Godot,
+    /// As for Unity.
+    #[default]
+    Other,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameFiles {
+    #[serde(default)]
+    pub engine: GameEngine,
+    /// Lighter copies as shares of the triangles, falling. Default `[0.5, 0.2, 0.07]`; none for
+    /// Unreal and Godot, which make their own. `[]` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lods: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<Collision>,
+}
+
+/// What things collide with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Collision {
+    /// Up to 16 rounded-out pieces a mesh: one passes between the legs of a table. Land stays as
+    /// it lies, lighter. The default.
+    #[default]
+    Pieces,
+    /// One shape around each mesh.
+    Hull,
+    /// One box around each mesh.
+    Box,
+    /// The mesh itself, with at most 1000 triangles: for ground, rooms and roads that stand still.
+    Mesh,
+    None,
 }
 
 // ---------------------------------------------------------------------------
