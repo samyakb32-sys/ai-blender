@@ -1878,6 +1878,20 @@
       ],
       "description": "A node that falls: its ID (or `\"brick*\"` for all that start so), or settings."
     },
+    "FeatherKind": {
+      "oneOf": [
+        {
+          "const": "round",
+          "description": "Small and round, as on a breast: a coat that lies flat. `comb` tells which way.",
+          "type": "string"
+        },
+        {
+          "const": "long",
+          "description": "Long and stiff, as in wings and tails: fans, headdresses, arrows.",
+          "type": "string"
+        }
+      ]
+    },
     "Features": {
       "enum": [
         "african",
@@ -9414,7 +9428,7 @@
           "description": "Hair, fur or grass: thin strands that grow out of a mesh, as one new mesh in the same place.\nShow it with a `node.create` that has the source's node as `parent` (no transform) and a\nmaterial (white `base_color`; the strands bring their colours).\n\nFormulas (see `material.nodes`) know `p` and `n` of the root in the source mesh, `strand` (a\nnumber per strand, 0 to 1) and, for `color`, `along` (0 root, 1 tip).",
           "properties": {
             "blades": {
-              "description": "Flat blades, for grass and feathers. Default false: round.",
+              "description": "Flat blades, for grass. Default false: round.",
               "type": [
                 "boolean",
                 "null"
@@ -9491,6 +9505,17 @@
                 "number",
                 "null"
               ]
+            },
+            "feathers": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FeatherKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Real feathers with a shaft and vanes in place of strands: a mask, a hat, a fan, a boa, a\ncostume, a bird of your own. They keep a distance, so that they overlap like tiles: `count`\nis then the most there can be. The material `<id>_mat` is made with them: give it to the\nnode. `radius` is half their width."
             },
             "frizz": {
               "description": "0 to 1, default 0.1.",

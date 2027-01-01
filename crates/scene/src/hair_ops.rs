@@ -5,7 +5,7 @@ use super::physics_ops::{frames_per_second, invalid, ranged, vector, warn_still}
 use super::positive;
 use crate::model::{Kind, MeshAsset, Moves, Scene, TICKS_PER_FRAME};
 use engine3d_geometry::expr::{compile, Setting};
-use engine3d_geometry::hair::{grow, Hair, OUTPUTS, VARS};
+use engine3d_geometry::hair::{grow, Feather, Hair, OUTPUTS, VARS};
 use engine3d_protocol::{self as p, ErrorInfo};
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -26,6 +26,14 @@ pub fn hair(
 ) -> Result<(), ErrorInfo> {
     new_id(scene, cx, &o.id)?;
     require(scene, cx, "source", &o.source, Kind::Mesh)?;
+    let worn = format!("{}_mat", o.id);
+    if o.feathers.is_some() {
+        new_id(scene, cx, &worn)?;
+        if o.blades.is_some() {
+            let m = "blades are for grass: leave them out with feathers";
+            return Err(invalid(cx, "blades", &o.id, m));
+        }
+    }
     let bad = |field: &str, m: String| invalid(cx, field, &o.id, m);
     if !(1..=MAX_STRANDS).contains(&o.count) {
         return Err(bad(
@@ -41,7 +49,11 @@ pub fn hair(
     let least = if curl > 0.0 {
         (turns * 5.0).ceil().clamp(6.0, 32.0) as u32
     } else {
-        6
+        if o.feathers == Some(p::FeatherKind::Round) {
+            4
+        } else {
+            6
+        }
     };
     let segments = o.segments.unwrap_or(least);
     if !(2..=32).contains(&segments) {
@@ -68,7 +80,14 @@ pub fn hair(
     let formulas = [
         o.length.text(),
         text(&o.density, "1"),
-        text(&o.comb, "0"),
+        text(
+            &o.comb,
+            if o.feathers == Some(p::FeatherKind::Round) {
+                "vec3(0, -3, -0.5)"
+            } else {
+                "0"
+            },
+        ),
         text(
             &o.color,
             "mix(#4a2f1b, #a57c52, along) * (0.7 + 0.5 * strand)",
@@ -103,21 +122,29 @@ pub fn hair(
         None => program.constant(0).map_or(size * 0.001, |v| v.x / 150.0),
     };
     let blades = o.blades == Some(true);
+    let fine = o.feathers.is_none();
     let of = Hair {
         count: o.count as usize,
         segments: segments as usize,
         radius,
         tip: if blades { 0.05 } else { 0.25 },
         flat: if blades { 0.12 } else { 1.0 },
-        droop: share("droop", o.droop, 0.2)?,
+        droop: share("droop", o.droop, if fine { 0.2 } else { 0.0 })?,
         down: DVec3::NEG_Y,
-        vary: share("vary", o.vary, 0.3)? * 0.999,
-        frizz: share("frizz", o.frizz, 0.1)?,
+        vary: share("vary", o.vary, if fine { 0.3 } else { 0.15 })? * 0.999,
+        frizz: share("frizz", o.frizz, if fine { 0.1 } else { 0.02 })?,
         curl: (curl, turns),
         clump: (
             share("clump", o.clump, 0.0)?,
             o.clumps.unwrap_or(o.count / 40).clamp(1, 5000) as usize,
         ),
+        feather: o.feathers.map(|k| {
+            let (kind, share) = match k {
+                p::FeatherKind::Round => (Feather::Round, 0.30),
+                p::FeatherKind::Long => (Feather::Long, 0.09),
+            };
+            (kind, if o.radius.is_some() { 0.0 } else { share })
+        }),
         seed: o.seed.unwrap_or(0).into(),
     };
     let wind = match o.wind {
@@ -140,7 +167,7 @@ pub fn hair(
             m,
         ));
     }
-    if strands.count() < of.count {
+    if fine && strands.count() < of.count {
         ch.warnings.push(format!(
             "mesh.hair '{}': only {} of {} strands found a place where density lets them grow",
             o.id,
@@ -184,6 +211,15 @@ pub fn hair(
     warn_still(scene, &o.id, &o.source, ch);
     scene.meshes.insert(o.id.clone(), asset);
     ch.create(&o.id);
+    if !fine {
+        ch.notes.push(format!(
+            "mesh.hair '{}': {} feathers; wear them with {{\"op\":\"node.create\",\"id\":\"..\",\"mesh\":\"{}\",\"material\":\"{worn}\"}}",
+            o.id,
+            strands.count(),
+            o.id
+        ));
+        super::person_ops::feather_material(scene, &worn, ch);
+    }
     Ok(())
 }
 

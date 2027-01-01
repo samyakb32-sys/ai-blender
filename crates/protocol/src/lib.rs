@@ -2954,7 +2954,13 @@ pub struct MeshHair {
     /// is too thin to see from afar). Fewer, thicker strands look fuller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
-    /// Flat blades, for grass and feathers. Default false: round.
+    /// Real feathers with a shaft and vanes in place of strands: a mask, a hat, a fan, a boa, a
+    /// costume, a bird of your own. They keep a distance, so that they overlap like tiles: `count`
+    /// is then the most there can be. The material `<id>_mat` is made with them: give it to the
+    /// node. `radius` is half their width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feathers: Option<FeatherKind>,
+    /// Flat blades, for grass. Default false: round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blades: Option<bool>,
     /// Points along a strand, 2..=32, default 6. Curls need 5 per turn.
@@ -2990,6 +2996,16 @@ pub struct MeshHair {
     pub to: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeatherKind {
+    /// Small and round, as on a breast: a coat that lies flat. `comb` tells which way.
+    #[serde(alias = "small", alias = "body")]
+    Round,
+    /// Long and stiff, as in wings and tails: fans, headdresses, arrows.
+    Long,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

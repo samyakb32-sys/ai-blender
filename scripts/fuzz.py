@@ -93,6 +93,7 @@ START = [
     {"op": "mesh.drape", "id": "m_g", "node": "sheet2", "pin_side": "+x", "wind": [3, 0, 1], "to": 5, "tear": 0.05},
     {"op": "mesh.liquid", "id": "m_q", "fill": [{"at": [0, 3, 0], "radius": 0.3}], "pour": [{"at": [1, 3, 0], "radius": 0.1}], "within": {"min": [-0.5, 2, -0.5], "max": [1.5, 3.6, 0.5]}, "to": 3, "detail": 16},
     {"op": "mesh.liquid", "id": "m_qf", "fill": [{"at": [0, 6, 0], "size": [1, 0.5, 1]}], "within": {"min": [-0.6, 5.6, -0.6], "max": [0.6, 7, 0.6]}, "walls": True, "foam": 2, "floats": [{"node": "cork", "density": 300}], "to": 3, "detail": 16},
+    {"op": "mesh.hair", "id": "m_y2", "source": "m_s", "count": 30, "length": 0.2, "feathers": "round"},
     {"op": "mesh.hair", "id": "m_y", "source": "m_s", "count": 30, "length": 0.2, "wind": [2, 0, 0], "to": 6},
     {"op": "mesh.loft", "id": "m_lo", "sections": [{"at": [0, 0, 0], "size": [1, 0.5], "round": 0.4, "turn_deg": 20}, {"at": [0, 1, 0], "size": 0.5, "sharp": True}, {"at": [0.5, 2, 0], "size": 0}], "steps": 4, "sides": 16, "start": "round"},
     {"op": "mesh.loft", "id": "m_lp", "sections": [{"at": [0, 0, 0], "outline": [[1, 0], [0, 1], [-1, 0]]}, {"at": [0, 0, 2], "outline": [[1, 0], [0, 2], [-1, 0], [0, -1]], "facing": [0, 0, 1]}, {"at": [2, 0, 3], "size": [1, 2]}], "closed": True, "smooth_outline": True, "up": [0, 1, 0]},

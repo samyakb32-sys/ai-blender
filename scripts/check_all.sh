@@ -77,6 +77,7 @@ run example_exr example examples/exr.jsonl INVALID_VALUE
 run example_limp example examples/limp.jsonl INVALID_VALUE
 run example_riders example examples/riders.jsonl INVALID_VALUE
 run example_perching example examples/perching.jsonl INVALID_VALUE
+run example_feathers example examples/feathers.jsonl INVALID_VALUE
     run example_flock example examples/flock.jsonl INVALID_VALUE
     run example_tracks example examples/tracks.jsonl INVALID_VALUE
     run example_lamps example examples/lamps.jsonl INVALID_VALUE

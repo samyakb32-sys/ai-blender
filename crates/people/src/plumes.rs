@@ -39,7 +39,8 @@ struct Quill<'a> {
     /// How far its edges bend down, in half widths.
     cup: f64,
     vane: Vane,
-    held: &'a Weights,
+    /// What holds it, from its root to its tip; the last counts for the rest.
+    held: &'a [Weights],
 }
 
 impl Plumes {
@@ -65,7 +66,7 @@ impl Plumes {
                 // Nothing goes into the ground.
                 self.points.push(p.with_y(p.y.max(0.012)));
                 self.colors.push(c);
-                self.weights.push(q.held.clone());
+                self.weights.push(q.held[i.min(q.held.len() - 1)].clone());
             }
         }
         for i in 0..last as u32 {
@@ -171,6 +172,23 @@ pub fn coat(
             sum
         })
         .collect();
+    // The corners of the skin by where they are: a feather goes along with what it lies on.
+    const SQUARE: f64 = 0.04;
+    let square = |p: DVec3| (p / SQUARE).floor().as_ivec3();
+    let mut corners: HashMap<glam::IVec3, Vec<u32>> = HashMap::new();
+    for i in 0..mesh.positions.len() as u32 {
+        corners.entry(square(at(i))).or_default().push(i);
+    }
+    let below = |p: DVec3| -> Option<u32> {
+        let c = square(p);
+        let near = (-1..=1).flat_map(|x| {
+            (-1..=1).flat_map(move |y| (-1..=1).map(move |z| c + glam::IVec3::new(x, y, z)))
+        });
+        near.filter_map(|c| corners.get(&c))
+            .flatten()
+            .copied()
+            .min_by(|a, b| at(*a).distance(p).total_cmp(&at(*b).distance(p)))
+    };
     // Strewn so that none is too near to another.
     const CELL: f64 = 0.06;
     let cell = |p: DVec3| (p / CELL).floor().as_ivec3();
@@ -238,6 +256,7 @@ pub fn coat(
             let (o, d) = m.out(q);
             q + o * (long * (0.17 * t - 0.03) - d)
         });
+        let all = line.map(|q| below(q).map_or(held, |i| &weights[i as usize]).clone());
         let c = mix(&|i| DVec3::from_array(mesh.colors[i as usize].map(f64::from)));
         let tone = 0.86 + 0.26 * rnd(k, 14);
         let q = Quill {
@@ -246,7 +265,7 @@ pub fn coat(
             half: long * 0.30,
             cup: 0.22,
             vane: Vane::Round,
-            held,
+            held: &all,
         };
         out.put(&q, |t| {
             (c * tone * lerp(0.72, 1.06, step(0.2, 0.95, t))).to_array()
@@ -293,7 +312,7 @@ pub fn fan(out: &mut Plumes, s: &Spec, (at, way, up, r): (DVec3, DVec3, DVec3, f
                 half: half * s.fan.sqrt() * (0.75 + 0.25 * s.bulk),
                 cup: 0.10,
                 vane: Vane::Long(x),
-                held: &held,
+                held: std::slice::from_ref(&held),
             };
             out.put(&q, |t| match row {
                 0 => blend(s.fan_color, dark, step(0.78, 0.86, t)),
@@ -455,7 +474,7 @@ pub fn wings(out: &mut Plumes, m: &mut Model, p: &Plan) {
                     half,
                     cup: 0.10,
                     vane,
-                    held,
+                    held: std::slice::from_ref(held),
                 };
                 out.put(&q, paint);
             };

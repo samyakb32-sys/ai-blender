@@ -187,6 +187,29 @@ fn spot(
             up,
             if to.is_some() { 3.0 * toe } else { 1e4 },
         )
+        .or_else(|| {
+            // A ring, a basket, a heap with a gap: high up on it, as near to the middle as can be.
+            if to.is_some() {
+                return None;
+            }
+            let meshes = asked
+                .nodes
+                .iter()
+                .filter(|n| scene.nodes[*n].mesh.is_some() && pose.world.contains_key(*n));
+            let mut all: Vec<(f64, DVec3)> = meshes
+                .flat_map(|n| corners(scene, n, pose))
+                .map(|q| (aim.y - q.y + 0.3 * (q.x - aim.x).hypot(q.z - aim.z), q))
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let beside = |k: i32| turned(f64::from(k) * 0.9) * DVec3::Z * (0.05 * toe);
+            let tries = all
+                .iter()
+                .take(200)
+                .flat_map(|(_, q)| (0..7).map(move |k| (q, k)));
+            tries
+                .filter_map(|(q, k)| top(&tree, aim, q.with_y(aim.y) + beside(k), up, 1e4))
+                .next()
+        })
     });
     let Some(first) = first else {
         // Nothing there to hold on to: the point itself.

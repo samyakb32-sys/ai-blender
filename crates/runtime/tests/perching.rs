@@ -150,6 +150,28 @@ fn one_on_a_shoulder_goes_along() {
 }
 
 #[test]
+fn a_ring_is_sat_on_where_it_is_not_in_its_hole() {
+    let rt = rt();
+    good(
+        &rt,
+        json!([
+            {"op": "mesh.torus", "id": "ring", "radius": 0.3, "tube": 0.03},
+            {"op": "node.create", "id": "hoop", "mesh": "ring", "translation": [0, 1, 2]},
+            {"op": "creature.create", "id": "b", "kind": "bird", "height": 0.5}
+        ]),
+    );
+    let r = good(
+        &rt,
+        json!([{"op": "character.move", "character": "b", "steps": [
+            {"kind": "perch", "seat": "hoop", "seconds": 1}]}]),
+    );
+    for q in at(&rt, landed(&r) + 20, &["b_toe_l", "b_toe_r"]) {
+        let out = q[0].hypot(q[2] - 2.0);
+        assert!((out - 0.3).abs() < 0.05 && q[1] > 1.0, "{q:?}");
+    }
+}
+
+#[test]
 fn a_dragon_stands_on_a_round_rock_and_walks_on_later() {
     let rt = rt();
     let r = good(

@@ -486,6 +486,25 @@ pub(super) fn place(
     Ok(())
 }
 
+/// A white material with the pictures of feathers, for those on a mesh of one's own.
+pub(super) fn feather_material(scene: &mut Scene, id: &str, ch: &mut Changes) {
+    let mut material = Material {
+        base_color: [1.0; 4],
+        roughness: 0.62,
+        double_sided: true,
+        alpha_cutoff: Some(0.5),
+        ..Material::default()
+    };
+    for (slot, end, picture) in pictures(people::Surface::Feathers) {
+        let t = format!("{id}{end}");
+        scene.textures.insert(t.clone(), picture);
+        material.textures.insert(slot.to_owned(), t.clone());
+        ch.create_quietly(&t);
+    }
+    scene.materials.insert(id.to_owned(), Arc::new(material));
+    ch.create(id);
+}
+
 /// The pictures of a surface: slot, end of the ID, picture. Those that all people share are
 /// made once.
 fn pictures(of: people::Surface) -> Vec<(&'static str, &'static str, TextureAsset)> {

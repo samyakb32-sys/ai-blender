@@ -1945,6 +1945,27 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
   go into GLB files. Up to 100,000 a mesh. Bounced light and reflections see thick hair with fewer,
   wider strands.
 
+#### Feathers on anything
+
+![A carnival mask with a coat of small feathers and a plume of long ones](docs/images/feathers.jpg)
+*`examples/feathers.jsonl`: the coat is one `mesh.hair`, the plume another*
+
+```json
+{"op":"mesh.hair","id":"coat","source":"mask","feathers":"round","count":9000,"length":0.02,
+ "comb":"vec3(p.x*60, p.y*50, 0)","color":"mix(#0b3b6e, #0f8f86, along)"},
+{"op":"node.create","id":"worn","mesh":"coat","material":"coat_mat","parent":"mask_node"}
+```
+
+- `round` ones lie flat on the surface like tiles, the way `comb` says (downwards unless told
+  otherwise). `long` ones stand out of it, as in plumes, fans and arrows. They face the way the
+  surface does.
+- The material `<id>_mat`, with the shaft, the barbs and the cut-out edge, is made along with them.
+- They keep a distance, so `count` is the most there can be: give plenty for a full coat, few for a
+  few. A note says how many grew. `radius` is half their width; else it goes with their length.
+- Everything else is as for hair: formulas, `vary`, `wind`, GLB files.
+- Not covered: feathers on something that bends (they stay as they grew: for birds and winged
+  creatures use `creature.create`), and fluffy ostrich plumes.
+
 ### Water and other liquids
 
 ![Water pours into a glass and comes to rest](docs/images/water.gif)
