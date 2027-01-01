@@ -6,6 +6,7 @@
 
 mod curve;
 mod file;
+mod form;
 mod material;
 mod mesh;
 mod modify;
@@ -31,6 +32,8 @@ const BLOBS: i64 = 5;
 const LAMP: i64 = 10;
 const CAMERA: i64 = 11;
 const ARMATURE: i64 = 25;
+/// A cage: only what it does to others is seen.
+const LATTICE: i64 = 22;
 
 /// Deepest nesting of collections shown by other things.
 const DEEP: usize = 8;
@@ -557,7 +560,7 @@ impl<'a> Reader<'a, '_> {
                 &name,
                 "is made of metaballs, which are not read; make it a mesh first",
             ),
-            EMPTY | ARMATURE => {}
+            EMPTY | ARMATURE | LATTICE => {}
             _ => self.note(
                 &name,
                 "is of a kind that is not read (grease pencil, hair, points, volume or sound)",
@@ -679,14 +682,17 @@ impl<'a> Reader<'a, '_> {
         let made = self.raw(o);
         let made = match made {
             Ok(mut body) => {
-                let left = modify::apply(
-                    o,
-                    &mut body,
-                    &mut Near {
-                        reader: self,
-                        of: *o,
-                    },
-                );
+                let bare = body.clone();
+                let first = self.stage.first;
+                let mut near = Near {
+                    reader: self,
+                    of: *o,
+                    frame: first,
+                };
+                let mut left = modify::apply(o, &mut body, &mut near);
+                if form::alive(o, &near) {
+                    left.extend(near.film(&bare, &mut body));
+                }
                 for l in left {
                     self.note(&o.name(), &format!(": {l}"));
                 }
@@ -779,6 +785,13 @@ impl<'a> Reader<'a, '_> {
                 .map(|d| turn(*d).map(|v| (v * self.unit) as f32))
                 .collect::<Vec<_>>()
         });
+        let (first, fps) = (self.stage.first, self.stage.fps);
+        let moves = std::mem::take(&mut body.moves);
+        let moves = moves.into_iter().map(|(f, all)| {
+            let all = all.iter().map(|p| turn(*p).map(|v| (v * self.unit) as f32));
+            ((f - first) / fps, all.collect())
+        });
+        let moves = moves.collect();
         let weighted = body.weights.iter().any(|w| !w.is_empty());
         let prim = GPrim {
             material: main,
@@ -786,7 +799,7 @@ impl<'a> Reader<'a, '_> {
             skin_weights: weighted.then_some(body.weights),
             shapes: shapes.collect(),
             normals: Vec::new(),
-            moves: Vec::new(),
+            moves,
             mesh,
         };
         self.doc.meshes.push(GMesh {
@@ -1372,6 +1385,7 @@ fn tint(l: &At) -> [f64; 3] {
 struct Near<'a, 'l, 'r> {
     reader: &'r mut Reader<'a, 'l>,
     of: At<'a>,
+    frame: f64,
 }
 
 impl modify::Others for Near<'_, '_, '_> {
@@ -1383,9 +1397,97 @@ impl modify::Others for Near<'_, '_, '_> {
     fn seen(&self, of: &At) -> DMat4 {
         let s = &self.reader.stage;
         let of = self.reader.file.again(of);
-        s.world(&self.of, s.first).inverse() * s.world(&of, s.first)
+        s.world(&self.of, self.frame).inverse() * s.world(&of, self.frame)
+    }
+
+    fn world(&self) -> DMat4 {
+        let s = &self.reader.stage;
+        s.world(&self.of, self.frame)
+    }
+
+    fn frame(&self) -> f64 {
+        self.frame
+    }
+
+    fn value(&self, m: &At, name: &str, i: usize) -> Option<f64> {
+        let path = own_path(m, name);
+        self.reader.stage.curves(&self.of).at(&path, i, self.frame)
+    }
+
+    fn changes(&self, m: &At) -> bool {
+        let path = own_path(m, "");
+        let c = self.reader.stage.curves(&self.of);
+        let found = c.paths().any(|p| p.starts_with(&path));
+        found
+    }
+
+    fn moves(&self, of: &At) -> bool {
+        let s = &self.reader.stage;
+        let of = self.reader.file.again(of);
+        s.times(&self.of, true).is_some() || s.times(&of, true).is_some()
     }
 }
+
+/// The path of a number of a modifier.
+fn own_path(m: &At, what: &str) -> String {
+    let name = m.sub("modifier").map(|h| h.s("name")).unwrap_or_default();
+    let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("modifiers[\"{name}\"].{what}")
+}
+
+impl<'a> Near<'_, 'a, '_> {
+    /// Where the points are at every frame, for modifiers that change with time.
+    fn film(&mut self, bare: &Body, body: &mut Body) -> Option<String> {
+        if !body.shapes.is_empty() {
+            return Some(
+                "modifiers that change with time and shapes (shape keys) do not go together here; it is as at the first frame"
+                    .into(),
+            );
+        }
+        let (first, last) = (self.reader.stage.first, self.reader.stage.last);
+        let n = body.mesh.positions.len();
+        // Fewer moments for very fine things; what is between is made evenly.
+        let most = (MOST_MOVED / n.max(1)).clamp(2, 1000) as f64;
+        let step = ((last - first) / most).ceil().max(1.0);
+        let mut row = vec![(first, body.mesh.positions.clone())];
+        let mut f = first;
+        while f < last {
+            f = (f + step).min(last);
+            self.frame = f;
+            let mut now = bare.clone();
+            let of = self.of;
+            modify::apply(&of, &mut now, self);
+            if now.mesh.positions.len() != n {
+                return Some(
+                    "its modifiers make another number of points at other times; it is as at the first frame"
+                        .into(),
+                );
+            }
+            row.push((f, now.mesh.positions));
+        }
+        self.frame = first;
+        // Without the moments it stands still, but for the last before and the first after.
+        let same = |a: &Moment, b: &Moment| a.1 == b.1;
+        let mut out: Vec<Moment> = Vec::new();
+        for (i, r) in row.iter().enumerate() {
+            let before = i == 0 || !same(r, &row[i - 1]);
+            let after = row.get(i + 1).is_some_and(|b| !same(r, b));
+            if i == 0 || before || after {
+                out.push(r.clone());
+            }
+        }
+        if out.len() > 1 {
+            body.moves = out;
+        }
+        None
+    }
+}
+
+/// A frame and where all points are then.
+type Moment = (f64, Vec<[f64; 3]>);
+
+/// Most points, over all moments, of a thing that modifiers move.
+const MOST_MOVED: usize = 12_000_000;
 
 /// A rig for those that need only its bones.
 pub(crate) type Bones = std::rc::Rc<Rig>;

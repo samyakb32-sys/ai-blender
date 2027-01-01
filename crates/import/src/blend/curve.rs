@@ -16,6 +16,8 @@ struct Line {
     thick: Vec<f64>,
     closed: bool,
     material: i64,
+    /// Which way it starts and ends, if its handles say so.
+    ends: Option<[DVec3; 2]>,
 }
 
 fn bezier([a, b, c, d]: [DVec3; 4], t: f64) -> DVec3 {
@@ -85,6 +87,7 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
             continue;
         }
         let steps = fine(&n);
+        let mut ends = None;
         let made: Vec<(DVec3, f64)> = if n.n("type") & 7 == 1 {
             let b = n.many("bezt", "BezTriple", count);
             let at =
@@ -95,7 +98,12 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
             } else {
                 b.len().saturating_sub(1)
             };
+            if let Some((a, z)) = b.first().zip(b.last()).filter(|_| !closed) {
+                ends = Some([at(a, 2) - at(a, 1), at(z, 1) - at(z, 0)]);
+            }
             for i in 0..pairs {
+                // One that closes starts at its last point.
+                let i = if closed { (i + pairs - 1) % pairs } else { i };
                 let (a, z) = (&b[i], &b[(i + 1) % b.len()]);
                 let four = [at(a, 1), at(a, 2), at(z, 0), at(z, 1)];
                 // Straight between corners: no points in between.
@@ -136,6 +144,7 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
                 thick: made.iter().map(|p| p.1).collect(),
                 closed,
                 material: n.n("mat_nr"),
+                ends,
             });
         }
     }
@@ -175,6 +184,14 @@ fn profile(c: &At, warn: &mut Vec<String>) -> Option<(Vec<DVec2>, bool)> {
 fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
     let n = l.points.len();
     let way = |i: usize| {
+        let told = match (l.ends, i) {
+            (Some(e), 0) => e[0],
+            (Some(e), i) if i + 1 == n => e[1],
+            _ => DVec3::ZERO,
+        };
+        if told.length() > 1e-9 {
+            return told.normalize();
+        }
         let before = if i > 0 {
             i - 1
         } else if l.closed {
@@ -193,7 +210,9 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
         let d = (b - a).normalize_or_zero() + (c - b).normalize_or_zero();
         d.normalize_or((c - a).normalize_or(DVec3::X))
     };
-    let first = way(0);
+    // One that closes is begun at its last point.
+    let begin = if l.closed { n - 1 } else { 0 };
+    let first = way(begin);
     let up = if flat || first.z.abs() < 0.95 {
         DVec3::Z
     } else {
@@ -203,7 +222,7 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
     let mut before = first;
     let mut frames = Vec::new();
     for i in 0..n {
-        let d = way(i);
+        let d = way((begin + i) % n);
         up = glam::DQuat::from_rotation_arc(before, d) * up;
         up = up.reject_from_normalized(d).normalize_or(up);
         before = d;
@@ -215,9 +234,10 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
         let f = frames[0];
         let over = back.dot(f.x_axis).atan2(back.dot(f.y_axis));
         for (i, f) in frames.iter_mut().enumerate() {
-            let turn = glam::DQuat::from_axis_angle(f.z_axis, over * i as f64 / n as f64);
+            let turn = glam::DQuat::from_axis_angle(f.z_axis, over * (i + 1) as f64 / n as f64);
             *f = DMat3::from_quat(turn) * *f;
         }
+        frames.rotate_left(1);
     }
     frames
 }
@@ -338,6 +358,12 @@ pub fn path(c: &At) -> Option<(Vec<DVec3>, Vec<DMat3>, bool)> {
     let l = lines(c, &mut Vec::new()).into_iter().next()?;
     let ways = frames(&l, c.n("flag") & 1 == 0);
     (l.points.len() > 1).then_some((l.points, ways, l.closed))
+}
+
+/// How thick it is at each point of `path`.
+pub fn thick(c: &At) -> Vec<f64> {
+    let l = lines(c, &mut Vec::new()).into_iter().next();
+    l.map_or_else(Vec::new, |l| l.thick)
 }
 
 pub fn curve(c: &At, warn: &mut Vec<String>) -> Result<Mesh, String> {

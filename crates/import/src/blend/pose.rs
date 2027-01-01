@@ -179,7 +179,7 @@ impl<'a> Stage<'a> {
         self.notes.borrow_mut().insert(format!("'{name}' {what}"));
     }
 
-    fn curves(&self, o: &At<'a>) -> Rc<Curves> {
+    pub fn curves(&self, o: &At<'a>) -> Rc<Curves> {
         if let Some(c) = self.curves.borrow().get(&o.id()) {
             return c.clone();
         }

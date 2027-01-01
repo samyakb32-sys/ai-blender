@@ -75,6 +75,16 @@ fn seen(doc: &Document, t: f64) -> BTreeMap<String, (DMat4, Option<Seen>)> {
                     .iter()
                     .map(|p| DVec3::from_array(*p))
                     .collect();
+                // Points that the file moves one by one.
+                let next = p.moves.partition_point(|m| m.0 <= t + 1e-6);
+                if let Some(a) = next.checked_sub(1).map(|i| &p.moves[i]) {
+                    let b = p.moves.get(next).unwrap_or(a);
+                    let x = (t - a.0) / (b.0 - a.0).max(1e-9);
+                    let v = |p: [f32; 3]| DVec3::from_array(p.map(f64::from));
+                    for (k, q) in at.iter_mut().enumerate() {
+                        *q = v(a.1[k]).lerp(v(b.1[k]), x.clamp(0.0, 1.0));
+                    }
+                }
                 for (shape, w) in p.shapes.iter().zip(weights[i].iter().flatten()) {
                     for (a, d) in at.iter_mut().zip(shape) {
                         *a += DVec3::from_array(d.map(f64::from)) * *w;
@@ -182,10 +192,25 @@ fn compare(path: &str) -> (Document, Vec<String>) {
                     mine.0, mine.1
                 ));
             }
+            // Every point, where they are known.
+            if let Some(all) = t["pts"].as_array() {
+                let all: Vec<f64> = all.iter().map(|x| x.as_f64().unwrap()).collect();
+                let all = all.chunks(3).map(|p| DVec3::new(p[0], p[2], -p[1]));
+                let far = |p: DVec3| {
+                    let near = s.points.iter().map(|q| q.distance(p));
+                    near.fold(f64::MAX, f64::min)
+                };
+                let worst = all.map(far).fold(0.0, f64::max);
+                if worst > 2e-3 {
+                    say(format!("has a point {worst:.4} away from Blender's"));
+                }
+            }
             let area = t["area"].as_f64().unwrap();
             // Faces that are not flat are cut the other way, letters are of another font, and a
             // wall that nobody sees is taken out.
-            let other = name.starts_with("m_twist") || matches!(&name[..], "words" | "mirrored");
+            let other = t["pts"].is_array()
+                || name.starts_with("m_twist")
+                || matches!(&name[..], "words" | "mirrored");
             if !other && (s.area - area).abs() > area * 0.02 {
                 say(format!(
                     "has {:.4} of surface not {area:.4} ({} faces, not {})",
@@ -270,6 +295,19 @@ fn what_is_easily_read_wrongly_is_right() {
     }
 }
 
+/// Bends, cages, curves, hooks and what lies on other things: every point where Blender has it.
+#[test]
+fn modifiers_that_move_points_are_right() {
+    for name in ["form4", "form5"] {
+        let (doc, off) = compare(&data(&format!("{name}.blend")));
+        assert!(off.is_empty(), "{name}: {off:#?}");
+        // Curves and cages are only for others.
+        let other = |w: &&String| !w.starts_with("'way");
+        let left: Vec<_> = doc.warnings.iter().filter(other).collect();
+        assert!(left.is_empty(), "{name}: {left:?}");
+    }
+}
+
 /// Damaged files are refused or read in part, but never bring anything down.
 #[test]
 fn damaged_files_do_no_harm() {
@@ -285,9 +323,14 @@ fn damaged_files_do_no_harm() {
     std::io::Read::read_to_end(&mut unpacked, &mut plain).unwrap();
     let good = read(&plain).unwrap();
     assert_eq!(good.nodes.len(), 28);
+    // And one full of modifiers.
+    let mut form = Vec::new();
+    let packed = std::fs::read(data("form4.blend")).unwrap();
+    let mut unpacked = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
+    std::io::Read::read_to_end(&mut unpacked, &mut form).unwrap();
     let mut n = 7u64;
-    for _ in 0..150 {
-        let mut bad = plain.clone();
+    for k in 0..210 {
+        let mut bad = if k < 150 { plain.clone() } else { form.clone() };
         for _ in 0..12 {
             n = n
                 .wrapping_mul(6364136223846793005)

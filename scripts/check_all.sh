@@ -129,6 +129,7 @@ run example_cafe example examples/cafe.jsonl INVALID_VALUE
 run example_dance example examples/dance.jsonl INVALID_VALUE examples/assets
 run example_film example examples/film.jsonl INVALID_VALUE
 run example_exchange example examples/exchange.jsonl INVALID_VALUE
+run example_bent example examples/bent.jsonl INVALID_OP examples/assets
 run example_blend_file example examples/blend_file.jsonl INVALID_VALUE examples/assets
 run example_to_blender example examples/to_blender.jsonl INVALID_VALUE
 run example_materials example examples/materials.jsonl ""

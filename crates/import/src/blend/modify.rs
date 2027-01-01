@@ -2,6 +2,7 @@
 //! the tools of this engine.
 
 use super::file::At;
+use super::form;
 use super::mesh::{edge, read_tag, tag, Body, Edge};
 use engine3d_geometry::modify;
 use engine3d_geometry::{bevel, csg, cut, select, subdivide, Face, Mesh};
@@ -19,6 +20,16 @@ pub trait Others {
     fn body(&mut self, of: &At) -> Option<Body>;
     /// From the space of `of` to that of the thing that is changed.
     fn seen(&self, of: &At) -> DMat4;
+    /// From the space of the thing that is changed to the world.
+    fn world(&self) -> DMat4;
+    /// The moment it is made for.
+    fn frame(&self) -> f64;
+    /// A number of a modifier by the name Blender's scripts have for it, if something moves it.
+    fn value(&self, m: &At, name: &str, i: usize) -> Option<f64>;
+    /// Whether anything moves a number of this modifier.
+    fn changes(&self, m: &At) -> bool;
+    /// Whether another thing moves as seen from the one that is changed.
+    fn moves(&self, of: &At) -> bool;
 }
 
 /// Changes the body and says what could not be done.
@@ -74,7 +85,18 @@ fn one(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String> {
             made_new(body, made)
         }
         "ScrewModifierData" => screw(m, body, others),
-        "SimpleDeformModifierData" => simple(m, body),
+        "SimpleDeformModifierData" => form::simple(m, body, others),
+        "CastModifierData" => form::cast(m, body, others),
+        "DisplaceModifierData" => form::displace(m, body, others),
+        "LatticeModifierData" => form::lattice(m, body, others),
+        "CurveModifierData" => form::curve(m, body, others),
+        "HookModifierData" => form::hook(m, body, others),
+        "ShrinkwrapModifierData" => form::shrink(m, body, others),
+        "WaveModifierData" => form::wave(m, body, others),
+        "MaskModifierData" => {
+            let made = form::mask(m, body)?;
+            made_new(body, made)
+        }
         "NodesModifierData" => nodes(m, body),
         // These say how it is shaded or moves, and are read elsewhere or change no shape.
         "ArmatureModifierData" | "EdgeSplitModifierData" | "WeightedNormalModifierData"
@@ -865,50 +887,6 @@ fn boolean(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), Strin
         }
         Err(e) => Err(format!("the boolean failed: {e:?}")),
     }
-}
-
-fn simple(m: &At, body: &mut Body) -> Result<(), String> {
-    let axis = m.n("deform_axis").clamp(0, 2) as usize;
-    let b = body.mesh.local_bounds();
-    let (lo, long) = (b.min[axis], b.max[axis] - b.min[axis]);
-    let [from, to] = m.v::<2>("limit").map(|l| lo + long * l.clamp(0.0, 1.0));
-    let by = m.f("factor");
-    let how = m.n("mode");
-    if !matches!(how, 1 | 3 | 4) {
-        return Err("bending is not known here; mesh.bend does it".into());
-    }
-    if to - from < 1e-9 {
-        return Ok(());
-    }
-    // How far along from the middle of its own space, in lengths of the part that changes.
-    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let change = |p: &mut [f64; 3]| {
-        let x = p[axis].clamp(from, to);
-        let t = by * x / (to - from);
-        match how {
-            1 => {
-                let (s, c) = t.sin_cos();
-                (p[u], p[v]) = (p[u] * c - p[v] * s, p[u] * s + p[v] * c);
-            }
-            3 => (p[u], p[v]) = (p[u] * (1.0 + t), p[v] * (1.0 + t)),
-            _ => {
-                let wide = 1.0 + by * (x * x - 1.0);
-                *p = std::array::from_fn(|k| if k == axis { p[k] + t } else { p[k] * wide });
-            }
-        }
-    };
-    let shapes = body.shapes.iter_mut();
-    for s in shapes {
-        for (d, p) in s.iter_mut().zip(&body.mesh.positions) {
-            let mut a = *p;
-            let mut b = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
-            change(&mut a);
-            change(&mut b);
-            *d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        }
-    }
-    body.mesh.positions.iter_mut().for_each(change);
-    Ok(())
 }
 
 /// Groups of nodes. The one that comes with Blender for smooth shading up to an angle is known.

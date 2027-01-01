@@ -33,6 +33,8 @@ pub struct Body {
     pub shape_names: Vec<(String, f64)>,
     /// When each is there, the mesh itself first, if they follow one another.
     pub shape_times: Vec<f64>,
+    /// Where the points are at some frames, if modifiers move them.
+    pub moves: Vec<(f64, Vec<[f64; 3]>)>,
     pub creases: BTreeSet<Edge>,
     pub sharp: BTreeSet<Edge>,
     pub bevels: BTreeMap<Edge, f64>,

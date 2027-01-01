@@ -1,0 +1,2 @@
+{"version":1,"scene":"bent","ops":[{"op":"scene.import","path":"bent.blend","lights_and_cameras":true},{"op":"render.settings","hdri":{"color":[0.225,0.26,0.3]},"exposure_ev100":9.15,"tonemap":"agx","camera":"Camera","size":[900,600],"quality":"high"}],"outputs":[{"kind":"render","path":"bent","frames":[20]},{"kind":"render","path":"moves","size":[480,320],"quality":"standard","gif":{"from":0,"to":59,"step":3}}]}
+{"version":1,"scene":"bent","ops":[{"op":"node.update","id":"Flag","colour":"blue"}]}

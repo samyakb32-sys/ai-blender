@@ -3279,8 +3279,16 @@ all inside.
   shapes; rigs with weights; parents, copies of collections; lights, cameras and packed pictures or
   those beside the file.
 - Modifiers are worked out here: Mirror, Array, Solidify, Bevel, Subdivision, Boolean, Screw,
-  Wireframe, Decimate (collapse), Smooth, Triangulate, Weld, Armature, twist, taper and stretch. One that is not known is left out
-  and named in `warnings`.
+  Wireframe, Decimate (collapse), Smooth, Triangulate, Weld, Mask, Armature, and those that move points: Simple Deform (bend, twist,
+  taper, stretch), Lattice, Curve, Hook, Shrinkwrap, Cast, Displace (without a texture) and Wave, with their limits, vertex groups and
+  falloffs. These also go on in time: a wave that runs, a bend with keys, a hook or a cage that is carried about
+  (`examples/bent.jsonl`). One that is not known is left out and named in `warnings`.
+  Not read: textures that steer Displace or Wave, hooks on bones, cages with shape keys of their own; Shrinkwrap's
+  "Target Normal Project" goes to the nearest spot instead; movement in time does not go together with shape keys.
+
+![The same file in Blender and here: a waving flag, a vase in a cage, a train on a curve, a star laid onto a ball, a leaning plant](docs/images/bent.jpg)
+*`examples/bent.jsonl`: `bent.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below), at the same moment*
+
 - Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
   Follow Path constraints, at the speed of the file. Only what the objects play now is read.
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
