@@ -12,7 +12,7 @@ Use a debug build: it stops on integer overflow. Three parts share the time:
 - files: a valid GLB, OBJ, STL, PLY and 3MF with random damage, imported and inspected.
 - films: random cards, titles and sounds from the schema, joined to a small video.
 
-A crash, a reply slower than 15 s or more than 6 GB of memory is a failure too. Exits 1
+A crash, a reply slower than 15 s (60 s in an unoptimised build) or more than 6 GB of memory is a failure too. Exits 1
 and prints the request behind each distinct finding. Same seed, same requests.
 """
 
@@ -283,6 +283,7 @@ class Dead(Exception):
 class Server:
     def __init__(self, exe):
         self.exe, self.err = exe, tempfile.TemporaryFile()
+        self.limit = 60 if "/debug/" in str(exe) else 15  # a city takes 16 s unoptimised
         self.start()
 
     def start(self):
@@ -291,7 +292,8 @@ class Server:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, bufsize=0,
         )  # fmt: skip
 
-    def ask(self, request, limit=15):
+    def ask(self, request, limit=None):
+        limit = max(limit or 0, self.limit)
         self.p.stdin.write(json.dumps(request).encode() + b"\n")
         reply, end = bytearray(), time.time() + limit
         while not reply.endswith(b"\n"):
@@ -308,7 +310,7 @@ class Server:
             reply += chunk
         return json.loads(reply)
 
-    def apply(self, scene, ops, outputs=(), limit=15):
+    def apply(self, scene, ops, outputs=(), limit=None):
         return self.ask({"version": 1, "scene": scene, "ops": ops, "outputs": list(outputs)}, limit)
 
     def stop(self):

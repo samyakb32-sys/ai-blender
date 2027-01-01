@@ -242,6 +242,28 @@ pub(in crate::ops) fn character_create(
     ch: &mut Changes,
 ) -> Result<(), ErrorInfo> {
     let look = look(cx, o)?;
+    stand(scene, cx, o, || people::person(&look), ch)
+}
+
+/// Makes several people side by side, for `stand`.
+pub(super) fn several(
+    cx: &Ctx,
+    asks: &[p::CharacterCreate],
+) -> Result<Vec<people::Person>, ErrorInfo> {
+    let looks = asks.iter().map(|o| Ok((look(cx, o)?, None)));
+    let mut all: Vec<_> = looks.collect::<Result<_, ErrorInfo>>()?;
+    engine3d_geometry::par::for_each(&mut all, |(look, who)| *who = Some(people::person(look)));
+    Ok(all.into_iter().filter_map(|a| a.1).collect())
+}
+
+/// Puts a person into the scene; `who` makes them, once all else is known to be right.
+pub(super) fn stand(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::CharacterCreate,
+    who: impl FnOnce() -> people::Person,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
     let mut at = super::super::finite3(cx, "at", o.at.unwrap_or_default())?;
     if let Some(on) = &o.on {
         at[1] += super::stand_ops::below(scene, cx, on, &o.id, at)?;
@@ -267,7 +289,7 @@ pub(in crate::ops) fn character_create(
             ));
         }
     }
-    let who = people::person(&look);
+    let who = who();
     let (height, joints) = (who.height, who.joints.len());
     let made = Made {
         joints: who.joints,

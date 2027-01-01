@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::super::{attach, detach, finite3, new_id, new_id_at, value_ops, Changes, Ctx};
 use super::along_ops::Drive;
 use super::copy_ops::{Tree, Way};
-use super::person_ops::{character_create, seed, within};
+use super::person_ops::{seed, several, stand, within};
 use super::physics_ops::frames_per_second;
 use super::thing_ops::assemble;
 use super::{move_ops, tree_ops};
@@ -529,6 +529,22 @@ fn walk(
         .flat_map(|x| s.zs.windows(2).map(move |z| [x[0], x[1], z[0], z[1]]))
         .collect();
     let told = ch.notes.len();
+    let looks: [Value; FACES] = [
+        json!({"sex": "female", "age": 30, "top": "jacket", "bottom_color": [0.03, 0.05, 0.10]}),
+        json!({"sex": "male", "age": 42, "top": "shirt", "shoes": "formal"}),
+        json!({"sex": "female", "age": 24, "top": "sweater", "top_color": [0.42, 0.10, 0.03]}),
+        json!({"sex": "male", "age": 27, "top": "tshirt", "bottom_color": [0.04, 0.06, 0.11]}),
+        json!({"sex": "female", "age": 58, "top": "sweater"}),
+        json!({"sex": "male", "age": 65, "top": "jacket", "top_color": [0.10, 0.09, 0.07]}),
+    ];
+    // The ID is that of the first of each, who is the one to be copied.
+    let asks: Vec<p::CharacterCreate> = (looks.into_iter().zip(1..).take(count))
+        .map(|(mut look, n)| {
+            look["id"] = json!(format!("{id}_person_{n}"));
+            op(look)
+        })
+        .collect();
+    let mut made: Vec<_> = several(cx, &asks)?.into_iter().map(Some).collect();
     let mut stamp = Stamp::new(cx, FACES);
     let mut ways = Vec::new();
     for n in 0..count {
@@ -579,18 +595,11 @@ fn walk(
             scale: 1.0,
         };
         // Beside the city, not below it: they walk in the world.
-        let looks = [
-            json!({"sex": "female", "age": 30, "top": "jacket", "bottom_color": [0.03, 0.05, 0.10]}),
-            json!({"sex": "male", "age": 42, "top": "shirt", "shoes": "formal"}),
-            json!({"sex": "female", "age": 24, "top": "sweater", "top_color": [0.42, 0.10, 0.03]}),
-            json!({"sex": "male", "age": 27, "top": "tshirt", "bottom_color": [0.04, 0.06, 0.11]}),
-            json!({"sex": "female", "age": 58, "top": "sweater"}),
-            json!({"sex": "male", "age": 65, "top": "jacket", "top_color": [0.10, 0.09, 0.07]}),
-        ];
         stamp.put(scene, None, &name, &spot, ch, |scene, ch| {
-            let mut ask = looks[kind].clone();
-            ask["id"] = json!(name);
-            character_create(scene, cx, &op(ask), ch)
+            let Some(who) = made[kind].take() else {
+                return Ok(());
+            };
+            stand(scene, cx, &asks[kind], || who, ch)
         })?;
         ways.push((name, path));
     }
