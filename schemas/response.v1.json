@@ -384,6 +384,56 @@
       ],
       "description": "One stroke, or several."
     },
+    "CageMove": {
+      "additionalProperties": false,
+      "description": "Moves points of a cage: all that `at` names.",
+      "properties": {
+        "at": {
+          "description": "Which point along X, Y and Z, from 0 at the lower end; null for all along that axis:\n`[null,2,null]` is the whole top of a `[3,3,3]` cage.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "by": {
+          "description": "By so many metres.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Draws them apart (above 1) or together (below), from their middle.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
     "CameraBase": {
       "description": "A constrained camera's authored placement, before constraints.",
       "properties": {
@@ -3776,6 +3826,40 @@
         },
         {
           "additionalProperties": false,
+          "description": "A soft cage around the mesh, like Blender's Lattice: move some of its points and the mesh\ngoes along, smoothly. It is cut finely enough first.",
+          "properties": {
+            "grid": {
+              "description": "Points of the cage along X, Y and Z, 2 to 12 each. `[3,3,3]` has one in the middle.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "kind": {
+              "const": "lattice",
+              "type": "string"
+            },
+            "moves": {
+              "description": "Applied in order, on top of each other.",
+              "items": {
+                "$ref": "#/$defs/CageMove"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "grid",
+            "moves"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Turns a surface into a wall of this thickness: a closed mesh becomes hollow, an open one\na bowl or sheet. New faces are tagged `inside` and `rim`.",
           "properties": {
             "kind": {
@@ -6704,7 +6788,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, lattice, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
           "properties": {
             "id": {
               "description": "The new mesh.",

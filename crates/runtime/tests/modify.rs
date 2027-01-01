@@ -51,6 +51,13 @@ fn a_stack_of_steps_makes_solids() {
     let v = closed(&tower);
     assert!((v - 6.0 * (1.0 - 4.0 * 0.064)).abs() < 1e-3, "{v}");
 
+    // The top half as wide, by a cage of eight points: a cut-off pyramid.
+    let stump = made(
+        cube(),
+        json!([{"kind":"lattice","grid":[2,2,2],"moves":[{"at":[null,1,null],"scale":[0.5,1,0.5],"by":[1,0,0]}]}]),
+    );
+    assert!((closed(&stump) - 7.0 / 12.0).abs() < 1e-3);
+
     let ring = made(
         json!({"op":"mesh.box","size":[6,0.5,0.5]}),
         json!([{"kind":"bend","axis":"x","toward":"+y","deg":180},{"kind":"mirror","keep":"+y","at":0.0}]),
@@ -185,6 +192,20 @@ fn steps_that_cannot_be_say_why() {
             "INVALID_VALUE",
             "/ops/1/steps/0/path",
             "two different",
+        ),
+        (
+            cube(),
+            json!([{"kind":"lattice","grid":[3,1,3],"moves":[{"at":[0,0,0],"by":[0,1,0]}]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/grid",
+            "2 to 12",
+        ),
+        (
+            cube(),
+            json!([{"kind":"lattice","grid":[3,2,3],"moves":[{"at":[0,2,null],"by":[0,1,0]}]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/moves/0/at",
+            "0 to 1 along y",
         ),
         (
             sheet,

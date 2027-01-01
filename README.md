@@ -1937,6 +1937,7 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 | `pull` | Pulls at a place as at clay, less and less out to `reach` |
 | `follow` | Lays a mesh along a path, stretched to it or as long as it was |
 | `bend`, `twist`, `taper` | Between `from` and `to`, or all of it. A plain box is cut finely enough by itself |
+| `lattice` | A soft cage of points round the mesh: move some and it goes along, smoothly |
 | `shell` | Gives a surface a thickness; makes a closed mesh hollow |
 | `wire` | Only bars along the edges, as one closed solid |
 | `extrude` | Draws faces in (`inset`) and pulls them out or in (`depth`), together or `each` on its own |
@@ -1954,6 +1955,18 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 source moves (cloth, water), the result moves too as long as it keeps its number of points.
 `remesh` needs a closed mesh and loses tags and textures. `extrude`, `shell` and `bend` do not
 check whether the result runs into itself.
+
+![A box house and the same one leaning with a belly, a loaf made from a brick, and the word WOBBLY in waves](docs/images/lattice.jpg)
+*The second scene of `examples/modify.jsonl`: box, brick and letters, each with one `lattice`*
+
+`lattice` reshapes anything by a few points: `grid` says how many along X, Y and Z, each of the `moves` names some
+of them (`null`: all along that axis) and shifts them `by` metres or draws them apart or together by `scale`.
+The mesh is exactly where the cage points are and smooth between them:
+
+```json
+{"op":"mesh.modify","id":"loaf","source":"brick","steps":[{"kind":"lattice","grid":[3,3,3],"moves":[
+ {"at":[1,2,1],"by":[0,0.05,0]},{"at":[null,1,null],"scale":[1.1,1,1.1]}]}]}
+```
 
 ![A bowl cut from a ball, letters round an arch, a bird pulled out of a ball and a coil that was a straight bar](docs/images/cuts.jpg)
 *`examples/cuts.jsonl`: `cut`, `follow`, `pull` and `follow` again*

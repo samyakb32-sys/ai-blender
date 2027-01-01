@@ -313,6 +313,73 @@ pub fn deform(m: &Mesh, axis: usize, span: (f64, f64), how: Deform) -> Mesh {
     out
 }
 
+/// Bends the space a mesh lies in: `cage` holds how far each point of a `grid` over its bounds
+/// moves, X fastest. Between them it goes along smoothly, and exactly so at each.
+pub fn lattice(m: &Mesh, grid: [usize; 3], cage: &[DVec3]) -> Mesh {
+    const CUTS: usize = 6;
+    let b = m.local_bounds();
+    let near = (size(&b) * 1e-6).max(1e-9);
+    let long = b.max - b.min;
+    let mut out = m.clone();
+    for axis in 0..3 {
+        let slices = (grid[axis] - 1) * CUTS;
+        let step = long[axis] / slices as f64;
+        let coarse = m.faces.iter().any(|f| {
+            let all = f.indices.iter().map(|&i| m.positions[i as usize][axis]);
+            let (l, h) = all.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            h - l > step * 1.5
+        });
+        if coarse && step > near * 4.0 {
+            for i in 1..slices {
+                slice(&mut out, axis, b.min[axis] + step * i as f64, near);
+            }
+        }
+    }
+    // Four shares a side; what lies beyond an end goes on as straight as it got there.
+    let shares = |s: f64, n: usize| -> [(usize, f64); 4] {
+        let s = s.clamp(0.0, 1.0) * (n - 1) as f64;
+        let i = (s as usize).min(n - 2);
+        let t = s - i as f64;
+        let (t2, t3) = (t * t, t * t * t);
+        let mut w = [
+            (-t3 + 2.0 * t2 - t) / 2.0,
+            (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+            (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+            (t3 - t2) / 2.0,
+        ];
+        if i == 0 {
+            (w[1], w[2]) = (w[1] + 2.0 * w[0], w[2] - w[0]);
+            w[0] = 0.0;
+        }
+        if i + 2 == n {
+            (w[2], w[1]) = (w[2] + 2.0 * w[3], w[1] - w[3]);
+            w[3] = 0.0;
+        }
+        [0, 1, 2, 3].map(|k| ((i + k).saturating_sub(1).min(n - 1), w[k]))
+    };
+    for p in &mut out.positions {
+        let q = DVec3::from_array(*p);
+        let w = [0, 1, 2].map(|k| {
+            let s = if long[k] > near {
+                (q[k] - b.min[k]) / long[k]
+            } else {
+                0.0
+            };
+            shares(s, grid[k])
+        });
+        let mut by = DVec3::ZERO;
+        for (z, c) in w[2] {
+            for (y, b) in w[1] {
+                for (x, a) in w[0] {
+                    by += cage[x + grid[0] * (y + grid[1] * z)] * (a * b * c);
+                }
+            }
+        }
+        *p = (q + by).to_array();
+    }
+    out
+}
+
 /// How to move every point so that all faces around it move by one along their normals.
 fn offsets(m: &Mesh, faces: impl Iterator<Item = usize>) -> Vec<DVec3> {
     let mut sums = vec![(DMat3::ZERO, DVec3::ZERO); m.positions.len()];
@@ -1451,6 +1518,34 @@ mod tests {
         let r = 5.0 / (PI / 2.0);
         assert!((m.local_bounds().max.y - (r + 5.0)).abs() < 1e-6);
         closed(&m, 10.0, 0.05);
+    }
+
+    #[test]
+    fn a_cage_takes_its_mesh_along() {
+        let m = Mesh::cuboid([2.0, 2.0, 2.0]);
+        let mut cage = vec![DVec3::ZERO; 27];
+        let same = lattice(&m, [3; 3], &cage);
+        assert!(same.faces.len() > 6 * 100 && (same.volume() - 8.0).abs() < 1e-9);
+        // The middle of the top up, which the mesh follows to the full there and not at all at
+        // the other points of the cage.
+        cage[1 + 3 * (2 + 3)] = DVec3::new(0.0, 0.5, 0.0);
+        let out = lattice(&m, [3; 3], &cage);
+        let top = |x: f64, z: f64| {
+            let all = out
+                .positions
+                .iter()
+                .filter(|p| (p[0] - x).hypot(p[2] - z) < 1e-9);
+            all.map(|p| p[1]).fold(f64::MIN, f64::max)
+        };
+        assert!((top(0.0, 0.0) - 1.5).abs() < 1e-9);
+        assert!((top(1.0, 0.0) - 1.0).abs() < 1e-9 && (top(1.0, 1.0) - 1.0).abs() < 1e-9);
+        assert!(top(0.5, 0.0) > 1.2 && top(0.5, 0.0) < 1.4);
+        // All of a side alike: nothing but moved there, straight in between with two points.
+        let cage: Vec<DVec3> = (0..8).map(|i| DVec3::X * f64::from(i / 2 % 2)).collect();
+        let out = lattice(&m, [2; 3], &cage);
+        assert!((out.volume() - 8.0).abs() < 1e-9);
+        let b = out.local_bounds();
+        assert!((b.max.x - 2.0).abs() < 1e-9 && (b.min.x + 1.0).abs() < 1e-9);
     }
 
     #[test]

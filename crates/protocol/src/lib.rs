@@ -1581,6 +1581,15 @@ pub enum ModifyStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<f64>,
     },
+    /// A soft cage around the mesh, like Blender's Lattice: move some of its points and the mesh
+    /// goes along, smoothly. It is cut finely enough first.
+    #[serde(alias = "cage")]
+    Lattice {
+        /// Points of the cage along X, Y and Z, 2 to 12 each. `[3,3,3]` has one in the middle.
+        grid: [u32; 3],
+        /// Applied in order, on top of each other.
+        moves: Vec<CageMove>,
+    },
     /// Turns a surface into a wall of this thickness: a closed mesh becomes hollow, an open one
     /// a bowl or sheet. New faces are tagged `inside` and `rim`.
     #[serde(alias = "solidify")]
@@ -1714,8 +1723,23 @@ pub enum ModifyStep {
     },
 }
 
+/// Moves points of a cage: all that `at` names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CageMove {
+    /// Which point along X, Y and Z, from 0 at the lower end; null for all along that axis:
+    /// `[null,2,null]` is the whole top of a `[3,3,3]` cage.
+    pub at: [Option<u32>; 3],
+    /// By so many metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Vec3>,
+    /// Draws them apart (above 1) or together (below), from their middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec3>,
+}
+
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
-/// mirror, bend, twist, taper, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,
+/// mirror, bend, twist, taper, lattice, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,
 /// repeat, move, smooth, decimate, remesh, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

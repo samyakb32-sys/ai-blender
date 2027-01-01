@@ -141,6 +141,7 @@ START = [
     {"op": "mesh.modify", "id": "m_brush", "source": "m_b", "steps": [{"kind": "brush", "brush": "crease", "points": [[0.2, 0.5, 0.5], [0.5, 0.1, 0.5]], "size": 0.2, "height": 0.05, "mirror": "x", "around": 2, "around_axis": "y", "taper": False, "fine": 0.08}, {"kind": "brush", "brush": "flatten", "points": [[[0, 0.5, 0]], [[0.5, 0, 0], [0.5, 0.2, 0.1]]], "strength": 0.8}, {"kind": "brush", "brush": "wrinkles", "grain": 0.2, "height": 0.02, "faces": "all", "seed": 3}]},
     {"op": "mesh.modify", "id": "m_tag", "source": "m_b", "steps": [{"kind": "cut", "keep": "both", "at": 0.1}, {"kind": "tag", "faces": {"where": "p.y - 0.1"}, "name": "cap"}, {"kind": "shade", "smooth_deg": 20}]},
     {"op": "mesh.modify", "id": "m_mod", "source": "m_b", "steps": [{"kind": "twist", "axis": "y", "deg": 40}, {"kind": "shell", "thickness": 0.05}, {"kind": "decimate", "ratio": 0.5}]},
+    {"op": "mesh.modify", "id": "m_lat", "source": "m_b", "steps": [{"kind": "lattice", "grid": [3, 2, 4], "moves": [{"at": [1, None, 3], "by": [0, 0.3, 0]}, {"at": [None, 1, None], "scale": [0.5, 1, 1.5]}]}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.unwrap", "id": "m_i", "source": "m_b", "islands": True, "seams": {"parallel": "y"}, "angle_deg": 50, "stretch": 1.2},
     {"op": "mesh.box", "id": "spare"},

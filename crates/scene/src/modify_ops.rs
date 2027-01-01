@@ -364,6 +364,61 @@ impl Stack<'_> {
                     modify::weld(&out, near(&out))
                 }
             }
+            S::Lattice { grid, moves } => {
+                if grid.iter().any(|n| !(2..=12).contains(n)) {
+                    return Err(self.bad(&field("grid"), format!("2 to 12 each, got {grid:?}")));
+                }
+                if moves.is_empty() || moves.len() > 1000 {
+                    return Err(self.bad(&field("moves"), "give 1 to 1000 moves"));
+                }
+                slow()?;
+                let b = m.local_bounds();
+                let n = grid.map(|n| n as usize);
+                let index = |i: usize| [i % n[0], i / n[0] % n[1], i / n[0] / n[1]];
+                let rest: Vec<DVec3> = (0..n.iter().product())
+                    .map(|i| {
+                        let q = index(i);
+                        let part = |k: usize| q[k] as f64 / (n[k] - 1) as f64;
+                        b.min + (b.max - b.min) * DVec3::new(part(0), part(1), part(2))
+                    })
+                    .collect();
+                let mut cage = rest.clone();
+                for (i, v) in moves.iter().enumerate() {
+                    let name = |f: &str| field(&format!("moves/{i}/{f}"));
+                    for (k, a) in v.at.iter().enumerate() {
+                        if a.is_some_and(|a| a >= grid[k]) {
+                            let text = format!(
+                                "the cage has points 0 to {} along {}, got {}",
+                                grid[k] - 1,
+                                ["x", "y", "z"][k],
+                                a.unwrap_or(0)
+                            );
+                            return Err(self.bad(&name("at"), text));
+                        }
+                    }
+                    if v.by.is_none() && v.scale.is_none() {
+                        return Err(self.bad(&field(&format!("moves/{i}")), "give `by` or `scale`"));
+                    }
+                    let by = DVec3::from_array(v.by.unwrap_or_default());
+                    let scale = DVec3::from_array(v.scale.unwrap_or([1.0; 3]));
+                    for k in 0..3 {
+                        finite(self.cx, &name("by"), by[k])?;
+                        finite(self.cx, &name("scale"), scale[k])?;
+                    }
+                    let meant = |i: &usize| {
+                        let q = index(*i);
+                        (0..3).all(|k| v.at[k].is_none_or(|a| a as usize == q[k]))
+                    };
+                    let those: Vec<usize> = (0..cage.len()).filter(meant).collect();
+                    let sum: DVec3 = those.iter().map(|i| cage[*i]).sum();
+                    let middle = sum / those.len() as f64;
+                    for i in those {
+                        cage[i] = middle + (cage[i] - middle) * scale + by;
+                    }
+                }
+                let off: Vec<DVec3> = cage.iter().zip(&rest).map(|(a, b)| *a - *b).collect();
+                modify::lattice(m, n, &off)
+            }
             S::Shell { thickness, place } => {
                 let thick = self.positive(&field("thickness"), *thickness)?;
                 let place = match place {
