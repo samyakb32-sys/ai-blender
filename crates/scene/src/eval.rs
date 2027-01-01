@@ -138,8 +138,9 @@ impl Pose {
 
     /// The authored pose, ignoring constraints.
     pub fn evaluate_unconstrained(scene: &Scene, frame: Option<f64>, ids: &[&str]) -> Pose {
-        // Skinned nodes need their joints too.
+        // Skinned nodes need their joints too, and lamps what they go along with.
         let mut with_joints: Vec<&str> = ids.to_vec();
+        with_joints.extend(scene.carried.values().map(String::as_str));
         for &id in ids {
             if let Some(skin) = scene.nodes.get(id).and_then(|n| n.skin.as_ref()) {
                 if let Some(s) = scene.skins.get(skin) {
@@ -479,7 +480,7 @@ pub fn inspect(
         lights: {
             let some = solved.lights.iter();
             some.filter(|(id, _)| wanted.is_none() || named(id))
-                .map(|(id, l)| light_report(id, l))
+                .map(|(id, l)| light_report(id, l, scene.carried.get(id)))
                 .collect()
         },
         volumes: scene
@@ -532,7 +533,7 @@ pub fn inspect(
     })
 }
 
-fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
+fn light_report(id: &str, l: &crate::model::Light, parent: Option<&String>) -> p::LightReport {
     use crate::model::Light;
     let (kind, position, direction) = match l {
         Light::Directional { direction, .. } => ("directional", None, Some(*direction)),
@@ -541,7 +542,11 @@ fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
             direction,
             ..
         } => ("area", Some(*position), Some(*direction)),
-        Light::Point { position, .. } => ("point", Some(*position), None),
+        Light::Point { position, turn, .. } => (
+            "point",
+            Some(*position),
+            turn.map(|q| (glam::DQuat::from_array(q) * glam::DVec3::NEG_Y).to_array()),
+        ),
         Light::Spot {
             position,
             direction,
@@ -557,6 +562,7 @@ fn light_report(id: &str, l: &crate::model::Light) -> p::LightReport {
             Light::Area { size, .. } => Some(*size),
             _ => None,
         },
+        parent: parent.cloned(),
     }
 }
 

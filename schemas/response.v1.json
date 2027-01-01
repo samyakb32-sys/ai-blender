@@ -3194,6 +3194,13 @@
           "description": "`directional`, `point`, `spot` or `area`.",
           "type": "string"
         },
+        "parent": {
+          "description": "The node it goes along with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "position": {
           "items": {
             "format": "double",
@@ -10278,6 +10285,14 @@
             "id": {
               "type": "string"
             },
+            "kelvin": {
+              "description": "Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,\nbulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "lux": {
               "description": "Illuminance in lux, default 10000.",
               "format": "double",
@@ -10478,6 +10493,19 @@
                 "null"
               ]
             },
+            "direction": {
+              "description": "Where a lamp with a `profile` points.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "except": {
               "anyOf": [
                 {
@@ -10491,8 +10519,16 @@
             "id": {
               "type": "string"
             },
+            "kelvin": {
+              "description": "Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,\nbulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "lumens": {
-              "description": "Luminous power in lumens, default 800 (a 60 W incandescent bulb). A 100 W bulb is\nabout 1600; a bright studio lamp 10000 or more.",
+              "description": "Luminous power in lumens, default 800 (a 60 W incandescent bulb). A 100 W bulb is\nabout 1600; a bright studio lamp 10000 or more.\nWith an `.ies` file as `profile`: what it says.",
               "format": "double",
               "type": [
                 "number",
@@ -10513,6 +10549,13 @@
               "const": "light.point",
               "type": "string"
             },
+            "parent": {
+              "description": "A node it goes along with: `position`, `direction` and `target` are then in that node's own\nspace, as of a child. A headlight of a car, a torch in a hand (`\"tom_hand_r\"`), a lamp on\na cable. Goes when the node goes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "position": {
               "description": "World-space position in metres.",
               "items": {
@@ -10522,6 +10565,13 @@
               "maxItems": 3,
               "minItems": 3,
               "type": "array"
+            },
+            "profile": {
+              "description": "Which way how much of its light goes, as with a real lamp instead of a bare bulb:\n`downlight`, `narrow` (a beam), `flat` (a panel), `wide` (street, office), `up_down` (on a\nwall), `shade` (a table lamp), `torch` (ring and spill), `headlight` (low beam), or the\nfile of a maker, `\"lamp.ies\"`. Straight down unless `direction` or `target` is given.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "radius": {
               "description": "Size of the glowing bulb: its radius in metres, default 0.03. A bigger bulb casts\nsofter shadows (sharp where objects touch, wider further away). Used by\n`quality: \"high\"`; 0 keeps shadow edges hard.",
@@ -10543,6 +10593,27 @@
               "description": "Default true. Every point light can cast shadows, each at a small cost.",
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "target": {
+              "description": "Point that a lamp with a `profile` points at, instead of `direction`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "turn_deg": {
+              "description": "Turns the `profile` about the way it points, in degrees.",
+              "format": "double",
+              "type": [
+                "number",
                 "null"
               ]
             }
@@ -10613,6 +10684,14 @@
             "id": {
               "type": "string"
             },
+            "kelvin": {
+              "description": "Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,\nbulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "lumens": {
               "description": "Luminous power in lumens as for a bare bulb, default 800; the cone masks it.",
               "format": "double",
@@ -10634,6 +10713,13 @@
             "op": {
               "const": "light.spot",
               "type": "string"
+            },
+            "parent": {
+              "description": "A node it goes along with: `position`, `direction` and `target` are then in that node's own\nspace, as of a child. A headlight of a car, a torch in a hand (`\"tom_hand_r\"`), a lamp on\na cable. Goes when the node goes.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "position": {
               "description": "World-space position in metres.",
@@ -10732,6 +10818,14 @@
             "id": {
               "type": "string"
             },
+            "kelvin": {
+              "description": "Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,\nbulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "lumens": {
               "description": "Luminous power in lumens, all of it sent forwards; default 800. The size does not\nchange it: a bigger light is softer, not brighter. Exposure follows the strongest\nlight, so this sets the balance between lights; `exposure_ev100` sets the brightness.",
               "format": "double",
@@ -10753,6 +10847,13 @@
             "op": {
               "const": "light.area",
               "type": "string"
+            },
+            "parent": {
+              "description": "A node it goes along with: `position`, `direction` and `target` are then in that node's own\nspace, as of a child. A headlight of a car, a torch in a hand (`\"tom_hand_r\"`), a lamp on\na cable. Goes when the node goes.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "position": {
               "description": "World-space centre of the rectangle in metres.",

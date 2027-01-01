@@ -250,6 +250,22 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             if who.len() == 1 { "is" } else { "are" }
         ));
     }
+    let shaped = scene.lights.iter().filter(|(_, l)| {
+        matches!(
+            &***l,
+            Light::Point {
+                profile: Some(_),
+                ..
+            }
+        )
+    });
+    let shaped: Vec<&str> = shaped.map(|(id, _)| id.as_str()).collect();
+    if !shaped.is_empty() {
+        warnings.push(format!(
+            "files cannot hold a lamp's profile: {} shine every way alike in this one",
+            shaped.join(", ")
+        ));
+    }
     if !scene.links.is_empty() || !scene.hides.is_empty() {
         let who = scene.links.keys().chain(scene.hides.keys());
         let who: Vec<&str> = who.map(String::as_str).collect();
@@ -778,6 +794,17 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
     // the node's translation (intensity in candela = lumens / 4 pi).
     let mut lights: Vec<Value> = Vec::new();
     for (id, light) in &viewed.lights {
+        // One that goes along with a node hangs on it, unless a constraint has a say.
+        let on = scene
+            .carried
+            .get(id)
+            .filter(|_| !aimed.contains(id.as_str()));
+        let on = on.and_then(|n| node_index.get(n.as_str()).copied());
+        let light = if on.is_some() {
+            &scene.lights[id]
+        } else {
+            light
+        };
         let mut area = None;
         let node = match light.as_ref() {
             Light::Directional {
@@ -797,6 +824,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 color,
                 range,
                 radius: _,
+                profile: _,
+                turn: _,
                 shadows: _,
             } => {
                 let mut l = json!({"name": id, "type": "point", "color": color,
@@ -852,11 +881,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 json!({"name": id, "translation": position, "rotation": light.rotation().to_array()})
             }
         };
+        let over = change::over(light);
+        if let Some(l) = lights.last_mut().filter(|_| over > 1.0) {
+            l["color"] = json!(light.color().map(|c| c / over));
+            l["intensity"] = json!(l["intensity"].as_f64().unwrap_or(0.0) * over);
+        }
         let mut node = node;
         node["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
         nodes.push(node);
         view_index.insert(id, nodes.len() - 1);
         scene_roots.push(nodes.len() - 1);
+        if let Some(on) = on {
+            scene_roots.pop();
+            let child = json!(nodes.len() - 1);
+            match nodes[on].get_mut("children").and_then(Value::as_array_mut) {
+                Some(all) => all.push(child),
+                None => nodes[on]["children"] = json!([child]),
+            }
+        }
         let mut entry = json!({"gltf_node": nodes.len() - 1, "id": id, "kind": "light"});
         if let Some(a) = area {
             entry["area"] = a;
@@ -1210,7 +1252,9 @@ fn gltf_keys(
 
 /// Whether an aimed camera or light changes its place as well.
 fn goes(scene: &Scene, id: &str) -> bool {
-    scene.cameras.contains_key(id) || scene.changing(id).any(|(n, _)| n == "position")
+    scene.cameras.contains_key(id)
+        || scene.carried.contains_key(id)
+        || scene.changing(id).any(|(n, _)| n == "position")
 }
 
 /// Times at which moving meshes have a shape, and shapes of nodes a key.
@@ -1330,7 +1374,7 @@ fn bake(
                 let (_, r, t) = cam.view().inverse().to_scale_rotation_translation();
                 (t.to_array(), r.normalize().to_array())
             } else if let Some(l) = views.lights.get(n.as_str()) {
-                let (p, _) = l.aim().expect("only spot and area lights are aimed");
+                let p = l.place().expect("the sun is not aimed");
                 (p, l.rotation().to_array())
             } else {
                 let local = &pose.local[n.as_str()];

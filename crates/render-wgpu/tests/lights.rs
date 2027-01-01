@@ -601,3 +601,103 @@ fn a_street_of_lamps() {
         "{says}"
     );
 }
+
+#[test]
+fn a_profile_sends_the_light_where_it_says_in_quick_and_traced_pictures() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let count = std::cell::Cell::new(0);
+    let name = || format!("shape{}", count.get());
+    let lamp = |more: Value| {
+        count.set(count.get() + 1);
+        let mut l = json!({"op": "light.point", "id": "bulb", "position": [-1, 1.5, 0],
+               "lumens": 300, "shadows": false});
+        let more = more.as_object().unwrap().clone();
+        l.as_object_mut().unwrap().extend(more);
+        floor_scene(&rt, &name(), l);
+        floor_render(&rt, &name())
+    };
+    let bare = lamp(json!({}));
+    let beam = lamp(json!({"profile": "narrow"}));
+    let (under, aside) = (px(-1.0), px(-3.0));
+    assert!(at(&beam, under, 64) > 1.5 * at(&bare, under, 64));
+    assert!(at(&beam, aside, 64) < 0.3 * at(&bare, aside, 64));
+    // Turned to the left it lights the left.
+    let left = lamp(json!({"profile": "narrow", "target": [-3, 0, 0]}));
+    assert!(at(&left, aside, 64) > 1.5 * at(&bare, aside, 64));
+    assert!(at(&left, px(1.0), 64) < 0.3 * at(&bare, px(1.0), 64));
+    // Every pattern looks the same traced.
+    for kind in ["downlight", "up_down", "headlight"] {
+        let quick = lamp(json!({"profile": kind, "direction": [-1, -1, 0.3]}));
+        let out = json!({"camera": "cam", "size": [128, 128], "preset": "none",
+            "exposure_ev100": 5, "quality": "final", "samples": 32});
+        let (_, traced) = render(&rt, &name(), out);
+        for (x, y) in [
+            (px(-2.5), 52),
+            (px(-3.5), 40),
+            (px(-1.0), 90),
+            (px(-4.0), 64),
+        ] {
+            let (a, b) = (at(&quick, x, y), at(&traced[0], x, y));
+            assert!((a - b).abs() < 14.0, "{kind} at {x} {y}: {a} {b}");
+        }
+    }
+}
+
+#[test]
+fn kelvin_changes_the_colour_and_not_the_brightness() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let see = |k: f64| {
+        let light = json!({"op": "light.point", "id": "bulb", "position": [-1, 1.5, 0],
+               "lumens": 150, "kelvin": k, "shadows": false});
+        let name = format!("kelvin{k}");
+        floor_scene(&rt, &name, light);
+        let out = json!({"camera": "cam", "size": [128, 128], "preset": "none",
+            "exposure_ev100": 1, "tonemap": "neutral"});
+        let (_, pngs) = render(&rt, &name, out);
+        let (w, _, c, v) = decode(&pngs[0]);
+        let i = (64 * w + px(-2.0)) as usize * c;
+        // This tone curve takes 0.04 off, and leaves the middle alone.
+        let lin = |v: u16| (f64::from(v) / 255.0).powf(2.2) + 0.04;
+        [lin(v[i]), lin(v[i + 1]), lin(v[i + 2])]
+    };
+    let bright = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let (warm, white, cool) = (see(2700.0), see(6500.0), see(12000.0));
+    assert!((white[0] / white[2] - 1.0).abs() < 0.03, "{white:?}");
+    assert!(
+        warm[0] > 2.0 * warm[2] && cool[2] > 1.2 * cool[0],
+        "{warm:?} {cool:?}"
+    );
+    for c in [warm, cool] {
+        assert!(
+            (bright(c) / bright(white) - 1.0).abs() < 0.05,
+            "{c:?} {white:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lamp_on_a_moving_node_lights_where_it_is() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    let light = json!({"op": "light.point", "id": "bulb", "parent": "f2",
+        "position": [0, 1, 0], "lumens": 200, "profile": "downlight"});
+    floor_scene(
+        &rt,
+        "ride",
+        json!({"op": "node.create", "id": "f2", "translation": [-4, 0, 0]}),
+    );
+    let ops = json!([light, {"op": "track.set", "node": "f2", "path": "translation",
+        "keys": [[0, [-4, 0, 0]], [30, [-1.5, 0, 0]]]}]);
+    apply(&rt, json!({"version": 1, "scene": "ride", "ops": ops}));
+    let out = json!({"camera": "cam", "size": [128, 128], "preset": "none",
+        "exposure_ev100": 5, "frames": [0, 30]});
+    let (_, two) = render(&rt, "ride", out);
+    let (l, r) = (px(-4.0), px(-1.5));
+    assert!(at(&two[0], l, 64) > 20.0 + 5.0 * at(&two[0], r, 64));
+    assert!(at(&two[1], r, 64) > 20.0 + 5.0 * at(&two[1], l, 64));
+}

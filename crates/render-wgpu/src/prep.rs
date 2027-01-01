@@ -451,6 +451,31 @@ pub struct RenderLight {
     /// Set for the moon.
     pub moon: Option<engine3d_scene::model::Moon>,
     pub link: Link,
+    /// Which way how much of its light goes.
+    pub shape: Option<Shaped>,
+}
+
+/// One of the [`shapes`] and the turn from the world to the lamp's own frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Shaped {
+    pub which: u16,
+    pub turn: glam::Quat,
+}
+
+/// The different ways in which the scene's lamps send their light out.
+pub fn shapes(scene: &Scene) -> Vec<std::sync::Arc<engine3d_scene::lamp::Shape>> {
+    let mut out: Vec<std::sync::Arc<engine3d_scene::lamp::Shape>> = Vec::new();
+    for l in scene.lights.values() {
+        if let Light::Point {
+            profile: Some(s), ..
+        } = &**l
+        {
+            if !out.iter().any(|o| o.hash == s.hash) {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -512,7 +537,7 @@ pub enum Surround {
     /// Brings the sun of a clear day along if the scene has none.
     Sky,
     /// A photo, with the sun that was in it.
-    Photo(Option<RenderLight>),
+    Photo(Option<Box<RenderLight>>),
     Other,
 }
 
@@ -537,6 +562,7 @@ pub fn lights(
             ((bounds.max - bounds.min).length() * 0.5).max(1e-3),
         )
     };
+    let shapes = shapes(scene);
     let groups = link_groups(scene);
     let link = |id: &String| {
         scene.links.get(id).map_or(Link::default(), |l| Link {
@@ -567,6 +593,7 @@ pub fn lights(
                 key_lux: if moon.is_some() { lux * MOONLIT } else { *lux },
                 moon: *moon,
                 link: link(id),
+                shape: None,
             },
             Light::Point {
                 position,
@@ -574,10 +601,21 @@ pub fn lights(
                 color,
                 range,
                 radius: bulb,
+                profile,
+                turn,
                 shadows,
             } => {
                 let pos = DVec3::from_array(*position);
                 let cd = lumens / (4.0 * std::f64::consts::PI);
+                let shape = profile.as_ref().map(|p| Shaped {
+                    which: shapes.iter().position(|s| s.hash == p.hash).unwrap_or(0) as u16,
+                    turn: engine3d_scene::lamp::into_own(turn.unwrap_or([0.0, 0.0, 0.0, 1.0])),
+                });
+                // What goes to the middle of the scene.
+                let share = profile.as_ref().zip(shape).map_or(1.0, |(p, s)| {
+                    let to = (center - pos).normalize_or(DVec3::NEG_Y).as_vec3();
+                    f64::from(p.at(s.turn * to)).max(0.2)
+                });
                 let d2 = pos.distance_squared(center).max((0.25 * radius).powi(2));
                 RenderLight {
                     kind: LightKind::Point(pos),
@@ -586,9 +624,10 @@ pub fn lights(
                     range: *range,
                     radius: bulb.unwrap_or(BULB_RADIUS),
                     shadows: *shadows,
-                    key_lux: cd / d2,
+                    key_lux: cd * share / d2,
                     moon: None,
                     link: link(id),
+                    shape,
                 }
             }
             Light::Spot {
@@ -621,6 +660,7 @@ pub fn lights(
                     key_lux: cd / d2,
                     moon: None,
                     link: link(id),
+                    shape: None,
                 }
             }
             Light::Area {
@@ -652,6 +692,7 @@ pub fn lights(
                     key_lux: lumens / (std::f64::consts::PI * d2 + w * h),
                     moon: None,
                     link: link(id),
+                    shape: None,
                 }
             }
         })
@@ -665,7 +706,7 @@ pub fn lights(
         l.intensity > 0.0 || (changes || below) && l.sun_dir().is_some()
     });
     if let Surround::Photo(sun) = &surround {
-        all.extend(*sun);
+        all.extend(sun.as_deref().copied());
     }
     if matches!(surround, Surround::Sky) && !all.iter().any(RenderLight::is_sun) {
         // With a moon alone it is night.
@@ -686,6 +727,7 @@ pub fn lights(
             key_lux: lux,
             moon: None,
             link: Default::default(),
+            shape: None,
         });
     }
     all.sort_by(|a, b| b.key_lux.total_cmp(&a.key_lux));
@@ -752,6 +794,7 @@ pub fn lights(
             key_lux: DEFAULT_LUX,
             moon: None,
             link: Default::default(),
+            shape: None,
         });
     }
     let suns = all
@@ -1143,6 +1186,10 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
             }
             LightKind::Point(p) => {
                 u.light_inner[i][1] = f32::from(v.burning.contains(&i));
+                if let Some(s) = l.shape {
+                    u.light_axis[i] = s.turn.to_array();
+                    u.light_inner[i][0] = f32::from(s.which) + 1.0;
+                }
                 p.as_vec3().extend(1.0).to_array()
             }
             LightKind::Spot {
@@ -1413,6 +1460,7 @@ mod tests {
             key_lux: lux,
             moon: None,
             link: Default::default(),
+            shape: None,
         };
         let ev = auto_ev100(&[l(12_000.0)], None);
         let white = 12_000.0 / std::f64::consts::PI * exposure(ev);

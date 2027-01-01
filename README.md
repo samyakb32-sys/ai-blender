@@ -196,6 +196,38 @@ with the same cone, blend and aim. glTF has no field for the bulb's `radius`, so
 
 `light.delete` takes lights away: `{"op":"light.delete","id":["key","lamp_*"]}`; `camera.delete` cameras.
 
+### Lamps like real ones
+
+![Warm downlights and a cool wall lamp; a car's headlights and a hand torch](docs/images/lamps.jpg)
+
+*[`examples/lamps.jsonl`](examples/lamps.jsonl): kelvin, profiles, and lamps on a car and in a hand*
+
+- `kelvin`, on every light but the sun and moon: candle 1900, bulb 2700, halogen 3200, neutral 4500,
+  daylight 6500 (white), shade 9000. The lumens stay what they say; `color` still multiplies.
+- `profile`, on `light.point`: which way how much of the light goes, as with a real fitting.
+  Ready-made ones are `downlight`, `narrow`, `flat`, `wide` (street, office), `up_down` (on a wall),
+  `shade` (a table lamp), `torch` and `headlight` (low beam: dark above its height). Or the path of a
+  maker's `.ies` file (LM-63, type C), whose lumens count unless you give `lumens`. It points
+  straight down unless `direction` or `target` says otherwise; `turn_deg` turns it about that way.
+  Every quality uses it, bounced and traced light too.
+- `parent`, on point, spot and area lights: a node the lamp goes along with. `position`, `direction`
+  and `target` are then in that node's own space. It works on joints too. The lamp is copied and
+  deleted with its node; give the light again without `parent` to let it go. Lamps of ready-made
+  models that shine go along with their model.
+
+```json
+{"op": "light.point", "id": "beam", "parent": "car", "position": [0.66, 0.66, 2.3],
+ "direction": [0, -0.02, 1], "profile": "headlight", "lumens": 1100, "kelvin": 4800}
+```
+
+```json
+{"op": "light.point", "id": "torch", "parent": "tom_hand_r", "position": [0, -0.14, 0.02],
+ "direction": [0, -0.75, 0.65], "profile": "torch", "lumens": 120}
+```
+
+In GLB, FBX and USD a lamp hangs on its node and moves with it. Those files cannot hold a profile,
+so the lamp shines every way alike there (a warning says which).
+
 ### Lamps for one thing, and things that hide
 
 ![A cat with a red rim of light, lamps out of focus as hexagons, a chrome ball](docs/images/lens.jpg)

@@ -1942,6 +1942,12 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
             ch.updated.insert(key.clone());
         }
     }
+    for key in a.carried.keys().chain(b.carried.keys()) {
+        let same = a.carried.get(key) == b.carried.get(key);
+        if !same && b.lights.contains_key(key) && a.lights.contains_key(key) {
+            ch.updated.insert(key.clone());
+        }
+    }
     for key in a.hides.keys().chain(b.hides.keys()) {
         let same = a.hides.get(key) == b.hides.get(key);
         if !same && b.nodes.contains_key(key) && a.nodes.contains_key(key) {

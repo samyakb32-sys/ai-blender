@@ -443,7 +443,7 @@ fn render(
     };
     let photo_sun = photo.as_ref().map(|kept| kept.sun);
     let surround = match (&photo_sun, job.preset.as_str()) {
-        (Some(sun), _) => prep::Surround::Photo(*sun),
+        (Some(sun), _) => prep::Surround::Photo(sun.map(Box::new)),
         (_, "sky") => prep::Surround::Sky,
         _ => prep::Surround::Other,
     };
@@ -479,6 +479,7 @@ fn render(
             key_lux: 0.0,
             moon: None,
             link: Default::default(),
+            shape: None,
         });
     }
     let lamps: Vec<(usize, DVec3)> = lights
@@ -549,6 +550,12 @@ fn render(
             let (middle, reach) = prep::spread(scene, &rest, &ids);
             Some(clouds::Shade::new(&c, i, -light.sun_dir()?, middle, reach))
         });
+    let shapes = prep::shapes(scene);
+    let lamp_shares: Vec<f32> = shapes
+        .iter()
+        .flat_map(|s| s.power.iter().copied())
+        .collect();
+    let lamp_shares = (!shapes.is_empty()).then(|| gpu::numbers(&gpu.device, &lamp_shares));
     let cloud_shares = (overcast.as_ref()).map(|c| gpu::numbers(&gpu.device, &c.share));
     let sky = kept.as_ref().map(|k| &k.map);
     let sky_view = kept.as_ref().map(|k| k.view.clone());
@@ -1071,6 +1078,7 @@ fn render(
                     around,
                     near: &near,
                     panels: &panels,
+                    shapes: &shapes,
                     clouds: overcast.as_ref(),
                 };
                 if let Some(m) = &mut medium {
@@ -1273,6 +1281,7 @@ fn render(
                         sky_view.as_ref(),
                         seen.as_ref().map(|s| &s.1),
                         cloud_shares.as_ref(),
+                        lamp_shares.as_ref(),
                     );
                     let mut enc = gpu
                         .device
@@ -1799,7 +1808,7 @@ fn draw_shadow(
     instances: &wgpu::Buffer,
     palettes: Option<&Palettes>,
 ) {
-    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None, None);
+    let bg = gpu.frame_bind_group(uniform, false, false, None, None, None, None, None, None);
     let eye = thin::Eye {
         clip: glam::Mat4::from_cols_array_2d(&uniform.light_view_proj).as_dmat4(),
         pixels: view.texture().height() as f64,

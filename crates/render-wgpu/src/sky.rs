@@ -421,6 +421,7 @@ impl SkyMap {
                 key_lux: top * scale,
                 moon: None,
                 link: Default::default(),
+                shape: None,
             }
         });
         let facing = sun.map_or(0.0, |(_, c)| sunlight(c) * scale);
@@ -522,6 +523,7 @@ mod tests {
             key_lux: lux,
             moon: None,
             link: Default::default(),
+            shape: None,
         };
         SkyMap::new(&sun, None, Vec3::splat(0.4), None)
     }

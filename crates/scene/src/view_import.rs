@@ -289,6 +289,8 @@ pub fn light(doc: &Document, node: usize, world: &DMat4) -> Option<Light> {
             color,
             range,
             radius,
+            profile: None,
+            turn: None,
             shadows,
         },
         GLightKind::Spot {

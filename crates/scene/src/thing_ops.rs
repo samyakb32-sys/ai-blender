@@ -553,20 +553,22 @@ pub(in crate::ops) fn model_create(
         ));
     }
     if let Some((spot, lumens, radius)) = lamp {
+        // It goes along with the lamp.
         let light = Light::Point {
-            position: placed(spot).to_array(),
+            position: spot,
             lumens,
             color: [1.0, 0.72, 0.42],
             range: None,
             radius: Some(radius),
+            profile: None,
+            turn: None,
             shadows: true,
         };
         let id = own("light");
         scene.lights.insert(id.clone(), Arc::new(light));
+        scene.carried.insert(id.clone(), o.id.clone());
         ch.create(&id);
-        says.push_str(&format!(
-            "; the light `{id}` stays where it is if the lamp moves"
-        ));
+        says.push_str(&format!("; the light `{id}` goes along with it"));
     }
     ch.notes.push(says);
     Ok(())
@@ -734,6 +736,8 @@ pub(in crate::ops) fn house_create(
             color: [1.0, 0.80, 0.56],
             range: None,
             radius: Some(0.12),
+            profile: None,
+            turn: None,
             shadows: true,
         };
         let id = format!("{}_{name}", o.id);

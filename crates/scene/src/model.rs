@@ -613,6 +613,12 @@ pub enum Light {
         /// canonical form when unset, so older scenes hash as before.
         #[serde(skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
+        /// Which way how much light goes; `None` is a bare bulb, every way alike.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profile: Option<Arc<crate::lamp::Shape>>,
+        /// How one with a profile stands: from its own frame, where -Y is ahead, to the world.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn: Option<[f64; 4]>,
         shadows: bool,
     },
     Spot {
@@ -667,6 +673,16 @@ impl Light {
                 ..
             } => Some((*position, *direction)),
             _ => None,
+        }
+    }
+
+    /// Where it is, if it is somewhere.
+    pub fn place(&self) -> Option<[f64; 3]> {
+        match self {
+            Light::Directional { .. } => None,
+            Light::Point { position, .. }
+            | Light::Spot { position, .. }
+            | Light::Area { position, .. } => Some(*position),
         }
     }
 
@@ -1295,6 +1311,9 @@ pub struct Scene {
     /// Which nodes lights are for, by light; left out when empty, as above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, Arc<Links>>,
+    /// The node a light goes along with, by light; left out when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub carried: BTreeMap<String, String>,
     /// Who does not see nodes and all below them; left out when empty, as above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hides: BTreeMap<String, BTreeSet<engine3d_protocol::HideFrom>>,
@@ -1360,6 +1379,7 @@ impl Default for Scene {
             shape_tracks: BTreeMap::new(),
             fades: BTreeMap::new(),
             links: BTreeMap::new(),
+            carried: BTreeMap::new(),
             hides: BTreeMap::new(),
             values: BTreeMap::new(),
             constraints: BTreeMap::new(),
@@ -1465,10 +1485,23 @@ impl Scene {
         links.only.as_ref().is_none_or(among) && !among(&links.except)
     }
 
-    /// Without what lists say of a node that is gone.
+    /// Lights that go along with this very node.
+    pub fn carries<'a>(&'a self, node: &'a str) -> impl Iterator<Item = &'a String> + 'a {
+        let on = self.carried.iter().filter(move |(_, n)| *n == node);
+        on.map(|(l, _)| l)
+    }
+
+    /// Without what lists say of a node that is gone, and the lights on it.
     pub(crate) fn forget(&mut self, node: &str) {
         self.fades.remove(node);
         self.hides.remove(node);
+        let on: Vec<String> = self.carries(node).cloned().collect();
+        for light in on {
+            self.lights.remove(&light);
+            self.links.remove(&light);
+            self.carried.remove(&light);
+            self.values.retain(|k, _| k.0 != light);
+        }
         for l in self.links.values_mut() {
             let names = |s: &BTreeSet<String>| s.contains(node);
             if l.only.as_ref().is_some_and(names) || names(&l.except) {
@@ -1587,6 +1620,7 @@ impl Scene {
         out.shape_tracks.retain(|k, _| kept.contains(k.0.as_str()));
         out.fades.retain(|id, _| needed.contains(id.as_str()));
         out.links.clear();
+        out.carried.clear();
         out.hides.retain(|id, _| needed.contains(id.as_str()));
         let worn: BTreeSet<&str> = kept
             .iter()

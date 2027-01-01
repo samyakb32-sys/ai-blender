@@ -3632,6 +3632,10 @@ pub struct LightDirectional {
     /// Linear RGB tint, default white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Vec3>,
+    /// Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,
+    /// bulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<f64>,
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
@@ -3711,11 +3715,36 @@ pub struct LightPoint {
     pub position: Vec3,
     /// Luminous power in lumens, default 800 (a 60 W incandescent bulb). A 100 W bulb is
     /// about 1600; a bright studio lamp 10000 or more.
+    /// With an `.ies` file as `profile`: what it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lumens: Option<f64>,
     /// Linear RGB tint, default white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Vec3>,
+    /// Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,
+    /// bulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<f64>,
+    /// A node it goes along with: `position`, `direction` and `target` are then in that node's own
+    /// space, as of a child. A headlight of a car, a torch in a hand (`"tom_hand_r"`), a lamp on
+    /// a cable. Goes when the node goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Which way how much of its light goes, as with a real lamp instead of a bare bulb:
+    /// `downlight`, `narrow` (a beam), `flat` (a panel), `wide` (street, office), `up_down` (on a
+    /// wall), `shade` (a table lamp), `torch` (ring and spill), `headlight` (low beam), or the
+    /// file of a maker, `"lamp.ies"`. Straight down unless `direction` or `target` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Where a lamp with a `profile` points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3>,
+    /// Point that a lamp with a `profile` points at, instead of `direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Vec3>,
+    /// Turns the `profile` about the way it points, in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
     /// Distance in metres beyond which the light has no effect (it fades to zero smoothly
     /// before it). Default: unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3760,6 +3789,15 @@ pub struct LightSpot {
     /// Linear RGB tint, default white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Vec3>,
+    /// Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,
+    /// bulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<f64>,
+    /// A node it goes along with: `position`, `direction` and `target` are then in that node's own
+    /// space, as of a child. A headlight of a car, a torch in a hand (`"tom_hand_r"`), a lamp on
+    /// a cable. Goes when the node goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// Distance in metres beyond which the light has no effect. Default: unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<f64>,
@@ -3809,6 +3847,15 @@ pub struct LightArea {
     /// Linear RGB tint, default white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Vec3>,
+    /// Colour by temperature in kelvin instead of, or multiplied with, `color`: candle 1900,
+    /// bulb 2700, halogen 3200, neutral 4500, daylight 6500 (white), shade 9000. 1000 to 40000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<f64>,
+    /// A node it goes along with: `position`, `direction` and `target` are then in that node's own
+    /// space, as of a child. A headlight of a car, a torch in a hand (`"tom_hand_r"`), a lamp on
+    /// a cable. Goes when the node goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
@@ -8932,6 +8979,9 @@ pub struct LightReport {
     /// Width and height in metres (area).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
+    /// The node it goes along with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

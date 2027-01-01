@@ -155,9 +155,13 @@ impl Tree {
                 && !c.followers().contains(&id)
         });
         let own = format!("{id}_");
-        let lights = scene.lights.iter().filter(|(l, light)| {
-            l.starts_with(&own) && !matches!(***light, Light::Directional { .. })
-        });
+        let lights = scene
+            .lights
+            .iter()
+            .filter(|(l, light)| match scene.carried.get(*l) {
+                Some(node) => all.contains(node.as_str()),
+                None => l.starts_with(&own) && !matches!(***light, Light::Directional { .. }),
+            });
         let pose = Pose::try_evaluate_nodes(scene, None, &[id]).map_err(|mut e| {
             e.path = Some(format!("/ops/{}/id", cx.index));
             e.op_index = Some(cx.index);
@@ -329,14 +333,22 @@ impl Tree {
         let old = self.parent * self.root.local.matrix();
         let moved = self.parent * scene.nodes[new].local.matrix() * old.inverse();
         for l in &self.lights {
-            let light = along(cx, field, &scene.lights[l], &moved)?;
             let name = names[l.as_str()].clone();
+            let light = match scene.carried.get(l).map(|n| named(n)) {
+                Some(node) => {
+                    scene.carried.insert(name.clone(), node);
+                    Light::clone(&scene.lights[l])
+                }
+                None => along(cx, field, &scene.lights[l], &moved)?,
+            };
             scene.lights.insert(name.clone(), Arc::new(light));
             // Brightness and colour over time; a place over time is the first lamp's own.
             let values = scene.values.range((l.clone(), String::new())..);
             let values = values.take_while(|((n, _), _)| n == l);
-            let values =
-                values.filter(|((_, f), _)| f != "position" && f != "target" && f != "direction");
+            let own = scene.carried.contains_key(l);
+            let values = values.filter(|((_, f), _)| {
+                own || (f != "position" && f != "target" && f != "direction")
+            });
             let values: Vec<_> = values.map(|((_, f), t)| (f.clone(), t.clone())).collect();
             for (f, t) in values {
                 scene.values.insert((name.clone(), f), t);
@@ -376,7 +388,14 @@ impl Tree {
         }
         let old = self.parent * self.root.local.matrix();
         let moved = self.parent * scene.nodes[id].local.matrix() * old.inverse();
-        for l in &self.lights {
+        for l in self
+            .lights
+            .iter()
+            .filter(|l| !scene.carried.contains_key(*l))
+            .cloned()
+            .collect::<Vec<_>>()
+            .iter()
+        {
             let light = along(cx, field, &scene.lights[l], &moved)?;
             scene.lights.insert(l.clone(), Arc::new(light));
         }

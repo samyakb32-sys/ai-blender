@@ -351,6 +351,8 @@ pub struct Lighting<'a> {
     pub near: &'a [f32],
     /// Per light: the rectangle of an area light.
     pub panels: &'a [Option<Panel>],
+    /// The ways in which lamps send their light out.
+    pub shapes: &'a [std::sync::Arc<engine3d_scene::lamp::Shape>],
     /// Shadows of clouds.
     pub clouds: Option<&'a crate::clouds::Shade>,
 }
@@ -426,6 +428,10 @@ impl Lighting<'_> {
                 if let Some(r) = light.range.filter(|r| *r > 0.0) {
                     let q = d2 / (r * r) as f32;
                     k *= (1.0 - q * q).clamp(0.0, 1.0).powi(2);
+                }
+                if let Some(s) = light.shape {
+                    let way = s.turn * (-to / d2.sqrt());
+                    k *= (self.shapes.get(s.which as usize)).map_or(1.0, |p| p.at(way));
                 }
                 let to = to + spread(to / d2.sqrt(), light.radius as f32);
                 let d = to.length().max(1e-3);
@@ -2993,6 +2999,7 @@ mod tests {
         },
         near: &[],
         panels: &[],
+        shapes: &[],
         clouds: None,
     };
 

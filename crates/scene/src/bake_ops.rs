@@ -866,6 +866,9 @@ fn drop_parts(scene: &mut Scene, ch: &mut Changes, from: &[String], root: &str) 
         detach(scene, id, node.parent.as_deref());
         scene.nodes.remove(id);
         scene.tracks.retain(|(n, _), _| n != id);
+        for light in scene.carries(id) {
+            ch.delete(light);
+        }
         scene.forget(id);
         ch.delete(id);
     }

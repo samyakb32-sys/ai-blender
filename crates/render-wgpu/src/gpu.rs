@@ -801,6 +801,16 @@ impl Gpu {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1213,6 +1223,7 @@ impl Gpu {
         sky: Option<&wgpu::TextureView>,
         veil: Option<&wgpu::TextureView>,
         clouds: Option<&wgpu::Buffer>,
+        lamps: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let gi = gi.unwrap_or(&self.gi_dummy);
         let buf = self
@@ -1295,6 +1306,10 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 14,
                     resource: clouds.unwrap_or(&self.clouds_dummy).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: lamps.unwrap_or(&self.clouds_dummy).as_entire_binding(),
                 },
             ],
         })

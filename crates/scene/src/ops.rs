@@ -680,6 +680,9 @@ pub fn apply_op_with(
                 }
                 scene.tracks.retain(|(node, _), _| node != &id);
                 scene.shape_tracks.retain(|(node, _), _| node != &id);
+                for light in scene.carries(&id) {
+                    ch.delete(light);
+                }
                 scene.forget(&id);
                 ch.delete(&id);
             }
@@ -748,7 +751,7 @@ pub fn apply_op_with(
                     .err(ErrorCode::InvalidValue, "lux", "lux must be >= 0")
                     .with_id(&o.id));
             }
-            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let color = light_color(&cx, o.color, o.kelvin)?;
             let light = Light::Directional {
                 direction: dir.normalize().to_array(),
                 lux,
@@ -824,7 +827,8 @@ pub fn apply_op_with(
             let existed = upsert_id(scene, &cx, &o.id, Kind::Light)?;
             scene.values.retain(|k, _| k.0 != o.id);
             let position = finite3(&cx, "position", o.position)?;
-            let lumens = finite(&cx, "lumens", o.lumens.unwrap_or(800.0))?;
+            let (profile, turn, told) = light_profile(&cx, o, assets)?;
+            let lumens = finite(&cx, "lumens", o.lumens.or(told).unwrap_or(800.0))?;
             if lumens < 0.0 {
                 return Err(cx
                     .err(ErrorCode::InvalidValue, "lumens", "lumens must be >= 0")
@@ -842,7 +846,7 @@ pub fn apply_op_with(
                 }
                 None => None,
             };
-            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let color = light_color(&cx, o.color, o.kelvin)?;
             let radius = light_radius(&cx, &o.id, o.radius)?;
             let light = Light::Point {
                 position,
@@ -850,9 +854,12 @@ pub fn apply_op_with(
                 color,
                 range,
                 radius,
+                profile,
+                turn,
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_parent(scene, &cx, &o.id, &o.parent)?;
             set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
@@ -882,7 +889,7 @@ pub fn apply_op_with(
                 }
                 None => None,
             };
-            let color = non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?;
+            let color = light_color(&cx, o.color, o.kelvin)?;
             let radius = light_radius(&cx, &o.id, o.radius)?;
             let dir = light_aim(&cx, &o.id, position, o.direction, o.target)?;
             let angle_deg = finite(&cx, "angle_deg", o.angle_deg.unwrap_or(45.0))?;
@@ -913,6 +920,7 @@ pub fn apply_op_with(
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_parent(scene, &cx, &o.id, &o.parent)?;
             set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
@@ -947,11 +955,12 @@ pub fn apply_op_with(
                 size,
                 roll_deg: finite(&cx, "roll_deg", o.roll_deg.unwrap_or(0.0))?,
                 lumens,
-                color: non_negative3(&cx, "color", o.color.unwrap_or([1.0; 3]))?,
+                color: light_color(&cx, o.color, o.kelvin)?,
                 shadows: o.shadows.unwrap_or(true),
                 unseen: o.reflections == Some(false),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_parent(scene, &cx, &o.id, &o.parent)?;
             set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
@@ -1151,6 +1160,7 @@ fn take_away(
             continue;
         }
         scene.links.remove(id);
+        scene.carried.remove(id);
         scene.values.retain(|k, _| k.0 != *id);
         scene.tracks.retain(|k, _| k.0 != *id);
         let of = |r: &Arc<p::RenderSettings>| r.camera.as_ref() == Some(id);
@@ -2286,6 +2296,99 @@ fn set_finish(
         f.subsurface_color = Some(color("subsurface_color", c)?);
     }
     Ok(())
+}
+
+/// The colour of a light, from a temperature, a tint or both.
+fn light_color(
+    cx: &Ctx,
+    color: Option<[f64; 3]>,
+    kelvin: Option<f64>,
+) -> Result<[f64; 3], ErrorInfo> {
+    let color = non_negative3(cx, "color", color.unwrap_or([1.0; 3]))?;
+    let Some(k) = kelvin else {
+        return Ok(color);
+    };
+    if !(1000.0..=40000.0).contains(&k) {
+        let m = format!("kelvin must be within 1000..40000, got {k}");
+        return Err(cx
+            .err(ErrorCode::InvalidValue, "kelvin", m)
+            .with_hint("2700 is a warm bulb, 4500 neutral, 6500 daylight."));
+    }
+    // White is 6500, as on screens.
+    let [body, white] = [k, 6500.0].map(engine3d_geometry::expr::blackbody);
+    let own = body / white;
+    // As bright as white: the lumens stay what they say.
+    let bright = own.dot(glam::DVec3::new(0.2126, 0.7152, 0.0722));
+    Ok((glam::DVec3::from_array(color) * own / bright).to_array())
+}
+
+/// The node a light goes along with.
+fn set_parent(
+    scene: &mut Scene,
+    cx: &Ctx,
+    light: &str,
+    parent: &Option<String>,
+) -> Result<(), ErrorInfo> {
+    scene.carried.remove(light);
+    if let Some(node) = parent {
+        require(scene, cx, "parent", node, Kind::Node)?;
+        scene.carried.insert(light.to_owned(), node.clone());
+    }
+    Ok(())
+}
+
+type Profiled = (
+    Option<Arc<crate::lamp::Shape>>,
+    Option<[f64; 4]>,
+    Option<f64>,
+);
+
+/// Which way a bulb's light goes, how it stands, and the lumens its file says.
+fn light_profile(
+    cx: &Ctx,
+    o: &p::LightPoint,
+    assets: &dyn AssetLoader,
+) -> Result<Profiled, ErrorInfo> {
+    use crate::lamp::{stand, Shape, NAMES};
+    let bad = |field: &str, m: String| cx.err(ErrorCode::InvalidValue, field, m).with_id(&o.id);
+    let Some(name) = &o.profile else {
+        let given = [
+            ("direction", o.direction.is_some()),
+            ("target", o.target.is_some()),
+            ("turn_deg", o.turn_deg.is_some()),
+        ];
+        if let Some((field, _)) = given.iter().find(|g| g.1) {
+            let m = format!("a bare bulb shines every way alike, so {field} needs a profile");
+            return Err(bad(field, m)
+                .with_hint("light.spot makes a cone; profile \"downlight\" a real lamp."));
+        }
+        return Ok((None, None, None));
+    };
+    let aim = light_aim(cx, &o.id, o.position, o.direction, o.target)?;
+    let turn = stand(aim, finite(cx, "turn_deg", o.turn_deg.unwrap_or(0.0))?);
+    let turn = Some(turn.to_array());
+    if let Some(shape) = NAMES
+        .contains(&name.as_str())
+        .then(|| Shape::named(name))
+        .flatten()
+    {
+        return Ok((Some(Arc::new(shape)), turn, None));
+    }
+    if !name.to_ascii_lowercase().ends_with(".ies") {
+        let m = format!(
+            "no profile '{name}'; there are {}, or a path to an .ies file",
+            NAMES.join(", ")
+        );
+        return Err(bad("profile", m));
+    }
+    let bytes = assets.load(name).map_err(|mut e| {
+        e.path = Some(format!("/ops/{}/profile", cx.index));
+        e.op_index = Some(cx.index);
+        e
+    })?;
+    let (shape, lumens) = Shape::read(name, &String::from_utf8_lossy(&bytes))
+        .map_err(|m| bad("profile", format!("'{name}' cannot be read: {m}")))?;
+    Ok((Some(Arc::new(shape)), turn, Some(lumens)))
 }
 
 /// Most different lists of nodes that lights are for: one bit each for everything drawn.

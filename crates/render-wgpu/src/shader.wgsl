@@ -107,6 +107,22 @@ struct Frame {
 @group(0) @binding(13) var smooth_sampler: sampler;
 // Share of the sun's light that clouds let down, by row.
 @group(0) @binding(14) var<storage, read> cloud_shares: array<f32>;
+// How much light lamps send which way (engine3d_scene::lamp): 181 angles from ahead, 24 ways round.
+@group(0) @binding(15) var<storage, read> lamp_shares: array<f32>;
+
+// What lamp pattern `which` sends the way `d` (unit, from the lamp). `q`: from the world to its frame.
+fn lamp_share(which: u32, q: vec4<f32>, d: vec3<f32>) -> f32 {
+    let v = d + 2.0 * cross(q.xyz, cross(q.xyz, d) + q.w * d);
+    let a = degrees(acos(clamp(-v.y, -1.0, 1.0)));
+    let r = fract(atan2(v.z, v.x) / (2.0 * PI) + 1.0) * 24.0;
+    let a0 = min(u32(a), 179u);
+    let r0 = u32(r) % 24u;
+    let r1 = (r0 + 1u) % 24u;
+    let s = a - f32(a0);
+    let near = which * 4344u + r0 * 181u + a0;
+    let far = which * 4344u + r1 * 181u + a0;
+    return mix(mix(lamp_shares[near], lamp_shares[near + 1u], s), mix(lamp_shares[far], lamp_shares[far + 1u], s), fract(r));
+}
 
 @group(1) @binding(0) var t_base: texture_2d<f32>;
 @group(1) @binding(1) var t_normal: texture_2d<f32>;
@@ -1110,6 +1126,8 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 let c = dot(-l, axis.xyz);
                 let t = clamp((c - axis.w) / max(frame.light_inner[i].x - axis.w, 1e-4), 0.0, 1.0);
                 atten = atten * t * t;
+            } else if (frame.light_inner[i].x > 0.5) {
+                atten = atten * lamp_share(u32(frame.light_inner[i].x) - 1u, frame.light_axis[i], -l);
             }
             if (atten <= 0.0) {
                 continue;

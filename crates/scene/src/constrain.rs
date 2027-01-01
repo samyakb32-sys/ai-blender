@@ -1080,6 +1080,7 @@ pub fn has_views(scene: &Scene) -> bool {
     scene.constraints.values().any(|c| !c.on_node())
         || scene.values.keys().any(|k| scene.lights.contains_key(&k.0))
         || scene.cameras.values().any(|c| !c.moves.is_empty())
+        || !scene.carried.is_empty()
 }
 
 /// Solve every moving or constrained camera and light against the solved node `pose`.
@@ -1093,6 +1094,16 @@ pub fn solve_views(scene: &Scene, pose: &Pose) -> Result<Views, SolveError> {
         for id in scene.changers(Kind::Light) {
             let now = scene.light_at(id, pose.ticks.unwrap_or(0.0));
             views.lights.extend(now.map(|l| (id.to_owned(), l)));
+        }
+    }
+    for (id, node) in &scene.carried {
+        let now = views
+            .lights
+            .get(id)
+            .or_else(|| scene.lights.get(id).map(|l| &**l));
+        if let (Some(l), Some(at)) = (now, pose.world.get(node)) {
+            let l = l.moved(at);
+            views.lights.insert(id.clone(), l);
         }
     }
     let mut writer: BTreeMap<(&str, &str), &str> = BTreeMap::new();

@@ -69,6 +69,11 @@ fn moments(scene: &Scene, id: &str) -> Option<(Vec<i64>, bool)> {
     (!ticks.is_empty()).then(|| (ticks.into_iter().collect(), step))
 }
 
+/// How much of a light's colour belongs to its strength: files have colours up to 1.
+pub fn over(l: &Light) -> f64 {
+    l.color().into_iter().fold(1.0, f64::max)
+}
+
 /// Brightness as the file has it: lux, or candela.
 fn strength(l: &Light) -> f64 {
     let pi = std::f64::consts::PI;
@@ -125,6 +130,7 @@ pub fn channels(
         else {
             continue;
         };
+        let over = scene.lights.get(id).map_or(1.0, |l| over(l));
         let all: Vec<(i64, Light)> = ticks
             .into_iter()
             .filter_map(|t| Some((t, scene.light_at(id, t as f64)?)))
@@ -136,12 +142,12 @@ pub fn channels(
         add(
             pointer(format!("{base}/intensity")),
             step,
-            keys(&|l| vec![strength(l)]),
+            keys(&|l| vec![strength(l) * over]),
         );
         add(
             pointer(format!("{base}/color")),
             step,
-            keys(&|l| l.color().to_vec()),
+            keys(&|l| l.color().map(|c| c / over).to_vec()),
         );
         if !aimed.contains(id) {
             let place = keys(&|l| l.position().unwrap_or_default().to_vec());

@@ -248,6 +248,8 @@ pub(in crate::ops) fn city_create(
                     range: Some(40.0),
                     radius: Some(0.12),
                     // There are so many, and next to nothing between them and the street.
+                    profile: None,
+                    turn: None,
                     shadows: false,
                 };
                 let own = format!("{name}_light");
