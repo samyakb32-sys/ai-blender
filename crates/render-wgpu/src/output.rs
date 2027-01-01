@@ -239,6 +239,11 @@ impl Readback {
                 w,
                 h,
             ),
+            "exr" => {
+                return Err(
+                    "no light was traced: the scene is empty or has too many triangles".to_owned(),
+                )
+            }
             other => {
                 let i = LAYERS.iter().position(|l| *l == other);
                 let layer = i.and_then(|i| self.layers.get(i));

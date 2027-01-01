@@ -1190,9 +1190,17 @@ impl Runtime {
         }
         for img in out.images {
             let path = req.path.as_ref().map(|prefix| {
-                format!("{prefix}_{}_f{:04}_{}.png", img.camera, img.frame, img.pass)
+                let what = match img.pass.as_str() {
+                    "exr" => ".exr".to_owned(),
+                    pass => format!("_{pass}.png"),
+                };
+                format!("{prefix}_{}_f{:04}{what}", img.camera, img.frame)
             });
-            let mut art = self.store(img.png, "image/png", path.as_deref(), req.inline)?;
+            let mime = match img.pass.as_str() {
+                "exr" => "image/x-exr",
+                _ => "image/png",
+            };
+            let mut art = self.store(img.png, mime, path.as_deref(), req.inline)?;
             art.camera = Some(img.camera);
             art.frame = Some(img.frame);
             art.pass = Some(img.pass);
@@ -1328,6 +1336,7 @@ impl Runtime {
                 "base_color",
                 "normal",
                 "surface",
+                "exr",
             ];
             if !known.contains(&pass.as_str()) {
                 return Err(ErrorInfo::new(
@@ -1335,7 +1344,52 @@ impl Runtime {
                     format!("unknown pass '{pass}'"),
                 )
                 .with_path(format!("/passes/{i}"))
-                .with_hint("Passes are color, object_id, depth, base_color, normal and surface."));
+                .with_hint(
+                    "Passes are color, object_id, depth, base_color, normal, surface and exr.",
+                ));
+            }
+        }
+        if let Some(i) = passes.iter().position(|p| p == "exr") {
+            let (wrong, hint) = if req.quality.as_deref() != Some("final") {
+                (
+                    "needs \"quality\": \"final\"",
+                    "It holds light as it was traced, which only \"final\" does.",
+                )
+            } else if req.drawn.is_some() {
+                (
+                    "does not go with `drawn`",
+                    "Ask for the drawn picture on its own.",
+                )
+            } else if req.panorama {
+                (
+                    "does not go with `panorama`",
+                    "Ask for the panorama on its own.",
+                )
+            } else {
+                ("", "")
+            };
+            if !wrong.is_empty() {
+                let m = format!("the pass 'exr' {wrong}");
+                return Err(ErrorInfo::new(ErrorCode::InvalidValue, m)
+                    .with_path(format!("/passes/{i}"))
+                    .with_hint(hint));
+            }
+            let left: Vec<&str> = [
+                ("glow", req.glow == Some(true)),
+                ("glare", req.glare.is_some()),
+                ("grade", req.grade.is_some()),
+                ("labels", req.labels.is_some()),
+                ("motion_blur", req.motion_blur.is_some_and(|m| m > 0.0)),
+            ]
+            .iter()
+            .filter_map(|(name, is)| is.then_some(*name))
+            .collect();
+            if !left.is_empty() {
+                result.warnings.push(format!(
+                    "the .exr file has the light without {}, which {} added to the finished picture",
+                    left.join(", "),
+                    if left.len() == 1 { "is" } else { "are" }
+                ));
             }
         }
         let usual = if req.clouds.is_some() {

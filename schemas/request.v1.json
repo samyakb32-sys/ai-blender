@@ -15577,7 +15577,7 @@
               "type": "boolean"
             },
             "passes": {
-              "description": "`color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,\n`normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red\nocclusion, green roughness, blue metalness). Default `[\"color\"]`.",
+              "description": "`color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,\n`normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red\nocclusion, green roughness, blue metalness). With `quality: \"final\"` also `exr`: one OpenEXR\nfile for film programs (Nuke, Fusion, Blender) with the light as it is, before tone mapping,\nlayers `albedo`, `normal`, `depth` and `noisy`, and Cryptomatte masks of every object, whole\nthing and material. Default `[\"color\"]`.",
               "items": {
                 "type": "string"
               },

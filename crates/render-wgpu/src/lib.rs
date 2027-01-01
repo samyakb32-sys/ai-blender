@@ -31,6 +31,7 @@ mod blur;
 mod clouds;
 mod denoise;
 mod drawn;
+mod exr;
 mod film;
 mod gi;
 mod glare;
@@ -615,6 +616,9 @@ fn render(
     } else {
         1
     };
+    // Names of everything, for the masks of film programs.
+    let called = (job.passes.iter().any(|p| p == "exr")).then(|| exr::names(scene, &draw_ids));
+    let called = called.as_deref();
     let layers = job
         .passes
         .iter()
@@ -738,6 +742,7 @@ fn render(
                 // Emission per output pixel, before downsampling merges object IDs.
                 let flames = veil.0.as_deref().filter(|_| veil.1);
                 let light = traced.as_ref().map(denoise::clean);
+                let measured = called.and(traced.as_ref()).zip(light.clone());
                 // With glare what mirrors a lamp has rays too.
                 let soft = traced.as_ref().is_some_and(|t| t.soft) && halo.is_some()
                     || traced.is_some() && job.glare.is_some();
@@ -795,6 +800,16 @@ fn render(
                     *d = (*d - back).max(1e-3);
                 }
                 readback.count_pixels(&mut objects);
+                let film = called.zip(measured).map(|(names, (picture, light))| {
+                    let light = exr::light(picture, &light, veil.0.as_deref(), &readback.depth);
+                    exr::file(
+                        picture,
+                        &light,
+                        f64::from(back),
+                        names,
+                        (job.transparent, ev100),
+                    )
+                });
                 let (ci, fi) = (index / nf, index % nf);
                 if let Some(g) = &job.grade {
                     // Slow motion has several pictures of one frame.
@@ -809,7 +824,10 @@ fn render(
                             camera: names[ci].clone(),
                             frame: frames[fi],
                             pass: pass.clone(),
-                            png: readback.encode(pass)?,
+                            png: match &film {
+                                Some(film) if pass == "exr" => film.clone(),
+                                _ => readback.encode(pass)?,
+                            },
                             // Object info once per view, on its first image.
                             objects: if pi == 0 {
                                 std::mem::take(&mut objects)
@@ -1368,11 +1386,12 @@ fn render(
                                 shape: l.shape,
                             }
                         });
-                        let extra = shine::paths::Extra::new(
+                        let mut extra = shine::paths::Extra::new(
                             t,
                             smoke,
                             u64::from(w * h) * u64::from(samples),
                         );
+                        extra.count = called.is_some();
                         let eye = (view, cam.projection(aspect));
                         t.picture(&extra, eye, [w, h], open, samples)
                     });

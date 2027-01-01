@@ -43,6 +43,9 @@ pub struct Picture {
     pub samples: u64,
     /// Seen through a lens that blurs.
     pub soft: bool,
+    /// Where the camera is, and which way it looks.
+    pub eye: DVec3,
+    pub ahead: DVec3,
 }
 
 /// Samples of a pixel, summed up; light in two halves that know nothing of each other.
@@ -55,6 +58,16 @@ pub struct Pixel {
     normal2: Vec3,
     /// How many met nothing at all.
     missed: f32,
+    /// How many met each object first, by its number, if that is wanted ([`Extra::count`]).
+    seen: Vec<Seen>,
+}
+
+/// An object in a pixel: its number, how many paths met it first, and the sum of where.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub object: u32,
+    pub count: u32,
+    pub at: Vec3,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +127,29 @@ impl Pixel {
         self.normal += w.normal;
         self.normal2 += w.normal * w.normal;
         self.missed += f32::from(w.missed);
+        if let Some((object, at)) = w.object {
+            match self.seen.iter_mut().find(|s| s.object == object) {
+                Some(s) => {
+                    s.count += 1;
+                    s.at += at;
+                }
+                None => self.seen.push(Seen {
+                    object,
+                    count: 1,
+                    at,
+                }),
+            }
+        }
+    }
+
+    /// The objects met first, and how many paths there were.
+    pub fn seen(&self) -> (&[Seen], u32) {
+        (&self.seen, self.count() as u32)
+    }
+
+    /// Share of the pixel that is not empty.
+    pub fn cover(&self) -> f32 {
+        1.0 - self.missed / self.count().max(1.0)
     }
 
     fn count(&self) -> f32 {
@@ -164,6 +200,8 @@ struct Walk {
     albedo: Vec3,
     normal: Vec3,
     missed: bool,
+    /// Number of the first object met and where, if they are counted.
+    object: Option<(u32, Vec3)>,
 }
 
 /// Points that fill the square evenly however many there are: Sobol's, scrambled anew for every
@@ -481,6 +519,8 @@ pub struct Extra<'a> {
     /// Smoke, and the lamps that are its own flames.
     smoke: Option<(&'a Medium, &'a [usize])>,
     caustics: Option<Caustics>,
+    /// Which objects a pixel shows is counted, for masks.
+    pub count: bool,
 }
 
 impl<'a> Extra<'a> {
@@ -492,6 +532,7 @@ impl<'a> Extra<'a> {
             glowing,
             bright: Bright::new(&t.light.around),
             smoke,
+            count: false,
         }
     }
 
@@ -583,6 +624,8 @@ impl Tracer<'_> {
             pixels,
             samples,
             soft: lens.is_some(),
+            eye: view.inverse().w_axis.truncate(),
+            ahead,
         }
     }
 
@@ -963,6 +1006,10 @@ impl Tracer<'_> {
             }
             if first {
                 w.normal = s.n;
+                if x.count {
+                    let id = self.scene.object(h.tri).source.instance.object_id & 0xffff;
+                    w.object = Some((id, s.pos));
+                }
                 first = false;
             }
             let mirror = s.rough < 0.15 && (s.glass > 0.5 || s.metallic > 0.5);
@@ -1228,6 +1275,8 @@ pub mod tests {
             pixels,
             samples: 0,
             soft: false,
+            eye: DVec3::ZERO,
+            ahead: DVec3::NEG_Z,
         }
     }
 }

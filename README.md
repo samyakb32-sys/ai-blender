@@ -180,11 +180,35 @@ PNGs on the same machine.
 | `surface` | Red occlusion, green roughness, blue metalness, as in glTF | 8-bit RGB |
 | `depth` | Millimetres in front of the camera, 0 where nothing is, up to 65.5 m | 16-bit grey |
 | `object_id` | The number of the object, as in `objects` of the answer | 16-bit grey |
+| `exr` | All of these and more in one file, with the light as it is: [below](#exr-files-for-film-programs) | EXR |
 
 - All but `color` tell of what stands nearest: of glass its own surface, nothing of smoke. They never mix
   two objects in a pixel, so their edges are stepped, with `quality: "high"` too.
 - Light, tone mapping, grading and drawn looks change only `color`. The floor of `ground` is in the three
   surface layers (not with `transparent` or a photo around), but has no `object_id` and no `depth`.
+
+### EXR files for film programs
+
+![A table with a glowing ball: the light, the same much darker, plain colours, directions, distances and masks](docs/images/exr.jpg)
+*[`examples/exr.jsonl`](examples/exr.jsonl): one file holds all of these. Six times darker (top right) the lamp is still as bright as it was, where a PNG would have turned grey*
+
+With `quality: "final"`, `"passes": ["color", "exr"]` also writes `{path}_{camera}_f0000.exr`, one file a frame,
+as Nuke, Fusion, Affinity, Photoshop and Blender's compositor read them:
+
+| Layer | What it holds |
+|---|---|
+| `R G B A` | The light without its noise, before tone mapping: 1 is white at the exposure told in `comments`, lamps are far above. `A` is below 1 only with `transparent` (colours are multiplied by it) |
+| `noisy` | The same before the noise was taken out |
+| `albedo` | The paint of the surfaces; in mirrors and behind glass, of what is seen there |
+| `normal` | Which way they face, -1 to 1 along the world's axes |
+| `depth.Z` | Metres in front of the camera, 1e10 where nothing is |
+| `position` | Where in the world that is |
+| `CryptoObject`, `CryptoAsset`, `CryptoMaterial` | Cryptomatte: soft masks by name, for every node, every whole thing (a mug, a person, a car) and every material. The floor is called `ground` |
+
+- To change only the blue ball afterwards: a Cryptomatte node, `blue_ball`, done. The masks Blender makes
+  from these files are the same as ours, number for number.
+- Glow, glare, grading, labels and motion blur belong to the finished picture and are not in the file (a
+  warning says so). Depth of field is. Shadows that `transparent` leaves on the floor are only in the PNG.
 
 ### Lights
 

@@ -8015,7 +8015,10 @@ pub struct RenderRequest {
     pub labels: Option<Labels>,
     /// `color`, `object_id`, `depth`, and what the surfaces are like without light: `base_color`,
     /// `normal` (which way they face, along the world's axes: 0.5 is 0, 1 is +) and `surface` (red
-    /// occlusion, green roughness, blue metalness). Default `["color"]`.
+    /// occlusion, green roughness, blue metalness). With `quality: "final"` also `exr`: one OpenEXR
+    /// file for film programs (Nuke, Fusion, Blender) with the light as it is, before tone mapping,
+    /// layers `albedo`, `normal`, `depth` and `noisy`, and Cryptomatte masks of every object, whole
+    /// thing and material. Default `["color"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Vec<String>>,
     /// Include the PNG bytes as base64 in the response (small previews only).
