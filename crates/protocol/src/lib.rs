@@ -192,6 +192,8 @@ pub enum Op {
     DrawingCreate(DrawingCreate),
     #[serde(rename = "grass.create")]
     GrassCreate(GrassCreate),
+    #[serde(rename = "flock.create")]
+    FlockCreate(FlockCreate),
     #[serde(rename = "ground.tracks")]
     GroundTracks(GroundTracks),
     #[serde(rename = "model.create")]
@@ -343,6 +345,7 @@ impl Op {
             Op::ModelSvg(_) => "model.svg",
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
+            Op::FlockCreate(_) => "flock.create",
             Op::GroundTracks(_) => "ground.tracks",
             Op::ModelCreate(_) => "model.create",
             Op::HouseCreate(_) => "house.create",
@@ -5138,6 +5141,108 @@ pub struct DrawingCreate {
     pub redraw_to: Option<i64>,
 }
 
+/// Who flies or swims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlockKind {
+    /// Small and dark, like starlings: 0.36 m across the wings.
+    Bird,
+    /// 0.66 m, grey, some white.
+    Pigeon,
+    /// 0.95 m, black.
+    Crow,
+    /// 1.35 m, white and grey; glides much.
+    Gull,
+    /// 1.6 m, brown; flies in a V.
+    Goose,
+    /// 0.3 m.
+    Bat,
+    /// 0.09 m, in four colours.
+    Butterfly,
+    /// 0.22 m long.
+    Fish,
+}
+
+/// How a flock keeps together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlockOrder {
+    /// A cloud that turns as one.
+    Loose,
+    /// The first ahead, the others behind it on two sides.
+    V,
+    /// One behind the other.
+    Line,
+}
+
+/// A flock of birds, a school of fish, butterflies, bats: each keeps its distance from the next,
+/// goes the way the others go and stays with them, turns away before it meets something, leans
+/// into turns, beats its wings or its tail and glides. What Blender calls boids. They become
+/// nodes with keys, so every file format has them.
+///
+/// Where they go: along `path`, with the node `follow`, or about `at`, in a box `within` if you
+/// give one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlockCreate {
+    pub id: String,
+    /// Ready-made ones. Or give `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FlockKind>,
+    /// A thing of your own, facing +Z, that is copied with all its parts and their motion: a
+    /// drone, a paper plane, a bee. It stays where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// How many, 1 to 600. Default 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Metres across the wings, or from nose to tail. Default: as in life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// Linear colours, up to 8, of which each has one. Default: as in life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<[f64; 3]>>,
+    /// The middle of where they go about. Default 8 m up, fish at 0. With `follow`: where beside
+    /// the node, default 4 m above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 3]>,
+    /// Size of the box about `at` that they stay in, such as an aquarium. Default: as much as
+    /// they need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<[f64; 3]>,
+    /// Places they go along, as a smooth line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<[f64; 3]>>,
+    /// A node they stay with: gulls and a boat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
+    /// Nodes they keep away from, also while these move: a shark, a hawk, a child that runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flee: Option<Vec<String>>,
+    /// Nodes they go round, as these are at `from`. Default: everything that is there. `[]`:
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avoid: Option<Vec<String>>,
+    /// Default: geese `v`, others `loose`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<FlockOrder>,
+    /// Distance to the next, in sizes of one. Default 1.3 (fish) to 5 (butterflies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// Metres a second. Default: as in life, or with `path` and `to` as it takes to arrive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// First frame, default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    /// Last frame. Default: at the end of the path, or 150 after `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<i64>,
+    /// Another number, another flock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
 /// What the ground is, or what is left on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -9297,6 +9402,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "drawing.create" => {
             r#"{"op":"drawing.create","id":"note","at":[0,1.2,0],"pen":"chalk","strokes":[{"text":"Hello"},{"points":[[-0.2,-0.1],[0.2,-0.1]],"arrow":true}],"from":0,"to":60}"#
         }
+        "flock.create" => {
+            r#"{"op":"flock.create","id":"gulls","kind":"gull","count":30,"at":[0,10,0],"to":150}"#
+        }
         "ground.tracks" => {
             r#"{"op":"ground.tracks","id":"snow","on":"ground","by":"tom","kind":"snow","to":120}"#
         }
@@ -9443,6 +9551,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         "mesh.grass" | "grass" | "grass.add" | "node.grass" | "mesh.lawn" | "lawn.create"
         | "mesh.meadow" | "meadow.create" | "mesh.flowers" | "flowers.create" | "terrain.grass"
         | "ground.cover" => "grass.create",
+        "flock" | "birds.create" | "bird.create" | "fish.create" | "school.create"
+        | "swarm.create" | "boids.create" | "boids" | "particles.boids" | "flock.simulate"
+        | "butterfly.create" | "bat.create" | "node.flock" | "node.swarm" => "flock.create",
         "ground.footprints" | "mesh.footprints" | "node.footprints" | "footprints"
         | "mesh.tracks" | "ground.snow" | "ground.deform" | "snow.tracks" | "tyre.tracks"
         | "tire.tracks" | "dynamic.paint" | "node.tracks" | "ground.trail" => "ground.tracks",

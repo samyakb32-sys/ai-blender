@@ -38,6 +38,8 @@ pub(super) mod creature_ops;
 pub(super) mod decal_ops;
 #[path = "draw_ops.rs"]
 pub(super) mod draw_ops;
+#[path = "flock_ops.rs"]
+pub(super) mod flock_ops;
 #[path = "follow_ops.rs"]
 pub(super) mod follow_ops;
 #[path = "formula_ops.rs"]

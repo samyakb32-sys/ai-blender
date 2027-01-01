@@ -20,6 +20,7 @@ pub mod decal;
 pub mod expr;
 pub mod extrude;
 pub mod flat;
+pub mod flock;
 pub mod formula;
 pub mod fracture;
 pub mod gear;

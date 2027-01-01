@@ -2152,6 +2152,31 @@ A falling node cannot be driven by a constraint.
 Not done: prints of wheels have no tread pattern, prints do not dry or melt, and who walks
 there later (made after the tracks) walks on top of the snow.
 
+#### Flocks of birds, schools of fish, butterflies
+
+![Gulls follow a sailing boat, geese fly over in a V; a school of fish opens before a hunter; butterflies over a meadow](docs/images/flock.jpg)
+*[`examples/flock.jsonl`](examples/flock.jsonl)*
+
+`flock.create` makes them and lets them go, as Blender's boids do: each keeps its distance from
+the next, goes the way the others go, stays with them, and turns away before it meets something.
+
+```json
+{"op": "flock.create", "id": "gulls", "kind": "gull", "count": 26, "follow": "boat", "to": 150}
+```
+
+- `kind`: `bird`, `pigeon`, `crow`, `gull`, `goose`, `bat`, `butterfly`, `fish`, as large and as
+  fast as in life, or `size`, `speed`, `colors`, `gap`. They beat their wings or tail, glide and lean into turns.
+- Or `node`: a thing of your own that faces +Z (a drone, a paper plane), copied with its parts.
+- Where: along `path`, with the node `follow`, or about `at`, in a box `within` (a tank).
+- `flee` names what they keep away from, also while it moves: a shark, a hawk.
+- They go round everything that is there when they start (`avoid` names less, `[]` nothing).
+- `order`: `loose`, `v` (geese by themselves) or `line`.
+- They are nodes `gulls_1`, `gulls_2` ... with keys, so cameras can follow one and every kind of
+  file has them.
+
+Not done: they do not land, perch or fold their wings, and things that move are only avoided if
+`flee` names them.
+
 #### Going limp: people, animals and creatures that fall
 
 ![A man walks to the top of a flight of stairs, goes limp and tumbles down to the ground](docs/images/limp.gif)
@@ -2992,7 +3017,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

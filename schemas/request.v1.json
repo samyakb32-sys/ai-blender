@@ -1572,6 +1572,71 @@
       ],
       "type": "object"
     },
+    "FlockKind": {
+      "description": "Who flies or swims.",
+      "oneOf": [
+        {
+          "const": "bird",
+          "description": "Small and dark, like starlings: 0.36 m across the wings.",
+          "type": "string"
+        },
+        {
+          "const": "pigeon",
+          "description": "0.66 m, grey, some white.",
+          "type": "string"
+        },
+        {
+          "const": "crow",
+          "description": "0.95 m, black.",
+          "type": "string"
+        },
+        {
+          "const": "gull",
+          "description": "1.35 m, white and grey; glides much.",
+          "type": "string"
+        },
+        {
+          "const": "goose",
+          "description": "1.6 m, brown; flies in a V.",
+          "type": "string"
+        },
+        {
+          "const": "bat",
+          "description": "0.3 m.",
+          "type": "string"
+        },
+        {
+          "const": "butterfly",
+          "description": "0.09 m, in four colours.",
+          "type": "string"
+        },
+        {
+          "const": "fish",
+          "description": "0.22 m long.",
+          "type": "string"
+        }
+      ]
+    },
+    "FlockOrder": {
+      "description": "How a flock keeps together.",
+      "oneOf": [
+        {
+          "const": "loose",
+          "description": "A cloud that turns as one.",
+          "type": "string"
+        },
+        {
+          "const": "v",
+          "description": "The first ahead, the others behind it on two sides.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "One behind the other.",
+          "type": "string"
+        }
+      ]
+    },
     "Floor": {
       "anyOf": [
         {
@@ -11739,6 +11804,196 @@
             "op",
             "id",
             "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A flock of birds, a school of fish, butterflies, bats: each keeps its distance from the next,\ngoes the way the others go and stays with them, turns away before it meets something, leans\ninto turns, beats its wings or its tail and glides. What Blender calls boids. They become\nnodes with keys, so every file format has them.\n\nWhere they go: along `path`, with the node `follow`, or about `at`, in a box `within` if you\ngive one.",
+          "properties": {
+            "at": {
+              "description": "The middle of where they go about. Default 8 m up, fish at 0. With `follow`: where beside\nthe node, default 4 m above it.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "avoid": {
+              "description": "Nodes they go round, as these are at `from`. Default: everything that is there. `[]`:\nnothing.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "colors": {
+              "description": "Linear colours, up to 8, of which each has one. Default: as in life.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "count": {
+              "description": "How many, 1 to 600. Default 40.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "flee": {
+              "description": "Nodes they keep away from, also while these move: a shark, a hawk, a child that runs.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "follow": {
+              "description": "A node they stay with: gulls and a boat.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "First frame, default 0.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "gap": {
+              "description": "Distance to the next, in sizes of one. Default 1.3 (fish) to 5 (butterflies).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FlockKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ready-made ones. Or give `node`."
+            },
+            "node": {
+              "description": "A thing of your own, facing +Z, that is copied with all its parts and their motion: a\ndrone, a paper plane, a bee. It stays where it is.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "flock.create",
+              "type": "string"
+            },
+            "order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FlockOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: geese `v`, others `loose`."
+            },
+            "path": {
+              "description": "Places they go along, as a smooth line.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number, another flock.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Metres across the wings, or from nose to tail. Default: as in life.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "speed": {
+              "description": "Metres a second. Default: as in life, or with `path` and `to` as it takes to arrive.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Last frame. Default: at the end of the path, or 150 after `from`.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "within": {
+              "description": "Size of the box about `at` that they stay in, such as an aquarium. Default: as much as\nthey need.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },

@@ -70,6 +70,7 @@ run example_city example examples/city.jsonl INVALID_VALUE
 run example_sculpt example examples/sculpt.jsonl INVALID_VALUE
 run example_lens example examples/lens.jsonl UNKNOWN_NODE
 run example_limp example examples/limp.jsonl INVALID_VALUE
+    run example_flock example examples/flock.jsonl INVALID_VALUE
     run example_tracks example examples/tracks.jsonl INVALID_VALUE
     run example_lamps example examples/lamps.jsonl INVALID_VALUE
 run example_models example examples/models.jsonl INVALID_VALUE

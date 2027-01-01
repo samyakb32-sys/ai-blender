@@ -65,6 +65,7 @@ is printed per request.
 | `track.jsonl` | `camera.track`: the camera of a film is found from its pictures; a dog walks and letters stand in it, and a car stands in a single photo; a frame after the end of the film is rejected |
 | `videos.jsonl` | Videos as pictures: a filmed clip is cut, titled, framed and played on a television, with its sound (needs `ffmpeg`; `--assets` is the output folder); a video that is not there is refused |
 | `sculpt.jsonl` | Brushes (`brush` steps in `mesh.modify`): a lizard's head and a pumpkin from the same ball, a cracked pot, a hammered bowl; scales on a dragon that still walks; a stroke too far from the surface is rejected |
+| `flock.jsonl` | Flocks (`flock.create`): gulls that follow a sailing boat and geese in a V, a school of fish that opens before a hunter, butterflies over a meadow; a box too low for the fish is refused |
 | `tracks.jsonl` | Ground that remembers (`ground.tracks`): footprints and paw prints in snow, a lizard's trail over a dune, tyre tracks in mud, wet paw prints on stone; `depth` for wet prints is refused |
 | `lamps.jsonl` | Lamps like real ones: warm downlights and a cool wall lamp by `kelvin` and `profile`; headlights that go along with a car and a torch in a hand (`parent`); an unknown `profile` is refused |
 | `limp.jsonl` | Bodies that go limp: a man tumbles down a flight of stairs, a troll is knocked over by a ball, a dragon lies down asleep (`settle`); a limp body with a `shape` is rejected |
