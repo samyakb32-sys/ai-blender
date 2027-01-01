@@ -107,9 +107,9 @@ pub fn exposed(tonemap: Tonemap, level: f32) -> f32 {
 
 /// Emitted light on a grid of half the output resolution.
 pub struct Source {
-    w: usize,
-    h: usize,
-    rgb: Vec<[f32; 3]>,
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<[f32; 3]>,
 }
 
 /// Brightness that shows as nearly white: AgX still tells brighter colours apart there.
@@ -201,8 +201,21 @@ pub fn source(
     any.then_some(Source { w, h, rgb })
 }
 
+/// Two of them as one.
+pub fn together(a: Option<Source>, b: Option<Source>) -> Option<Source> {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            for (a, b) in a.rgb.iter_mut().flatten().zip(b.rgb.iter().flatten()) {
+                *a += b;
+            }
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
+}
+
 /// Add the halo to an output-size image.
-pub fn apply(r: &mut Readback, src: Source) {
+pub fn apply(r: &mut Readback, src: &Source) {
     let (w, h) = (src.w, src.h);
     let mut sum = vec![[0.0f32; 3]; w * h];
     for (sigma, strength) in LAYERS {
@@ -213,6 +226,11 @@ pub fn apply(r: &mut Readback, src: Source) {
             }
         }
     }
+    add(r, &sum, w, h);
+}
+
+/// Add light at half the resolution to an output-size image, so that it never clips.
+pub fn add(r: &mut Readback, sum: &[[f32; 3]], w: usize, h: usize) {
     let lut = srgb_lut();
     let width = r.w as usize;
     let mut rows: Vec<_> = r.color.chunks_mut(width * 4).enumerate().collect();
@@ -321,7 +339,7 @@ mod tests {
         let mut r = dot(128, 128);
         let (ids, before) = (r.ids.clone(), r.color.clone());
         let src = source(&r, 1, &[[0.0; 3], [8.0, 4.0, 1.0]], None, Tonemap::Aces).unwrap();
-        apply(&mut r, src);
+        apply(&mut r, &src);
         assert_eq!(r.ids, ids);
         assert!(r.color.iter().zip(&before).all(|(a, b)| a >= b));
         let red = |x: usize| r.color[(64 * 128 + x) * 4] as i32;

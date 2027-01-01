@@ -199,7 +199,18 @@ pub struct Finish {
     /// (`None`: as the base colour).
     pub subsurface: f64,
     pub subsurface_color: Option<[f64; 3]>,
+    /// Share of a film as thin as light is long, its least and most thickness in nanometres,
+    /// and its refractive index.
+    pub iridescence: f64,
+    pub film_nm: [f64; 2],
+    pub film_ior: f64,
+    /// How much more glass bends blue than red: 20 over the Abbe number.
+    pub dispersion: f64,
 }
+
+/// Thickness and refractive index of a film nobody described: soap water.
+pub const FILM_NM: [f64; 2] = [200.0, 650.0];
+pub const FILM_IOR: f64 = 1.33;
 
 impl Default for Finish {
     fn default() -> Self {
@@ -210,13 +221,17 @@ impl Default for Finish {
             sheen_roughness: 0.4,
             subsurface: 0.0,
             subsurface_color: None,
+            iridescence: 0.0,
+            film_nm: FILM_NM,
+            film_ior: FILM_IOR,
+            dispersion: 0.0,
         }
     }
 }
 
 impl Finish {
     /// All of it as numbers, for files that have no fields of their own for it.
-    pub fn numbers(&self) -> [f64; 11] {
+    pub fn numbers(&self) -> [f64; 16] {
         let (s, c) = (self.sheen, self.subsurface_color.unwrap_or([1.0; 3]));
         let own = f64::from(u8::from(self.subsurface_color.is_some()));
         [
@@ -231,6 +246,11 @@ impl Finish {
             c[0],
             c[1],
             c[2],
+            self.iridescence,
+            self.film_nm[0],
+            self.film_nm[1],
+            self.film_ior,
+            self.dispersion,
         ]
     }
 
@@ -247,6 +267,10 @@ impl Finish {
             sheen_roughness: n[5],
             subsurface: n[6],
             subsurface_color: (n[7] > 0.5).then_some([n[8], n[9], n[10]]),
+            iridescence: n[11],
+            film_nm: [n[12], n[13]],
+            film_ior: n[14],
+            dispersion: n[15],
         };
     }
 }

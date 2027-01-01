@@ -270,6 +270,22 @@ pub struct Finish {
     /// Metres.
     pub subsurface: f64,
     pub subsurface_color: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub iridescence: f64,
+    #[serde(skip_serializing_if = "is_soap")]
+    pub film_nm: [f64; 2],
+    #[serde(skip_serializing_if = "is_soapy")]
+    pub film_ior: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub dispersion: f64,
+}
+
+fn is_soap(v: &[f64; 2]) -> bool {
+    *v == engine3d_import::document::FILM_NM
+}
+
+fn is_soapy(v: &f64) -> bool {
+    *v == engine3d_import::document::FILM_IOR
 }
 
 impl Default for Finish {
@@ -287,6 +303,10 @@ impl From<engine3d_import::document::Finish> for Finish {
             sheen_roughness: f.sheen_roughness,
             subsurface: f.subsurface,
             subsurface_color: f.subsurface_color,
+            iridescence: f.iridescence,
+            film_nm: f.film_nm,
+            film_ior: f.film_ior,
+            dispersion: f.dispersion,
         }
     }
 }
@@ -1256,6 +1276,12 @@ pub struct Scene {
     /// How solid nodes and all below them are over time; left out when empty, as above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fades: BTreeMap<String, Arc<Track>>,
+    /// Which nodes lights are for, by light; left out when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, Arc<Links>>,
+    /// Who does not see nodes and all below them; left out when empty, as above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hides: BTreeMap<String, BTreeSet<engine3d_protocol::HideFrom>>,
     /// Lights and materials over time, keyed by `(id, field)`; left out when empty, as above.
     #[serde(
         serialize_with = "ser_shape_tracks",
@@ -1292,6 +1318,16 @@ fn ser_shape_tracks<S: Serializer>(
     s.collect_seq(tracks.iter().map(|((node, shape), t)| (node, shape, t)))
 }
 
+/// The nodes a light is for, with all below them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Links {
+    /// If set, these and no others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub except: BTreeSet<String>,
+}
+
 impl Default for Scene {
     fn default() -> Self {
         Self {
@@ -1307,6 +1343,8 @@ impl Default for Scene {
             tracks: BTreeMap::new(),
             shape_tracks: BTreeMap::new(),
             fades: BTreeMap::new(),
+            links: BTreeMap::new(),
+            hides: BTreeMap::new(),
             values: BTreeMap::new(),
             constraints: BTreeMap::new(),
             volumes: BTreeMap::new(),
@@ -1381,6 +1419,49 @@ impl Scene {
             Kind::Skin => self.skins.keys().map(String::as_str).collect(),
             Kind::Constraint => self.constraints.keys().map(String::as_str).collect(),
             Kind::Volume => self.volumes.keys().map(String::as_str).collect(),
+        }
+    }
+
+    /// Who does not see a node, because of itself or something above it.
+    pub fn hidden_from(&self, node: &str) -> BTreeSet<engine3d_protocol::HideFrom> {
+        let mut out = BTreeSet::new();
+        let mut at = (!self.hides.is_empty()).then_some(node);
+        while let Some(id) = at {
+            out.extend(self.hides.get(id).into_iter().flatten().copied());
+            at = self.nodes.get(id).and_then(|n| n.parent.as_deref());
+        }
+        out
+    }
+
+    /// Whether these lists have a light shine on a node (`None`: something that is none, as the
+    /// floor).
+    pub fn linked(&self, links: &Links, node: Option<&str>) -> bool {
+        let among = |list: &BTreeSet<String>| {
+            let mut at = node.filter(|_| !list.is_empty());
+            while let Some(id) = at {
+                if list.contains(id) {
+                    return true;
+                }
+                at = self.nodes.get(id).and_then(|n| n.parent.as_deref());
+            }
+            false
+        };
+        links.only.as_ref().is_none_or(among) && !among(&links.except)
+    }
+
+    /// Without what lists say of a node that is gone.
+    pub(crate) fn forget(&mut self, node: &str) {
+        self.fades.remove(node);
+        self.hides.remove(node);
+        for l in self.links.values_mut() {
+            let names = |s: &BTreeSet<String>| s.contains(node);
+            if l.only.as_ref().is_some_and(names) || names(&l.except) {
+                let l = Arc::make_mut(l);
+                l.except.remove(node);
+                if let Some(o) = &mut l.only {
+                    o.remove(node);
+                }
+            }
         }
     }
 
@@ -1489,6 +1570,8 @@ impl Scene {
         out.tracks.retain(|k, _| needed.contains(k.0.as_str()));
         out.shape_tracks.retain(|k, _| kept.contains(k.0.as_str()));
         out.fades.retain(|id, _| needed.contains(id.as_str()));
+        out.links.clear();
+        out.hides.retain(|id, _| needed.contains(id.as_str()));
         let worn: BTreeSet<&str> = kept
             .iter()
             .flat_map(|id| self.material_parts(id))

@@ -17,6 +17,9 @@ use serde_json::Value;
 /// Key in a material's `extras` for light under the surface: glTF has no field for it.
 pub const SUBSURFACE_EXTRA: &str = "engine3d_subsurface";
 
+/// Key there for how thin the film gets on top, in nanometres.
+pub const FILM_EXTRA: &str = "engine3d_film_least_nm";
+
 fn finish(m: &Value, i: usize, warnings: &mut Vec<String>) -> Finish {
     let mut f = Finish::default();
     let three = |v: &Value| -> Option<[f64; 3]> {
@@ -33,7 +36,24 @@ fn finish(m: &Value, i: usize, warnings: &mut Vec<String>) -> Finish {
         f.sheen = three(&sheen["sheenColorFactor"]).unwrap_or([0.0; 3]);
         f.sheen_roughness = sheen["sheenRoughnessFactor"].as_f64().unwrap_or(0.0);
     }
+    let film = &m["extensions"]["KHR_materials_iridescence"];
+    if film.is_object() {
+        f.iridescence = film["iridescenceFactor"].as_f64().unwrap_or(0.0);
+        f.film_ior = film["iridescenceIor"].as_f64().unwrap_or(1.3);
+        let most = film["iridescenceThicknessMaximum"]
+            .as_f64()
+            .unwrap_or(400.0);
+        // Without a picture of it, the film is as thick as it gets everywhere.
+        f.film_nm = m["extras"][FILM_EXTRA]
+            .as_f64()
+            .map_or([most; 2], |least| [least, most]);
+    }
+    f.dispersion = m["extensions"]["KHR_materials_dispersion"]["dispersion"]
+        .as_f64()
+        .unwrap_or(0.0);
     let pictures = [
+        &film["iridescenceTexture"],
+        &film["iridescenceThicknessTexture"],
         &coat["clearcoatTexture"],
         &coat["clearcoatRoughnessTexture"],
         &coat["clearcoatNormalTexture"],
@@ -42,7 +62,7 @@ fn finish(m: &Value, i: usize, warnings: &mut Vec<String>) -> Finish {
     ];
     if pictures.iter().any(|t| !t.is_null()) {
         warnings.push(format!(
-            "material {i}: textures of its coat or sheen are not imported; both are even"
+            "material {i}: textures of its coat, sheen or film are not imported; all are even"
         ));
     }
     let under = &m["extras"][SUBSURFACE_EXTRA];

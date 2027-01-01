@@ -248,6 +248,9 @@ SOURCE = [
     {"op": "camera.look_at", "id": "plan", "eye": [0, 5, 0], "target": [0, 0, 0], "up": [0, 0, -1], "ortho_height": 4},
     {"op": "light.spot", "id": "spot", "position": [0, 3, 0], "direction": [0, -1, 0], "lumens": 900},
     {"op": "light.area", "id": "panel", "position": [1, 3, 0], "direction": [0, -1, 0], "size": [1, 2], "lumens": 900},
+    {"op": "light.point", "id": "own", "position": [0, 2, 1], "only": ["n", "s"], "except": "j1"},
+    {"op": "node.update", "id": "s", "hide_from": ["camera", "shadows"]},
+    {"op": "material.create", "id": "film", "transmission": 1, "iridescence": 1, "film_nm": [200, 500], "dispersion": 1},
 ]  # fmt: skip
 OBJ = b"o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nf 1/1 3/1 2/1\nf 1 2 4\nf -4 -1 -2\nf 2 3 4\n"
 STL = bytes(80) + struct.pack("<I", 2) + (struct.pack("<12f", 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0) + b"\0\0") * 2
@@ -499,7 +502,7 @@ def check_outputs(server, reply, request, scene):
     glb = reply["outputs"][-1]
     if glb["ok"]:
         data = glb["artifacts"][0]["data_base64"]
-        back = server.apply(f"{scene}-back", [{"op": "scene.import", "data_base64": data}])
+        back = server.apply(f"{scene}-back", [{"op": "scene.import", "data_base64": data}], limit=60)  # over 100 MB, 18 s in a debug build
         # Constraints and patterns may add up to a place beyond the import limit.
         if not back["ok"] and "beyond 1e12" not in back["error"]["message"]:
             finding("reimport", back["error"]["message"], request)

@@ -224,7 +224,15 @@ pub fn channels(
         for (name, _) in scene.changing(id) {
             if matches!(
                 name,
-                "ior" | "coat" | "coat_roughness" | "sheen" | "sheen_roughness"
+                "ior"
+                    | "coat"
+                    | "coat_roughness"
+                    | "sheen"
+                    | "sheen_roughness"
+                    | "iridescence"
+                    | "film_nm"
+                    | "film_ior"
+                    | "dispersion"
             ) {
                 lost.insert(format!("{id}.{name}"));
             }

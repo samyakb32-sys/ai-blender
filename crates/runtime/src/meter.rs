@@ -221,6 +221,7 @@ fn measure(
         reflections: false,
         bounce: inside,
         glow: false,
+        glare: None,
         focus: None,
         motion_blur: 0.0,
         drawn: None,

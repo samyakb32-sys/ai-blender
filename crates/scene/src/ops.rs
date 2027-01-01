@@ -266,6 +266,8 @@ pub fn apply_op_with(
         Op::MeshFormula(o) => geo::formula_ops::mesh_formula(scene, &cx, o, ch)?,
         Op::MeshParticles(o) => geo::particle_ops::particles(scene, &cx, o, ch)?,
         Op::VolumeCreate(o) => geo::volume_ops::create(scene, &cx, o, ch)?,
+        Op::LightDelete(o) => take_away(scene, &cx, &o.id, Kind::Light, ch)?,
+        Op::CameraDelete(o) => take_away(scene, &cx, &o.id, Kind::Camera, ch)?,
         Op::VolumeDelete(o) => geo::volume_ops::delete(scene, &cx, o, ch)?,
         Op::NodeScatter(o) => geo::make_ops::node_scatter(scene, &cx, o, ch)?,
         Op::MeshBevel(o) => geo::mesh_bevel(scene, &cx, o, ch)?,
@@ -320,6 +322,12 @@ pub fn apply_op_with(
                 o.sheen,
                 o.subsurface_color,
             )?;
+            set_film(
+                &cx,
+                &mut m.finish,
+                [o.iridescence, o.film_ior, o.dispersion],
+                o.film_nm,
+            )?;
             for (slot, tex) in [
                 ("base_color", &o.base_color_texture),
                 ("normal", &o.normal_texture),
@@ -372,6 +380,12 @@ pub fn apply_op_with(
                 [o.coat, o.coat_roughness, o.sheen_roughness, o.subsurface],
                 o.sheen,
                 o.subsurface_color,
+            )?;
+            set_film(
+                &cx,
+                &mut m.finish,
+                [o.iridescence, o.film_ior, o.dispersion],
+                o.film_nm,
             )?;
             for (slot, tex) in [
                 ("base_color", &o.base_color_texture),
@@ -449,6 +463,7 @@ pub fn apply_op_with(
                 one: false,
             };
             scene.nodes.insert(o.id.clone(), Arc::new(node));
+            hide(scene, &o.id, &o.hide_from);
             attach(scene, &o.id, o.parent.as_deref());
             ch.create(&o.id);
             if let Some(names) = &o.children {
@@ -547,6 +562,7 @@ pub fn apply_op_with(
                 None => None,
             };
             let old_parent = n.parent.clone();
+            hide(scene, &o.id, &o.hide_from);
             scene.nodes.insert(o.id.clone(), Arc::new(n));
             if let Some(np) = new_parent {
                 if np != old_parent {
@@ -664,7 +680,7 @@ pub fn apply_op_with(
                 }
                 scene.tracks.retain(|(node, _), _| node != &id);
                 scene.shape_tracks.retain(|(node, _), _| node != &id);
-                scene.fades.remove(&id);
+                scene.forget(&id);
                 ch.delete(&id);
             }
         }
@@ -741,6 +757,7 @@ pub fn apply_op_with(
                 moon: None,
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -760,6 +777,7 @@ pub fn apply_op_with(
             let around = finite(&cx, "azimuth_deg", o.azimuth_deg.unwrap_or(45.0))?;
             let light = sun_light(up, around, o.shadows.unwrap_or(true));
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -795,6 +813,7 @@ pub fn apply_op_with(
                 }),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -834,6 +853,7 @@ pub fn apply_op_with(
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -893,6 +913,7 @@ pub fn apply_op_with(
                 shadows: o.shadows.unwrap_or(true),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -931,6 +952,7 @@ pub fn apply_op_with(
                 unseen: o.reflections == Some(false),
             };
             scene.lights.insert(o.id.clone(), Arc::new(light));
+            set_links(scene, &cx, &o.id, &o.only, &o.except)?;
             if existed {
                 ch.update(&o.id)
             } else {
@@ -1088,6 +1110,56 @@ fn detach(scene: &mut Scene, id: &str, parent: Option<&str>) {
         }
         None => scene.roots.retain(|c| c != id),
     }
+}
+
+/// Deletes lights or cameras, with their movement.
+fn take_away(
+    scene: &mut Scene,
+    cx: &Ctx,
+    names: &p::Names,
+    kind: Kind,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    let mut gone: Vec<String> = Vec::new();
+    for (i, name) in names.list().iter().enumerate() {
+        let field = match names {
+            p::Names::One(_) => "id".to_owned(),
+            p::Names::Many(_) => format!("id/{i}"),
+        };
+        let all = scene.ids_of(kind);
+        let some: Vec<String> = match name.strip_suffix('*') {
+            Some(start) => (all.into_iter().filter(|id| id.starts_with(start)))
+                .map(str::to_owned)
+                .collect(),
+            None if all.contains(&name.as_str()) => vec![name.clone()],
+            None => Vec::new(),
+        };
+        if some.is_empty() {
+            return Err(unknown(scene, cx, &field, name, kind));
+        }
+        gone.extend(some);
+    }
+    constraint_ops::check_delete(scene, cx, &gone)?;
+    for id in &gone {
+        let there = match kind {
+            Kind::Light => scene.lights.remove(id).is_some(),
+            _ => scene.cameras.remove(id).is_some(),
+        };
+        // Named twice.
+        if !there {
+            continue;
+        }
+        scene.links.remove(id);
+        scene.values.retain(|k, _| k.0 != *id);
+        scene.tracks.retain(|k, _| k.0 != *id);
+        let of = |r: &Arc<p::RenderSettings>| r.camera.as_ref() == Some(id);
+        if let Some(mut r) = scene.render.take_if(|r| of(r)) {
+            Arc::make_mut(&mut r).camera = None;
+            scene.render = (*r != p::RenderSettings::default()).then_some(r);
+        }
+        ch.delete(id);
+    }
+    Ok(())
 }
 
 /// The nodes a name stands for: `chair_*` for all that start so, any other for itself.
@@ -2211,6 +2283,113 @@ fn set_finish(
     }
     if let Some(c) = subsurface_color {
         f.subsurface_color = Some(color("subsurface_color", c)?);
+    }
+    Ok(())
+}
+
+/// Most different lists of nodes that lights are for: one bit each for everything drawn.
+pub const MOST_LINKS: usize = 24;
+
+/// The nodes a light is for.
+fn set_links(
+    scene: &mut Scene,
+    cx: &Ctx,
+    light: &str,
+    only: &Option<p::Names>,
+    except: &Option<p::Names>,
+) -> Result<(), ErrorInfo> {
+    scene.links.remove(light);
+    let all = |field: &str, names: &p::Names| -> Result<BTreeSet<String>, ErrorInfo> {
+        let mut out = BTreeSet::new();
+        for (i, name) in names.list().iter().enumerate() {
+            let field = match names {
+                p::Names::One(_) => field.to_owned(),
+                p::Names::Many(_) => format!("{field}/{i}"),
+            };
+            let some = meant(scene, name);
+            if some.is_empty() {
+                let m = format!("no node's name fits '{name}'");
+                return Err(cx.err(ErrorCode::UnknownNode, &field, m).with_id(light));
+            }
+            for n in some {
+                require(scene, cx, &field, &n, Kind::Node)?;
+                out.insert(n);
+            }
+        }
+        Ok(out)
+    };
+    let links = crate::model::Links {
+        only: only.as_ref().map(|n| all("only", n)).transpose()?,
+        except: (except.as_ref().map(|n| all("except", n)).transpose()?).unwrap_or_default(),
+    };
+    if links.only.is_none() && links.except.is_empty() {
+        return Ok(());
+    }
+    let mut kinds: Vec<&crate::model::Links> = scene.links.values().map(|l| &**l).collect();
+    kinds.push(&links);
+    let kinds = (0..kinds.len()).filter(|&i| !kinds[..i].contains(&kinds[i]));
+    if kinds.count() > MOST_LINKS {
+        return Err(cx
+            .err(
+                ErrorCode::InvalidValue,
+                if only.is_some() { "only" } else { "except" },
+                format!("lights can have {MOST_LINKS} different lists of nodes at most"),
+            )
+            .with_id(light)
+            .with_hint("Lights with the same list count once."));
+    }
+    scene.links.insert(light.to_owned(), Arc::new(links));
+    Ok(())
+}
+
+/// Who does not see a node from now on.
+fn hide(scene: &mut Scene, node: &str, from: &Option<Vec<p::HideFrom>>) {
+    match from.as_deref() {
+        None => {}
+        Some([]) => {
+            scene.hides.remove(node);
+        }
+        Some(from) => {
+            (scene.hides).insert(node.to_owned(), from.iter().copied().collect());
+        }
+    }
+}
+
+/// Soap colours and rainbows.
+fn set_film(
+    cx: &Ctx,
+    f: &mut Finish,
+    [iridescence, film_ior, dispersion]: [Option<f64>; 3],
+    film_nm: Option<p::Each>,
+) -> Result<(), ErrorInfo> {
+    let within = |field: &str, v: f64, least: f64, most: f64| {
+        if v >= least && v <= most {
+            return Ok(v);
+        }
+        Err(cx.err(
+            ErrorCode::InvalidValue,
+            field,
+            format!("must be {least} to {most}, got {v}"),
+        ))
+    };
+    if let Some(v) = iridescence {
+        f.iridescence = unit01(cx, "iridescence", v)?;
+    }
+    if let Some(v) = film_ior {
+        f.film_ior = within("film_ior", v, 1.0, 3.0)?;
+    }
+    if let Some(v) = dispersion {
+        f.dispersion = within("dispersion", v, 0.0, 5.0)?;
+    }
+    if let Some(v) = film_nm {
+        let v = match v {
+            p::Each::Both(v) => [v; 2],
+            p::Each::Two(v) => v,
+        };
+        for v in v {
+            within("film_nm", v, 0.0, 1000.0)?;
+        }
+        f.film_nm = v;
     }
     Ok(())
 }

@@ -125,6 +125,17 @@ impl Caustics {
     }
 }
 
+/// A direction out of a cone around an axis, given the cosine of its half angle, and the solid
+/// angle of the cone.
+fn within(axis: Vec3, low: f32, (u, v): (f32, f32)) -> (Vec3, f32) {
+    let c = 1.0 - u * (1.0 - low);
+    let r = (1.0 - c * c).max(0.0).sqrt();
+    let (a, b) = axis.any_orthonormal_pair();
+    let (sin, cos) = (v * std::f32::consts::TAU).sin_cos();
+    let dir = (a * (cos * r) + b * (sin * r) + axis * c).normalize();
+    (dir, std::f32::consts::TAU * (1.0 - low))
+}
+
 /// Where a photon starts: from, direction, and its light times the number sent.
 type Start = (Vec3, Vec3, Vec3);
 
@@ -161,6 +172,10 @@ impl Tracer<'_> {
             things[thing] = true;
             let mut all = [Vec::new(), Vec::new()];
             for (k, lamp) in lamps.iter().enumerate() {
+                let link = lamp.map_or(Default::default(), |i| self.light.lights[i].link);
+                if !link.on(scene.objects[thing].source.instance.sets) {
+                    continue;
+                }
                 let parts = 256;
                 let n = each / parts;
                 let seed = (thing * 64 + k) as u32 | 0x4000_0000;
@@ -171,7 +186,10 @@ impl Tracer<'_> {
                             let (org, dir, light) =
                                 self.start(*lamp, glowing, (center, radius), &mut dice)?;
                             let light = light / (n * parts) as f32;
-                            let p = self.photon(org, dir, light, thing as u32, &mut dice)?;
+                            let (p, tri) = self.photon(org, dir, light, thing as u32, &mut dice)?;
+                            if !link.on(self.sets(tri)) {
+                                return None;
+                            }
                             Some((i, p))
                         })
                         .collect::<Vec<_>>()
@@ -206,13 +224,7 @@ impl Tracer<'_> {
             } else {
                 -1.0
             };
-            let c = 1.0 - u * (1.0 - low);
-            let r = (1.0 - c * c).max(0.0).sqrt();
-            let axis = to.normalize_or(Vec3::Y);
-            let (a, b) = axis.any_orthonormal_pair();
-            let (sin, cos) = (v * std::f32::consts::TAU).sin_cos();
-            let dir = (a * (cos * r) + b * (sin * r) + axis * c).normalize();
-            (dir, std::f32::consts::TAU * (1.0 - low))
+            within(to.normalize_or(Vec3::Y), low, (u, v))
         };
         let Some(i) = lamp else {
             let g = glowing?;
@@ -254,7 +266,19 @@ impl Tracer<'_> {
             }
             LightKind::Point(p) | LightKind::Spot { pos: p, .. } => {
                 let p = p.as_vec3();
-                let (dir, angle) = aim(p, way);
+                let (mut dir, mut angle) = aim(p, way);
+                if let LightKind::Spot {
+                    dir: axis,
+                    cos_outer,
+                    ..
+                } = self.light.lights[i].kind
+                {
+                    // Of a narrow beam, not where it does not shine.
+                    let own = within(axis.as_vec3(), cos_outer as f32, way);
+                    if own.1 < angle {
+                        (dir, angle) = own;
+                    }
+                }
                 // What a place a metre away would get, and the lamp's own reach at the thing.
                 let far = (center - p).length().max(radius);
                 let l = self.light.arriving(i, p + dir * far, (0.0, 0.0));
@@ -278,7 +302,7 @@ impl Tracer<'_> {
         mut light: Vec3,
         thing: u32,
         dice: &mut Dice,
-    ) -> Option<Photon> {
+    ) -> Option<(Photon, u32)> {
         let mut p = Path {
             weight: 0.0,
             depth: 0,
@@ -291,6 +315,7 @@ impl Tracer<'_> {
             whole: 0,
             gone: 0,
             panels: false,
+            wave: 0.0,
         };
         if light.max_element() <= 0.0 {
             return None;
@@ -325,13 +350,21 @@ impl Tracer<'_> {
             let turn = dice.two();
             if s.glass > 0.5 {
                 p.turn = turn;
-                let g = self.bend(&s, dir, &p);
+                let mut g = self.bend(&s, dir, &p);
                 if dice.one() < g.f {
+                    light *= g.shine / g.f;
                     dir = s.mirror(dir, s.facet(turn));
                     org = s.pos + s.geo * self.scene.skin(s.pos);
                     p.crossed = Crossed::default();
                 } else {
-                    light *= g.tint * s.glass;
+                    let chance = 1.0 - g.f;
+                    if s.dispersion > 0.0 && p.wave == 0.0 && s.front {
+                        let (c, wave) = crate::film::hue(dice.one());
+                        light *= c;
+                        p.wave = wave;
+                        g = self.bend(&s, dir, &p);
+                    }
+                    light *= g.tint * (Vec3::ONE - g.shine) * (s.glass / chance.max(1e-6));
                     p.inside = g.inside;
                     dir = g.through;
                     (org, p) = self.across(&s, dir, p);
@@ -342,11 +375,14 @@ impl Tracer<'_> {
                 org = s.pos + s.geo * self.scene.skin(s.pos);
                 p.crossed = Crossed::default();
             } else {
-                return met.then_some(Photon {
-                    pos: s.pos,
-                    n: s.n,
-                    light,
-                });
+                return met.then_some((
+                    Photon {
+                        pos: s.pos,
+                        n: s.n,
+                        light,
+                    },
+                    s.at.0,
+                ));
             }
             met = true;
             let on = (light.max_element() / whole).min(1.0);

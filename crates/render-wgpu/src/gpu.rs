@@ -95,6 +95,11 @@ pub fn pack_color(c: [f32; 3]) -> f32 {
 /// In the place of the alpha cutoff in [`Instance::params`].
 pub const BLENDS: f32 = -2.0;
 
+/// Flags in [`Instance::sets`]: not seen by the camera, in reflections, and as a shadow.
+pub const UNSEEN: u32 = 1 << 24;
+pub const UNMIRRORED: u32 = 1 << 25;
+pub const SHADOWLESS: u32 = 1 << 26;
+
 /// Flag in [`Instance::object_id`].
 pub const SHINY: u32 = 1 << 16;
 
@@ -113,11 +118,18 @@ pub struct Instance {
     /// hold its reflectance seen face on and 24..32 the share of light it lets through, both
     /// x 255.
     pub object_id: u32,
+    /// Share of a thin film, its thickness on top and below in 4 nanometres, and how much
+    /// more glass bends blue than red x 50: 8 bits each.
+    pub film: u32,
+    /// Bits 0..24: which groups of lights shine on it ([`crate::prep::Link`]). Above: what it
+    /// is hidden from ([`UNSEEN`] and so on).
+    pub sets: u32,
+    /// How far red, green and blue travel under the surface in proportion, and the refractive
+    /// index of the film, (it - 1) x 100: 8 bits each.
+    pub under: u32,
     pub ior: f32,
     /// The mean colour of a mesh that shines in its own colours, else white: 8 bits each.
     pub tint: u32,
-    /// How far red, green and blue travel under the surface in proportion: 8 bits each.
-    pub under: u32,
 }
 
 #[repr(C)]
@@ -269,6 +281,21 @@ impl Instance {
     }
 
     /// Share of light that goes through, as the shader sees it.
+    /// The thin film on it.
+    pub fn film(&self) -> Option<crate::film::Film> {
+        let [share, a, b, _] = self.film.to_le_bytes();
+        (share > 0).then(|| crate::film::Film {
+            share: f32::from(share) / 255.0,
+            nm: [a, b].map(|v| f32::from(v) * 4.0),
+            ior: 1.0 + f32::from(self.under.to_le_bytes()[3]) / 100.0,
+        })
+    }
+
+    /// How much more it bends blue than red.
+    pub fn dispersion(&self) -> f32 {
+        f32::from(self.film.to_le_bytes()[3]) / 50.0
+    }
+
     pub fn transmission(&self) -> f32 {
         (self.object_id >> 24) as f32 / 255.0
     }
@@ -839,7 +866,7 @@ impl Gpu {
         let instance_attrs = wgpu::vertex_attr_array![
             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
             7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
-            10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Uint32
+            10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Uint32x4
         ];
         let skin_attrs = wgpu::vertex_attr_array![14 => Uint32x4, 15 => Float32x4];
         let vertex_buffer = wgpu::VertexBufferLayout {

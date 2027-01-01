@@ -373,7 +373,10 @@ fn put_back(
     gone.extend((old.lights.keys().filter(|l| !scene.lights.contains_key(*l))).cloned());
     scene.tracks.retain(|(n, _), _| !gone.contains(n));
     scene.shape_tracks.retain(|(n, _), _| !gone.contains(n));
-    scene.fades.retain(|n, _| !gone.contains(n));
+    scene.links.retain(|l, _| !gone.contains(l));
+    for n in &gone {
+        scene.forget(n);
+    }
     for n in scene.nodes.clone().values() {
         if let Some(m) = n.mesh.as_ref().filter(|m| !scene.meshes.contains_key(*m)) {
             scene.meshes.insert(m.clone(), old.meshes[m].clone());

@@ -56,7 +56,7 @@ const AREA: [Field; 6] = [
     field("size", 2, 1e-4, MOST),
     field("roll_deg", 1, -MOST, MOST),
 ];
-const MATERIAL: [Field; 14] = [
+const MATERIAL: [Field; 18] = [
     Field {
         name: "base_color",
         width: [3, 4],
@@ -72,6 +72,10 @@ const MATERIAL: [Field; 14] = [
     field("coat_roughness", 1, 0.0, 1.0),
     field("sheen", 3, 0.0, 1.0),
     field("sheen_roughness", 1, 0.0, 1.0),
+    field("iridescence", 1, 0.0, 1.0),
+    field("film_nm", 2, 0.0, 1000.0),
+    field("film_ior", 1, 1.0, 3.0),
+    field("dispersion", 1, 0.0, 5.0),
     field("texture_scale", 2, -MOST_TILES, MOST_TILES),
     field("texture_offset", 2, -MOST_TILES, MOST_TILES),
     field("texture_turn_deg", 1, -MOST, MOST),
@@ -197,6 +201,10 @@ impl Material {
             "coat_roughness" => self.finish.coat_roughness = v[0],
             "sheen" => self.finish.sheen = three(v),
             "sheen_roughness" => self.finish.sheen_roughness = v[0],
+            "iridescence" => self.finish.iridescence = v[0],
+            "film_nm" => self.finish.film_nm = [v[0], v[1]],
+            "film_ior" => self.finish.film_ior = v[0],
+            "dispersion" => self.finish.dispersion = v[0],
             "texture_scale" => self.place.scale = [v[0], v[1]],
             "texture_offset" => self.place.offset = [v[0], v[1]],
             "texture_turn_deg" => self.place.turn_deg = v[0],

@@ -56,6 +56,8 @@ pub struct Batch {
     pub clear: bool,
     /// Full of holes: so is its shadow.
     pub cut: bool,
+    /// Flags of [`Instance::sets`].
+    pub hidden: u32,
 }
 
 /// One skinned node, drawn on its own with its joint palette.
@@ -213,14 +215,33 @@ fn under_bits(m: &Material) -> u32 {
         c.map(|v| v / most)
     });
     let c = c.map(|v| (v * 255.0).round() as u32);
-    c[0] | c[1] << 8 | c[2] << 16
+    let film = ((m.finish.film_ior - 1.0) * 100.0)
+        .round()
+        .clamp(0.0, 200.0) as u32;
+    c[0] | c[1] << 8 | c[2] << 16 | film << 24
+}
+
+/// [`Instance::film`].
+fn film_bits(m: &Material) -> u32 {
+    let f = &m.finish;
+    let byte = |v: f64| v.round().clamp(0.0, 255.0) as u32;
+    let mut out = 0;
+    if f.iridescence > 0.0 {
+        out |= byte(f.iridescence * 255.0).max(1);
+        out |= byte(f.film_nm[0] / 4.0) << 8 | byte(f.film_nm[1] / 4.0) << 16;
+    }
+    if f.dispersion > 0.0 && m.transmission > 0.0 && m.ior > 1.0 {
+        out |= byte(f.dispersion * 50.0).max(1) << 24;
+    }
+    out
 }
 
 pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw {
     let default_material = Material::default();
     // Group by (texture set, mesh) so each group is one instanced draw; BTreeMap keeps the
     // order stable.
-    let mut groups: BTreeMap<(String, &str, bool, bool), Vec<Instance>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, &str, bool, bool, u32), Vec<Instance>> = BTreeMap::new();
+    let linked = link_groups(scene);
     let mut skinned: Vec<(SkinnedDraw, Instance)> = Vec::new();
     let mut bounds = Aabb::EMPTY;
     let mut object_bounds = Vec::with_capacity(draw_ids.len());
@@ -277,6 +298,14 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
         };
         let key = (material_key(scene, mat), asset.hash.as_str());
         let [coat, sheen, under] = finish_bits(mat);
+        let hidden = scene.hidden_from(id).iter().fold(0, |b, h| {
+            b | match h {
+                engine3d_protocol::HideFrom::Camera => crate::gpu::UNSEEN,
+                engine3d_protocol::HideFrom::Reflections => crate::gpu::UNMIRRORED,
+                engine3d_protocol::HideFrom::Shadows => crate::gpu::SHADOWLESS,
+            }
+        });
+        let sets = hidden | link_bits(scene, &linked, Some(id));
         let instance = Instance {
             model: world.as_mat4().to_cols_array_2d(),
             normal: [
@@ -297,6 +326,8 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
             ],
             emissive: [e[0] as f32, e[1] as f32, e[2] as f32, tinted],
             object_id: (i as u32 + 1) | glass_bits(mat),
+            film: film_bits(mat),
+            sets,
             ior: mat.ior as f32,
             tint,
             under: under_bits(mat),
@@ -328,19 +359,20 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
                 ));
             }
             None => groups
-                .entry((key.0, key.1, clear, cut))
+                .entry((key.0, key.1, clear, cut, hidden))
                 .or_default()
                 .push(instance),
         }
     }
     let mut batches = Vec::with_capacity(groups.len());
     let mut instances = Vec::with_capacity(draw_ids.len());
-    for ((material_key, hash, clear, cut), list) in groups {
+    for ((material_key, hash, clear, cut, hidden), list) in groups {
         batches.push(Batch {
             material_key,
             mesh_hash: hash.to_owned(),
             clear,
             cut,
+            hidden,
             first: instances.len() as u32,
             count: list.len() as u32,
         });
@@ -364,6 +396,42 @@ pub fn frame_draw(scene: &Scene, pose: &Pose, draw_ids: &[String]) -> FrameDraw 
     }
 }
 
+/// Different lists of nodes that lights are for, in a stable order: see [`Link::group`].
+fn link_groups(scene: &Scene) -> Vec<&engine3d_scene::model::Links> {
+    let mut out: Vec<&engine3d_scene::model::Links> = Vec::new();
+    for l in scene.links.values() {
+        if !out.contains(&&**l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// The groups of lights that shine on a node: bits of [`Instance::sets`].
+fn link_bits(scene: &Scene, groups: &[&engine3d_scene::model::Links], node: Option<&str>) -> u32 {
+    // What stuck to a node goes by that: its parts are named after it.
+    let node = node.map(|n| n.split('\n').next().unwrap_or(n));
+    (groups.iter().enumerate())
+        .filter(|(_, l)| scene.linked(l, node))
+        .fold(0, |b, (i, _)| b | 1 << i)
+}
+
+/// What a light is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Link {
+    /// 0: everything; else the number from 1 of the bit things it shines on have in
+    /// [`Instance::sets`].
+    pub group: u8,
+    /// Only for some things, so not for smoke and floors.
+    pub only: bool,
+}
+
+impl Link {
+    pub fn on(self, sets: u32) -> bool {
+        self.group == 0 || sets >> (self.group - 1) & 1 == 1
+    }
+}
+
 /// A light ready for the shader.
 #[derive(Clone, Copy, Debug)]
 pub struct RenderLight {
@@ -382,6 +450,7 @@ pub struct RenderLight {
     pub key_lux: f64,
     /// Set for the moon.
     pub moon: Option<engine3d_scene::model::Moon>,
+    pub link: Link,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -468,10 +537,17 @@ pub fn lights(
             ((bounds.max - bounds.min).length() * 0.5).max(1e-3),
         )
     };
+    let groups = link_groups(scene);
+    let link = |id: &String| {
+        scene.links.get(id).map_or(Link::default(), |l| Link {
+            group: groups.iter().position(|g| **g == **l).unwrap_or(0) as u8 + 1,
+            only: l.only.is_some(),
+        })
+    };
     let mut all: Vec<RenderLight> = scene
         .lights
-        .values()
-        .map(|l| match &**l {
+        .iter()
+        .map(|(id, l)| match &**l {
             Light::Directional {
                 direction,
                 lux,
@@ -490,6 +566,7 @@ pub fn lights(
                 // By moonlight pictures stay dark.
                 key_lux: if moon.is_some() { lux * MOONLIT } else { *lux },
                 moon: *moon,
+                link: link(id),
             },
             Light::Point {
                 position,
@@ -511,6 +588,7 @@ pub fn lights(
                     shadows: *shadows,
                     key_lux: cd / d2,
                     moon: None,
+                    link: link(id),
                 }
             }
             Light::Spot {
@@ -542,6 +620,7 @@ pub fn lights(
                     shadows: *shadows,
                     key_lux: cd / d2,
                     moon: None,
+                    link: link(id),
                 }
             }
             Light::Area {
@@ -572,6 +651,7 @@ pub fn lights(
                     // Of a disc as big, seen face on.
                     key_lux: lumens / (std::f64::consts::PI * d2 + w * h),
                     moon: None,
+                    link: link(id),
                 }
             }
         })
@@ -605,6 +685,7 @@ pub fn lights(
             shadows: true,
             key_lux: lux,
             moon: None,
+            link: Default::default(),
         });
     }
     all.sort_by(|a, b| b.key_lux.total_cmp(&a.key_lux));
@@ -670,6 +751,7 @@ pub fn lights(
             shadows: true,
             key_lux: DEFAULT_LUX,
             moon: None,
+            link: Default::default(),
         });
     }
     let suns = all
@@ -942,7 +1024,7 @@ pub const GROUND_COLOR: [f32; 4] = [0.42, 0.42, 0.43, 1.0];
 
 /// The floor instance: a quad six times the subject's radius around it, object ID 0
 /// (background), this colour and `emissive.w = 1` so the shader fades its edge into the background.
-pub fn ground_instance(bounds: &Aabb, y: f64, color: [f32; 4]) -> Instance {
+pub fn ground_instance(scene: &Scene, bounds: &Aabb, y: f64, color: [f32; 4]) -> Instance {
     let c = bounds.center();
     let r = ((bounds.max - bounds.min).length() * 0.5).max(0.5) * 6.0;
     let model = DMat4::from_scale_rotation_translation(
@@ -962,6 +1044,8 @@ pub fn ground_instance(bounds: &Aabb, y: f64, color: [f32; 4]) -> Instance {
         params: [0.0, 0.85, 1.0, -1.0],
         emissive: [0.0, 0.0, 0.0, 1.0],
         object_id: 0,
+        film: 0,
+        sets: link_bits(scene, &link_groups(scene), None),
         ior: 1.5,
         tint: !0,
         under: 0,
@@ -1077,6 +1161,7 @@ pub fn frame_uniform(v: &ViewSetup) -> FrameUniform {
                 pos.as_vec3().extend(3.0).to_array()
             }
         };
+        u.light_inner[i][3] += 2.0 * f32::from(l.link.group);
         let s = l.intensity * v.exposure;
         u.light_color[i] = [
             (l.color[0] * s) as f32,
@@ -1191,7 +1276,8 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
     let mut h = blake3::Hasher::new();
     h.update(bytemuck::cast_slice(&dir.to_array()));
     h.update(bytemuck::cast_slice(&matrix.to_cols_array()));
-    for b in draw.batches.iter().filter(|b| !b.clear) {
+    let throws = |hidden: u32| hidden & crate::gpu::SHADOWLESS == 0;
+    for b in (draw.batches.iter()).filter(|b| !b.clear && throws(b.hidden)) {
         h.update(b.mesh_hash.as_bytes());
         for inst in &draw.instances[b.first as usize..(b.first + b.count) as usize] {
             h.update(bytemuck::cast_slice(&inst.model));
@@ -1204,7 +1290,8 @@ pub fn shadow_key(dir: DVec3, matrix: &DMat4, draw: &FrameDraw) -> blake3::Hash 
         }
     }
     // Skinned casters: their pose is in the palette.
-    for d in draw.skinned.iter().filter(|d| !d.clear) {
+    let sets = |d: &SkinnedDraw| draw.instances[d.instance as usize].sets;
+    for d in (draw.skinned.iter()).filter(|d| !d.clear && throws(sets(d))) {
         h.update(d.mesh_hash.as_bytes());
         h.update(d.skin.weights_hash.as_bytes());
         h.update(bytemuck::cast_slice(
@@ -1325,6 +1412,7 @@ mod tests {
             shadows: false,
             key_lux: lux,
             moon: None,
+            link: Default::default(),
         };
         let ev = auto_ev100(&[l(12_000.0)], None);
         let white = 12_000.0 / std::f64::consts::PI * exposure(ev);

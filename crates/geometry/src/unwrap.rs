@@ -9,6 +9,8 @@ use glam::{DMat2, DMat3, DVec2, DVec3};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
 
 /// Where to cut, and how much stretching is let through.
 #[derive(Debug, Clone)]
@@ -51,10 +53,41 @@ pub struct Layout {
 pub fn islands(mesh: &Mesh, seams: &Seams) -> Mesh {
     let mut todo = parts(mesh, seams);
     let mut done: Vec<Spread> = Vec::new();
-    while let Some(faces) = todo.pop() {
-        match spread(mesh, &faces, seams.stretch) {
-            Some(s) => done.push(s),
-            None => todo.extend(split(mesh, &faces)),
+    let try_out =
+        |faces: Vec<u32>| spread(mesh, &faces, seams.stretch).ok_or_else(|| split(mesh, &faces));
+    while !todo.is_empty() {
+        // Largest first, several at a time; in which order they are done does not matter.
+        todo.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        let work: Vec<Mutex<Option<Vec<u32>>>> = (std::mem::take(&mut todo)
+            .into_iter()
+            .map(|f| Mutex::new(Some(f))))
+        .collect();
+        let at = AtomicUsize::new(0);
+        let run = || {
+            let mut own = Vec::new();
+            while let Some(w) = work.get(at.fetch_add(1, Relaxed)) {
+                let faces = w.lock().ok().and_then(|mut w| w.take());
+                own.extend(faces.map(try_out));
+            }
+            own
+        };
+        let some = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let some = some.min(work.len()).min(mesh.faces.len() / 2000 + 1);
+        let next: Vec<Result<Spread, Vec<Vec<u32>>>> = if some < 2 {
+            run()
+        } else {
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..some).map(|_| s.spawn(run)).collect();
+                all.into_iter()
+                    .flat_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect()
+            })
+        };
+        for part in next {
+            match part {
+                Ok(s) => done.push(s),
+                Err(pieces) => todo.extend(pieces),
+            }
         }
     }
     done.sort_by(|a, b| b.area.total_cmp(&a.area).then(a.faces.cmp(&b.faces)));
@@ -687,27 +720,30 @@ fn spread(m: &Mesh, faces: &[u32], most: f64) -> Option<Spread> {
             }
         }
     }
-    relax(&tris, &mut place);
-
-    // Is it good enough?
-    let mut worst: Vec<(f64, f64)> = Vec::new();
-    let mut turned = 0.0;
-    for t in &tris {
-        let [a, b, c] = t.v.map(|v| place[v as usize]);
-        let from = DMat2::from_cols(t.p[1], t.p[2]);
-        let j = DMat2::from_cols(b - a, c - a) * from.inverse();
-        let (big, small) = sides(j);
-        let own = from.determinant().abs();
-        if j.determinant() <= 1e-3 && tris.len() > 1 {
-            turned += own;
+    // Is it good enough? How far it is stretched, and what of it lies the wrong way up.
+    let judge = |place: &[DVec2]| {
+        let mut worst: Vec<(f64, f64)> = Vec::new();
+        let mut turned = 0.0;
+        for t in &tris {
+            let [a, b, c] = t.v.map(|v| place[v as usize]);
+            let from = DMat2::from_cols(t.p[1], t.p[2]);
+            let j = DMat2::from_cols(b - a, c - a) * from.inverse();
+            let (big, small) = sides(j);
+            let own = from.determinant().abs();
+            if j.determinant() <= 1e-3 && tris.len() > 1 {
+                turned += own;
+            }
+            worst.push((big.max(1.0 / small.max(1e-9)), own));
         }
-        worst.push((big.max(1.0 / small.max(1e-9)), own));
-    }
+        (at_worst(worst), turned)
+    };
     // Now and then a sliver turns over; that does not show.
-    if turned > area * 2.0 * 1e-3 {
+    let folded = area * 2.0 * 1e-3;
+    relax(&tris, &mut place);
+    let (stretch, turned) = judge(&place);
+    if turned > folded {
         return None;
     }
-    let stretch = at_worst(worst);
     if stretch > most && faces.len() > 1 {
         return None;
     }
@@ -723,15 +759,29 @@ fn spread(m: &Mesh, faces: &[u32], most: f64) -> Option<Spread> {
             (0..n).map(|k| place[id[s + k] as usize] - lo).collect()
         })
         .collect();
-    // It must not lie over itself.
-    let cell = ((hi - lo).max_element() / 512.0).max(1e-300);
-    let mut taken = HashSet::new();
-    let mut over = 0usize;
-    for q in &corners {
-        covers(q, cell, |c| over += usize::from(!taken.insert(c)));
-    }
-    if over * 500 > taken.len() + 500 && faces.len() > 1 {
-        return None;
+    // It must not lie over itself. Few faces need no fine grid.
+    if faces.len() > 1 {
+        let side = (24.0 * (faces.len() as f64).sqrt())
+            .clamp(48.0, 512.0)
+            .ceil();
+        let cell = ((hi - lo).max_element() / side).max(1e-300);
+        let wide = side as usize + 2;
+        let mut taken = vec![false; wide * wide];
+        let (mut over, mut all) = (0usize, 0usize);
+        for q in &corners {
+            covers(q, cell, |[x, y]| {
+                let at =
+                    (y.max(0) as usize).min(wide - 1) * wide + (x.max(0) as usize).min(wide - 1);
+                if std::mem::replace(&mut taken[at], true) {
+                    over += 1;
+                } else {
+                    all += 1;
+                }
+            });
+        }
+        if over * 500 > all + all.min(500) {
+            return None;
+        }
     }
     Some(Spread {
         faces: faces.to_vec(),
@@ -773,6 +823,8 @@ fn relax(tris: &[Tri], place: &mut [DVec2]) {
     let mut want = vec![DVec2::ZERO; n];
     let (mut r, mut q) = (want.clone(), want.clone());
     let mut before = f64::INFINITY;
+    // Large parts creep on for long, with little to show for it.
+    let least = if tris.len() > 5000 { 0.99 } else { 0.999 };
     for _ in 0..60 {
         want.fill(DVec2::ZERO);
         let mut off = 0.0;
@@ -793,7 +845,7 @@ fn relax(tris: &[Tri], place: &mut [DVec2]) {
                 want[t.v[a] as usize] -= d;
             }
         }
-        if off > before * 0.999 {
+        if off > before * least {
             break;
         }
         before = off;

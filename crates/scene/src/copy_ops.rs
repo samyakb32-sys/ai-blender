@@ -287,6 +287,18 @@ impl Tree {
             if let Some(t) = scene.fades.get(old).cloned() {
                 scene.fades.insert(named(old), t);
             }
+            if let Some(h) = scene.hides.get(old).cloned() {
+                scene.hides.insert(named(old), h);
+            }
+            // A light for one thing is also for its copies.
+            for l in scene.links.values_mut() {
+                let l = Arc::make_mut(l);
+                for list in l.only.iter_mut().chain([&mut l.except]) {
+                    if list.contains(old) {
+                        list.insert(named(old));
+                    }
+                }
+            }
         }
         attach(scene, new, self.root.parent.as_deref());
         if let Some(up) = &self.root.parent {

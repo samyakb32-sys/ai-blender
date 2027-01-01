@@ -31,7 +31,9 @@ mod blur;
 mod clouds;
 mod denoise;
 mod drawn;
+mod film;
 mod gi;
+mod glare;
 mod glow;
 mod gpu;
 mod grade;
@@ -272,6 +274,8 @@ struct Pending {
     halo: Option<Arc<Vec<[f32; 3]>>>,
     /// Smoke and fire, and whether flames get a halo.
     veil: (Option<Arc<volume::Seen>>, bool),
+    /// The sun, if glare is asked for and it stands in the picture.
+    sun: Option<glare::Sun>,
     blur: (Option<blur::Lens>, Option<blur::Moves>),
     /// How far the camera stands behind its place.
     back: f32,
@@ -291,6 +295,8 @@ struct EncodeJob {
     drawn: Option<drawn::Params>,
     halo: Option<Arc<Vec<[f32; 3]>>>,
     veil: (Option<Arc<volume::Seen>>, bool),
+    /// The sun, if glare is asked for and it stands in the picture.
+    sun: Option<glare::Sun>,
     blur: (Option<blur::Lens>, Option<blur::Moves>),
     /// How far the camera stands behind its place.
     back: f32,
@@ -472,6 +478,7 @@ fn render(
             shadows: true,
             key_lux: 0.0,
             moon: None,
+            link: Default::default(),
         });
     }
     let lamps: Vec<(usize, DVec3)> = lights
@@ -689,6 +696,7 @@ fn render(
                     drawn,
                     halo,
                     veil,
+                    sun,
                     blur,
                     back,
                     traced,
@@ -723,9 +731,12 @@ fn render(
                 // Emission per output pixel, before downsampling merges object IDs.
                 let flames = veil.0.as_deref().filter(|_| veil.1);
                 let light = traced.as_ref().map(denoise::clean);
-                let soft = traced.as_ref().is_some_and(|t| t.soft) && halo.is_some();
+                // With glare what mirrors a lamp has rays too.
+                let soft = traced.as_ref().is_some_and(|t| t.soft) && halo.is_some()
+                    || traced.is_some() && job.glare.is_some();
                 let spread = (light.as_ref().filter(|_| soft))
                     .and_then(|l| glow::spread(l, (readback.w / ss) as usize, job.tonemap));
+                let glows = halo.clone().filter(|_| traced.is_none());
                 let halo = halo.filter(|_| !soft);
                 let halo = (halo.is_some() || flames.is_some())
                     .then(|| {
@@ -744,12 +755,30 @@ fn render(
                 if let Some(light) = &light {
                     readback.repaint(light, job.tonemap, veil.0.as_deref());
                 }
-                for source in [halo, spread].into_iter().flatten() {
+                let bright = glow::together(halo, spread);
+                if let Some(source) = bright.as_ref().filter(|_| job.glow) {
                     glow::apply(&mut readback, source);
                 }
                 // The halo too: what is out of focus has a wide one.
                 if blur.0.is_some() || blur.1.is_some() {
-                    blur::apply(&mut readback, blur.0, blur.1.as_ref(), job.tonemap);
+                    let glows = glows.as_deref().map_or(&[][..], |g| g);
+                    blur::apply(&mut readback, blur.0, blur.1.as_ref(), job.tonemap, glows);
+                }
+                if let Some(look) = &job.glare {
+                    let shape = job.focus.as_ref().map(blur::Shape::of).unwrap_or_default();
+                    let depth = readback.depth.clone();
+                    let dim = |i: usize| {
+                        let r = blur.0.map_or(0.0, |l| l.radius(f64::from(depth[i])));
+                        1.0 / (1.0 + (r as f32 / 0.004).powi(2))
+                    };
+                    glare::apply(
+                        &mut readback,
+                        bright.as_ref(),
+                        sun.as_ref(),
+                        look,
+                        shape,
+                        dim,
+                    );
                 }
                 for d in readback
                     .depth
@@ -807,6 +836,7 @@ fn render(
                 drawn: p.drawn,
                 halo: p.halo,
                 veil: p.veil,
+                sun: p.sun,
                 blur: p.blur,
                 back: p.back,
                 traced: p.traced,
@@ -890,7 +920,7 @@ fn render(
                 // with negative depth, for ambient occlusion only.
                 let level = prep::ground_height(&draw.bounds, &cameras);
                 let ground = (job.ground && !draw.bounds.is_empty()).then(|| {
-                    let floor = prep::ground_instance(&draw.bounds, level, ground_color);
+                    let floor = prep::ground_instance(scene, &draw.bounds, level, ground_color);
                     draw.instances.push(floor);
                     draw.instances.len() as u32 - 1
                 });
@@ -911,7 +941,11 @@ fn render(
                 let glass = draw.instances.iter().any(|i| i.is_clear());
                 stats.traced_objects = stats.traced_objects.max(shiny.len());
                 let glow = Arc::new(prep::glow(&draw));
-                let halo = job.glow.then(|| prep::halo(&draw)).flatten().map(Arc::new);
+                let blurs = job.focus.is_some() || job.motion_blur > 0.0;
+                let halo = (job.glow || job.glare.is_some() || blurs)
+                    .then(|| prep::halo(&draw))
+                    .flatten()
+                    .map(Arc::new);
                 // What each sun's shadow map covers, and all of them together.
                 let sun_fits: Vec<_> = suns
                     .iter()
@@ -1293,12 +1327,14 @@ fn render(
                         *behind |= far < cam.near;
                         let focus = far.max(cam.near);
                         let f_stop = f.f_stop.unwrap_or(2.8);
+                        let shape = blur::Shape::of(f);
                         match cam.ortho_height {
                             None => blur::Lens {
                                 tan_v: half(cam),
                                 focus,
                                 shift: 0.0,
                                 f_stop,
+                                shape,
                             },
                             Some(high) => {
                                 let tan_v = 20f64.to_radians().tan();
@@ -1308,6 +1344,7 @@ fn render(
                                     focus: from,
                                     shift: from - focus,
                                     f_stop,
+                                    shape,
                                 }
                             }
                         }
@@ -1319,6 +1356,7 @@ fn render(
                             shine::paths::Lens {
                                 radius: radius as f32,
                                 focus: focus as f32,
+                                shape: l.shape,
                             }
                         });
                         let extra = shine::paths::Extra::new(
@@ -1375,7 +1413,10 @@ fn render(
                             ..d.clone()
                         }),
                         halo: halo.clone(),
-                        veil: (seen.map(|s| s.0), job.glow),
+                        veil: (seen.map(|s| s.0), job.glow || job.glare.is_some()),
+                        sun: (job.glare.as_ref()).and(heavens.sun).and_then(|s| {
+                            glare::Sun::new((view, cam.projection(aspect)), s, 0.0047)
+                        }),
                         blur: (lens, moves),
                         back: back[ci] as f32,
                         traced: whole_picture,
@@ -1693,7 +1734,10 @@ fn draw_skinned(
         let Some(skin_buf) = skins.get(&key) else {
             continue;
         };
-        if m.index_count == 0 || !what.takes(d.clear, d.cut) || eye.misses(place(draw, d.instance))
+        let hidden = draw.instances[d.instance as usize].sets;
+        if m.index_count == 0
+            || !what.takes(d.clear, d.cut, hidden)
+            || eye.misses(place(draw, d.instance))
         {
             continue;
         }
@@ -1869,11 +1913,12 @@ enum Draws {
 }
 
 impl Draws {
-    fn takes(self, clear: bool, cut: bool) -> bool {
+    fn takes(self, clear: bool, cut: bool, hidden: u32) -> bool {
+        let throws = !clear && hidden & gpu::SHADOWLESS == 0;
         match self {
-            Draws::All => true,
-            Draws::Solid => !clear && !cut,
-            Draws::Cut => !clear && cut,
+            Draws::All => hidden & gpu::UNSEEN == 0,
+            Draws::Solid => throws && !cut,
+            Draws::Cut => throws && cut,
         }
     }
 }
@@ -1895,7 +1940,7 @@ fn draw_batches(
         let Some(m) = gpu.mesh(&b.mesh_hash) else {
             continue;
         };
-        if m.index_count == 0 || !what.takes(b.clear, b.cut) {
+        if m.index_count == 0 || !what.takes(b.clear, b.cut, b.hidden) {
             continue;
         }
         if what != Draws::Solid {

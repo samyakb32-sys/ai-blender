@@ -520,6 +520,7 @@ impl<'a> Reader<'a> {
                 let radius = input(node, &["Subsurface Radius"]).map_or([1.0; 4], |s| plain(&s));
                 let long = radius[0].max(radius[1]).max(radius[2]);
                 let scale = num(get(&["Subsurface Scale"], 1.0));
+                let film = num(get(&["Thin Film Thickness"], 0.0));
                 look.finish = Finish {
                     coat: num(get(&["Coat Weight", "Clearcoat"], 0.0)).clamp(0.0, 1.0),
                     coat_roughness: num(get(&["Coat Roughness", "Clearcoat Roughness"], 0.03)),
@@ -528,6 +529,10 @@ impl<'a> Reader<'a> {
                     subsurface: (far * scale * long).max(0.0),
                     subsurface_color: (far > 0.0 && long > 0.0)
                         .then(|| [0, 1, 2].map(|k| radius[k] / long)),
+                    iridescence: f64::from(u8::from(film > 0.0)),
+                    film_nm: [film; 2],
+                    film_ior: num(get(&["Thin Film IOR"], 1.33)),
+                    dispersion: 0.0,
                 };
                 look.normal =
                     input(node, &["Normal"]).and_then(|s| self.normal(t, around, &s, deep));

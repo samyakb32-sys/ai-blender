@@ -25,6 +25,105 @@ pub struct Lens {
     /// that of a camera with perspective that shows as much at the focus.
     pub shift: f64,
     pub f_stop: f64,
+    pub shape: Shape,
+}
+
+/// What the opening of a lens looks like from the front.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    /// Corners; 0 is round.
+    pub blades: u32,
+    /// Turned by, in radians.
+    pub turn: f32,
+    /// How much higher than wide.
+    pub squeeze: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape {
+            blades: 0,
+            turn: 0.0,
+            squeeze: 1.0,
+        }
+    }
+}
+
+impl Shape {
+    pub fn of(f: &engine3d_protocol::Focus) -> Shape {
+        Shape {
+            blades: f.blades.unwrap_or(0),
+            turn: f.turn_deg.unwrap_or(0.0).to_radians() as f32,
+            squeeze: f.squeeze.unwrap_or(1.0) as f32,
+        }
+    }
+
+    /// Half width and half height of the box around it, for a circle of radius 1 that is as
+    /// large.
+    fn sides(&self) -> [f32; 2] {
+        let k = self.squeeze.sqrt();
+        [1.0 / k, k]
+    }
+
+    /// Corner `i`, up being +y: the first points up. As large as a circle of radius 1.
+    fn corner(&self, i: u32) -> [f32; 2] {
+        let step = std::f32::consts::TAU / self.blades as f32;
+        let r = (std::f32::consts::TAU / (self.blades as f32 * step.sin())).sqrt();
+        let (y, x) = (std::f32::consts::FRAC_PI_2 + self.turn + step * i as f32).sin_cos();
+        let [a, b] = self.sides();
+        [x * r * a, y * r * b]
+    }
+
+    /// An even spread of places on it for two numbers from 0 to 1.
+    pub fn place(&self, (a, b): (f32, f32)) -> [f32; 2] {
+        if self.blades < 3 {
+            let (s, c) = (b * std::f32::consts::TAU).sin_cos();
+            let [w, h] = self.sides();
+            return [c * a.sqrt() * w, s * a.sqrt() * h];
+        }
+        let k = b * self.blades as f32;
+        let (p, q) = (self.corner(k as u32), self.corner(k as u32 + 1));
+        let t = k.fract();
+        [0, 1].map(|i| a.sqrt() * (p[i] + (q[i] - p[i]) * t))
+    }
+
+    /// Where a line at height `y` crosses it, for a circle of `radius`.
+    fn row(&self, radius: f32, y: f32) -> Option<(f32, f32)> {
+        if self.blades < 3 {
+            let [w, h] = self.sides();
+            let d = y / (h * radius);
+            let half = (1.0 - d * d).max(0.0).sqrt() * w * radius;
+            return (d.abs() < 1.0).then_some((-half, half));
+        }
+        let mut span = (f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..self.blades {
+            let (p, q) = (self.corner(i), self.corner(i + 1));
+            let (p, q) = (p.map(|v| v * radius), q.map(|v| v * radius));
+            if (p[1] < y) != (q[1] < y) {
+                let x = p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]);
+                span = (span.0.min(x), span.1.max(x));
+            }
+        }
+        (span.0 < span.1).then_some(span)
+    }
+
+    /// Farthest from the middle, for a circle of radius 1.
+    fn reach(&self) -> f32 {
+        let corners = (0..self.blades).map(|i| self.corner(i));
+        let far = corners.map(|c| c[0].abs().max(c[1].abs()));
+        let [w, h] = self.sides();
+        if self.blades < 3 {
+            w.max(h)
+        } else {
+            far.fold(0.0, f32::max)
+        }
+    }
+
+    /// Whether `p` is on it.
+    pub fn covers(&self, p: [f32; 2]) -> bool {
+        self.row(1.0, p[1])
+            .is_some_and(|(a, b)| (a..=b).contains(&p[0]))
+    }
 }
 
 impl Lens {
@@ -36,7 +135,7 @@ impl Lens {
 
     /// Radius of the disc a point becomes, as a share of the picture's height: below 0 in
     /// front of the focus. The sensor is 24 mm high.
-    fn radius(&self, depth: f64) -> f64 {
+    pub fn radius(&self, depth: f64) -> f64 {
         let aperture = 0.012 / self.tan_v / self.f_stop;
         // Without a depth it is infinitely far.
         let off = if depth > 0.0 {
@@ -274,8 +373,15 @@ fn hash<'a>(scene: &'a Scene, node: &str) -> Option<&'a String> {
     scene.meshes.get(mesh).map(|m| &m.hash)
 }
 
-/// Blur an output-size picture.
-pub fn apply(r: &mut Readback, lens: Option<Lens>, moves: Option<&Moves>, tonemap: Tonemap) {
+/// Blur an output-size picture. `glows` is what each object ID sends out: more than the
+/// picture can show, so that blurred lamps keep their colour.
+pub fn apply(
+    r: &mut Readback,
+    lens: Option<Lens>,
+    moves: Option<&Moves>,
+    tonemap: Tonemap,
+    glows: &[[f32; 3]],
+) {
     // Light from what is shown, by its brightest channel, so that colours stay.
     let lut = srgb_lut();
     let gain: Vec<f32> = lut
@@ -296,6 +402,30 @@ pub fn apply(r: &mut Readback, lens: Option<Lens>, moves: Option<&Moves>, tonema
             [0, 1, 2].map(|k| lut[c[k] as usize] * g)
         })
         .collect();
+    // One that shows as bright as its glow would.
+    let hot: Vec<Option<([f32; 3], [f32; 3])>> = (glows.iter())
+        .map(|g| {
+            let c = glam::Vec3::from_array(*g);
+            let shows = crate::glow::displayed(tonemap, c);
+            (c.max_element() > 1.0).then(|| {
+                (
+                    (c * (16.0 / c.max_element()).min(1.0)).to_array(),
+                    shows.to_array(),
+                )
+            })
+        })
+        .collect();
+    if hot.iter().any(Option::is_some) {
+        for (i, l) in light.iter_mut().enumerate() {
+            let Some(Some((c, shows))) = hot.get(r.ids[i] as usize) else {
+                continue;
+            };
+            let here = &r.color[i * 4..i * 4 + 3];
+            if (0..3).all(|k| lut[here[k] as usize] > shows[k] * 0.9 - 0.02) {
+                *l = *c;
+            }
+        }
+    }
     let before = light.clone();
     if let Some(m) = moves {
         smear(&mut light, r, &m.field(r));
@@ -500,11 +630,39 @@ fn fill<const N: usize>(v: &mut [[f32; N]], known: &[f32], w: usize, h: usize) {
     }
 }
 
-/// Rows of a disc: how far down, half its width there, and what each pixel of it gets.
-type Disc = Vec<(isize, f32, f32)>;
+/// Rows of a disc: how far down, from where to where, and what each pixel of it gets.
+type Disc = Vec<(isize, f32, f32, f32)>;
 
 /// Discs are made for every eighth of a pixel.
 const FINE: f32 = 8.0;
+
+/// `flip`: upside down, as things in front of the focus are.
+fn shaped(radius: f32, shape: &Shape, flip: bool) -> Disc {
+    if *shape == Shape::default() {
+        return disc(radius);
+    }
+    // Several lines through each pixel, for smooth edges.
+    let fine = if radius < 24.0 { 4 } else { 2 };
+    let reach = (radius * shape.reach()).ceil() as isize;
+    let sign = if flip { -1.0 } else { 1.0 };
+    let mut rows: Disc = Vec::new();
+    for dy in -reach..=reach {
+        for k in 0..fine {
+            let y = dy as f32 + (k as f32 + 0.5) / fine as f32 - 0.5;
+            // Down in the picture is up on the lens, and a point behind the focus shows the
+            // opening as it is.
+            if let Some((a, b)) = shape.row(radius, -y * sign) {
+                rows.push((dy, (a * sign).min(b * sign), (a * sign).max(b * sign), 1.0));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return disc(radius);
+    }
+    let sum: f32 = rows.iter().map(|(_, a, b, k)| (b - a + 1.0) * k).sum();
+    rows.iter_mut().for_each(|r| r.3 /= sum);
+    rows
+}
 
 fn disc(radius: f32) -> Disc {
     let reach = (radius + 0.5).floor() as isize;
@@ -512,11 +670,11 @@ fn disc(radius: f32) -> Disc {
         .map(|dy| {
             let d = dy as f32;
             let half = (radius * radius - d * d).max(0.0).sqrt();
-            (dy, half, (radius + 0.5 - d.abs()).clamp(0.0, 1.0))
+            (dy, -half, half, (radius + 0.5 - d.abs()).clamp(0.0, 1.0))
         })
         .collect();
-    let sum: f32 = rows.iter().map(|(_, half, k)| (2.0 * half + 1.0) * k).sum();
-    rows.iter_mut().for_each(|r| r.2 /= sum);
+    let sum: f32 = rows.iter().map(|(_, a, b, k)| (b - a + 1.0) * k).sum();
+    rows.iter_mut().for_each(|r| r.3 /= sum);
     rows
 }
 
@@ -550,7 +708,7 @@ fn defocus(light: &mut [[f32; 3]], r: &Readback, lens: &Lens) {
         return;
     }
     // Beyond the edges the picture goes on as it is there.
-    let pad = widest.ceil() as usize + 1;
+    let pad = (widest * lens.shape.reach()).ceil() as usize + 1;
     let (pw, ph) = (w + 2 * pad, h + 2 * pad);
     let inside = |i: usize| {
         let x = (i % pw).saturating_sub(pad).min(w - 1);
@@ -569,9 +727,11 @@ fn defocus(light: &mut [[f32; 3]], r: &Readback, lens: &Lens) {
             }
         })
         .collect();
-    let discs: Vec<Disc> = (0..=(widest * FINE) as usize + 1)
-        .map(|k| disc(k as f32 / FINE))
-        .collect();
+    let discs = [false, true].map(|front| -> Vec<Disc> {
+        (0..=(widest * FINE) as usize + 1)
+            .map(|k| shaped(k as f32 / FINE, &lens.shape, front))
+            .collect()
+    });
     let mut out = vec![[0.0f32; 3]; w * h];
     let mut first = true;
     for now in (-(LAYERS.len() as i8)..=LAYERS.len() as i8).rev() {
@@ -612,7 +772,7 @@ fn defocus(light: &mut [[f32; 3]], r: &Readback, lens: &Lens) {
                 }
             }
         }
-        let spread = splat(&parts, &discs, [pw, ph], pad, [w, h]);
+        let spread = splat(&parts, &discs[usize::from(now < 0)], [pw, ph], pad, [w, h]);
         for (o, s) in out.iter_mut().zip(&spread) {
             // Nothing is behind the last layer.
             let full = if first && s[3] > 1e-6 {
@@ -699,14 +859,14 @@ fn splat(
                 }
                 // The radius was filled in with the share of the layer.
                 let r = p[4] / p[3];
-                let mut row = |dy: isize, half: f32, k: f32| {
+                let mut row = |dy: isize, a: f32, b: f32, k: f32| {
                     let at = y as isize + dy - first as isize;
                     if at < 0 || at as usize >= rows {
                         return;
                     }
                     let line = &mut edges[at as usize * wide..][..wide];
-                    let from = (x + pad) as f32 - half;
-                    let to = (x + pad) as f32 + half + 1.0;
+                    let from = (x + pad) as f32 + a;
+                    let to = (x + pad) as f32 + b + 1.0;
                     for (e, sign) in [(from, k), (to, -k)] {
                         let i = e as usize;
                         let f = e - i as f32;
@@ -717,11 +877,11 @@ fn splat(
                     }
                 };
                 if r < LAYERS[0] {
-                    row(0, 0.0, 1.0);
+                    row(0, 0.0, 0.0, 1.0);
                 } else {
                     let disc = &discs[((r * FINE + 0.5) as usize).min(discs.len() - 1)];
-                    for (dy, half, k) in disc {
-                        row(*dy, *half, *k);
+                    for (dy, a, b, k) in disc {
+                        row(*dy, *a, *b, *k);
                     }
                 }
             }
@@ -774,6 +934,11 @@ mod tests {
         focus: 1.0,
         shift: 0.0,
         f_stop: 2.0,
+        shape: Shape {
+            blades: 0,
+            turn: 0.0,
+            squeeze: 1.0,
+        },
     };
 
     #[test]
@@ -799,6 +964,7 @@ mod tests {
             }),
             None,
             Tonemap::Agx,
+            &[],
         );
         for (i, c) in r.color.chunks(4).enumerate() {
             assert!(c[0].abs_diff(120) <= 1, "{i}: {}", c[0]);
@@ -818,6 +984,7 @@ mod tests {
             }),
             None,
             Tonemap::Aces,
+            &[],
         );
         assert!(red(&r, 39, 60).abs_diff(200) <= 1);
         assert!(red(&r, 40, 60) <= 12, "{}", red(&r, 40, 60));
@@ -848,6 +1015,7 @@ mod tests {
             }),
             None,
             Tonemap::Neutral,
+            &[],
         );
         let row: Vec<u8> = (30..90).map(|x| red(&r, x, 60)).collect();
         assert!(row.windows(2).all(|w| w[1] <= w[0] + 1), "{row:?}");
@@ -871,6 +1039,7 @@ mod tests {
             }),
             None,
             Tonemap::Agx,
+            &[],
         );
         for y in 50..120 {
             let v = red(&r, 20, y);
@@ -890,7 +1059,7 @@ mod tests {
         };
         let radius = (lens.radius(0.0) * 200.0) as u32;
         assert!((15..=20).contains(&radius), "{radius}");
-        apply(&mut r, Some(lens), None, Tonemap::Aces);
+        apply(&mut r, Some(lens), None, Tonemap::Aces, &[]);
         let middle = red(&r, 100, 100);
         assert!(middle > 5);
         assert!(red(&r, 100 + radius - 2, 100).abs_diff(middle) <= 1);
@@ -914,7 +1083,7 @@ mod tests {
         };
         let far = moves.field(&r)[60 * 160 + 80].0[0].abs();
         assert!(far > 10.0, "{far}");
-        apply(&mut r, None, Some(&moves), Tonemap::Aces);
+        apply(&mut r, None, Some(&moves), Tonemap::Aces, &[]);
         for (i, c) in r.color.chunks(4).enumerate() {
             assert!(c[0].abs_diff(120) <= 1, "{} {}: {}", i % 160, i / 160, c[0]);
         }
@@ -946,7 +1115,7 @@ mod tests {
             }],
             camera: None,
         };
-        apply(&mut r, None, Some(&moves), Tonemap::Neutral);
+        apply(&mut r, None, Some(&moves), Tonemap::Neutral, &[]);
         // Full only where it always is; less and less to both sides.
         assert!(red(&r, 70, 60) > 225, "{}", red(&r, 70, 60));
         let (near, far) = (red(&r, 62, 60), red(&r, 53, 60));

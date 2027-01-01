@@ -146,7 +146,8 @@ struct InstanceIn {
     // (-1: none, -2: blends)
     @location(11) params: vec4<f32>,
     @location(12) emissive: vec4<f32>,
-    @location(13) object_id: u32,
+    // Object ID with flags, film, groups of lights, and light below: see `Instance` in gpu.rs.
+    @location(13) ids: vec4<u32>,
 };
 
 struct VertexOut {
@@ -164,6 +165,8 @@ struct VertexOut {
     // The fourth numbers of the normal matrix: see `Instance` in gpu.rs.
     // w: 1 for leaves, which let light through.
     @location(9) @interpolate(flat) finish: vec4<f32>,
+    // The film, its refractive index, and which groups of lights shine here.
+    @location(10) @interpolate(flat) film: vec3<u32>,
 };
 
 // Joint palette of one skinned draw, in mesh-local space:
@@ -222,7 +225,8 @@ fn shade_vertex(position: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, inst: Ins
     // 0.25 there: it shines in the colours of its corners.
     let tint = inst.emissive.w > 0.2 && inst.emissive.w < 0.3;
     out.emissive = inst.emissive.xyz * select(vec3<f32>(1.0), vertex_color(normal.w), tint);
-    out.object_id = inst.object_id;
+    out.object_id = inst.ids.x;
+    out.film = vec3<u32>(inst.ids.y, inst.ids.w >> 24u, inst.ids.z);
     out.view_depth = -(frame.view * world).z;
     out.ground = inst.emissive.w;
     out.finish = vec4<f32>(inst.n0.w, inst.n1.w, inst.n2.w, select(0.0, 1.0, normal.w < 0.0));
@@ -403,6 +407,58 @@ fn env_brdf(f0: vec3<f32>, edge: f32, rough: f32, n_dot_v: f32) -> vec3<f32> {
     let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
     return f0 * ab.x + edge * ab.y;
+}
+
+// `WAVES` in film.rs.
+const WAVES = array<vec4<f32>, 16>(
+    vec4<f32>(400.0, 0.0009, -0.0013, 0.0134),
+    vec4<f32>(420.0, 0.0191, -0.0196, 0.1449),
+    vec4<f32>(440.0, 0.0417, -0.0472, 0.3837),
+    vec4<f32>(460.0, -0.0013, -0.0193, 0.3674),
+    vec4<f32>(480.0, -0.0452, 0.0389, 0.1728),
+    vec4<f32>(500.0, -0.0982, 0.1230, 0.0455),
+    vec4<f32>(520.0, -0.1404, 0.2487, -0.0105),
+    vec4<f32>(540.0, -0.0872, 0.2989, -0.0327),
+    vec4<f32>(560.0, 0.0666, 0.2512, -0.0342),
+    vec4<f32>(580.0, 0.2553, 0.1466, -0.0262),
+    vec4<f32>(600.0, 0.3804, 0.0328, -0.0146),
+    vec4<f32>(620.0, 0.3407, -0.0248, -0.0060),
+    vec4<f32>(640.0, 0.1870, -0.0219, -0.0022),
+    vec4<f32>(660.0, 0.0648, -0.0064, -0.0009),
+    vec4<f32>(680.0, 0.0141, -0.0001, -0.0004),
+    vec4<f32>(700.0, 0.0018, 0.0005, -0.0001),
+);
+
+// `Film::seen` in film.rs: what a film as thin as light is long mirrors.
+fn film_light(film: vec3<u32>, n: vec3<f32>, f0: vec3<f32>, cos_v: f32) -> vec3<f32> {
+    let swirl = sin(n.x * 4.0 + 2.0 * sin(n.y * 5.0 + n.z * 3.0));
+    let other = sin(n.z * 6.0 + 2.0 * sin(n.x * 4.0 - n.y * 3.0));
+    let t = clamp(0.5 - 0.42 * n.y + 0.08 * swirl + 0.06 * other, 0.0, 1.0);
+    let nm = 4.0 * mix(f32((film.x >> 8u) & 255u), f32((film.x >> 16u) & 255u), t);
+    let ior = 1.0 + f32(film.y) / 100.0;
+    let c = clamp(cos_v, 1e-3, 1.0);
+    let s2 = 1.0 - c * c;
+    let ct = sqrt(max(1.0 - s2 / (ior * ior), 0.0));
+    let a = vec2<f32>((c - ior * ct) / (c + ior * ct), (ior * c - ct) / (ior * c + ct));
+    let root = sqrt(clamp(f0, vec3<f32>(0.0), vec3<f32>(0.98)));
+    let below = (1.0 + root) / (1.0 - root);
+    let cb = sqrt(max(1.0 - s2 / (below * below), vec3<f32>(0.0)));
+    let b0 = (ior * ct - below * cb) / (ior * ct + below * cb);
+    let b1 = (below * ct - ior * cb) / (below * ct + ior * cb);
+    var waves = WAVES;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 16; i = i + 1) {
+        let w = waves[i];
+        let turn = cos(4.0 * PI * ior * nm * ct / w.x);
+        let x0 = b0 * (2.0 * a.x * turn);
+        let x1 = b1 * (2.0 * a.y * turn);
+        let r0 = (a.x * a.x + b0 * b0 + x0) / (1.0 + b0 * b0 * (a.x * a.x) + x0);
+        let r1 = (a.y * a.y + b1 * b1 + x1) / (1.0 + b1 * b1 * (a.y * a.y) + x1);
+        sum = sum + (r0 + r1) * 0.5 * w.yzw;
+    }
+    // `facing` in film.rs: brighter edges are added to all that is mirrored.
+    let edge = pow(clamp(1.0 - c, 0.0, 0.97), 5.0);
+    return clamp((sum - edge) / (1.0 - edge), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Shade::at in clouds.rs.
@@ -922,7 +978,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let a2 = a * a;
     let clear = f32(in.object_id >> 24u) / 255.0;
     let dielectric = select(0.04, f32((in.object_id >> 17u) & 127u) / 255.0, clear > 0.0);
-    let f0 = mix(vec3<f32>(dielectric), s.base.rgb, s.metallic);
+    var f0 = mix(vec3<f32>(dielectric), s.base.rgb, s.metallic);
+    let filmed = f32(in.film.x & 255u) / 255.0;
+    if (filmed > 0.0) {
+        let seen = film_light(in.film, normalize(in.normal), f0, n_dot_v);
+        f0 = mix(f0, seen, filmed);
+    }
     // Strips of hair stand for round hairs, which are never seen edge-on: `Instance::edge`.
     let edge = select(1.0, 0.15, in.ground > 0.05 && in.ground < 0.15);
     let diffuse_color = s.base.rgb * (1.0 - s.metallic) * (1.0 - clear);
@@ -976,6 +1037,11 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     var panels = vec3<f32>(0.0);
     for (var i = 0u; i < frame.counts.x; i = i + 1u) {
         let ld = frame.light_dir[i];
+        let about = u32(frame.light_inner[i].w);
+        let group = about >> 1u;
+        if (group > 0u && ((in.film.z >> (group - 1u)) & 1u) == 0u) {
+            continue;
+        }
         if (ld.w > 2.5) {
             let t0 = v - n * dot(n, v);
             let t1 = select(normalize(cross(n, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9))),
@@ -987,7 +1053,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             let f = f0 + (1.0 - f0) * total.y / max(total.x, 1e-4);
             var share = panel_share(i, in.world_pos, turn);
             var got = (1.0 - f) * solid_color * share;
-            let mirrored = frame.light_inner[i].w < 0.5;
+            let mirrored = (about & 1u) == 0u;
             if (!mirrors_panels && mirrored) {
                 let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
                 got = got + f * total.x * panel_share(i, in.world_pos, m * turn);

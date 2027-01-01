@@ -174,8 +174,12 @@ pub enum Op {
     LightSpot(LightSpot),
     #[serde(rename = "light.area")]
     LightArea(LightArea),
+    #[serde(rename = "light.delete")]
+    LightDelete(LightDelete),
     #[serde(rename = "camera.look_at")]
     CameraLookAt(CameraLookAt),
+    #[serde(rename = "camera.delete")]
+    CameraDelete(CameraDelete),
     #[serde(rename = "node.decal")]
     NodeDecal(NodeDecal),
     #[serde(rename = "node.bake")]
@@ -328,7 +332,9 @@ impl Op {
             Op::LightPoint(_) => "light.point",
             Op::LightSpot(_) => "light.spot",
             Op::LightArea(_) => "light.area",
+            Op::LightDelete(_) => "light.delete",
             Op::CameraLookAt(_) => "camera.look_at",
+            Op::CameraDelete(_) => "camera.delete",
             Op::NodeDecal(_) => "node.decal",
             Op::NodeBake(_) => "node.bake",
             Op::NodePaint(_) => "node.paint",
@@ -2298,6 +2304,22 @@ pub struct VolumeDelete {
     pub id: String,
 }
 
+/// Takes lights away, and how they change over time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightDelete {
+    /// One or several; `"lamp_*"`: all whose name starts so.
+    pub id: Names,
+}
+
+/// Takes cameras away, and how they move.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraDelete {
+    /// One or several; `"shot_*"`: all whose name starts so.
+    pub id: Names,
+}
+
 /// What a texture pattern draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -2484,6 +2506,18 @@ pub struct NodePattern {
     pub on: Option<Names>,
 }
 
+/// What can do without a thing: see `hide_from` of `node.create`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum HideFrom {
+    Camera,
+    #[serde(alias = "mirrors")]
+    Reflections,
+    Shadows,
+}
+
 /// One node or several.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -2570,6 +2604,27 @@ pub struct MaterialCreate {
     /// strongest channel as 1. Skin: `[1, 0.35, 0.2]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsurface_color: Option<Vec3>,
+    /// The colours of soap bubbles, oil on water, beetles and pearls, which change with the
+    /// angle: how much of the surface has such a film, 0..1, default 0. A bubble: a sphere with
+    /// `transmission: 1, ior: 1, roughness: 0, iridescence: 1`. On dark or metal things it is
+    /// strongest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iridescence: Option<f64>,
+    /// How thick that film is, in nanometres, 0..1000: which colours it has. One number, or
+    /// `[thin, thick]`: thin on top and thick below, with swirls, as gravity makes it on a
+    /// bubble. Default `[200, 650]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_nm: Option<Each>,
+    /// How strongly the film bends light, 1..3, default 1.33 (soap water): more is more
+    /// colourful. Oil 1.5, heated steel or titanium 2.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_ior: Option<f64>,
+    /// Rainbows in glass: how much more it bends blue than red, 0..5, default 0. Glass 0.3,
+    /// diamond 0.36, crystal 0.6; 1 and more is stronger than real. For closed shapes with
+    /// `transmission`; needs `quality` "high" or "final", and "final" also shows the rainbows
+    /// it throws on things.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispersion: Option<f64>,
     /// Texture IDs (from `texture.create`) per slot. `metallic_roughness` is glTF-packed
     /// (G = roughness, B = metallic); `roughness` is a single-channel map read from R.
     /// Texture values multiply the matching factors.
@@ -3323,6 +3378,14 @@ pub struct MaterialUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsurface_color: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iridescence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_nm: Option<Each>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film_ior: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispersion: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpha_blend: Option<bool>,
@@ -3419,6 +3482,12 @@ pub struct NodeCreate {
     pub scale: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// Who does not see it, though it is there: any of `"camera"` (still lights, mirrors and
+    /// shades: a glowing card, a wall behind the camera), `"reflections"` (mirrors, glass and
+    /// bounced light do without it) and `"shadows"` (throws none). Also for all below it.
+    /// `[]`: seen by all again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_from: Option<Vec<HideFrom>>,
     /// Skin (from `skin.create`) that deforms this node's mesh. The node's mesh must have the
     /// same content as the skin's mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3499,6 +3568,8 @@ pub struct NodeUpdate {
     pub scale: Option<Vec3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_from: Option<Vec<HideFrom>>,
     /// Set or clear (`null`) the node's skin.
     #[serde(
         default,
@@ -3559,6 +3630,13 @@ pub struct LightDirectional {
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    /// Lights these nodes, and all below them, and nothing else: `"car"`, `["hero", "chair_*"]`.
+    /// A rim light for one person, a lamp for the eyes only. Name nodes that are there already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    /// Lights everything but these nodes and all below them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// The sun at a height above the horizon, with the strength and colour it has there on a clear
@@ -3579,6 +3657,10 @@ pub struct LightSun {
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// The moon: a pale directional light, and with `preset: "sky"` its disc, a deep blue sky around
@@ -3608,6 +3690,10 @@ pub struct LightMoon {
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// Point light (a bulb): shines in every direction from `position`, falling off with the
@@ -3637,6 +3723,10 @@ pub struct LightPoint {
     /// Default true. Every point light can cast shadows, each at a small cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// Spot light: a point light masked to a cone. Aim it with `direction` or `target` (not
@@ -3676,6 +3766,10 @@ pub struct LightSpot {
     /// Default true. Every spot light can cast shadows, each at a small cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadows: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// Area light: a glowing rectangle, such as a window, a softbox or a ceiling panel. It shines
@@ -3717,6 +3811,10 @@ pub struct LightArea {
     /// brightens, without a white patch in a table top, a screen or glasses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflections: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Names>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Names>,
 }
 
 /// Persistent constraint: keep `node` resting on top of `target`. The node's bounding box
@@ -6722,6 +6820,17 @@ pub struct Focus {
     /// need less than any real lens has: 0.2 makes a street look like a toy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub f_stop: Option<f64>,
+    /// Blurred lamps become shapes with this many corners, 3 to 12: 6 is a hexagon. Left out:
+    /// round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blades: Option<u32>,
+    /// Turns those shapes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
+    /// How much higher than wide they are, 0.25 to 4: 2 makes the tall ovals of wide-screen
+    /// films. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squeeze: Option<f64>,
 }
 
 /// Clouds: how much of the sky they cover, or an object.
@@ -6857,6 +6966,73 @@ pub struct DrawnLook {
     /// `cartoon`: how many steps of brightness, 1 to 8. Default 3; 1 leaves the light out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bands: Option<u32>,
+}
+
+/// What very bright things do in a lens: a style, or an object with a `style` and changes to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Glare {
+    /// `star`, `flare` or `anamorphic`.
+    Style(String),
+    With(GlareLook),
+}
+
+/// Every field left out is as the style has it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlareLook {
+    /// `star` (default): rays round the sun, lamps and glowing things. `flare`: fewer rays, and
+    /// coloured spots in a line through the middle of the picture. `anamorphic`: one long blue
+    /// streak from side to side, as in science fiction films.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// How many rays, 0 to 16. `star` has 6, `flare` 8, `anamorphic` 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rays: Option<u32>,
+    /// How long they are, as a share of the picture's height, 0.01 to 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// Turns them anticlockwise; at 0 the first points to the right for `anamorphic`, else
+    /// upwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
+    /// How strong the coloured spots are, 0 to 4. 0 for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spots: Option<f64>,
+    /// Tints all of it, linear RGB 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// 1 is as the style has it, 0 to 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+}
+
+impl Glare {
+    /// All that is set, the style's fields included. `None`: there is no such style.
+    pub fn look(&self) -> Option<GlareLook> {
+        let own = match self {
+            Glare::Style(s) => GlareLook {
+                style: Some(s.clone()),
+                ..Default::default()
+            },
+            Glare::With(l) => l.clone(),
+        };
+        let (rays, length, turn, spots, color) = match own.style.as_deref() {
+            None | Some("star") => (6, 0.28, 0.0, 0.0, [1.0; 3]),
+            Some("flare") => (8, 0.16, 12.0, 1.0, [1.0; 3]),
+            Some("anamorphic") => (2, 1.2, 0.0, 0.0, [0.25, 0.5, 1.0]),
+            Some(_) => return None,
+        };
+        Some(GlareLook {
+            style: own.style.or(Some("star".into())),
+            rays: own.rays.or(Some(rays)),
+            length: own.length.or(Some(length)),
+            turn_deg: own.turn_deg.or(Some(turn)),
+            spots: own.spots.or(Some(spots)),
+            color: own.color.or(Some(color)),
+            strength: own.strength.or(Some(1.0)),
+        })
+    }
 }
 
 /// Colours of the finished picture: a style, or an object with a `style` and changes to it.
@@ -7046,6 +7222,9 @@ pub struct RenderSettings {
     pub bounce: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<bool>,
+    /// `star`, `flare`, `anamorphic`, or an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glare: Option<Glare>,
     /// Depth of field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Focus>,
@@ -7105,6 +7284,9 @@ impl RenderSettings {
         r.reflections = r.reflections.or(self.reflections);
         r.bounce = r.bounce.or(self.bounce);
         r.glow = r.glow.or(self.glow);
+        r.glare = r
+            .glare
+            .or_else(|| self.glare.clone().filter(|_| !r.panorama));
         r.focus = r
             .focus
             .or_else(|| self.focus.clone().filter(|_| !r.panorama));
@@ -7248,6 +7430,33 @@ impl RenderRequest {
                 }
             }
         }
+        if let Some(g) = &self.glare {
+            let Some(l) = g.look() else {
+                let at = match g {
+                    Glare::Style(_) => "/glare",
+                    Glare::With(_) => "/glare/style",
+                };
+                return Err(bad(at, "unknown glare style".into())
+                    .with_hint("Styles are star, flare and anamorphic."));
+            };
+            if l.rays.is_some_and(|v| v > 16) {
+                return Err(bad("/glare/rays", "must be 0 to 16".into()));
+            }
+            for (field, v, low, high) in [
+                ("length", l.length, 0.01, 3.0),
+                ("turn_deg", l.turn_deg, -1e6, 1e6),
+                ("spots", l.spots, 0.0, 4.0),
+                ("strength", l.strength, 0.0, 10.0),
+            ] {
+                if v.is_some_and(|v| !(low..=high).contains(&v)) {
+                    let m = format!("must be {low} to {high}");
+                    return Err(bad(&format!("/glare/{field}"), m));
+                }
+            }
+            if (l.color).is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                return Err(bad("/glare/color", "must be 0 to 1 per colour".into()));
+            }
+        }
         if let Some(d) = &self.drawn {
             let l = d.look();
             let own = |field: &str| match d {
@@ -7282,6 +7491,16 @@ impl RenderRequest {
                 let m = "must be 0.05 to 128".to_owned();
                 return Err(bad("/focus/f_stop", m)
                     .with_hint("Small blurs more: 1.4 strong, 2.8, 8 little."));
+            }
+            if f.blades.is_some_and(|v| !(3..=12).contains(&v)) {
+                return Err(bad("/focus/blades", "must be 3 to 12".into())
+                    .with_hint("Leave blades out for round shapes."));
+            }
+            if f.turn_deg.is_some_and(|v| !v.is_finite() || v.abs() > 1e6) {
+                return Err(bad("/focus/turn_deg", "must be a number of degrees".into()));
+            }
+            if f.squeeze.is_some_and(|v| !(0.25..=4.0).contains(&v)) {
+                return Err(bad("/focus/squeeze", "must be 0.25 to 4".into()));
             }
             if f.distance.is_some_and(|v| !(1e-4..=1e9).contains(&v)) {
                 return Err(bad("/focus/distance", "must be more than 0 metres".into()));
@@ -7350,6 +7569,7 @@ impl RenderRequest {
                     "do not go with panorama, which shows colours only",
                 ),
                 (self.focus.is_some(), "focus", "does not go with panorama"),
+                (self.glare.is_some(), "glare", "does not go with panorama"),
                 (self.drawn.is_some(), "drawn", "does not go with panorama"),
                 (self.labels.is_some(), "labels", "do not go with panorama"),
             ] {
@@ -7548,9 +7768,16 @@ pub struct RenderRequest {
     /// Changes only the colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<bool>,
+    /// What very bright things (the sun in the sky, lamps, neon, flames; with `quality: "final"`
+    /// glints too) do in a lens: `"star"` rays, a `"flare"` of coloured spots, a long
+    /// `"anamorphic"` streak, or an object with `style`, `rays`, `length`, `turn_deg`, `spots`,
+    /// `color` and `strength`. Changes only the colour pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glare: Option<Glare>,
     /// Depth of field: what is nearer or farther than the focus is blurred, as through a real
     /// lens. `{"node":"cup"}`, `{"at":[0,1,0]}`, `{"distance":2}` or `{}` (what the camera
-    /// aims at), with `f_stop`. Changes only the colour pass.
+    /// aims at), with `f_stop`, and `blades` for the shape of blurred lamps. Changes only the
+    /// colour pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Focus>,
     /// Motion blur: what moves smears over this share of a frame, as on film: 0.5 is a film

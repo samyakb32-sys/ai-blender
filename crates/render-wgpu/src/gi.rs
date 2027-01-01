@@ -374,6 +374,11 @@ pub struct Arriving {
 }
 
 impl Object {
+    /// Whether it is hidden from these ([`crate::gpu::UNSEEN`] and so on).
+    pub fn hides(&self, from: u32) -> bool {
+        self.source.instance.sets & from != 0
+    }
+
     pub fn bounds(&self) -> (Vec3, Vec3) {
         self.bounds
     }
@@ -1255,9 +1260,14 @@ impl Scene {
         any: bool,
         glass: bool,
     ) -> Option<crate::bvh::Hit> {
+        let hidden = if any {
+            crate::gpu::SHADOWLESS
+        } else {
+            crate::gpu::UNMIRRORED
+        };
         self.grove.trace(org, dir, max, any, |h| {
             let o = self.object(h.tri);
-            (glass || !o.clear) && self.solid(o, h)
+            (glass || !o.clear) && !o.hides(hidden) && self.solid(o, h)
         })
     }
 
@@ -1271,6 +1281,12 @@ impl Scene {
         self.grove.trace(org, dir, f32::INFINITY, false, |h| {
             !skip(h) && self.solid(self.object(h.tri), h)
         })
+    }
+
+    /// What the camera sees along a ray, glass included.
+    pub fn trace_seen(&self, org: Vec3, dir: Vec3) -> Option<crate::bvh::Hit> {
+        let unseen = |h: &crate::bvh::Hit| self.object(h.tri).hides(crate::gpu::UNSEEN);
+        self.trace_past(org, dir, unseen)
     }
 
     /// Where a ray meets one object, be it where nothing of it is to be seen.
@@ -1346,6 +1362,9 @@ impl Scene {
         let met = [const { std::cell::Cell::new(0) }; 4];
         let blocked = self.grove.trace(org, dir, max, true, |h| {
             let o = self.object(h.tri);
+            if o.hides(crate::gpu::SHADOWLESS) {
+                return false;
+            }
             if !o.clear {
                 return self.solid(o, h);
             }
@@ -1627,7 +1646,11 @@ impl Scene {
             let (x, y) = ((i % tw) as f64 + 0.5, (i / tw) as f64 + 0.5);
             let (near, dir) = ray(x, y);
             let (org, d) = (near.as_vec3(), dir.as_vec3());
-            let Some(h) = self.trace(org, d, f32::INFINITY, false, false) else {
+            let hidden = |h: &crate::bvh::Hit| {
+                let o = self.object(h.tri);
+                o.clear || o.hides(crate::gpu::UNSEEN)
+            };
+            let Some(h) = self.trace_past(org, d, hidden) else {
                 return Texel::default();
             };
             let geo = self.geometric(h.tri);
@@ -1846,10 +1869,13 @@ impl Scene {
     }
 
     /// Light the lamps send to a surface facing `n`, divided by pi, exposure applied.
-    fn direct(&self, pos: Vec3, n: Vec3, l: &Lighting) -> Vec3 {
+    fn direct(&self, pos: Vec3, n: Vec3, sets: u32, l: &Lighting) -> Vec3 {
         let mut sum = Vec3::ZERO;
         let mut panels = Vec3::ZERO;
         for i in 0..l.lights.len() {
+            if !l.lights[i].link.on(sets) {
+                continue;
+            }
             if let Some(p) = l.panel(i) {
                 if p.reaches(pos, n) {
                     let turn = hash2((pos.x * 977.0 + pos.y * 431.0 + pos.z * 199.0).to_bits());
@@ -2060,10 +2086,11 @@ impl Scene {
                 let pos = t.v0 + t.e1 * u + t.e2 * v;
                 let normal = self.geometric(tri) * if id.is_multiple_of(2) { 1.0 } else { -1.0 };
                 let (albedo, emission) = self.material(tri, u, v);
+                let sets = self.object(tri).source.instance.sets;
                 Lit {
                     id,
                     albedo,
-                    own: albedo * self.direct(pos, normal, l) + emission,
+                    own: albedo * self.direct(pos, normal, sets, l) + emission,
                     cell: 0,
                     pos,
                     normal,

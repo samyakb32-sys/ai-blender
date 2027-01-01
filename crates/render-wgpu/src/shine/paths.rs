@@ -471,6 +471,7 @@ fn level(c: Vec3) -> f32 {
 pub struct Lens {
     pub radius: f32,
     pub focus: f32,
+    pub shape: crate::blur::Shape,
 }
 
 /// What only this way of drawing needs.
@@ -535,11 +536,9 @@ impl Tracer<'_> {
             };
             let from = if self.eye.w == 1.0 { eye } else { near };
             let sharp = from + dir * far;
-            let (a, b) = dice.two();
-            let (s, c) = (f64::from(b) * std::f64::consts::TAU).sin_cos();
+            let [c, s] = lens.shape.place(dice.two()).map(f64::from);
             let (right, up) = (view.row(0).truncate(), view.row(1).truncate());
-            let r = f64::from(lens.radius) * f64::from(a).sqrt();
-            let org = near + (right * c + up * s) * r;
+            let org = near + (right * c + up * s) * f64::from(lens.radius);
             (org.as_vec3(), (sharp - org).normalize().as_vec3())
         };
         let round = |pixels: &[Pixel], many: &(dyn Fn(usize) -> u32 + Sync)| -> Vec<Pixel> {
@@ -664,7 +663,11 @@ impl Tracer<'_> {
         // Chosen while going through them: each takes the place by its share so far.
         let (mut sum, mut chosen) = (0.0f32, None);
         let mut u = u;
+        let sets = self.sets(s.at.0);
         for i in 0..self.light.lights.len() {
+            if !self.light.lights[i].link.on(sets) {
+                continue;
+            }
             let c = if let Some(l) = self.light.panel(i) {
                 if !l.reaches(s.pos, s.n) && !l.reaches(s.pos, s.even) {
                     continue;
@@ -843,6 +846,7 @@ impl Tracer<'_> {
             whole: 0,
             gone: 0,
             panels: false,
+            wave: 0.0,
         };
         // How likely the last surface was to send the ray this way; none after a mirror.
         let mut last: Option<f32> = None;
@@ -1034,19 +1038,27 @@ impl Tracer<'_> {
             };
             if take(&mut u, b.glass) {
                 p.turn = turn;
-                let g = self.bend(&s, dir, &p);
-                let through = g.tint * ((1.0 - g.f) * s.glass);
+                let mut g = self.bend(&s, dir, &p);
+                let mut through = g.tint * (Vec3::ONE - g.shine) * s.glass;
                 let chance = g.f / (g.f + through.max_element()).max(1e-9);
                 t *= b.gloss / b.glass.max(1e-9);
                 p.panels = s.rough < ROUGH && matt_so_far == 0;
                 last = None;
                 if u < chance {
-                    t *= g.f / chance;
+                    t *= g.shine / chance;
                     dir = s.mirror(dir, s.facet(turn));
                     org = s.pos + s.geo * self.scene.skin(s.pos);
                     p.crossed = Crossed::default();
                     p.straight = false;
                 } else {
+                    // Only what goes in is of one colour from there on.
+                    if s.dispersion > 0.0 && p.wave == 0.0 && s.front {
+                        let (c, wave) = crate::film::hue(dice.one());
+                        t *= c;
+                        p.wave = wave;
+                        g = self.bend(&s, dir, &p);
+                        through = g.tint * (Vec3::ONE - g.shine) * s.glass;
+                    }
                     t *= through / (1.0 - chance).max(1e-9);
                     p.inside = g.inside;
                     dir = g.through;

@@ -303,6 +303,7 @@ impl Medium {
     /// Works out the light that arrives inside.
     pub fn light(&mut self, l: &gi::Lighting, world: Option<&gi::Scene>) {
         let mut lamps: Vec<usize> = (0..l.lights.len()).collect();
+        lamps.retain(|i| !l.lights[*i].link.only);
         lamps.sort_by(|a, b| l.lights[*b].key_lux.total_cmp(&l.lights[*a].key_lux));
         lamps.truncate(LAMPS);
         let sides = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -420,7 +421,7 @@ impl Medium {
             let at = DVec3::new(at(i % size[0], size[0]), -at(i / size[0], size[1]), 0.5);
             let (org, dir) = sight.ray(at);
             let (org, dir) = (org.as_vec3(), dir.normalize().as_vec3());
-            let hit = world.trace(org, dir, f32::INFINITY, false, true);
+            let hit = world.trace_seen(org, dir);
 
             hit.map_or(1.0, |hit| {
                 self.shade(l, org + dir * (hit.t * 0.9999), fires)

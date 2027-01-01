@@ -145,6 +145,8 @@ pub struct RenderJob {
     pub past: Option<Past>,
     /// Halo around bright emissive materials.
     pub glow: bool,
+    /// Rays and spots of very bright things.
+    pub glare: Option<Glare>,
     /// Depth of field.
     pub focus: Option<p::Focus>,
     /// Share of a frame during which things that move smear.
@@ -202,6 +204,32 @@ pub struct Grade {
     pub grain: f64,
     pub sharpen: f64,
     pub fringe: f64,
+}
+
+/// `GlareLook` of the protocol, with what was left out filled in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glare {
+    pub rays: u32,
+    /// Share of the picture's height.
+    pub length: f64,
+    /// Where the first ray points, anticlockwise from the right.
+    pub turn_deg: f64,
+    pub spots: f64,
+    pub color: [f64; 3],
+    pub strength: f64,
+}
+
+fn glare_of(g: &p::Glare) -> Option<Glare> {
+    let l = g.look()?;
+    let flat = l.style.as_deref() == Some("anamorphic");
+    Some(Glare {
+        rays: l.rays?,
+        length: l.length?,
+        turn_deg: l.turn_deg? + if flat { 0.0 } else { 90.0 },
+        spots: l.spots?,
+        color: l.color?,
+        strength: l.strength?,
+    })
 }
 
 /// All that a request's grade sets; `None` for a style that does not exist.
@@ -1477,6 +1505,7 @@ impl Runtime {
             reflections: req.reflections.unwrap_or(high_quality),
             bounce,
             glow: req.glow.unwrap_or(high_quality),
+            glare: req.glare.as_ref().and_then(glare_of),
             focus: req.focus.clone(),
             motion_blur: req.motion_blur.unwrap_or(0.0),
             drawn,
@@ -1905,6 +1934,18 @@ fn diff(a: &Scene, b: &Scene) -> Changes {
         let has = |s: &Scene| s.lights.contains_key(&key.0) || s.materials.contains_key(&key.0);
         if !same && has(a) && has(b) {
             ch.updated.insert(key.0.clone());
+        }
+    }
+    for key in a.links.keys().chain(b.links.keys()) {
+        let same = a.links.get(key) == b.links.get(key);
+        if !same && b.lights.contains_key(key) && a.lights.contains_key(key) {
+            ch.updated.insert(key.clone());
+        }
+    }
+    for key in a.hides.keys().chain(b.hides.keys()) {
+        let same = a.hides.get(key) == b.hides.get(key);
+        if !same && b.nodes.contains_key(key) && a.nodes.contains_key(key) {
+            ch.updated.insert(key.clone());
         }
     }
     for key in a.fades.keys().chain(b.fades.keys()) {

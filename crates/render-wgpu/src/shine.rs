@@ -20,6 +20,8 @@ use crate::{glow, prep};
 mod caustics;
 pub mod paths;
 
+/// Colours white light is parted into by glass that spreads them.
+const HUES: usize = 5;
 /// Surfaces a ray is followed over at most. Light caught in the wall of a glass meets many.
 const DEPTH: u8 = 32;
 /// Neighbouring samples of a smooth surface that differ by less than this, as shown on screen
@@ -177,6 +179,8 @@ struct Path {
     gone: u32,
     /// Sees area lights: comes from a surface too smooth to have their highlights added.
     panels: bool,
+    /// The one wavelength it stands for since it went into glass that spreads them. 0: all.
+    wave: f32,
 }
 
 /// Samples of one pixel, added up.
@@ -331,6 +335,9 @@ struct Surface {
     fade: (u32, f32),
     glass: f32,
     ior: f32,
+    dispersion: f32,
+    /// What a thin film mirrors from here, and how much of the surface has one.
+    film: Option<(Vec3, Vec3, f32)>,
     /// Share of white light mirrored at the very edge: little by hair, which is round.
     edge: f32,
     /// The ray came from outside.
@@ -361,6 +368,7 @@ impl Surface {
             rough: self.coat_rough,
             emission: Vec3::ZERO,
             glass: 0.0,
+            film: None,
             coat: 0.0,
             sheen: Vec3::ZERO,
             ..self.clone()
@@ -372,9 +380,16 @@ impl Surface {
     }
 
     fn f0(&self) -> Vec3 {
-        let r = (self.ior - 1.0) / (self.ior + 1.0);
-        let dielectric = if self.glass > 0.0 { r * r } else { 0.04 };
-        Vec3::splat(dielectric).lerp(self.base, self.metallic)
+        let bare = bare_f0(self.ior, self.glass, self.base, self.metallic);
+        self.film.map_or(bare, |(_, c, share)| bare.lerp(c, share))
+    }
+
+    /// Refractive index for the light of a path.
+    fn bends(&self, wave: f32) -> f32 {
+        if wave == 0.0 || self.dispersion == 0.0 {
+            return self.ior;
+        }
+        crate::film::bends(self.ior, self.dispersion, wave)
     }
 
     /// Normal of one of the tiny facets a rough surface is made of (GGX).
@@ -405,8 +420,17 @@ impl Surface {
     }
 }
 
+/// What is mirrored face on, without a film.
+fn bare_f0(ior: f32, glass: f32, base: Vec3, metallic: f32) -> Vec3 {
+    let r = (ior - 1.0) / (ior + 1.0);
+    let dielectric = if glass > 0.0 { r * r } else { 0.04 };
+    Vec3::splat(dielectric).lerp(base, metallic)
+}
+
 /// What a glass surface does with light.
 struct Bend {
+    /// The same, in colour.
+    shine: Vec3,
     /// Share that is mirrored, off a facet that faces this way.
     f: f32,
     m: Vec3,
@@ -538,7 +562,7 @@ impl<'a> Tracer<'a> {
         let mut ids: Vec<u32> = Vec::new();
         let mut within = Inside::default();
         for _ in 0..DEPTH {
-            let Some(h) = self.scene.trace(org, dir, f32::INFINITY, false, true) else {
+            let Some(h) = self.scene.trace_seen(org, dir) else {
                 break;
             };
             let s = self.surface(&h, org, dir);
@@ -632,7 +656,7 @@ impl<'a> Tracer<'a> {
                 .normalize()
                 .as_vec3();
             let near = near.as_vec3();
-            let seen = self.scene.trace(near, dir, f32::INFINITY, false, true);
+            let seen = self.scene.trace_seen(near, dir);
             let blank = soft
                 .filter(|o| seen.is_none_or(|h| self.scene.index(h.tri) != *o))
                 .and_then(|o| {
@@ -693,6 +717,7 @@ impl<'a> Tracer<'a> {
                         split: rough >= ROUGH,
                         crossed: Crossed::default(),
                         panels: false,
+                        wave: 0.0,
                         whole: 0,
                         gone: 0,
                         turn: if rough < ROUGH {
@@ -968,7 +993,11 @@ impl<'a> Tracer<'a> {
     ) -> Vec3 {
         let turn = (turn, (turn * 7.0).fract());
         let mut sum = Vec3::ZERO;
+        let sets = self.sets(at.0);
         for i in 0..self.light.lights.len() {
+            if !self.light.lights[i].link.on(sets) {
+                continue;
+            }
             if let Some(l) = self.light.panel(i) {
                 if l.reaches(pos, n) {
                     let mut k = l.diffuse(pos, n);
@@ -991,9 +1020,23 @@ impl<'a> Tracer<'a> {
         sum + self.light.around.light(n, 1.0) * (self.light.env * sky) + bounced
     }
 
+    /// The groups of lights that shine on a triangle's object.
+    fn sets(&self, tri: u32) -> u32 {
+        self.scene.object(tri).source.instance.sets
+    }
+
     /// The surface a ray meets first, or the light of a lamp it runs into, or nothing.
     fn meet(&self, org: Vec3, dir: Vec3, p: &Path) -> Met {
+        // Through clear glass the camera sees no more than without it.
+        let hidden = if p.straight {
+            crate::gpu::UNSEEN
+        } else {
+            crate::gpu::UNMIRRORED
+        };
         let hit = self.scene.trace_past(org, dir, |h| {
+            if self.scene.object(h.tri).hides(hidden) {
+                return true;
+            }
             if p.gone > 0 && self.scene.object(h.tri).source.fade.0 == p.gone {
                 return true;
             }
@@ -1202,16 +1245,36 @@ impl<'a> Tracer<'a> {
                 .map_or([1.0; 4], |t| t.at(uv, srgb, t.level(share)))
         };
         let mr = read(&maps.metallic_roughness, false);
+        let base = Vec3::from_slice(&i.base_color)
+            * self.scene.tint(h.tri, h.u, h.v)
+            * Vec3::from_slice(&read(&maps.base, true));
+        let metallic = (i.params[0] * mr[2]).clamp(0.0, 1.0);
+        let glass = i.transmission();
+        let film = i.film().map(|f| {
+            // The angle it has in the air; from inside, light may not get out at all.
+            let mut cos = -n.dot(dir);
+            let mut whole = false;
+            if glass > 0.0 && !front && !o.thin {
+                let s2 = i.ior * i.ior * (1.0 - cos * cos);
+                whole = s2 >= 1.0;
+                cos = (1.0 - s2).max(0.0).sqrt();
+            }
+            let f0 = bare_f0(i.ior, glass, base, metallic);
+            let c = if whole {
+                Vec3::ONE
+            } else {
+                f.seen(even * side, f0, cos)
+            };
+            (c, crate::film::facing(c, cos), f.share)
+        });
         Surface {
             object: self.scene.index(h.tri),
             patch: self.scene.patch_side(h, front),
             pos: org + dir * h.t,
             n,
             geo,
-            base: Vec3::from_slice(&i.base_color)
-                * self.scene.tint(h.tri, h.u, h.v)
-                * Vec3::from_slice(&read(&maps.base, true)),
-            metallic: (i.params[0] * mr[2]).clamp(0.0, 1.0),
+            base,
+            metallic,
             edge: i.edge(),
             rough: {
                 let r = i.params[1] * mr[1] * read(&maps.roughness, false)[0];
@@ -1226,8 +1289,10 @@ impl<'a> Tracer<'a> {
             },
             blends: o.blends,
             fade: o.source.fade,
-            glass: i.transmission(),
+            glass,
             ior: i.ior,
+            dispersion: if o.thin { 0.0 } else { i.dispersion() },
+            film,
             front,
             thin: o.thin,
             even,
@@ -1277,16 +1342,17 @@ impl<'a> Tracer<'a> {
 
     /// Where light goes at a glass surface.
     fn bend(&self, s: &Surface, dir: Vec3, p: &Path) -> Bend {
+        let ior = s.bends(p.wave);
         let (before, after, inside) = if s.thin {
-            (1.0, s.ior, p.inside)
+            (1.0, ior, p.inside)
         } else if s.front {
-            let inside = p.inside.enter(s.object, s.ior);
-            (p.inside.ior(), s.ior, inside)
+            let inside = p.inside.enter(s.object, ior);
+            (p.inside.ior(), ior, inside)
         } else {
             let inside = p.inside.leave(s.object);
             // The camera may be inside the glass, which no surface told us.
             let before = if p.inside.len == 0 {
-                s.ior
+                ior
             } else {
                 p.inside.ior()
             };
@@ -1296,11 +1362,14 @@ impl<'a> Tracer<'a> {
         let m = if m.dot(dir) < 0.0 { m } else { s.n };
         let cos = -m.dot(dir);
         let eta = before / after;
-        let mut f = fresnel(cos, eta);
+        let mut shine = Vec3::splat(fresnel(cos, eta));
+        if let Some((c, _, share)) = s.film {
+            shine = shine.lerp(c, share);
+        }
         let mut tint = s.base;
         let through = if s.thin {
             // Both faces of the sheet, and all the reflections between them.
-            f = 2.0 * f / (1.0 + f);
+            shine = 2.0 * shine / (Vec3::ONE + shine);
             if s.rough < 0.04 {
                 dir
             } else {
@@ -1320,7 +1389,8 @@ impl<'a> Tracer<'a> {
             through
         };
         Bend {
-            f,
+            f: shine.max_element(),
+            shine,
             m,
             tint,
             through: through.normalize(),
@@ -1341,8 +1411,25 @@ impl<'a> Tracer<'a> {
     /// Everything seen in and through glass, except the lamps' highlights and what its own
     /// solid part scatters.
     fn glass(&self, s: &Surface, dir: Vec3, p: Path) -> Vec3 {
+        if s.dispersion > 0.0 && p.wave == 0.0 && s.front {
+            // A few colours, others in every sample of a pixel.
+            let n = if p.weight > 0.1 { HUES } else { 1 };
+            let ray = |k: usize| {
+                let x = (k as f32 + p.turn.0) / n as f32;
+                let (c, wave) = crate::film::hue(x);
+                let q = Path {
+                    wave,
+                    weight: p.weight / n as f32,
+                    turn: ((p.turn.0 + k as f32 * 0.618_034).fract(), p.turn.1),
+                    ..p
+                };
+                c * self.glass(s, dir, q)
+            };
+            return (0..n).map(ray).sum::<Vec3>() / n as f32;
+        }
         let Bend {
             f,
+            shine,
             m,
             tint,
             through,
@@ -1351,11 +1438,11 @@ impl<'a> Tracer<'a> {
         let mut sum = Vec3::ZERO;
         let q = p.next(f);
         if q.weight > FAINT && q.depth < DEPTH {
-            sum += f * self.mirrored(s, dir, q);
+            sum += shine * self.mirrored(s, dir, q);
         } else {
-            sum += f * self.about(s, dir - m * (2.0 * dir.dot(m)), s.rough);
+            sum += shine * self.about(s, dir - m * (2.0 * dir.dot(m)), s.rough);
         }
-        let k = tint * ((1.0 - f) * s.glass);
+        let k = tint * (Vec3::ONE - shine) * s.glass;
         let q = Path {
             inside,
             ..p.next(k.max_element())
@@ -1373,7 +1460,11 @@ impl<'a> Tracer<'a> {
         let n_dot_v = n.dot(v).clamp(1e-4, 1.0);
         let e = sheen_share(s.sheen_rough, n_dot_v);
         let mut light = self.about(s, n, 1.0) * e;
+        let sets = self.sets(s.at.0);
         for i in 0..self.light.lights.len() {
+            if !self.light.lights[i].link.on(sets) {
+                continue;
+            }
             if let Some(l) = self.light.panel(i) {
                 if l.reaches(s.pos, n) {
                     let share = if self.light.lights[i].shadows {
@@ -1478,7 +1569,11 @@ impl<'a> Tracer<'a> {
         // The few rays from a rough surface hit or miss another one's highlight.
         let most = if p.rough < ROUGH { BRIGHTEST } else { 2.0 };
         let a2 = s.rough.max(p.rough).powi(4);
+        let sets = self.sets(s.at.0);
         for i in 0..self.light.lights.len() {
+            if !self.light.lights[i].link.on(sets) {
+                continue;
+            }
             if let Some(l) = self.light.panel(i) {
                 if !l.reaches(s.pos, n) {
                     continue;

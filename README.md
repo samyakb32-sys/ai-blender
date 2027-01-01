@@ -194,6 +194,25 @@ Both: `"preset": "none"`, `quality: "high"`, `tonemap: "agx"`. GLB export writes
 `KHR_lights_punctual` point and spot lights (candela = lumens / 4π), which Blender imports
 with the same cone, blend and aim. glTF has no field for the bulb's `radius`, so that is not exported.
 
+`light.delete` takes lights away: `{"op":"light.delete","id":["key","lamp_*"]}`; `camera.delete` cameras.
+
+### Lamps for one thing, and things that hide
+
+![A cat with a red rim of light, lamps out of focus as hexagons, a chrome ball](docs/images/lens.jpg)
+*[`examples/lens.jsonl`](examples/lens.jsonl): below, the red lamp is for the cat alone, and the ball mirrors a glowing card that the camera does not see*
+
+```json
+{"op": "light.spot", "id": "rim", "position": [-1.6, 1.3, -1.4], "target": [-0.1, 0.2, 0], "lumens": 5000, "color": [1, 0.12, 0.06], "only": "cat"}
+{"op": "node.create", "id": "card", "mesh": "sheet", "material": "softbox", "hide_from": ["camera"]}
+```
+
+- `only` and `except` on any light name the nodes it is for, with all below them: Blender's light
+  linking. Such a light still throws the shadows of everything. Up to 24 different lists. A lamp with
+  `only` leaves smoke and the `ground` alone; the light that things send on (`bounce`) goes everywhere.
+- `hide_from` takes a node, and all below it, out of what the `camera` sees, out of `reflections` (with
+  glass and bounced light) or lets it throw no `shadows`, in any mix; `[]` brings it back.
+- Copies are lit and hidden like the first. Files hold neither; the export says so. Tests: `crates/render-wgpu/tests/lens.rs`.
+
 ### Area lights
 
 ![A vase, a steel cloche, a copper ball, a glass of water and a lemon in window light](docs/images/area_lights.jpg)
@@ -324,6 +343,30 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
   `KHR_materials_volume`.
 - Above 3 million triangles (8 with bounced light) nothing is traced: the render warns, and reflections and glass
   show only the environment.
+
+### Rainbows: prisms, soap bubbles, heated metal
+
+```json
+{"op": "material.create", "id": "crystal", "base_color": [1, 1, 1, 1], "transmission": 1, "ior": 1.6, "roughness": 0, "dispersion": 0.6}
+{"op": "material.create", "id": "soap", "base_color": [1, 1, 1, 1], "transmission": 1, "ior": 1, "roughness": 0, "iridescence": 1}
+{"op": "material.create", "id": "titanium", "base_color": [0.6, 0.58, 0.55, 1], "metallic": 1, "roughness": 0.25, "iridescence": 1, "film_ior": 2.4, "film_nm": [120, 330]}
+```
+
+*In the picture under [Lamps for one thing](#lamps-for-one-thing-and-things-that-hide): the prism, the bubbles and the cup.*
+
+- `dispersion` is how much more glass bends blue than red, as 20 over the Abbe number: window glass
+  0.33, crystal 0.6, diamond 0.36; more for show. Seen at `high` and `final`; at `final` the light of a
+  lamp also leaves a prism as a spectrum. What only bounces off stays white.
+- `iridescence` (0..1) lays a film as thin as light is long over a surface, `film_nm` thick: a number, or
+  `[thin, thick]` (default `[200, 650]`), thin on top and thick below, with swirls. `film_ior` is what it
+  is made of: soap 1.33, oil 1.5, oxides on heated metal 2.4. A film of the same `ior` as what is under
+  it has no colours. At any quality.
+- Beside Cycles (Blender 5.3.1), a film on glass or on something black has the same colours at every
+  angle, to about 0.001 up to the outermost edge (one value of 24 was 0.02 off). On metals they are similar, not the same: Cycles
+  knows more about how metals mirror.
+- GLB holds both (`KHR_materials_iridescence`, `KHR_materials_dispersion`), FBX and .blend files are read
+  with their films, USD and the web page do without. The swirls go by the way a surface faces, so
+  a flat pane has one even colour.
 
 ### See-through things and fading
 
@@ -2141,6 +2184,10 @@ keyframes take them. They are not pushed back.
 - `focus` blurs what is nearer or farther than a node, a point (`at`) or a `distance`. A smaller
   `f_stop` blurs more, as on a camera with a 24 mm high sensor: small things close by need
   1.4 to 4, a house needs less than 1.
+- What is bright and out of focus takes the shape of the lens: `"blades": 6` in `focus` makes hexagons
+  (3 to 12, `turn_deg` turns them), `"squeeze": 2` the upright ovals of cinema lenses.
+- `glare` adds what bright lamps and the sun do in a lens: `"star"`, `"flare"` (a chain of ghosts across the picture) or
+  `"anamorphic"` (a long blue streak), or `{"style":"star","rays":8,"length":0.4,"strength":1.5,"turn_deg":15}`.
 - `motion_blur` is how much of a frame the shutter is open: 0.5 is what films use.
 - `camera.move` gives a camera keys (`frame`, `eye`, `target`, `vertical_fov_deg`) which it passes
   smoothly, or an `orbit` round its target: `{"orbit":{"to":90}}` is a turntable. It goes into GLB
@@ -2861,7 +2908,7 @@ adds one armature node, `<skin>_rig`.
   `<stem>.sidecar.json` for the Blender bridge.
 - Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
-  `node.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
+  `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,
   `constraint.inside`, `constraint.mirror`, `constraint.look_at`, `constraint.upright`,
   `constraint.yaw`, `constraint.reach`, `constraint.frame`, `constraint.line`, `constraint.circle`, `constraint.delete`, `history.undo`, `history.redo`. The full contract is in

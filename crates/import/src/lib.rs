@@ -106,7 +106,7 @@ pub const MOST_CLEAR: f64 = 0.85;
 /// And whether both sides are drawn.
 pub const TWO_SIDED: &str = "engine3d|TwoSided";
 /// The numbers of [`document::Finish`], in the order of [`document::Finish::numbers`].
-pub const FINISH: [&str; 11] = [
+pub const FINISH: [&str; 16] = [
     "engine3d|Coat",
     "engine3d|CoatRoughness",
     "engine3d|SheenR",
@@ -118,6 +118,11 @@ pub const FINISH: [&str; 11] = [
     "engine3d|SubsurfaceR",
     "engine3d|SubsurfaceG",
     "engine3d|SubsurfaceB",
+    "engine3d|Iridescence",
+    "engine3d|FilmLeast",
+    "engine3d|FilmMost",
+    "engine3d|FilmIOR",
+    "engine3d|Dispersion",
 ];
 
 /// Reads a file of a format that holds a whole scene. `name` is the file's own name, for

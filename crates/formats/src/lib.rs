@@ -250,6 +250,15 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
             if who.len() == 1 { "is" } else { "are" }
         ));
     }
+    if !scene.links.is_empty() || !scene.hides.is_empty() {
+        let who = scene.links.keys().chain(scene.hides.keys());
+        let who: Vec<&str> = who.map(String::as_str).collect();
+        warnings.push(format!(
+            "files cannot hold what a light is for, nor what is hidden from the camera, \
+             reflections or shadows: {}",
+            who.join(", ")
+        ));
+    }
     let mut b = Builder {
         bin: Vec::new(),
         views: Vec::new(),
@@ -319,16 +328,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         }
         if let Some((color, distance)) = m.attenuation.filter(|_| m.transmission > 0.0) {
             // Pictures without rays go by one thickness for the whole shape.
-            let users = scene.nodes.values();
-            let users = users.filter(|n| n.material.as_ref() == Some(id));
-            let thick = users
-                .filter_map(|n| {
-                    let b = scene.meshes.get(n.mesh.as_ref()?)?.mesh.local_bounds();
-                    Some((b.max - b.min).min_element())
-                })
-                .fold(0.0, f64::max);
             mat["extensions"]["KHR_materials_volume"] = json!({
-                "thicknessFactor": if thick > 0.0 && thick.is_finite() { thick } else { distance },
+                "thicknessFactor": thickness(scene, id).unwrap_or(distance),
                 "attenuationColor": color, "attenuationDistance": distance});
         }
         let f = &m.finish;
@@ -339,6 +340,24 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         if f.sheen != [0.0; 3] {
             mat["extensions"]["KHR_materials_sheen"] = json!({
                 "sheenColorFactor": f.sheen, "sheenRoughnessFactor": f.sheen_roughness});
+        }
+        if f.iridescence > 0.0 {
+            mat["extensions"]["KHR_materials_iridescence"] = json!({
+                "iridescenceFactor": f.iridescence, "iridescenceIor": f.film_ior,
+                "iridescenceThicknessMinimum": f.film_nm[0].min(f.film_nm[1]),
+                "iridescenceThicknessMaximum": f.film_nm[1]});
+            if f.film_nm[0] != f.film_nm[1] {
+                mat["extras"][engine3d_import::gltf::FILM_EXTRA] = json!(f.film_nm[0]);
+            }
+        }
+        if f.dispersion > 0.0 && m.transmission > 0.0 {
+            // Only things with an inside bend light, which this says.
+            let volume = &mut mat["extensions"]["KHR_materials_volume"];
+            if volume.is_null() {
+                *volume = json!({"thicknessFactor": thickness(scene, id).unwrap_or(0.01)});
+            }
+            mat["extensions"]["KHR_materials_ior"] = json!({"ior": m.ior});
+            mat["extensions"]["KHR_materials_dispersion"] = json!({"dispersion": f.dispersion});
         }
         if f.subsurface > 0.0 {
             // glTF has no such field; other programs show the plain colour.
@@ -1080,6 +1099,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
         "KHR_materials_ior",
         "KHR_materials_clearcoat",
         "KHR_materials_sheen",
+        "KHR_materials_iridescence",
+        "KHR_materials_dispersion",
     ]
     .into_iter()
     .filter(|name| materials.iter().any(|m| !m["extensions"][name].is_null()))
@@ -1355,6 +1376,19 @@ fn face_tag_runs(mesh: &engine3d_geometry::Mesh, triangle_face: &[u32]) -> Optio
 
 pub fn rest_world(scene: &Scene) -> BTreeMap<String, DMat4> {
     Pose::evaluate(scene, None).world
+}
+
+/// How thick the things of a material are, for programs that do not follow light through them.
+fn thickness(scene: &Scene, material: &str) -> Option<f64> {
+    let users = scene.nodes.values();
+    let users = users.filter(|n| n.material.as_deref() == Some(material));
+    let thick = users
+        .filter_map(|n| {
+            let b = scene.meshes.get(n.mesh.as_ref()?)?.mesh.local_bounds();
+            Some((b.max - b.min).min_element())
+        })
+        .fold(0.0, f64::max);
+    (thick > 0.0 && thick.is_finite()).then_some(thick)
 }
 
 #[cfg(test)]

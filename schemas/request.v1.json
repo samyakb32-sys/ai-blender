@@ -1611,6 +1611,15 @@
             "null"
           ]
         },
+        "blades": {
+          "description": "Blurred lamps become shapes with this many corners, 3 to 12: 6 is a hexagon. Left out:\nround.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "distance": {
           "description": "Metres in front of the camera.",
           "format": "double",
@@ -1631,6 +1640,22 @@
           "description": "The middle of this node (with its children), wherever it is at the frame.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "squeeze": {
+          "description": "How much higher than wide they are, 0.25 to 4: 2 makes the tall ovals of wide-screen\nfilms. Default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "turn_deg": {
+          "description": "Turns those shapes.",
+          "format": "double",
+          "type": [
+            "number",
             "null"
           ]
         }
@@ -1706,6 +1731,86 @@
       "required": [
         "to"
       ],
+      "type": "object"
+    },
+    "Glare": {
+      "anyOf": [
+        {
+          "description": "`star`, `flare` or `anamorphic`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/GlareLook"
+        }
+      ],
+      "description": "What very bright things do in a lens: a style, or an object with a `style` and changes to it."
+    },
+    "GlareLook": {
+      "additionalProperties": false,
+      "description": "Every field left out is as the style has it.",
+      "properties": {
+        "color": {
+          "description": "Tints all of it, linear RGB 0..1.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "length": {
+          "description": "How long they are, as a share of the picture's height, 0.01 to 3.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rays": {
+          "description": "How many rays, 0 to 16. `star` has 6, `flare` 8, `anamorphic` 2.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "spots": {
+          "description": "How strong the coloured spots are, 0 to 4. 0 for none.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "strength": {
+          "description": "1 is as the style has it, 0 to 10.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "style": {
+          "description": "`star` (default): rays round the sun, lamps and glowing things. `flare`: fewer rays, and\ncoloured spots in a line through the middle of the picture. `anamorphic`: one long blue\nstreak from side to side, as in science fiction films.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn_deg": {
+          "description": "Turns them anticlockwise; at 0 the first points to the right for `anamorphic`, else\nupwards.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Grade": {
@@ -2043,6 +2148,15 @@
         "at"
       ],
       "type": "object"
+    },
+    "HideFrom": {
+      "description": "What can do without a thing: see `hide_from` of `node.create`.",
+      "enum": [
+        "camera",
+        "reflections",
+        "shadows"
+      ],
+      "type": "string"
     },
     "HoldAt": {
       "enum": [
@@ -6558,6 +6672,17 @@
               ],
               "description": "Depth of field."
             },
+            "glare": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glare"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`star`, `flare`, `anamorphic`, or an object."
+            },
             "glow": {
               "type": [
                 "boolean",
@@ -6966,6 +7091,14 @@
                 "null"
               ]
             },
+            "dispersion": {
+              "description": "Rainbows in glass: how much more it bends blue than red, 0..5, default 0. Glass 0.3,\ndiamond 0.36, crystal 0.6; 1 and more is stronger than real. For closed shapes with\n`transmission`; needs `quality` \"high\" or \"final\", and \"final\" also shows the rainbows\nit throws on things.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "double_sided": {
               "type": [
                 "boolean",
@@ -6991,11 +7124,38 @@
                 "null"
               ]
             },
+            "film_ior": {
+              "description": "How strongly the film bends light, 1..3, default 1.33 (soap water): more is more\ncolourful. Oil 1.5, heated steel or titanium 2.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "film_nm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Each"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How thick that film is, in nanometres, 0..1000: which colours it has. One number, or\n`[thin, thick]`: thin on top and thick below, with swirls, as gravity makes it on a\nbubble. Default `[200, 650]`."
+            },
             "id": {
               "type": "string"
             },
             "ior": {
               "description": "How strongly glass bends light, 1..4, default 1.5: water 1.33, glass 1.5, diamond 2.4.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "iridescence": {
+              "description": "The colours of soap bubbles, oil on water, beetles and pearls, which change with the\nangle: how much of the surface has such a film, 0..1, default 0. A bubble: a sphere with\n`transmission: 1, ior: 1, roughness: 0, iridescence: 1`. On dark or metal things it is\nstrongest.",
               "format": "double",
               "type": [
                 "number",
@@ -7358,6 +7518,13 @@
                 "null"
               ]
             },
+            "dispersion": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "double_sided": {
               "type": [
                 "boolean",
@@ -7386,10 +7553,34 @@
                 }
               ]
             },
+            "film_ior": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "film_nm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Each"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
             "ior": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "iridescence": {
               "format": "double",
               "type": [
                 "number",
@@ -7560,6 +7751,16 @@
               ],
               "description": "Makes it a group of these nodes, and what is below them: `[\"table\", \"chair_*\"]`. They stay\nwhere they are in the world."
             },
+            "hide_from": {
+              "description": "Who does not see it, though it is there: any of `\"camera\"` (still lights, mirrors and\nshades: a glowing card, a wall behind the camera), `\"reflections\"` (mirrors, glass and\nbounced light do without it) and `\"shadows\"` (throws none). Also for all below it.\n`[]`: seen by all again.",
+              "items": {
+                "$ref": "#/$defs/HideFrom"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -7693,6 +7894,15 @@
           "additionalProperties": false,
           "description": "Change an existing node. Omitted fields are unchanged; `parent`, `mesh` and\n`material` accept `null` to clear them.",
           "properties": {
+            "hide_from": {
+              "items": {
+                "$ref": "#/$defs/HideFrom"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -10066,6 +10276,17 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lights everything but these nodes and all below them."
+            },
             "id": {
               "type": "string"
             },
@@ -10076,6 +10297,17 @@
                 "number",
                 "null"
               ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lights these nodes, and all below them, and nothing else: `\"car\"`, `[\"hero\", \"chair_*\"]`.\nA rim light for one person, a lamp for the eyes only. Name nodes that are there already."
             },
             "op": {
               "const": "light.directional",
@@ -10115,8 +10347,28 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "op": {
               "const": "light.sun",
@@ -10156,6 +10408,16 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -10173,6 +10435,16 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "op": {
@@ -10218,6 +10490,16 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -10227,6 +10509,16 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "op": {
@@ -10320,6 +10612,16 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -10329,6 +10631,16 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "op": {
@@ -10419,6 +10731,16 @@
                 "null"
               ]
             },
+            "except": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -10428,6 +10750,16 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Names"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "op": {
@@ -10497,6 +10829,25 @@
             "op",
             "id",
             "position"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Takes lights away, and how they change over time.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Names",
+              "description": "One or several; `\"lamp_*\"`: all whose name starts so."
+            },
+            "op": {
+              "const": "light.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -10591,6 +10942,25 @@
             "id",
             "eye",
             "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Takes cameras away, and how they move.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Names",
+              "description": "One or several; `\"shot_*\"`: all whose name starts so."
+            },
+            "op": {
+              "const": "camera.delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
           ],
           "type": "object"
         },
@@ -14632,7 +15002,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Depth of field: what is nearer or farther than the focus is blurred, as through a real\nlens. `{\"node\":\"cup\"}`, `{\"at\":[0,1,0]}`, `{\"distance\":2}` or `{}` (what the camera\naims at), with `f_stop`. Changes only the colour pass."
+              "description": "Depth of field: what is nearer or farther than the focus is blurred, as through a real\nlens. `{\"node\":\"cup\"}`, `{\"at\":[0,1,0]}`, `{\"distance\":2}` or `{}` (what the camera\naims at), with `f_stop`, and `blades` for the shape of blurred lamps. Changes only the\ncolour pass."
             },
             "frames": {
               "description": "Frames to render, default `[0]`.",
@@ -14655,6 +15025,17 @@
                 }
               ],
               "description": "Make one moving picture (GIF) per camera instead of PNGs; replaces `frames`."
+            },
+            "glare": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glare"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What very bright things (the sun in the sky, lamps, neon, flames; with `quality: \"final\"`\nglints too) do in a lens: `\"star\"` rays, a `\"flare\"` of coloured spots, a long\n`\"anamorphic\"` streak, or an object with `style`, `rays`, `length`, `turn_deg`, `spots`,\n`color` and `strength`. Changes only the colour pass."
             },
             "glow": {
               "description": "Glow: a soft halo around bright emissive materials (flames, bulbs, neon, screens), as\na camera or the eye sees them. Default on with `quality: \"high\"`, off otherwise.\nChanges only the colour pass.",
@@ -16272,6 +16653,17 @@
             }
           ],
           "description": "Depth of field."
+        },
+        "glare": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Glare"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`star`, `flare`, `anamorphic`, or an object."
         },
         "glow": {
           "type": [

@@ -409,7 +409,8 @@ pub(super) fn check_delete(scene: &Scene, cx: &Ctx, subtree: &[String]) -> Resul
             ErrorCode::InUse,
             "id",
             format!(
-                "node '{node}' is used by constraint{} {}",
+                "{} '{node}' is used by constraint{} {}",
+                scene.kind_of(node).map_or("node", |k| k.name()),
                 if blocking.len() > 1 { "s" } else { "" },
                 blocking
                     .iter()
