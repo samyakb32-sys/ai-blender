@@ -175,6 +175,7 @@ fn clouds_show_behind_everything_and_in_a_mirror() {
     let shares = [&clear, &some, &all].map(share);
     assert!(shares[0] == 0 && shares[2] > 95, "{shares:?}");
     assert!((15..90).contains(&shares[1]), "{shares:?}");
+    assert!(of(json!(true)).rgb == of(json!(0.4)).rgb && of(json!(false)).rgb == clear.rgb);
     // Half a sky of clouds leaves the sun; a closed one is exposed for its own light.
     assert_eq!(clear.ev, some.ev);
     assert!(

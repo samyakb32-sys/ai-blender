@@ -571,11 +571,15 @@ fn map_shadow(which: i32, world_pos: vec3<f32>, n: vec3<f32>, pos: vec4<f32>) ->
         }
         let gap_m = max(ndc.z - depth_sum / blockers, 0.0) * range_m;
         let radius = clamp(gap_m * tan_a / texel_m, 1.0, widest);
-        for (var i = 0; i < 16; i = i + 1) {
+        // As many as its width asks for, evenly over the whole disc.
+        let taps = clamp(i32(radius * 3.0), 12, 40);
+        for (var i = 0; i < taps; i = i + 1) {
+            let a = ang + f32(i) * 2.3999632;
+            let aside = vec2<f32>(cos(a), sin(a)) * sqrt((f32(i) + 0.5) / f32(taps));
             sum = sum + textureSampleCompareLevel(
-                shadow_map, shadow_sampler, uv + rot * disk[i] * t * radius, layer, ndc.z);
+                shadow_map, shadow_sampler, uv + aside * t * radius * 1.1, layer, ndc.z);
         }
-        return sum / 16.0;
+        return sum / f32(taps);
     }
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
@@ -1032,6 +1036,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     let coat_mirrors = p.a > 0.0 && coat_rough < 0.04 && !under;
     let flat_n = normalize(in.normal);
     let side_n = flat_n * select(-1.0, 1.0, dot(flat_n, n) > 0.0);
+    let bumpy = dot(side_n, n) < 0.99999;
 
     // On the land of a photo: the light it had when the photo was taken.
     // On a floor that only shows its shadows: all the light it would have with nothing on it.
@@ -1061,6 +1066,16 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             continue;
         }
         if (ld.w > 2.5) {
+            // Grooves of a normal map do not see a panel that is behind the surface itself.
+            var risen = 1.0;
+            if (bumpy) {
+                let c = ld.xyz - in.world_pos;
+                let top = dot(c, side_n) + abs(dot(frame.light_axis[i].xyz, side_n)) + abs(dot(frame.light_inner[i].xyz, side_n));
+                risen = clamp(top / length(c) * 20.0, 0.0, 1.0);
+                if (risen <= 0.0) {
+                    continue;
+                }
+            }
             let t0 = v - n * dot(n, v);
             let t1 = select(normalize(cross(n, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9))),
                             normalize(t0), dot(t0, t0) > 1e-10);
@@ -1069,12 +1084,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
             let c = area_look_up(at, 0);
             let total = area_look_up(at, 32);
             let f = f0 + (1.0 - f0) * total.y / max(total.x, 1e-4);
-            var share = panel_share(i, in.world_pos, turn);
+            var share = panel_share(i, in.world_pos, turn) * risen;
             var got = (1.0 - f) * solid_color * share;
             let mirrored = (about & 1u) == 0u;
             if (!mirrors_panels && mirrored) {
                 let m = mat3x3<f32>(vec3<f32>(c.x, 0.0, c.z), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(c.y, 0.0, c.w));
-                got = got + f * total.x * panel_share(i, in.world_pos, m * turn);
+                got = got + f * total.x * risen * panel_share(i, in.world_pos, m * turn);
             }
             got = got * below + sheen * (sheen_e * share * (1.0 - coat_f));
             if (coat > 0.0 && !coat_mirrors && mirrored) {
@@ -1145,7 +1160,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                     shade = shade * shadow_factor(frame.light_shadow[i], in.world_pos, lit, in.clip);
                 }
             } else if (frame.light_shadow[i].w > 0.5) {
-                shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, lit, ld.xyz, in.clip, 8);
+                shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, lit, ld.xyz, in.clip, 14);
             }
             let sent = -n_dot_l / PI * shade * frame.light_color[i].rgb;
             direct = direct + solid_color * vec3<f32>(1.1, 0.95, 0.4) * sent;
@@ -1155,6 +1170,12 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
         // Facing away, or outside the lamp's cone or range.
         if (n_dot_l <= 0.0 || atten <= 0.0) {
             continue;
+        }
+        if (bumpy) {
+            atten = atten * clamp(dot(side_n, l) * 20.0, 0.0, 1.0);
+            if (atten <= 0.0) {
+                continue;
+            }
         }
         let h = normalize(l + v);
         let n_dot_h = max(dot(n, h), 0.0);
@@ -1172,7 +1193,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
                 shade = shade * shadow_factor(frame.light_shadow[i], in.world_pos, side_n, in.clip);
             }
         } else if (frame.light_shadow[i].w > 0.5) {
-            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, side_n, ld.xyz, in.clip, 8);
+            shade = shade * point_shadow_factor(frame.light_shadow[i], in.world_pos, side_n, ld.xyz, in.clip, 14);
         }
         var sent = (diff + spec) * below;
         if (sheened) {

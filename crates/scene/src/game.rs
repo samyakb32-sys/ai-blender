@@ -43,6 +43,30 @@ pub fn ready(scene: &Scene, how: &p::GameFiles) -> Result<(Scene, Vec<String>), 
         let m = "Unreal takes only rounded-out shapes from a file: pieces, hull or box";
         return Err(bad("collision", m));
     }
+    let mut own: BTreeMap<String, C> = BTreeMap::new();
+    for (name, c) in &how.collision_of {
+        let field = format!("collision_of/{name}");
+        if *c == C::Mesh && how.engine == E::Unreal {
+            let m = "Unreal takes only rounded-out shapes from a file: pieces, hull or box";
+            return Err(bad(&field, m));
+        }
+        let some = crate::ops::with_below(scene, name);
+        if some.is_empty() {
+            return Err(bad(&field, format!("there is no node '{name}'")));
+        }
+        for id in some {
+            // What names it more closely counts.
+            let closer = |old: &str| old.len() >= name.len() && old != name;
+            let taken = how
+                .collision_of
+                .keys()
+                .filter(|o| closer(o))
+                .any(|o| crate::ops::with_below(scene, o).contains(&id));
+            if !taken {
+                own.insert(id, *c);
+            }
+        }
+    }
     let drawn = |n: &Node| n.mesh.as_ref().and_then(|m| scene.meshes.get(m));
     let long = |id: &str| drawn(&scene.nodes[id]).map_or(0.0, |m| size(&m.mesh));
     let most = scene.nodes.keys().map(|id| long(id)).fold(0.0, f64::max);
@@ -78,6 +102,8 @@ pub fn ready(scene: &Scene, how: &p::GameFiles) -> Result<(Scene, Vec<String>), 
                 split(&mut out, id, &shown, made);
             }
         }
+        let asked = own.get(id).copied();
+        let collision = asked.unwrap_or(collision);
         if collision == C::None || asset.moves.is_some() {
             continue;
         }
@@ -86,11 +112,12 @@ pub fn ready(scene: &Scene, how: &p::GameFiles) -> Result<(Scene, Vec<String>), 
             continue;
         }
         // Pictures stuck on, screws and buttons only cost time.
-        if node.one || size(&asset.mesh) < most * 0.04 {
+        if asked.is_none() && (node.one || size(&asset.mesh) < most * 0.04) {
             continue;
         }
         // Land is walked on as it lies.
-        let land = collision == C::Pieces
+        let land = asked.is_none()
+            && collision == C::Pieces
             && !asset.topology.closed_manifold
             && whole >= LIGHT
             && size(&asset.mesh) * largest(&node.local.scale) > WIDE;
@@ -99,10 +126,12 @@ pub fn ready(scene: &Scene, how: &p::GameFiles) -> Result<(Scene, Vec<String>), 
             continue;
         }
         let collision = if land { C::Mesh } else { collision };
-        let list = shapes.entry((mesh_id, land)).or_insert_with(|| {
-            let most = if land { LAND } else { MOST };
-            collide(mesh_id, &asset.mesh, collision, most, &mut out)
-        });
+        let list = shapes
+            .entry((mesh_id, land, collision as u8))
+            .or_insert_with(|| {
+                let most = if land { LAND } else { MOST };
+                collide(mesh_id, &asset.mesh, collision, most, &mut out)
+            });
         for (k, mesh) in list.iter().enumerate() {
             let name = match (how.engine, collision) {
                 (E::Unreal, _) => format!("UCX_{shown}_{k:02}"),

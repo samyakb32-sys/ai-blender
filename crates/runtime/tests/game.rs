@@ -170,3 +170,18 @@ fn what_makes_no_sense_is_refused() {
         assert!(e["path"].as_str().unwrap().ends_with(path), "{e}");
     }
 }
+
+#[test]
+fn some_nodes_collide_in_their_own_way() {
+    let rt = Runtime::new(Config::default());
+    let own =
+        json!({"lods": [], "collision": "box", "collision_of": {"a": "mesh", "cra*": "none"}});
+    let r = run(&rt, room(), export(own));
+    let n = nodes(&rt, &r);
+    assert!(n.contains_key("a_collider0_mesh") && !n.contains_key("crate_collider0"));
+    assert_eq!(n["b_collider0"].1, 12);
+    let wrong = export(json!({"collision_of": {"door": "hull"}}));
+    let r = rt.apply_value(json!({"version":1,"scene":"s","ops":[],"outputs":[wrong]}));
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(v.to_string().contains("there is no node 'door'"), "{v}");
+}

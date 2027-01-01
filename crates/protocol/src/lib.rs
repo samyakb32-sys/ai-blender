@@ -7333,6 +7333,8 @@ pub struct Focus {
 pub enum Clouds {
     /// 0 to 1: 0.2 a few, 0.5 half the sky, 1 all grey.
     Cover(f64),
+    /// `true`: 0.4 of the sky; `false`: none, whatever `render.settings` says.
+    Any(bool),
     With(CloudLook),
 }
 
@@ -7341,6 +7343,10 @@ impl Clouds {
         match self {
             Clouds::Cover(c) => CloudLook {
                 cover: Some(*c),
+                ..Default::default()
+            },
+            Clouds::Any(c) => CloudLook {
+                cover: Some(if *c { 0.4 } else { 0.0 }),
                 ..Default::default()
             },
             Clouds::With(l) => *l,
@@ -7818,6 +7824,7 @@ impl RenderSettings {
         // The scene's clouds are those of its own sky.
         let sky = r.hdri.is_none() && r.preset.as_deref().is_none_or(|p| p == "sky");
         r.clouds = r.clouds.or(self.clouds.filter(|_| sky));
+        r.clouds = r.clouds.filter(|c| *c != Clouds::Any(false));
         r.haze = r.haze.or(self.haze);
         r.exposure_ev100 = r.exposure_ev100.or(self.exposure_ev100.clone());
         r.quality = r.quality.or_else(|| self.quality.clone());
@@ -7907,7 +7914,7 @@ impl RenderRequest {
         }
         if let Some(c) = &self.clouds {
             let own = |field: &str| match c {
-                Clouds::Cover(_) => "/clouds".to_owned(),
+                Clouds::Cover(_) | Clouds::Any(_) => "/clouds".to_owned(),
                 Clouds::With(_) => format!("/clouds/{field}"),
             };
             if self.hdri.is_some() || self.preset.as_deref().is_some_and(|p| p != "sky") {
@@ -9172,6 +9179,9 @@ pub struct GameFiles {
     pub lods: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision: Option<Collision>,
+    /// Another kind for some nodes and all below them: `{"floor":"mesh","leaf*":"none"}`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub collision_of: std::collections::BTreeMap<String, Collision>,
 }
 
 /// What things collide with.

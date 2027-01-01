@@ -3123,6 +3123,8 @@ all inside.
   32 corners, so one can crawl under a table; `hull` and `box` give one a mesh, `mesh` the mesh itself with at most
   1000 triangles, `none` nothing. Land, open and more than 20 m wide, keeps its surface with at
   most 4000 triangles. What bends with a skeleton, what changes shape and small bits get none.
+- `collision_of` gives some nodes, and all below them, another kind: `{"floor":"mesh","lamp":"box","leaf*":"none"}`;
+  the longer name wins. Small bits named here get a shape too.
 - Other programs show all copies and shapes on top of each other: use it for engines only.
 - Names and shapes were checked in Blender, not inside the engines themselves.
 

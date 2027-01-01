@@ -788,6 +788,10 @@
           "type": "number"
         },
         {
+          "description": "`true`: 0.4 of the sky; `false`: none, whatever `render.settings` says.",
+          "type": "boolean"
+        },
+        {
           "$ref": "#/$defs/CloudLook"
         }
       ],
@@ -1973,6 +1977,13 @@
               "type": "null"
             }
           ]
+        },
+        "collision_of": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Collision"
+          },
+          "description": "Another kind for some nodes and all below them: `{\"floor\":\"mesh\",\"leaf*\":\"none\"}`.",
+          "type": "object"
         },
         "engine": {
           "$ref": "#/$defs/GameEngine",

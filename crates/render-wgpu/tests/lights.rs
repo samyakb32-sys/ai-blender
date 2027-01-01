@@ -701,3 +701,35 @@ fn a_lamp_on_a_moving_node_lights_where_it_is() {
     assert!(at(&two[0], l, 64) > 20.0 + 5.0 * at(&two[0], r, 64));
     assert!(at(&two[1], r, 64) > 20.0 + 5.0 * at(&two[1], l, 64));
 }
+
+#[test]
+fn grooves_catch_no_light_from_behind() {
+    let Some(rt) = runtime_with(1, Config::default()) else {
+        return;
+    };
+    for (k, lamp) in [
+        json!({"op": "light.area", "id": "l", "position": [0, -0.1, 0], "direction": [1, 0, 0],
+            "size": [0.15, 0.15], "lumens": 4000}),
+        json!({"op": "light.point", "id": "l", "position": [-2, -0.2, 0], "lumens": 4000, "shadows": false}),
+        json!({"op": "light.directional", "id": "l", "direction": [1, 0.1, 0], "lux": 900, "shadows": false}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scene = format!("s{k}");
+        let ops = json!([
+            {"op": "texture.create", "id": "grooves", "pattern": {"kind": "planks", "repeat": 8, "map": "normal", "strength": 3}},
+            {"op": "material.create", "id": "wood", "base_color": "#ffffff", "normal_texture": "grooves"},
+            {"op": "mesh.plane", "id": "floor", "size": [3, 3]},
+            {"op": "node.create", "id": "f", "mesh": "floor", "material": "wood"},
+            lamp,
+            {"op": "camera.look_at", "id": "cam", "eye": [0, 4, 0], "target": [0, 0, 0],
+                "up": [0, 0, -1], "vertical_fov_deg": 30}]);
+        apply(&rt, json!({"version": 1, "scene": scene, "ops": ops}));
+        let out = json!({"camera": "cam", "size": [96, 96], "preset": "none", "exposure_ev100": 3});
+        let (_, p) = render(&rt, &scene, out);
+        let (.., v) = decode(&p[0]);
+        let most = v.chunks(4).map(|c| c[0]).max();
+        assert!(most < Some(3), "lamp {k}: {most:?}");
+    }
+}

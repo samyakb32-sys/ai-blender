@@ -894,6 +894,10 @@
           "type": "number"
         },
         {
+          "description": "`true`: 0.4 of the sky; `false`: none, whatever `render.settings` says.",
+          "type": "boolean"
+        },
+        {
           "$ref": "#/$defs/CloudLook"
         }
       ],
