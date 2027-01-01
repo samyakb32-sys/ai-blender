@@ -1522,7 +1522,8 @@ fn render(
     }
     stats.images = images.len();
     stats.ms = (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
-    if ev100 > usual + 3.0 && images.first().is_some_and(|i| black(&i.png)) {
+    let own = job.exposed.is_some() && job.exposed == job.frames.first().copied();
+    if own && ev100 > usual + 3.0 && images.first().is_some_and(|i| black(&i.png, background)) {
         warnings.push(format!(
             "the picture is almost black: exposure_ev100 {ev100:.1} is for light far brighter than this; \
              leave it out, or try about {usual:.1}"
@@ -1553,13 +1554,28 @@ fn render(
 }
 
 /// Whether hardly anything can be made out in a picture.
-fn black(png: &[u8]) -> bool {
+fn black(png: &[u8], background: Option<[f64; 3]>) -> bool {
     let Ok((_, _, rgba)) = textures::decode_png(png) else {
         return false;
     };
+    // The colour behind everything is there at any exposure.
+    let behind = background.map(|b| {
+        b.map(|c| {
+            let c = c.clamp(0.0, 1.0);
+            let c = if c <= 0.003_130_8 {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (c * 255.0).round() as i32
+        })
+    });
+    let plain = |p: &[u8]| {
+        behind.is_some_and(|b| b.iter().zip(p).all(|(b, p)| (b - i32::from(*p)).abs() <= 2))
+    };
     let seen = rgba
         .chunks_exact(4)
-        .filter(|p| p[0].max(p[1]).max(p[2]) > 50);
+        .filter(|p| p[0].max(p[1]).max(p[2]) > 50 && !plain(p));
     seen.count() * 4 < rgba.len() / 100
 }
 

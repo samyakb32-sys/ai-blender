@@ -105,6 +105,9 @@ pub struct RenderJob {
     pub progress: Option<Arc<progress::Teller>>,
     /// Who is told how far one long picture is, if it is the only one.
     pub tell: Option<fn(&str)>,
+    /// The first frame, if the exposure was asked for: a black picture there is a mistake, while
+    /// one that gets dark later is a night that falls.
+    pub exposed: Option<i64>,
     pub cameras: Vec<String>,
     pub frames: Vec<i64>,
     /// The times shown, in frames, if they lie between the `frames` (slow motion).
@@ -1636,6 +1639,7 @@ impl Runtime {
         let mut job = RenderJob {
             progress: tell.map(|t| Arc::new(progress::Teller::new(t, "render", all))),
             tell: alone,
+            exposed: req.exposure_ev100.as_ref().and(frames.first().copied()),
             cameras,
             frames: frames.to_vec(),
             times: times.to_vec(),

@@ -145,3 +145,22 @@ fn the_sun_sets_and_a_lamp_shows_at_night() {
     assert!(m[1][0] > m[1][2], "warm light when it is low: {m:?}");
     assert!(o["warnings"].is_null(), "{o}");
 }
+
+#[test]
+fn a_black_picture_is_told_of_if_its_exposure_was_asked_for() {
+    let Some(rt) = runtime() else { return };
+    let ops = json!([
+        {"op":"mesh.box","id":"b","size":[1,1,1]},{"op":"node.create","id":"n","mesh":"b"},
+        {"op":"light.point","id":"l","position":[1,2,2],"lumens":800},
+        {"op":"camera.look_at","id":"cam","eye":[2,2,3],"target":[0,0,0]}]);
+    let told = |ev: f64| {
+        let out = json!([{"kind":"render","camera":"cam","size":[64,64],"preset":"none","exposure_ev100":ev}]);
+        let req = json!({"version":1,"scene":format!("e{ev}"),"ops":ops,"outputs":out});
+        let v = serde_json::to_value(rt.apply_value(req)).unwrap();
+        assert!(v["ok"].as_bool().unwrap(), "{v}");
+        v["outputs"][0]["warnings"]
+            .to_string()
+            .contains("almost black")
+    };
+    assert!(told(14.0) && !told(3.0));
+}
