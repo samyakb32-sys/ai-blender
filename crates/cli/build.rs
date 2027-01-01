@@ -31,7 +31,8 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join("libstdc++.a");
     let _ = std::fs::remove_file(&link);
-    if std::os::unix::fs::symlink(&archive, &link).is_err() {
+    // A copy, not a link: this must compile on Windows too.
+    if std::fs::copy(&archive, &link).is_err() {
         return;
     }
     println!("cargo:rustc-link-search=native={}", dir.display());

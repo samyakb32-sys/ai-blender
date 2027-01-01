@@ -10,7 +10,7 @@ on:
   push:
     tags: ["v*"]
     branches: ["**"]
-    paths: [".github/workflows/programs.yml", "Cargo.lock"]
+    paths: [".github/workflows/programs.yml", "Cargo.lock", "crates/cli/build.rs"]
 
 permissions:
   contents: read
@@ -47,7 +47,10 @@ jobs:
         run: |
           exe=target/release/engine3d
           "$exe" --version
-          "$exe" apply docs/design/turntable.json --out tried --no-gpu --brief | head -c 600
+          # A file, not a picture: these machines have no graphics card.
+          echo '{"version":1,"scene":"a","ops":[{"op":"model.create","id":"c","kind":"chair"}],"outputs":[{"kind":"export","format":"glb","path":"chair.glb"}]}' > try.json
+          "$exe" apply try.json --out tried --no-gpu --brief
+          test -s tried/chair.glb
           cargo test --release --locked -p engine3d-cli
       - name: Pack
         run: |
