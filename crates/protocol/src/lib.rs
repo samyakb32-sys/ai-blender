@@ -4946,6 +4946,34 @@ pub enum ModelKind {
     /// Open to +Z, 4 x 2.5 x 4 m; wider than the picture, so that no edge shows.
     #[serde(alias = "cove", alias = "cyclorama", alias = "backdrop_paper")]
     Backdrop,
+    #[serde(alias = "bike")]
+    Bicycle,
+    /// An airliner, 37 m long.
+    #[serde(
+        alias = "aeroplane",
+        alias = "airliner",
+        alias = "plane",
+        alias = "jet"
+    )]
+    Airplane,
+    /// A light aeroplane with a propeller and high wings.
+    #[serde(alias = "propeller_plane", alias = "cessna")]
+    SmallPlane,
+    #[serde(alias = "chopper")]
+    Helicopter,
+    #[serde(alias = "air_balloon")]
+    HotAirBalloon,
+    #[serde(alias = "spaceship")]
+    Rocket,
+    Tent,
+    /// Seven party balloons on strings.
+    #[serde(alias = "balloon")]
+    Balloons,
+    #[serde(alias = "present", alias = "gift_box")]
+    Gift,
+    #[serde(alias = "birthday_cake")]
+    Cake,
+    Guitar,
     #[serde(alias = "shelf")]
     WallShelf,
     #[serde(alias = "coats")]

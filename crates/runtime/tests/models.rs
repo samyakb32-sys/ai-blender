@@ -4,7 +4,7 @@
 use engine3d_runtime::{Config, Runtime};
 use serde_json::{json, Value};
 
-const KINDS: [(&str, [f64; 3]); 72] = [
+const KINDS: [(&str, [f64; 3]); 83] = [
     ("chair", [0.45, 0.88, 0.5]),
     ("armchair", [0.95, 0.85, 0.9]),
     ("sofa", [2.0, 0.85, 0.9]),
@@ -63,6 +63,17 @@ const KINDS: [(&str, [f64; 3]); 72] = [
     ("blanket", [0.52, 0.1, 0.4]),
     ("basket", [0.42, 0.34, 0.42]),
     ("backdrop", [4.0, 2.5, 4.0]),
+    ("bicycle", [0.6, 1.0, 1.75]),
+    ("airplane", [34.2, 11.6, 36.9]),
+    ("small_plane", [10.9, 2.75, 7.6]),
+    ("helicopter", [7.0, 3.05, 9.8]),
+    ("hot_air_balloon", [14.9, 22.0, 14.9]),
+    ("rocket", [3.6, 12.0, 3.6]),
+    ("tent", [2.3, 1.3, 3.85]),
+    ("balloons", [0.95, 2.1, 0.95]),
+    ("gift", [0.3, 0.3, 0.3]),
+    ("cake", [0.32, 0.3, 0.32]),
+    ("guitar", [0.38, 1.02, 0.12]),
     ("wall_shelf", [0.9, 0.2, 0.22]),
     ("coat_rack", [0.62, 1.8, 0.62]),
     ("boots", [0.27, 0.32, 0.29]),
@@ -255,7 +266,7 @@ fn what_cannot_be_made_is_refused() {
         (json!({"size":[1,0,1]}), "INVALID_VALUE"),
         (json!({"size":[1,501,1]}), "INVALID_VALUE"),
         (json!({"color":[2,0,0]}), "INVALID_VALUE"),
-        (json!({"kind":"spaceship"}), "INVALID_OP"),
+        (json!({"kind":"submarine"}), "INVALID_OP"),
     ] {
         let mut op = json!({"op":"model.create","id":"h","kind":"house"});
         op.as_object_mut()

@@ -1269,6 +1269,8 @@ keyframes:
   `pendant_lamp`, `bin`, and outside `fence`, `traffic_light`, `parasol`. To make a place lived in: `curtains`,
   `blanket` (folded), `basket`, `backdrop` (a studio's paper sweep for product pictures), `wall_shelf`, `coat_rack` (with coats, scarf and hat), `boots`, `teddy`,
   `toy_blocks`, `fireplace`, `monitor`, `candle`, `crate`, `barrel`, `chest` (opens), `traffic_cone`, `ladder`.
+  To travel and to play: `bicycle`, `airplane` (an airliner), `small_plane`, `helicopter`, `hot_air_balloon`,
+  `rocket`, `tent`, `balloons`, `gift`, `cake`, `guitar`; wheels, propellers, rotors and lids are nodes of their own.
 - Optional: `at` (the middle of its foot), `facing_deg`, `size` [width, height, depth], `color`,
   `second_color`, `floors`, `lit` (lamps, headlights, some of the windows), `seed` (which books, which
   windows). They stand on y = 0 and face +Z.
@@ -1281,6 +1283,9 @@ keyframes:
 - `check` takes each for one object, so its joints are no mistakes.
 - Not covered: insides (windows are dark or lit panes, cars have no seats), makes and models, and
   curved streets of houses. In a GLB a chair is 0.4 MB, a car 1.2, a house 2.5.
+
+![A meadow with a tent, a bicycle, a helicopter and a small plane; two hot-air balloons and an airliner in the sky](docs/images/travel.jpg)
+*The first scene of `examples/travel.jsonl`: one `model.create` for each thing*
 
 ### Houses from a floor plan
 

@@ -234,7 +234,6 @@ pub fn blanket(k: &mut Kit, o: &Look, notes: &mut Notes) {
         .push("folded; one that lies over an arm or a corner: mesh.drape".into());
 }
 
-/// Of withies woven round upright rods.
 /// Paper that runs over the floor and up behind.
 pub fn backdrop(k: &mut Kit, o: &Look) {
     let [w, h, d] = dims(o, [4.0, 2.5, 4.0]);
@@ -267,6 +266,7 @@ pub fn backdrop(k: &mut Kit, o: &Look) {
     k.add(0, paper, m, HERE);
 }
 
+/// Of withies woven round upright rods.
 pub fn basket(k: &mut Kit, o: &Look) {
     let [w, h, d] = dims(o, [0.42, 0.34, 0.42]);
     let c = o.color.unwrap_or([0.50, 0.33, 0.16]);

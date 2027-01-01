@@ -8,9 +8,11 @@ mod furniture;
 pub mod home;
 mod household;
 pub mod kit;
+mod party;
 pub mod plan;
 mod props;
 pub mod traffic;
+mod travel;
 mod vehicles;
 
 pub use kit::{Group, Kit, Paint, Picture};
@@ -76,6 +78,17 @@ pub enum Kind {
     Blanket,
     Basket,
     Backdrop,
+    Bicycle,
+    Airplane,
+    SmallPlane,
+    Helicopter,
+    HotAirBalloon,
+    Rocket,
+    Tent,
+    Balloons,
+    Gift,
+    Cake,
+    Guitar,
     WallShelf,
     CoatRack,
     Boots,
@@ -176,6 +189,10 @@ fn usual(kind: Kind) -> Option<[f64; 3]> {
         Kind::Blanket => [0.52, 0.1, 0.4],
         Kind::Basket => [0.42, 0.34, 0.42],
         Kind::Backdrop => [4.0, 2.5, 4.0],
+        Kind::Balloons => [0.95, 2.1, 0.95],
+        Kind::Gift => [0.3, 0.3, 0.3],
+        Kind::Cake => [0.32, 0.3, 0.32],
+        Kind::Guitar => [0.38, 1.02, 0.12],
         Kind::WallShelf => [0.9, 0.2, 0.22],
         Kind::CoatRack => [0.62, 1.8, 0.62],
         Kind::Boots => [0.27, 0.32, 0.29],
@@ -189,7 +206,18 @@ fn usual(kind: Kind) -> Option<[f64; 3]> {
         Kind::Chest => [0.8, 0.55, 0.5],
         Kind::TrafficCone => [0.36, 0.7, 0.36],
         Kind::Ladder => [0.46, 2.6, 0.07],
-        Kind::Car | Kind::Van | Kind::Truck | Kind::Bus | Kind::Sailboat => return None,
+        Kind::Bicycle
+        | Kind::Airplane
+        | Kind::SmallPlane
+        | Kind::Helicopter
+        | Kind::HotAirBalloon
+        | Kind::Rocket
+        | Kind::Tent
+        | Kind::Car
+        | Kind::Van
+        | Kind::Truck
+        | Kind::Bus
+        | Kind::Sailboat => return None,
     })
 }
 
@@ -285,6 +313,17 @@ fn shaped(o: &Look) -> (Kit, Notes) {
         Kind::Blanket => props::blanket(&mut k, o, n),
         Kind::Basket => props::basket(&mut k, o),
         Kind::Backdrop => props::backdrop(&mut k, o),
+        Kind::Bicycle => travel::bicycle(&mut k, o, n),
+        Kind::Airplane => travel::airplane(&mut k, o, n),
+        Kind::SmallPlane => travel::small_plane(&mut k, o, n),
+        Kind::Helicopter => travel::helicopter(&mut k, o, n),
+        Kind::HotAirBalloon => travel::hot_air_balloon(&mut k, o, n),
+        Kind::Rocket => travel::rocket(&mut k, o, n),
+        Kind::Tent => travel::tent(&mut k, o, n),
+        Kind::Balloons => party::balloons(&mut k, o, n),
+        Kind::Gift => party::gift(&mut k, o, n),
+        Kind::Cake => party::cake(&mut k, o, n),
+        Kind::Guitar => party::guitar(&mut k, o, n),
         Kind::WallShelf => props::wall_shelf(&mut k, o, n),
         Kind::CoatRack => props::coat_rack(&mut k, o, n),
         Kind::Boots => props::boots(&mut k, o, n),
@@ -367,6 +406,17 @@ mod tests {
             Kind::Blanket,
             Kind::Basket,
             Kind::Backdrop,
+            Kind::Bicycle,
+            Kind::Airplane,
+            Kind::SmallPlane,
+            Kind::Helicopter,
+            Kind::HotAirBalloon,
+            Kind::Rocket,
+            Kind::Tent,
+            Kind::Balloons,
+            Kind::Gift,
+            Kind::Cake,
+            Kind::Guitar,
             Kind::WallShelf,
             Kind::CoatRack,
             Kind::Boots,

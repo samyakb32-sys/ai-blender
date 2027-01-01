@@ -77,6 +77,7 @@ run example_limp example examples/limp.jsonl INVALID_VALUE
     run example_flock example examples/flock.jsonl INVALID_VALUE
     run example_tracks example examples/tracks.jsonl INVALID_VALUE
     run example_lamps example examples/lamps.jsonl INVALID_VALUE
+run example_travel example examples/travel.jsonl INVALID_OP
 run example_models example examples/models.jsonl INVALID_VALUE
 run example_terrace example examples/terrace.jsonl DUPLICATE_ID
 run example_cafe_front example examples/cafe_front.jsonl INVALID_VALUE

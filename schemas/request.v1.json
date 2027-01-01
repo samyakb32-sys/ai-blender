@@ -4016,6 +4016,14 @@
             "curtains",
             "blanket",
             "basket",
+            "bicycle",
+            "helicopter",
+            "hot_air_balloon",
+            "rocket",
+            "tent",
+            "gift",
+            "cake",
+            "guitar",
             "wall_shelf",
             "coat_rack",
             "boots",
@@ -4035,6 +4043,21 @@
         {
           "const": "backdrop",
           "description": "A studio's paper sweep: floor that curves up into a wall behind, for product pictures.\nOpen to +Z, 4 x 2.5 x 4 m; wider than the picture, so that no edge shows.",
+          "type": "string"
+        },
+        {
+          "const": "airplane",
+          "description": "An airliner, 37 m long.",
+          "type": "string"
+        },
+        {
+          "const": "small_plane",
+          "description": "A light aeroplane with a propeller and high wings.",
+          "type": "string"
+        },
+        {
+          "const": "balloons",
+          "description": "Seven party balloons on strings.",
           "type": "string"
         }
       ]
