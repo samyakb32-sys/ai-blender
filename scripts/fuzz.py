@@ -185,6 +185,7 @@ START = [
     {"op": "city.create", "id": "town", "at": [0, 0, 200], "facing_deg": 20, "blocks": [1, 1], "block_size": [50, 40], "style": "town", "floors": 4, "parks": 0, "trees": True, "cars": 2, "parked": True, "people": 0, "lit": True, "drive_on": "left", "to": 20, "seed": 3},
     {"op": "creature.create", "id": "adler", "kind": "bird", "at": [27, 0, 0], "height": 0.8, "wing_kind": "feathers", "skin": "feathers", "fur": 0.8, "beak": 1.2, "tail_feathers": 1.1, "wings_open": 0.3, "head_color": [0.8, 0.8, 0.7], "beak_color": [0.7, 0.5, 0.1], "tail_color": [0.8, 0.8, 0.7], "leg_color": [0.7, 0.5, 0.1]},
     {"op": "creature.create", "id": "spin", "kind": "spider", "at": [30, 0, 0]},
+    {"op": "character.move", "character": "smok", "from": 200, "steps": [{"kind": "perch", "seat": "pot", "seconds": 0.5, "look": [0, 0, 0]}, {"kind": "perch", "to": [24, 2, 4], "speed": 3}, {"kind": "walk", "seconds": 0.3}]},
     {"op": "character.move", "character": "spin", "steps": [{"kind": "run", "to": [30, 0, 1]}]},
     {"op": "creature.create", "id": "viper", "kind": "serpent", "at": [34, 0, 0]},
     {"op": "character.move", "character": "viper", "steps": [{"kind": "walk", "to": [34, 0, 1], "speed": 0.5}]},

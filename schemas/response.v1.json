@@ -4769,6 +4769,11 @@
           "const": "fly",
           "description": "With wings only (a dragon of creature.create): to a point in the air or on the ground, or\nthrough several, or straight ahead for `seconds`; with speed 0 it hovers. It takes off\nfrom the ground, and lands where the way ends on it. With `on`, heights in `to` count from\nthe ground there: 0 lands.",
           "type": "string"
+        },
+        {
+          "const": "perch",
+          "description": "With wings only: flies to a `seat` (a branch, a roof, a fence, a shoulder: its name) or a\npoint `to`, lands on top of it, folds the wings and stays for `seconds` (default 2),\nlooking about. A bird's toes close round what is thin. With both, `to` tells which spot\nof the seat. `speed` 0: it is there from the start, with no flight; then it goes along\nwith a seat that moves. The next `fly` takes off.",
+          "type": "string"
         }
       ]
     },

@@ -185,7 +185,7 @@ fn plan(
                 time += 1.0;
                 Act::Jump { to: goal, height }
             }
-            MoveKind::Fly => {
+            MoveKind::Fly | MoveKind::Perch => {
                 return Err(invalid(
                     cx,
                     &field("kind"),

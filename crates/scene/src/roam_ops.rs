@@ -24,7 +24,7 @@ pub(super) enum Sort {
     Snake,
 }
 
-fn smooth(x: f64) -> f64 {
+pub(super) fn smooth(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
@@ -75,19 +75,19 @@ pub(super) fn wings(scene: &Scene, id: &str) -> Option<String> {
 }
 
 /// A creature as built, in its own directions: looking along +Z, its feet on the ground.
-struct Built {
+pub(super) struct Built {
     pre: String,
-    joints: BTreeSet<String>,
-    rest: Pose,
+    pub(super) joints: BTreeSet<String>,
+    pub(super) rest: Pose,
     /// The way it looks.
-    yaw: f64,
-    at: BTreeMap<String, DVec3>,
-    tail: usize,
-    tall: f64,
+    pub(super) yaw: f64,
+    pub(super) at: BTreeMap<String, DVec3>,
+    pub(super) tail: usize,
+    pub(super) tall: f64,
 }
 
 impl Built {
-    fn new(scene: &Scene, cx: &Ctx, id: &str, pre: String) -> Result<Self, ErrorInfo> {
+    pub(super) fn new(scene: &Scene, cx: &Ctx, id: &str, pre: String) -> Result<Self, ErrorInfo> {
         let joints = below(scene, id);
         let rest = Pose::evaluate_unconstrained(scene, None, &scene.nodes_in_order());
         let name = |n: &str| format!("{pre}_{n}");
@@ -137,12 +137,23 @@ impl Built {
         })
     }
 
-    fn name(&self, n: &str) -> String {
+    pub(super) fn name(&self, n: &str) -> String {
         format!("{}_{n}", self.pre)
     }
 
     /// Where it is at a frame: the ground below its hips, the way it looks, how it stands.
-    fn now(&self, scene: &Scene, cx: &Ctx, from: i64) -> Result<(DVec3, f64, Pose), ErrorInfo> {
+    /// How a joint is turned in a pose, from the one it was built in looking along +Z.
+    pub(super) fn turn(&self, pose: &Pose, n: &str) -> DQuat {
+        let j = self.name(n);
+        turn_of(&pose.world[&j]) * turn_of(&self.rest.world[&j]).inverse() * turned(self.yaw)
+    }
+
+    pub(super) fn now(
+        &self,
+        scene: &Scene,
+        cx: &Ctx,
+        from: i64,
+    ) -> Result<(DVec3, f64, Pose), ErrorInfo> {
         let names: Vec<&str> = scene.nodes_in_order();
         let now = poses(scene, cx, Some((from, from)), &names)?.at(0).clone();
         let hips = self.name("hips");
@@ -502,6 +513,22 @@ fn travel(steps: &[Step], from: (DVec3, f64), m: &Manner, fps: f64) -> Option<Tr
     Some(trip)
 }
 
+/// Takes the corners off a way through the air; where it begins and ends stays.
+fn rounded(trip: &mut Trip, fps: f64) {
+    let reach = (0.13 * fps).round() as usize;
+    for _ in 0..2 {
+        let was: Vec<DVec3> = trip.all.iter().map(|m| m.at).collect();
+        for (k, m) in trip.all.iter_mut().enumerate() {
+            let r = reach.min(k).min(was.len() - 1 - k);
+            let near = &was[k - r..=k + r];
+            m.at = near.iter().sum::<DVec3>() / near.len() as f64;
+        }
+    }
+    for k in 1..trip.all.len() {
+        trip.all[k].climb = (trip.all[k].at.y - trip.all[k - 1].at.y) * fps;
+    }
+}
+
 /// The turns of all joints and the place of the hips, frame by frame.
 struct Frames {
     driven: Vec<String>,
@@ -539,7 +566,7 @@ fn soft(all: &mut [DQuat], reach: usize) {
 }
 
 /// Bends a leg of two bones so that it ends at a point, its knee upwards.
-fn reach(leg: [DVec3; 3], top: DVec3, end: DVec3, up: DVec3) -> [DQuat; 2] {
+pub(super) fn reach(leg: [DVec3; 3], top: DVec3, end: DVec3, up: DVec3) -> [DQuat; 2] {
     let (u, l) = (leg[1] - leg[0], leg[2] - leg[1]);
     let (a, b) = (u.length(), l.length());
     let far = (end - top)
@@ -902,7 +929,7 @@ const SPREAD: [[f64; 3]; 2 + FINGERS] = [
 ];
 
 /// How legs and arms are held in the air: degrees backwards from how they stand.
-const TUCKED: [(&str, f64); 14] = [
+const TUCKED: [(&str, f64); 18] = [
     ("arm", 24.0),
     ("elbow", -48.0),
     ("wrist", 25.0),
@@ -913,6 +940,10 @@ const TUCKED: [(&str, f64); 14] = [
     ("foot", 88.0),
     ("hip", 62.0),
     ("toe", 95.0),
+    ("grip_1", 130.0),
+    ("grip_2", 130.0),
+    ("grip_3", 130.0),
+    ("grip_4", 60.0),
     ("shoulder", 0.0),
     ("hand", -20.0),
     ("upper_2", 20.0),
@@ -920,7 +951,7 @@ const TUCKED: [(&str, f64); 14] = [
 ];
 
 /// Through the air. `up`: whether it is in the air as it begins and as it ends.
-fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
+fn fly(b: &Built, now: &Pose, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
     let all = &trip.all;
     let n = all.len();
     let hips = b.at["hips"];
@@ -940,8 +971,18 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
                 _ => 1.0,
             };
             if b.at.contains_key(&name) {
+                let was = b.turn(now, &name);
+                // As it lands the feet reach forwards, its hands stay.
+                let ahead = match part {
+                    "hip" => -38.0,
+                    "knee" => -18.0,
+                    "foot" => -12.0,
+                    "toe" => -30.0,
+                    _ if part.starts_with("grip") => -30.0,
+                    _ => back * share,
+                };
                 driven.push(name);
-                limbs.push((back * share).to_radians());
+                limbs.push(((back * share).to_radians(), f64::to_radians(ahead), was));
             }
         }
     }
@@ -1004,10 +1045,17 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
         if !up.1 {
             air *= smooth((last - t) / begin);
         }
+        // Over the last of its way it rears up, beats its wings hard and puts its feet ahead.
+        let left = (last - t) / begin;
+        let flare = if up.1 {
+            0.0
+        } else {
+            smooth((3.0 - left) / 1.6)
+        };
         let quick = smooth(m.speed / (0.6 * usual));
         let rises = m.climb / usual;
         // Harder upwards, slowly and when it sets off; down it glides.
-        let want = (0.42 + 1.6 * rises + 0.55 * (1.0 - quick)).clamp(0.08, 1.0);
+        let want = (0.42 + 1.6 * rises + 0.55 * (1.0 - quick) + 0.5 * flare).clamp(0.08, 1.0);
         power += (want - power) * ease;
         phase += TAU * beat * (0.72 + 0.35 * power) / fps;
         let slope = m.climb.atan2(m.speed.max(0.3 * usual));
@@ -1018,7 +1066,7 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
         bank += (tilt - bank) * ease * 1.5;
         // An upright one lies down on the air.
         let down = (lean - 0.2).max(0.0) * quick * air;
-        let pitch = down - nose * air;
+        let pitch = down - nose * air - 0.55 * flare * air;
         let q = turned(m.yaw) * DQuat::from_rotation_z(-bank * air) * pitched(pitch);
         past.push((m.yaw, pitch - down * 0.6));
         let bob = -0.07 * b.tall * power * phase.cos() * air;
@@ -1041,8 +1089,17 @@ fn fly(b: &Built, trip: &Trip, fps: f64, up: (bool, bool)) -> Frames {
             row.push(turned(yaw) * pitched(pitch + wave));
         }
         debug_assert_eq!(row.len(), first_limb);
-        for back in &limbs {
-            row.push(q * pitched(back * air * mix(0.45, 1.0, quick)));
+        let level = turned(m.yaw) * DQuat::from_rotation_z(-bank * air);
+        for (back, ahead, was) in &limbs {
+            let gone = q * pitched(back * air * mix(0.45, 1.0, quick));
+            let lands = level * pitched(ahead * smooth(air * 1.4));
+            let limb = gone.slerp(lands, flare);
+            row.push(if up.0 {
+                limb
+            } else {
+                // From how it stood or held on.
+                was.slerp(limb, smooth(t / (0.6 * begin)))
+            });
         }
         for (k, x, way, to, skin) in &bones {
             // The tips follow the shoulder.
@@ -1070,13 +1127,15 @@ fn aloft(b: &Built, now: &Pose) -> bool {
     q(now).angle_between(q(&b.rest)) > 0.03
 }
 
-/// Does steps of one sort, from a frame on. The last frame of it.
+/// Does steps of one sort, from a frame on. `down`: it lands at the end, whatever is there. The
+/// last frame of it.
 pub(super) fn roam(
     scene: &mut Scene,
     cx: &Ctx,
     o: &p::CharacterMove,
     from: i64,
     (pre, sort): (String, Option<Sort>),
+    down: bool,
     ch: &mut Changes,
 ) -> Result<i64, ErrorInfo> {
     let id = &o.character;
@@ -1157,9 +1216,12 @@ pub(super) fn roam(
             starts: 0.9,
         },
     };
-    let Some(trip) = travel(&steps, (at, facing), &manner, fps) else {
+    let Some(mut trip) = travel(&steps, (at, facing), &manner, fps) else {
         return Err(too_long(cx, id));
     };
+    if sort.is_none() {
+        rounded(&mut trip, fps);
+    }
     let missed = std::cell::Cell::new(false);
     let below = |q: DVec2, near: f64| -> Option<f64> {
         let top = near + 0.9 * long;
@@ -1213,7 +1275,7 @@ pub(super) fn roam(
             } else {
                 at.y
             };
-            let lands = (end.at.y - base).abs() < 0.12 * b.tall;
+            let lands = down || (end.at.y - base).abs() < 0.12 * b.tall;
             let deep = |m: &Moment| land(m.at).is_some_and(|g| m.at.y < g - 0.1 * b.tall);
             if let Some(f) = trip.all.iter().position(deep) {
                 ch.warnings.push(format!(
@@ -1221,7 +1283,7 @@ pub(super) fn roam(
                     from + f as i64
                 ));
             }
-            fly(&b, &trip, fps, (up, !lands))
+            fly(&b, &now, &trip, fps, (up, !lands))
         }
     };
     if missed.get() && sort.is_some() {

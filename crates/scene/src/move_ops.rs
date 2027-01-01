@@ -474,7 +474,7 @@ fn plan(
             }
         };
         let act = match s.kind {
-            MoveKind::Fly => {
+            MoveKind::Fly | MoveKind::Perch => {
                 return Err(invalid(
                     cx,
                     &field("kind"),
@@ -1011,7 +1011,8 @@ pub fn character_move(
     }
 
     // What flies does so by itself; what comes before and after goes on from there.
-    let flies = |s: &p::MoveStep| s.kind == p::MoveKind::Fly;
+    let perches = |s: &p::MoveStep| s.kind == p::MoveKind::Perch;
+    let flies = |s: &p::MoveStep| s.kind == p::MoveKind::Fly || perches(s);
     if o.steps.iter().any(flies) {
         let Some(pre) = super::roam_ops::wings(scene, id) else {
             let i = o.steps.iter().position(flies).unwrap_or(0);
@@ -1020,16 +1021,22 @@ pub fn character_move(
                 .with_hint("creature.create makes creatures with `wings`: a dragon has them."));
         };
         let (mut from, mut begin) = (from, 0);
-        for part in o.steps.chunk_by(|a, b| flies(a) == flies(b)) {
+        for part in o
+            .steps
+            .chunk_by(|a, b| flies(a) == flies(b) && !perches(a) && !perches(b))
+        {
             let own = p::CharacterMove {
                 steps: part.to_vec(),
                 from: Some(from),
                 ..o.clone()
             };
             let of: Vec<usize> = (begin..begin + part.len()).collect();
-            let end = if flies(&part[0]) {
-                super::roam_ops::roam(scene, cx, &own, from, (pre.clone(), None), ch)
+            let end = if perches(&part[0]) {
+                super::perch_ops::perch(scene, cx, &own, from, &pre, ch)
+            } else if flies(&part[0]) {
+                super::roam_ops::roam(scene, cx, &own, from, (pre.clone(), None), false, ch)
             } else {
+                super::perch_ops::let_go(scene, cx, &pre, from, ch)?;
                 on_foot(scene, cx, &own, from, ch)
             };
             from = end.map_err(|e| super::spot_ops::as_asked(e, &of))?;
@@ -1053,7 +1060,7 @@ fn on_foot(
         return super::beast_ops::animal_move(scene, cx, o, from, ch);
     }
     if let Some((pre, sort)) = super::roam_ops::sort(scene, id) {
-        return super::roam_ops::roam(scene, cx, o, from, (pre, Some(sort)), ch);
+        return super::roam_ops::roam(scene, cx, o, from, (pre, Some(sort)), false, ch);
     }
     let found = find(scene, cx, id, o.joints.as_ref())?;
     let begin = now(scene, cx, id, &found, from)?;

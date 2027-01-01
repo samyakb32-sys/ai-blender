@@ -1264,7 +1264,28 @@ keyframes:
 - `beak` is its length: about 1 is hooked like an eagle's, from 2 on straight like a stork's. `tail_feathers` is the
   length of the fan. `head_color`, `beak_color`, `tail_color` and `leg_color` make other birds of it.
 - The feathers are the part `eagle_feathers`. `fur` 0 takes those of the body away and leaves wings and tail.
-- Not covered: feathers that the wind moves, feathers on meshes of your own, birds that perch with closed toes.
+- Not covered: feathers that the wind moves, feathers on meshes of your own.
+
+#### Birds and dragons that perch
+
+![An eagle lands on a branch and closes its toes round it](docs/images/perching.jpg)
+
+```json
+{"op":"character.move","character":"eagle","steps":[
+  {"kind":"perch","seat":"branch","seconds":3},
+  {"kind":"fly","to":[[2,3,8]]},
+  {"kind":"perch","seat":"house"}]}
+```
+
+- `perch` flies there, rears up with its feet ahead, lands on top, folds its wings and looks about. `seat` is
+  any node: a branch, a fence, a roof, or a joint of a person (`mia_shoulder_l`). With `to` as well, that
+  point tells which spot of it. The next `fly` or `perch` takes off again.
+- The engine feels how thick the seat is there: a bird sits across a thin one and its toes close round it. On
+  something flat they lie flat. Creatures on four legs lean with the slope.
+- Something that moves, like the shoulder of a person who walks: give the step `"speed":0`, then the bird
+  sits there from the start and goes along.
+- Not covered: landing on something while it moves (a warning says how far off it is), hopping along a
+  branch, and four paws that grip. A house in the way is flown over; other things in the way are not seen.
 
 #### Riders
 

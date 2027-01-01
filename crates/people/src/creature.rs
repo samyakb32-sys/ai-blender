@@ -1006,15 +1006,21 @@ fn stand(m: &mut Model, p: &Plan) {
             foot_of,
         );
         chain(m, 0.02);
-        foot(m, s, toe, ball, 0.068 * r, DVec3::Z);
-        if bird {
-            // One toe points backwards, all are long.
+        if !bird {
+            foot(m, s, toe, ball, 0.068 * r, DVec3::Z);
+        } else {
+            // One toe points backwards, all are long and close round a branch.
             let pad = on(ball.x, 0.06 * r, ball.z);
-            for a in [0.0, 0.52, -0.52, PI] {
+            let ball = Form::Ellipsoid(pad, DVec3::new(0.075, 0.055, 0.085) * r, DQuat::IDENTITY);
+            m.put(ball, 0.02, toe);
+            for (k, a) in [0.0, 0.52, -0.52, PI].into_iter().enumerate() {
                 let way = on(a.sin(), 0.0, a.cos());
                 let tip = pad + way * r * if a == PI { 0.20 } else { 0.30 };
-                m.put(Form::Limb(pad, 0.05 * r, tip, 0.036 * r), 0.02, toe);
-                claw(m, s, tip, way, 0.032 * r, toe);
+                let mid = pad.lerp(tip, 0.45);
+                let grip = m.joint(format!("grip_{}_{of}", k + 1), Some(toe), mid);
+                m.put(Form::Limb(pad, 0.05 * r, mid, 0.044 * r), 0.02, toe);
+                m.put(Form::Limb(mid, 0.044 * r, tip, 0.036 * r), 0.02, grip);
+                claw(m, s, tip, way, 0.032 * r, grip);
             }
         }
     }

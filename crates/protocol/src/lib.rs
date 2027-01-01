@@ -6556,6 +6556,13 @@ pub enum MoveKind {
     /// from the ground, and lands where the way ends on it. With `on`, heights in `to` count from
     /// the ground there: 0 lands.
     Fly,
+    /// With wings only: flies to a `seat` (a branch, a roof, a fence, a shoulder: its name) or a
+    /// point `to`, lands on top of it, folds the wings and stays for `seconds` (default 2),
+    /// looking about. A bird's toes close round what is thin. With both, `to` tells which spot
+    /// of the seat. `speed` 0: it is there from the start, with no flight; then it goes along
+    /// with a seat that moves. The next `fly` takes off.
+    #[serde(alias = "land")]
+    Perch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

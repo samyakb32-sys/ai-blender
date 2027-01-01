@@ -76,6 +76,8 @@ pub mod ocean_ops;
 pub(super) mod paint_ops;
 #[path = "particle_ops.rs"]
 pub(super) mod particle_ops;
+#[path = "perch_ops.rs"]
+mod perch_ops;
 #[path = "person_ops.rs"]
 pub(super) mod person_ops;
 #[path = "physics_ops.rs"]
