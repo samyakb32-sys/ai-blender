@@ -1,13 +1,17 @@
 //! Materials: what the nodes behind a surface come to, in the fields a material has here.
 
 use super::file::At;
+use super::paint::{self, Ground};
+use super::pattern::{Around3, Pixels};
 use crate::document::*;
 use crate::gltf::Loader;
 use crate::image;
+use glam::DMat4;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Most nodes followed one after the other.
-const DEEP: usize = 64;
+pub const DEEP: usize = 64;
 
 /// What comes out of a socket.
 #[derive(Clone)]
@@ -32,15 +36,15 @@ struct Picture<'a> {
 
 /// A tree of nodes, and the node of a tree around it that it is in.
 #[derive(Clone)]
-struct Tree<'a> {
-    links: HashMap<usize, (At<'a>, At<'a>)>,
-    nodes: Vec<At<'a>>,
+pub struct Tree<'a> {
+    pub links: HashMap<usize, (At<'a>, At<'a>)>,
+    pub nodes: Vec<At<'a>>,
 }
 
-type Around<'a> = Vec<(Tree<'a>, At<'a>)>;
+pub type Around<'a> = Vec<(Tree<'a>, At<'a>)>;
 
 impl<'a> Tree<'a> {
-    fn new(t: &At<'a>) -> Self {
+    pub fn new(t: &At<'a>) -> Self {
         let link = |l: At<'a>| Some((l.go("tosock")?.id(), (l.go("fromnode")?, l.go("fromsock")?)));
         // Cut through.
         let on = |l: &At| !l.has("flag") || l.n("flag") & 16 == 0;
@@ -54,9 +58,16 @@ impl<'a> Tree<'a> {
             nodes: t.list("nodes"),
         }
     }
+
+    /// The output of a material; of several the one that is on.
+    pub fn end(&self) -> Option<At<'a>> {
+        let ends = self.nodes.iter();
+        let ends = ends.filter(|n| n.s("idname") == "ShaderNodeOutputMaterial");
+        ends.max_by_key(|n| n.n("flag") & 64).copied()
+    }
 }
 
-fn input<'a>(node: &At<'a>, names: &[&str]) -> Option<At<'a>> {
+pub fn input<'a>(node: &At<'a>, names: &[&str]) -> Option<At<'a>> {
     let all = node.list("inputs");
     let by = |n: &&str| {
         let id = all.iter().find(|s| s.s("identifier") == **n);
@@ -66,7 +77,7 @@ fn input<'a>(node: &At<'a>, names: &[&str]) -> Option<At<'a>> {
     names.iter().find_map(by)
 }
 
-fn plain(sock: &At) -> [f64; 4] {
+pub fn plain(sock: &At) -> [f64; 4] {
     let Some(v) = sock.go("default_value") else {
         return [0.0; 4];
     };
@@ -77,25 +88,6 @@ fn plain(sock: &At) -> [f64; 4] {
             [x, y, z, 1.0]
         }
         _ => [v.f("value"); 4],
-    }
-}
-
-fn math(op: i64, a: f64, b: f64, c: f64) -> f64 {
-    match op {
-        0 => a + b,
-        1 => a - b,
-        2 => a * b,
-        3 if b != 0.0 => a / b,
-        3 => 0.0,
-        10 => a.powf(b),
-        12 => a.min(b),
-        13 => a.max(b),
-        15 => f64::from(u8::from(a < b)),
-        16 => f64::from(u8::from(a > b)),
-        18 => a.abs(),
-        23 => a.max(0.0).sqrt(),
-        36 => a * b + c,
-        _ => a,
     }
 }
 
@@ -139,10 +131,18 @@ pub struct Materials<'a, 'l> {
     /// Those that show the colours of the points.
     pub colored: BTreeSet<usize>,
     pub from: Vec<At<'a>>,
+    /// Those that have to be painted onto each mesh, and what is wrong with them otherwise.
+    pub lost: HashMap<usize, BTreeSet<String>>,
+    /// How many have been.
+    painted: usize,
+    done: BTreeSet<usize>,
+    pixels: HashMap<usize, Option<Arc<Pixels>>>,
 }
 
 struct Reader<'a> {
     notes: BTreeSet<String>,
+    /// What only painting the material onto its meshes gets right.
+    lost: BTreeSet<String>,
     colored: bool,
     marker: std::marker::PhantomData<&'a ()>,
 }
@@ -150,6 +150,10 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn note(&mut self, s: &str) {
         self.notes.insert(s.to_owned());
+    }
+
+    fn lose(&mut self, s: &str) {
+        self.lost.insert(s.to_owned());
     }
 
     fn value(
@@ -186,9 +190,7 @@ impl<'a> Reader<'a> {
             | "ShaderNodeHueSaturation"
             | "ShaderNodeRGBCurve" => {
                 let v = input(node, &["Color"]).map(|s| self.value(t, around, &s, deep));
-                if matches!(v, Some(Value::Picture(_))) {
-                    self.note("a change of the colours of a picture was left out");
-                }
+                self.lose("a change of colours was left out");
                 v.unwrap_or(Value::Is([0.5; 4]))
             }
             "ShaderNodeInvert" => {
@@ -233,7 +235,7 @@ impl<'a> Reader<'a> {
                 match (v, band) {
                     (Some(Value::Is(c)), Some(b)) => Value::Is(ramp(&b, c[0])),
                     (Some(v @ Value::Picture(_)), _) => {
-                        self.note("a colour ramp over a picture was left out");
+                        self.lose("a colour ramp over a picture was left out");
                         v
                     }
                     (_, Some(b)) => Value::Is(ramp(&b, 0.5)),
@@ -254,7 +256,10 @@ impl<'a> Reader<'a> {
                         let x = ((x - v[0]) / (v[1] - v[0])).clamp(0.0, 1.0);
                         Value::Is([v[2] + (v[3] - v[2]) * x; 4])
                     }
-                    _ => Value::Is([(v[2] + v[3]) / 2.0; 4]),
+                    _ => {
+                        self.lose("numbers that differ from place to place became their middle");
+                        Value::Is([(v[2] + v[3]) / 2.0; 4])
+                    }
                 }
             }
             "ShaderNodeBlackbody" => {
@@ -262,7 +267,7 @@ impl<'a> Reader<'a> {
                 let [r, g, b] = heat(k);
                 Value::Is([r, g, b, 1.0])
             }
-            "ShaderNodeGroup" => match self.inside(t, around, node, out) {
+            "ShaderNodeGroup" => match inside(t, around, node, out) {
                 Some((tree, around, sock)) => self.value(&tree, &around, &sock, deep),
                 None => Value::Is(plain(sock)),
             },
@@ -271,7 +276,7 @@ impl<'a> Reader<'a> {
                 None => Value::Is(plain(sock)),
             },
             "ShaderNodeTexChecker" | "ShaderNodeTexBrick" => {
-                self.note(&format!(
+                self.lose(&format!(
                     "the pattern '{}' was read as one colour; material.nodes makes patterns",
                     node.s("name")
                 ));
@@ -284,7 +289,7 @@ impl<'a> Reader<'a> {
                     true => "the pattern",
                     false => "the node",
                 };
-                self.note(&format!(
+                self.lose(&format!(
                     "{what} '{}' was read as one value; material.nodes makes patterns",
                     node.s("name")
                 ));
@@ -302,7 +307,7 @@ impl<'a> Reader<'a> {
         };
         if let (Some(a), b, c) = (num(0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)) {
             if !matches!(v.get(1), Some(Value::Picture(_))) {
-                return Value::Is([math(op, a, b, c); 4]);
+                return Value::Is([super::pattern::math(op, a, b, c); 4]);
             }
         }
         // A picture times a number, or one less a picture, is still that picture.
@@ -323,7 +328,7 @@ impl<'a> Reader<'a> {
                 })
             }
             (Some(Value::Picture(p)), ..) | (_, Some(Value::Picture(p)), _) => {
-                self.note("a sum over a picture was left out");
+                self.lose("a sum over a picture was left out");
                 Value::Picture(p.clone())
             }
             _ => v.first().cloned().unwrap_or(Value::Is([0.0; 4])),
@@ -355,7 +360,7 @@ impl<'a> Reader<'a> {
         let by = match by {
             Value::Is(c) => c[0].clamp(0.0, 1.0),
             _ => {
-                self.note("two colours mixed by a picture became their half");
+                self.lose("two colours mixed by a picture became their half");
                 0.5
             }
         };
@@ -392,7 +397,7 @@ impl<'a> Reader<'a> {
             (a, b) => {
                 let sure = how == 0 && (by == 0.0 || by == 1.0);
                 if !sure {
-                    self.note("of two mixed pictures or colours only one was read");
+                    self.lose("of two mixed pictures or colours only one was read");
                 }
                 match (how, &a, &b) {
                     (0, ..) if by > 0.5 => b,
@@ -458,7 +463,7 @@ impl<'a> Reader<'a> {
             }
             "ShaderNodeTexCoord" => {
                 if out.s("identifier") != "UV" {
-                    self.note("a picture laid on by place, not by UV, uses the UVs here");
+                    self.lose("a picture laid on by place, not by UV, uses the UVs here");
                 }
                 UvPlace::default()
             }
@@ -475,25 +480,6 @@ impl<'a> Reader<'a> {
     }
 
     /// Into a group: the socket of its output that `out` stands for.
-    fn inside(
-        &mut self,
-        t: &Tree<'a>,
-        around: &Around<'a>,
-        node: &At<'a>,
-        out: &At<'a>,
-    ) -> Option<(Tree<'a>, Around<'a>, At<'a>)> {
-        let tree = Tree::new(&node.go("id")?);
-        let ends = tree
-            .nodes
-            .iter()
-            .filter(|n| n.s("idname") == "NodeGroupOutput");
-        let end = ends.max_by_key(|n| n.n("flag") & 64)?;
-        let sock = input(end, &[&out.s("identifier")])?;
-        let mut around = around.clone();
-        around.push((t.clone(), *node));
-        (around.len() < 16).then_some((tree, around, sock))
-    }
-
     fn shader(
         &mut self,
         t: &Tree<'a>,
@@ -594,7 +580,7 @@ impl<'a> Reader<'a> {
                 }
             }
             "ShaderNodeGroup" => {
-                if let Some((tree, around, sock)) = self.inside(t, around, node, out) {
+                if let Some((tree, around, sock)) = inside(t, around, node, out) {
                     return self.shader(&tree, &around, &sock, deep);
                 }
             }
@@ -657,7 +643,7 @@ impl<'a> Reader<'a> {
                             _ => 0.5,
                         };
                         if by > 0.001 && by < 0.999 {
-                            self.note("of two mixed surfaces the one there is more of was read");
+                            self.lose("of two mixed surfaces the one there is more of was read");
                         }
                         // By the angle of view (Fresnel) the first is what one mostly sees.
                         return if by > 0.5 { b } else { a };
@@ -701,17 +687,43 @@ impl<'a> Reader<'a> {
     }
 }
 
+pub fn inside<'a>(
+    t: &Tree<'a>,
+    around: &Around<'a>,
+    node: &At<'a>,
+    out: &At<'a>,
+) -> Option<(Tree<'a>, Around<'a>, At<'a>)> {
+    let tree = Tree::new(&node.go("id")?);
+    let ends = tree
+        .nodes
+        .iter()
+        .filter(|n| n.s("idname") == "NodeGroupOutput");
+    let end = ends.max_by_key(|n| n.n("flag") & 64)?;
+    let sock = input(end, &[&out.s("identifier")])?;
+    let mut around = around.clone();
+    around.push((t.clone(), *node));
+    (around.len() < 16).then_some((tree, around, sock))
+}
+
 fn get_plain<'a>(node: &At<'a>) -> Value<'a> {
     let c = input(node, &["Color", "Base Color"]).map(|s| plain(&s));
     Value::Is(c.unwrap_or([0.8, 0.8, 0.8, 1.0]))
 }
 
 /// Out of a group: the socket of the node around it that `out` stands for.
-fn outside<'a>(around: &Around<'a>, out: &At<'a>) -> Option<(Tree<'a>, Around<'a>, At<'a>)> {
+pub fn outside<'a>(around: &Around<'a>, out: &At<'a>) -> Option<(Tree<'a>, Around<'a>, At<'a>)> {
     let mut around = around.clone();
     let (tree, node) = around.pop()?;
     let sock = input(&node, &[&out.s("identifier")])?;
     Some((tree, around, sock))
+}
+
+/// Whether what is half solid blends, or is cut out where it is less than half.
+pub fn blends(m: &At) -> bool {
+    match m.has("surface_render_method") {
+        true => m.n("surface_render_method") == 1,
+        false => m.n("blend_method") == 5,
+    }
 }
 
 /// The colour of a glowing body, its brightest part 1.
@@ -760,6 +772,33 @@ fn ramp(band: &At, x: f64) -> [f64; 4] {
     }
 }
 
+/// What patterns ask for while they are painted.
+struct Near<'n, 'a, 'l> {
+    materials: &'n mut Materials<'a, 'l>,
+    doc: &'n mut Document,
+    seen: &'n dyn Fn(&At) -> DMat4,
+}
+
+impl Around3 for Near<'_, '_, '_> {
+    fn pixels(&mut self, space: &str, at: &At) -> Option<Arc<Pixels>> {
+        if let Some(p) = self.materials.pixels.get(&at.id()) {
+            return p.clone();
+        }
+        let png = self.materials.bytes(self.doc, at);
+        // Colours are stored for the screen, other things as they are.
+        let data = !matches!(space, "" | "sRGB") && !space.starts_with("sRGB");
+        let made = png
+            .and_then(|b| Pixels::new(&b, data, at.n("alpha_mode")))
+            .map(Arc::new);
+        self.materials.pixels.insert(at.id(), made.clone());
+        made
+    }
+
+    fn seen(&self, of: &At) -> DMat4 {
+        (self.seen)(of)
+    }
+}
+
 impl<'a, 'l> Materials<'a, 'l> {
     pub fn new(load: Loader<'l>) -> Self {
         Materials {
@@ -769,6 +808,10 @@ impl<'a, 'l> Materials<'a, 'l> {
             stored: HashMap::new(),
             colored: BTreeSet::new(),
             from: Vec::new(),
+            lost: HashMap::new(),
+            painted: 0,
+            done: BTreeSet::new(),
+            pixels: HashMap::new(),
         }
     }
 
@@ -784,8 +827,57 @@ impl<'a, 'l> Materials<'a, 'l> {
         doc.materials.len() - 1
     }
 
+    /// The material painted onto a mesh: its number, and where the corners of the faces lie in
+    /// its pictures, if it has any.
+    pub fn paint(
+        &mut self,
+        doc: &mut Document,
+        m: usize,
+        g: &Ground,
+        seen: &dyn Fn(&At) -> DMat4,
+        version: u32,
+    ) -> (usize, Option<Vec<Vec<[f32; 2]>>>) {
+        let (from, as_read) = (self.from[m], doc.materials[m].clone());
+        // Many at once get by with less each.
+        let size = [1024, 512, 256][(self.painted / 24).min(2)];
+        let mut near = Near {
+            materials: self,
+            doc,
+            seen,
+        };
+        let made = paint::paint(&from, &as_read, g, &mut near, version, size);
+        let name = as_read.name.clone().unwrap_or_default();
+        let Some(made) = made else {
+            for n in self.lost.get(&m).into_iter().flatten() {
+                doc.warnings.push(format!("material '{name}': {n}"));
+            }
+            return (m, None);
+        };
+        self.painted += usize::from(made.uvs.is_some());
+        let mut material = made.material;
+        for (_, i) in &mut material.textures {
+            *i += doc.images.len();
+        }
+        doc.images.extend(made.images);
+        for n in made.notes {
+            let n = format!("material '{name}': {n}");
+            if !doc.warnings.contains(&n) {
+                doc.warnings.push(n);
+            }
+        }
+        // The first takes the place of what was read, others have one of their own.
+        if self.done.insert(m) || made.uvs.is_none() {
+            doc.materials[m] = material;
+            return (m, made.uvs);
+        }
+        material.name = Some(format!("{name}_{}", g.name));
+        doc.materials.push(material);
+        self.from.push(from);
+        (doc.materials.len() - 1, made.uvs)
+    }
+
     /// The bytes of a picture as PNG.
-    fn bytes(&mut self, doc: &mut Document, i: &At<'a>) -> Option<Vec<u8>> {
+    fn bytes(&mut self, doc: &mut Document, i: &At) -> Option<Vec<u8>> {
         if let Some(b) = self.images.get(&i.id()) {
             return b.clone();
         }
@@ -843,6 +935,7 @@ impl<'a, 'l> Materials<'a, 'l> {
         let name = m.name();
         let mut r = Reader {
             notes: BTreeSet::new(),
+            lost: BTreeSet::new(),
             colored: false,
             marker: std::marker::PhantomData,
         };
@@ -859,13 +952,10 @@ impl<'a, 'l> Materials<'a, 'l> {
             },
             Some(t) => {
                 let t = Tree::new(&t);
-                let ends = t
-                    .nodes
-                    .iter()
-                    .filter(|n| n.s("idname") == "ShaderNodeOutputMaterial");
-                // Of several outputs the one that is on.
-                let end = ends.max_by_key(|n| n.n("flag") & 64);
-                let volume = end.and_then(|e| t.links.get(&input(e, &["Volume"])?.id()));
+                let end = t.end();
+                let volume = end
+                    .as_ref()
+                    .and_then(|e| t.links.get(&input(e, &["Volume"])?.id()));
                 if let Some((v, _)) = volume {
                     let kind = v.s("idname");
                     if kind == "ShaderNodeVolumeAbsorption" {
@@ -878,7 +968,7 @@ impl<'a, 'l> Materials<'a, 'l> {
                         r.note("smoke or fog inside it was left out");
                     }
                 }
-                match end.and_then(|e| input(e, &["Surface"])) {
+                match end.and_then(|e| input(&e, &["Surface"])) {
                     Some(s) => r.shader(&t, &Vec::new(), &s, 0),
                     None => Look::default(),
                 }
@@ -889,6 +979,9 @@ impl<'a, 'l> Materials<'a, 'l> {
             self.colored.insert(at);
         }
         let made = self.build(doc, m, &name, look, &mut r);
+        if !r.lost.is_empty() {
+            self.lost.insert(at, r.lost);
+        }
         for n in r.notes {
             doc.warnings.push(format!("material '{name}': {n}"));
         }
@@ -911,7 +1004,7 @@ impl<'a, 'l> Materials<'a, 'l> {
         let mut lies = |p: &Picture, r: &mut Reader| match place {
             None => place = Some(p.place),
             Some(q) if q != p.place => {
-                r.note("its pictures lie in different ways; the first way is used for all")
+                r.lose("its pictures lie in different ways; the first way is used for all")
             }
             _ => {}
         };
@@ -923,7 +1016,7 @@ impl<'a, 'l> Materials<'a, 'l> {
             Value::Points(c) => base = *c,
             Value::Picture(p) => {
                 if p.channel.is_some() || p.inverted {
-                    r.note("one channel of a picture, or its opposite, as a colour was read as the picture");
+                    r.lose("one channel of a picture, or its opposite, as a colour was read as the picture");
                 }
                 if let Some(i) = self.whole(doc, &p.image) {
                     textures.push(("base_color".into(), i));
@@ -939,10 +1032,7 @@ impl<'a, 'l> Materials<'a, 'l> {
             Value::Is(c) => solid = c[0].clamp(0.0, 1.0),
             Value::Points(_) => {}
             Value::Picture(p) => {
-                blend = match m.has("surface_render_method") {
-                    true => m.n("surface_render_method") == 1,
-                    false => m.n("blend_method") == 5,
-                };
+                blend = blends(m);
                 blend &= p.above.is_none();
                 cutoff = (!blend).then_some(p.above.unwrap_or(0.5).clamp(0.0, 1.0));
                 if blend {
@@ -962,7 +1052,7 @@ impl<'a, 'l> Materials<'a, 'l> {
                         textures.push(("base_color".into(), i));
                     }
                     if p.inverted {
-                        r.note("a mask that is meant the other way round was read as it is");
+                        r.lose("a mask that is meant the other way round was read as it is");
                     }
                 }
             }

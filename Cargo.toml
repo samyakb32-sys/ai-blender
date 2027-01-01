@@ -79,6 +79,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.engine3d-geometry]
 opt-level = 2
+[profile.dev.package.engine3d-import]
+opt-level = 2
 [profile.dev.package.engine3d-tracking]
 opt-level = 2
 [profile.dev.package.engine3d-sound]

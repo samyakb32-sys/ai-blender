@@ -1,0 +1,2 @@
+{"version":1,"scene":"weave","ops":[{"op":"scene.import","path":"weave.blend","lights_and_cameras":true},{"op":"render.settings","hdri":{"color":[0.225,0.26,0.3]},"exposure_ev100":9.15,"tonemap":"agx","camera":"Camera","size":[900,600],"quality":"high"}],"outputs":[{"kind":"render","path":"weave"},{"kind":"export","path":"weave.glb","format":"glb"}]}
+{"version":1,"scene":"weave","ops":[{"op":"node.update","id":"Bowl","colour":"blue"}]}

@@ -4,6 +4,7 @@
 //! read by the names of their fields. What it does not hold is what comes of modifiers,
 //! constraints and curves: those are worked out here with this engine's tools.
 
+mod chaos;
 mod curve;
 mod file;
 mod form;
@@ -11,15 +12,19 @@ mod material;
 mod mesh;
 mod modify;
 mod motion;
+mod paint;
+mod pattern;
 mod pose;
 
 use crate::document::*;
 use crate::gltf::Loader;
+use engine3d_geometry::Mesh;
 use file::{At, File};
 use glam::{DMat4, DQuat, DVec3};
 use material::Materials;
 use mesh::Body;
 use motion::Curves;
+use paint::Ground;
 use pose::{Rig, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -666,7 +671,17 @@ impl<'a> Reader<'a, '_> {
         for w in warn {
             self.note(&o.name(), &format!(": {w}"));
         }
-        made
+        made.map(|mut body| {
+            let slots = self.slots(o);
+            let mut doc = std::mem::take(&mut self.doc);
+            let all = slots.iter().flatten();
+            let used: Vec<usize> = all.map(|m| self.materials.take(&mut doc, m)).collect();
+            self.doc = doc;
+            if used.iter().any(|m| self.materials.lost.contains_key(m)) {
+                body.remember();
+            }
+            body
+        })
     }
 
     /// A mesh after its modifiers.
@@ -758,6 +773,16 @@ impl<'a> Reader<'a, '_> {
             *areas.entry(m).or_default() += area(&mesh, i);
             mesh.faces[i].tag = m.map(|m| m.to_string());
         }
+        if areas
+            .keys()
+            .flatten()
+            .any(|m| self.materials.lost.contains_key(m))
+        {
+            self.paint(o, &mut mesh, &mut areas, (body.within, body.around));
+        }
+        if body.within {
+            mesh.colors.clear();
+        }
         // What there is most of is the material of the whole.
         let main = areas
             .iter()
@@ -813,6 +838,62 @@ impl<'a> Reader<'a, '_> {
             shapes: body.shape_names,
             times: body.shape_times,
         })
+    }
+
+    /// Materials whose nodes make patterns are painted onto the mesh.
+    fn paint(
+        &mut self,
+        o: &At<'a>,
+        mesh: &mut Mesh,
+        areas: &mut BTreeMap<Option<usize>, f64>,
+        (kept, [low, size]): (bool, [[f64; 3]; 2]),
+    ) {
+        let within = |i: usize| -> DVec3 {
+            if let Some(c) = mesh.colors.get(i).filter(|_| kept) {
+                return DVec3::from_array(c.map(f64::from));
+            }
+            let p = mesh.positions[i];
+            DVec3::from_array([0, 1, 2].map(|k| (p[k] - low[k]) / size[k].max(1e-9)))
+        };
+        let within: Vec<DVec3> = (0..mesh.positions.len()).map(within).collect();
+        if kept {
+            mesh.colors.clear();
+        }
+        let first = self.stage.first;
+        let lost: Vec<usize> = areas.keys().flatten().copied().collect();
+        let lost = lost
+            .into_iter()
+            .filter(|m| self.materials.lost.contains_key(m));
+        for m in lost.collect::<Vec<_>>() {
+            let tag = Some(m.to_string());
+            let all = mesh.faces.iter().enumerate();
+            let ground = Ground {
+                faces: all.filter(|f| f.1.tag == tag).map(|f| f.0).collect(),
+                within: within.clone(),
+                world: self.stage.world(o, first),
+                name: o.name(),
+                mesh,
+            };
+            let mut doc = std::mem::take(&mut self.doc);
+            let stage = &self.stage;
+            let seen = |of: &At| stage.world(of, first);
+            let (now, uvs) = self
+                .materials
+                .paint(&mut doc, m, &ground, &seen, self.file.version);
+            self.doc = doc;
+            let faces = ground.faces;
+            for (k, f) in faces.iter().enumerate() {
+                let f = &mut mesh.faces[*f];
+                f.tag = Some(now.to_string());
+                if let Some(uvs) = &uvs {
+                    f.uvs.clone_from(&uvs[k]);
+                }
+            }
+            if now != m {
+                let area = areas.remove(&Some(m)).unwrap_or_default();
+                areas.insert(Some(now), area);
+            }
+        }
     }
 
     /// Shapes that come and go.

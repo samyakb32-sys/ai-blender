@@ -302,6 +302,12 @@ impl Texels {
         out
     }
 
+    /// The triangle a texel shows, and how much of each of its corners.
+    pub fn shares(&self, i: usize) -> Option<(u32, [f32; 3])> {
+        let (t, u, v) = self.at[i];
+        (t != NONE).then_some((t, [1.0 - u - v, u, v]))
+    }
+
     /// The mesh as it is drawn.
     pub fn draw(&self) -> &DrawMesh {
         &self.draw

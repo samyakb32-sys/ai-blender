@@ -42,6 +42,10 @@ pub struct Body {
     pub wires: Vec<Edge>,
     /// Set by a modifier: everything shaded smooth up to so many degrees.
     pub smooth_by: Option<f64>,
+    /// The colours are where the points were, 0 to 1 within the box around them all.
+    pub within: bool,
+    /// That box: its lowest corner and its size.
+    pub around: [[f64; 3]; 2],
 }
 
 pub fn tag(material: i64, smooth: bool) -> String {
@@ -409,6 +413,25 @@ fn read_shapes(m: &At, body: &mut Body) {
 
 impl Body {
     /// The mesh with its tags turned into the angle up to which it is shaded smooth.
+    /// Notes where the points are, for materials that go by it, as colours: those stay with the
+    /// points whatever modifiers do.
+    pub fn remember(&mut self) {
+        let all = || self.mesh.positions.iter().map(|p| DVec3::from_array(*p));
+        let low = all().fold(DVec3::INFINITY, DVec3::min);
+        let size = all().fold(DVec3::NEG_INFINITY, DVec3::max) - low;
+        if !size.is_finite() {
+            return;
+        }
+        self.around = [low.to_array(), size.to_array()];
+        if self.mesh.colors.is_empty() {
+            self.within = true;
+            let size = size.max(DVec3::splat(1e-9));
+            self.mesh.colors = all()
+                .map(|p| ((p - low) / size).as_vec3().to_array())
+                .collect();
+        }
+    }
+
     pub fn shaded(&mut self) {
         let of = |f: &Face| read_tag(f.tag.as_deref()).1;
         if let Some(d) = self.smooth_by {

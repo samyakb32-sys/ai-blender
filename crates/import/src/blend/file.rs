@@ -33,6 +33,8 @@ struct Struct {
 }
 
 pub struct File {
+    /// 402 for 4.2.
+    pub version: u32,
     bytes: Vec<u8>,
     big: bool,
     /// Bytes of a pointer.
@@ -174,20 +176,21 @@ impl File {
         let digits = |r: std::ops::Range<usize>| -> Option<u32> {
             std::str::from_utf8(&bytes[r]).ok()?.parse().ok()
         };
-        let (start, wide, big, known) = if long {
+        let (start, wide, big, version) = if long {
             let head = digits(7..9).unwrap_or(17) as usize;
             if digits(10..12) != Some(1) {
                 return Err("its layout is newer than this reader".into());
             }
-            (head, 8, bytes[12] == b'V', digits(13..17).is_some())
+            (head, 8, bytes[12] == b'V', digits(13..17))
         } else {
             let wide = if bytes[7] == b'_' { 4 } else { 8 };
-            (12, wide, bytes[8] == b'V', digits(9..12).is_some())
+            (12, wide, bytes[8] == b'V', digits(9..12))
         };
-        if !known {
+        let Some(version) = version else {
             return Err("its version cannot be read".into());
-        }
+        };
         let mut file = File {
+            version,
             bytes,
             big,
             wide,

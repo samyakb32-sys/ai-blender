@@ -3289,11 +3289,21 @@ all inside.
 ![The same file in Blender and here: a waving flag, a vase in a cage, a train on a curve, a star laid onto a ball, a leaning plant](docs/images/bent.jpg)
 *`examples/bent.jsonl`: `bent.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below), at the same moment*
 
+- Materials made of nodes look as they do in Blender: noise (also as Musgrave), Voronoi, waves, bricks, checks, gradients
+  and white noise in 1 to 4 dimensions, pictures laid on flat or from the sides, ramps, curves, mixes, maths, groups, bumps and
+  normal maps. Each is painted onto the mesh that wears it, as pictures of 256 to 2048 dots a side, so that it also
+  goes along into files and web pages (`examples/weave.jsonl`). 145 materials are compared with Blender 4.0.2 and 5.3.1 point by point.
+  Not read: Magic and Gabor textures (one value, with a warning). What depends on the angle of view is taken from the front,
+  patterns that change over time stand still, and displacement shows as bumps.
+
+![Bricks, boards, marble, glaze, rust and a planet made of nodes alone, in Blender and here](docs/images/weave.jpg)
+*`examples/weave.jsonl`: `weave.blend`, which holds no picture at all, rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below)*
+
 - Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
   Follow Path constraints, at the speed of the file. Only what the objects play now is read.
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
   and tone mapping. In a picture they belong to the render here, not to the scene.
-- Not read, with a warning: node patterns of materials (one colour instead) and of geometry, hair and particles, NURBS
+- Not read, with a warning: geometry nodes, hair and particles, NURBS
   surfaces, metaballs, grease pencil, drivers, inverse kinematics (bake it in Blender first; a still pose is right), linked files, physics.
 - Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
   frames are where Blender's own evaluation has them. Letters have another font, in the same place
