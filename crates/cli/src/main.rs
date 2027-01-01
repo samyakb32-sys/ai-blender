@@ -32,7 +32,7 @@
 use engine3d_render_wgpu::GpuRenderer;
 use engine3d_runtime::{Config, Runtime};
 use serde_json::{json, Value};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ const USAGE: &str = "usage:
   engine3d apply [FILE|-] [--out DIR] [--assets DIR] [--log FILE] [--no-gpu] [--brief]
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
   engine3d mcp [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
-  engine3d studio [FILE ..] [--out DIR] [--assets DIR] [--no-gpu] [--port N]    see the scene and change it, in the browser
+  engine3d studio [FILE ..] [--out DIR] [--assets DIR] [--no-gpu] [--port N] [--no-open]    see the scene and change it, in the browser
   engine3d schema [OP | --write DIR]    all of it, or one operation or output with its fields: schema mesh.box, schema render
   engine3d replay LOG
   engine3d gpu
@@ -59,8 +59,12 @@ struct Args {
     gpu: bool,
     brief: bool,
     studio: bool,
-    port: u16,
+    port: Option<u16>,
+    open: bool,
 }
+
+/// Where the studio is found unless told otherwise.
+const PORT: u16 = 7333;
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -72,7 +76,8 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         gpu: true,
         brief: false,
         studio: false,
-        port: 7333,
+        port: None,
+        open: true,
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -89,10 +94,11 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--no-gpu" => a.gpu = false,
             "--brief" => a.brief = true,
             "--studio" => a.studio = true,
+            "--no-open" => a.open = false,
             "--port" => {
                 let n = value("--port")?;
                 let n = n.to_str().and_then(|n| n.parse().ok());
-                a.port = n.ok_or("--port needs a number from 0 to 65535")?;
+                a.port = Some(n.ok_or("--port needs a number from 0 to 65535")?);
             }
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => a.positional.push(arg.clone()),
@@ -103,12 +109,41 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
 
 /// The runtime, with a window onto it if asked for. Standard output belongs to the answers.
 fn shared(args: Args) -> Result<Arc<Runtime>, String> {
+    shared_at(args).map(|(rt, _)| rt)
+}
+
+/// The same with the address of the window.
+fn shared_at(args: Args) -> Result<(Arc<Runtime>, Option<String>), String> {
     let rt = Arc::new(runtime(args.out, args.assets, args.gpu));
-    if args.studio {
-        let at = studio::start(Arc::clone(&rt), args.port)?;
-        eprintln!("studio: {at}");
+    if !args.studio {
+        return Ok((rt, None));
     }
-    Ok(rt)
+    let at = match args.port {
+        Some(port) => studio::start(Arc::clone(&rt), port),
+        // Where nobody asked for a port, a second agent at work is no reason to fail.
+        None => studio::start(Arc::clone(&rt), PORT).or_else(|_| studio::start(Arc::clone(&rt), 0)),
+    }?;
+    eprintln!("studio: {at}");
+    Ok((rt, Some(at)))
+}
+
+/// Opens a page in the browser of this computer, if it has one.
+fn browse(at: &str) {
+    let (program, before): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("cmd", &["/C", "start", ""])
+    } else {
+        ("xdg-open", &[])
+    };
+    let quiet = std::process::Stdio::null;
+    let _ = std::process::Command::new(program)
+        .args(before)
+        .arg(at)
+        .stdin(quiet())
+        .stdout(quiet())
+        .stderr(quiet())
+        .spawn();
 }
 
 fn cmd_studio(args: Args) -> Result<bool, String> {
@@ -117,13 +152,17 @@ fn cmd_studio(args: Args) -> Result<bool, String> {
         .map(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")))
         .collect();
     let files = files?;
-    let rt = shared(Args {
+    let open = args.open && std::io::stderr().is_terminal();
+    let (rt, at) = shared_at(Args {
         out: args.out.or_else(|| here.clone()),
         assets: args.assets.or(here),
         studio: true,
         ..args
     })?;
     eprintln!("Open it in a browser. Ctrl+C ends it; save the scene there first.");
+    if let (true, Some(at)) = (open, at) {
+        browse(&at);
+    }
     for req in files.iter().flat_map(|t| requests(t)) {
         // The first line of a log or of a saved recipe only tells what it is.
         if req.starts_with("{\"engine3d_log\"") {
@@ -181,8 +220,9 @@ fn main() -> ExitCode {
     let result = match cmd.as_str() {
         "apply" => cmd_apply(args),
         "serve" => cmd_serve(args),
-        "mcp" => shared(args).and_then(|rt| {
+        "mcp" => shared_at(args).and_then(|(rt, at)| {
             engine3d_mcp::McpServer::new(rt)
+                .with_studio(at)
                 .serve(std::io::stdin().lock(), std::io::stdout().lock())
                 .map(|_| true)
                 .map_err(|e| e.to_string())

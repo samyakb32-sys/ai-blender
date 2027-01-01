@@ -51,6 +51,8 @@ pub struct McpServer {
     rt: Arc<Runtime>,
     /// Negotiated protocol revision (the newest until `initialize`).
     version: Mutex<&'static str>,
+    /// Where a person can watch, if anywhere.
+    studio: Option<String>,
 }
 
 impl McpServer {
@@ -59,7 +61,14 @@ impl McpServer {
         Self {
             rt: rt.into(),
             version: Mutex::new(PROTOCOL_VERSIONS[0]),
+            studio: None,
         }
+    }
+
+    /// Lets the agent know the address of the window its user can watch and change the scene in.
+    pub fn with_studio(mut self, address: Option<String>) -> Self {
+        self.studio = address;
+        self
     }
 
     /// Whether results carry `structuredContent` (the client speaks 2025-06-18 or later).
@@ -148,7 +157,14 @@ impl McpServer {
             "protocolVersion": version,
             "capabilities": {"tools": {}, "resources": {}},
             "serverInfo": {"name": "engine3d", "version": engine3d_runtime::ENGINE_VERSION},
-            "instructions": INSTRUCTIONS,
+            "instructions": match &self.studio {
+                Some(at) => format!(
+                    "{INSTRUCTIONS}\n\nThe user can watch the scene live and change it at {at}: give them \
+                     that address once, when there is something to see. They may have changed the \
+                     scene since your last call."
+                ),
+                None => INSTRUCTIONS.to_owned(),
+            },
         })
     }
 

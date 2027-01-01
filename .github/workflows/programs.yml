@@ -1,0 +1,95 @@
+# The program ready to run, for Windows, macOS and Linux.
+#
+# A tag such as v0.1.0 makes a draft release with all of them. Nobody sees it until the owner
+# presses "Publish release". Started by hand, or when what it builds from changes, it only builds
+# and keeps the files with the run.
+name: programs
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths: [".github/workflows/programs.yml", "Cargo.lock"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: programs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, on: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, on: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, on: macos-15 }
+          - { target: x86_64-apple-darwin, on: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, on: windows-2022 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+      - name: Build
+        run: cargo build --release --locked -p engine3d-cli
+      - name: Try it
+        run: |
+          exe=target/release/engine3d
+          "$exe" --version
+          "$exe" apply docs/design/turntable.json --out tried --no-gpu --brief | head -c 600
+          cargo test --release --locked -p engine3d-cli
+      - name: Pack
+        run: |
+          name=engine3d-${{ matrix.target }}
+          mkdir -p "pack/$name"
+          cp LICENSE-APACHE LICENSE-MIT docs/GETTING_STARTED.md "pack/$name/"
+          python3 scripts/licences.py ${{ matrix.target }} > "pack/$name/THIRD_PARTY_LICENCES.txt" ||
+            python scripts/licences.py ${{ matrix.target }} > "pack/$name/THIRD_PARTY_LICENCES.txt"
+          cd pack
+          if [ "${{ runner.os }}" = Windows ]; then
+            cp ../target/release/engine3d.exe "$name/"
+            7z a -bd "$name.zip" "$name" > /dev/null
+            sha256sum "$name.zip" > "$name.zip.sha256"
+          else
+            cp ../target/release/engine3d "$name/"
+            strip "$name/engine3d" || true
+            if [ "${{ runner.os }}" = macOS ]; then codesign --force --sign - "$name/engine3d"; fi
+            tar czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine3d-${{ matrix.target }}
+          path: |
+            pack/*.zip*
+            pack/*.tar.gz*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft --title "engine3d $TAG" --generate-notes

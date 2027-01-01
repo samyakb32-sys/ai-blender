@@ -18,9 +18,12 @@ impl Drop for Studio {
 
 impl Studio {
     fn open(args: &[&str]) -> Self {
+        Self::open_plain(&[args, &["--port", "0", "--no-gpu"]].concat())
+    }
+
+    fn open_plain(args: &[&str]) -> Self {
         let mut run = Command::new(env!("CARGO_BIN_EXE_engine3d"))
             .args(args)
-            .args(["--port", "0", "--no-gpu"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -141,4 +144,23 @@ fn the_window_shows_what_an_agent_does() {
     let person =
         r#"{"version":1,"scene":"s","ops":[{"op":"node.update","id":"crate","visible":false}]}"#;
     assert!(s.apply(person).1.contains(r#""revision":2"#));
+}
+
+/// An agent is told where its user can watch; a second agent gets a window of its own.
+#[test]
+fn agents_know_the_address_of_their_window() {
+    let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+    let mut all = Vec::new();
+    for _ in 0..2 {
+        let mut s = Studio::open_plain(&["mcp", "--studio", "--no-gpu"]);
+        let mut to = s.run.stdin.take().unwrap();
+        let mut line = String::new();
+        writeln!(to, "{hello}").unwrap();
+        BufReader::new(s.run.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains(&format!("http://{}/", s.at)), "{line}");
+        all.push((s, to));
+    }
+    assert_ne!(all[0].0.at, all[1].0.at);
 }

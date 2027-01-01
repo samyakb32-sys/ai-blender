@@ -24,6 +24,8 @@ the same runtime, so one transaction gives the same scene hash through each.
 | 5 | Keyframes, rigid rigs, skins, animated GLB | **Done**: exit test in `crates/render-wgpu/tests/stage5.rs` |
 | 6 | PyO3, MCP, Blender bridge | **Done**: exit tests in `crates/mcp/tests/framing.rs` and `crates/python/tests/test_stage6_same_hash.py`; bridge tests in `bridge/blender/tests` |
 
+New here? [First steps](docs/GETTING_STARTED.md): get the program, look at it, and let an AI build with it.
+
 ## Build and run
 
 ```bash
@@ -65,7 +67,7 @@ on the first render, so requests without a render output never touch the GPU.
 target/release/engine3d studio examples/cafe.jsonl --out out/
 ```
 
-This prints an address, `http://127.0.0.1:7333/`; open it in a browser. Of a file only the
+This prints an address, `http://127.0.0.1:7333/`, and opens it in your browser. Of a file only the
 operations are done, not its renders and exports. Without one the scene starts empty.
 
 - **To watch an agent work**, add `--studio` to `engine3d mcp` or `engine3d serve`. Everything it
@@ -88,8 +90,10 @@ The picture in the middle is a quick one drawn by the browser (WebGL 2), as in t
 as in GLB. Moving, hiding and recolouring show at once. Other changes make the view anew: about 4 s for the park above and 16 s for a city of 5,500 parts, on 4 cores without a graphics card. Meshes are not
 edited point by point there, and keys are set by command.
 
-The server answers only to this machine, and refuses requests that another web page in the same
-browser makes. `--port N` takes another port, `--port 0` any free one.
+An agent on `mcp --studio` is told the address, so it can pass it on. The server answers only to this machine, and refuses requests that another web page in the same
+browser makes. `--port N` takes another port, `--port 0`
+any free one; where 7333 is taken and no port was given, a free one is used. `studio` opens the browser by itself
+when started from a terminal (`--no-open`: not).
 
 ## Rendering
 
