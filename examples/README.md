@@ -25,6 +25,7 @@ is printed per request.
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
 | `lightning.jsonl` | A thunderstorm over a barn at night with one `lightning.create`; sparks between two copper balls as a GIF, flickering by themselves; one rejected request |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; a house, a loaf and a word reshaped by a soft cage (`lattice`); handles, tunnels and a neck grown with `bridge`; one rejected request; a house, a street lamp and a car bent whole with `node.deform` |
+| `retopo.jsonl` | A clay cat as a scan of uneven triangles gets a new skin of even four-sided faces (`quads`), beside the old one, and goes into a .blend; a dragon gets one too and still walks; a third request that asks for three faces is refused |
 | `cuts.jsonl` | `mesh.modify` with a plane, a hand and a path: a ball cut open, letters round an arch, a bird pulled out of a ball, a bar along a coil; a cut that leaves nothing is rejected |
 | `formulas.jsonl` | `mesh.formula`: a lattice ball, a coloured knot, a sea shell, ripples and drops that melt together, and 300 cubes that move by `node.pattern` with `"kind":"formula"`; a solid that is nowhere is rejected |
 | `animate.jsonl` | `value.animate`: evening falls, windows light up and a porch lamp flickers on; a candle wavers while four balls move with four easings; a light has no `brightness` |

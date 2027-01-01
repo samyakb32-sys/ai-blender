@@ -146,6 +146,7 @@ START = [
     {"op": "lightning.create", "id": "zap", "from": [0, 9, 0], "to": [1, 0, 0], "strikes": [3, 20], "forks": 4, "jag": 0.6},
     {"op": "mesh.modify", "id": "m_bri", "source": "m_b", "steps": [{"kind": "bridge", "between": ["top", {"where": "n.y < -0.9"}], "path": [[2, 1, 0]]}, {"kind": "bridge", "between": [{"at": [0.5, 0.2, 0], "radius": 0.1}, {"at": [0.5, -0.2, 0], "radius": 0.1}], "soft": 0.02, "middle": 0.8, "bow": 1.5}]},
     {"op": "mesh.modify", "id": "m_lat", "source": "m_b", "steps": [{"kind": "lattice", "grid": [3, 2, 4], "moves": [{"at": [1, None, 3], "by": [0, 0.3, 0]}, {"at": [None, 1, None], "scale": [0.5, 1, 1.5]}]}]},
+    {"op": "mesh.modify", "id": "m_quads", "source": "m_b", "steps": [{"kind": "quads", "faces": 120, "crease_deg": 30, "symmetric": "x"}, {"kind": "smooth"}]},
     {"op": "mesh.unwrap", "id": "m_v", "source": "m_b"},
     {"op": "mesh.unwrap", "id": "m_i", "source": "m_b", "islands": True, "seams": {"parallel": "y"}, "angle_deg": 50, "stretch": 1.2},
     {"op": "mesh.box", "id": "spare"},

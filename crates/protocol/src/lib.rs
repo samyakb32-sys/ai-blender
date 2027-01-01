@@ -1745,6 +1745,21 @@ pub enum ModifyStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<u32>,
     },
+    /// A new skin of four-sided faces only, all about the same size, that run along the form, like
+    /// Blender's Quad Remesh: for sculpts, scans and solids that are to be edited, bent or
+    /// animated. About `faces` of them (default 4000, 50 to 100000). Edges sharper than
+    /// `crease_deg` (default 40), borders and the borders of tags stay where they are. Tags,
+    /// colours, joints and named shapes are kept, textures lost. `symmetric: "x"` makes both
+    /// sides of x = 0 alike, from the one with the larger x.
+    #[serde(alias = "retopo", alias = "quad_remesh", alias = "quadriflow")]
+    Quads {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crease_deg: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        symmetric: Option<Axis>,
+    },
     /// Joins points closer than `distance` (default a millionth of the size).
     Weld {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1792,14 +1807,14 @@ pub struct CageMove {
 
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
 /// mirror, bend, twist, taper, lattice, follow, cut, fill, bridge, pull, brush (sculpting), shell, wire, extrude, delete, tag,
-/// repeat, move, smooth, decimate, remesh, weld, wrap.
+/// repeat, move, smooth, decimate, remesh, quads, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshModify {
     /// The new mesh.
     pub id: String,
     /// The mesh to start from. This or `node`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "mesh", skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// Starts from the mesh this node wears and has it wear the new one. The joints that bend it
     /// (a creature, a person, an animal) and its named shapes (a face) go on working.

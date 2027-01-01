@@ -10,6 +10,7 @@ use engine3d_geometry::cut;
 use engine3d_geometry::expr::{compile, Fault, Program, Setting, Var, BATCH};
 use engine3d_geometry::modify::{self, Deform};
 use engine3d_geometry::path::Course;
+use engine3d_geometry::quads;
 use engine3d_geometry::{Face, Mesh};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
 use glam::{DMat4, DQuat, DVec3};
@@ -870,6 +871,37 @@ impl Stack<'_> {
                     )
                     .with_hint("Use a higher detail.")
                 })?
+            }
+            S::Quads {
+                faces,
+                crease_deg,
+                symmetric,
+            } => {
+                let count = self.whole(&field("faces"), faces.unwrap_or(4000), 50, 100_000)?;
+                let crease = finite(self.cx, &field("crease_deg"), crease_deg.unwrap_or(40.0))?;
+                if !(5.0..=180.0).contains(&crease) {
+                    let text = format!("crease_deg must be 5 to 180, got {crease}");
+                    return Err(self.bad(&field("crease_deg"), text));
+                }
+                slow()?;
+                let none = || self.bad(place, "the mesh has no surface to lay a skin on");
+                let count = count as usize;
+                let Some(axis) = symmetric.map(|a| a.index()) else {
+                    return quads::quads(m, count, crease).ok_or_else(none);
+                };
+                let half = modify::half(m, axis, 0.0, true);
+                let b = m.local_bounds();
+                if half.faces.is_empty() || b.min[axis] > (b.max[axis] - b.min[axis]) * 0.1 {
+                    let text = format!(
+                        "the mesh does not lie on both sides of 0 along that axis: it runs from {} to {}",
+                        b.min[axis], b.max[axis]
+                    );
+                    return Err(self
+                        .bad(&field("symmetric"), text)
+                        .with_hint("Move it there first, or leave symmetric out."));
+                }
+                let half = quads::quads(&half, count.div_ceil(2), crease).ok_or_else(none)?;
+                modify::mirror(&half, axis, 0.0, true)
             }
             S::Weld { distance } => {
                 let d = distance.unwrap_or_else(|| near(m));

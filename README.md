@@ -1955,6 +1955,7 @@ only at those frames, flashing several times within a third of a second as real 
 | `follow` | Lays a mesh along a path, stretched to it or as long as it was |
 | `bend`, `twist`, `taper` | Between `from` and `to`, or all of it. A plain box is cut finely enough by itself |
 | `bridge` | A smooth tube from one place to another, grown together with the mesh: handles, necks, tunnels |
+| `quads` | A new skin of even four-sided faces that follow the form (retopology): for sculpts, scans, cut solids, creatures |
 | `lattice` | A soft cage of points round the mesh: move some and it goes along, smoothly |
 | `shell` | Gives a surface a thickness; makes a closed mesh hollow |
 | `wire` | Only bars along the edges, as one closed solid |
@@ -1989,6 +1990,21 @@ other become a tunnel through the mesh:
 
 ![A jug and a kettlebell with handles, a block with round tunnels and a loop over its edge, a golden dumbbell](docs/images/bridge.jpg)
 *The third scene of `examples/modify.jsonl`: every handle, tunnel and neck is one `bridge` step*
+
+`quads` lays a new skin of `faces` (4000 if not said) even four-sided faces over any mesh, like Blender's Quad Remesh:
+loops run round legs, necks and holes, so a sculpt, a scan or a solid full of cuts can be edited, bent and smoothed
+(`mesh.subdivide`) well. Edges sharper than `crease_deg` (40), borders and the borders of tags stay where they are;
+`"symmetric":"x"` makes both sides alike. Colours painted on the mesh, tags, joints and named shapes carry over, so a
+creature keeps walking; where pictures lay on the old mesh (UVs) is lost: bake or paint afterwards. Files to Blender (`.blend`, `.fbx`, `.obj`,
+`.usda`) keep the four-sided faces.
+
+```json
+{"op":"mesh.modify","id":"tidy","source":"scan","steps":[{"kind":"quads","faces":2600,"symmetric":"x"}]}
+```
+
+![A clay cat as a scan of uneven triangles, and the same cat in even squares that run round legs, neck and tail](docs/images/retopo.jpg)
+*`examples/retopo.jsonl`. On this scan Blender 5.3.1's own QuadriFlow gives corners 8.2° off square on average and
+97.6 % regular points, this step 4.9° and 95.9 %; both take about a second*
 
 `node.deform` does the same to everything below a node together: a bottle with its cap and label, a ready-made
 model, an imported object. It knows `bend`, `twist`, `taper`, `lattice`, `pull`, `move` and `follow`:

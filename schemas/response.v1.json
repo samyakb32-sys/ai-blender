@@ -4573,6 +4573,45 @@
         },
         {
           "additionalProperties": false,
+          "description": "A new skin of four-sided faces only, all about the same size, that run along the form, like\nBlender's Quad Remesh: for sculpts, scans and solids that are to be edited, bent or\nanimated. About `faces` of them (default 4000, 50 to 100000). Edges sharper than\n`crease_deg` (default 40), borders and the borders of tags stay where they are. Tags,\ncolours, joints and named shapes are kept, textures lost. `symmetric: \"x\"` makes both\nsides of x = 0 alike, from the one with the larger x.",
+          "properties": {
+            "crease_deg": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "faces": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "quads",
+              "type": "string"
+            },
+            "symmetric": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Axis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Joins points closer than `distance` (default a millionth of the size).",
           "properties": {
             "distance": {
@@ -6921,7 +6960,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, lattice, follow, cut, fill, bridge, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, lattice, follow, cut, fill, bridge, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, quads, weld, wrap.",
           "properties": {
             "id": {
               "description": "The new mesh.",

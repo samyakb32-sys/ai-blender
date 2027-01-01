@@ -182,10 +182,19 @@ pub(crate) fn slice(m: &mut Mesh, axis: usize, d: f64, near: f64) {
     m.faces = faces;
 }
 
-/// The part of the mesh on one side of a plane, and its mirror image. `positive` keeps the
-/// side with larger coordinates. Points on the plane are shared, faces in it dropped.
-pub fn mirror(m: &Mesh, axis: usize, d: f64, positive: bool) -> Mesh {
-    let near = (size(&m.local_bounds()) * 1e-6).max(1e-9);
+/// The part of the mesh on one side of a plane. `positive` keeps the side with larger
+/// coordinates. Faces in the plane are dropped.
+pub fn half(m: &Mesh, axis: usize, d: f64, positive: bool) -> Mesh {
+    halved(
+        m,
+        axis,
+        d,
+        positive,
+        (size(&m.local_bounds()) * 1e-6).max(1e-9),
+    )
+}
+
+fn halved(m: &Mesh, axis: usize, d: f64, positive: bool, near: f64) -> Mesh {
     let mut out = m.clone();
     slice(&mut out, axis, d, near);
     let sign = if positive { 1.0 } else { -1.0 };
@@ -198,6 +207,16 @@ pub fn mirror(m: &Mesh, axis: usize, d: f64, positive: bool) -> Mesh {
     });
     out.positions = positions;
     compact(&mut out);
+    out
+}
+
+/// The part of the mesh on one side of a plane, and its mirror image. `positive` keeps the
+/// side with larger coordinates. Points on the plane are shared, faces in it dropped.
+pub fn mirror(m: &Mesh, axis: usize, d: f64, positive: bool) -> Mesh {
+    let near = (size(&m.local_bounds()) * 1e-6).max(1e-9);
+    let sign = if positive { 1.0 } else { -1.0 };
+    let off = |p: &[f64; 3]| (p[axis] - d) * sign;
+    let mut out = halved(m, axis, d, positive, near);
     let swap = [("left", "right"), ("bottom", "top"), ("back", "front")][axis];
     let n = out.positions.len();
     let twin: Vec<u32> = (0..n)
@@ -1301,6 +1320,23 @@ impl Skin {
         let n = tris.len();
         grow(&mut tris, 0, n, &mut tree);
         Skin { tris, tree }
+    }
+
+    /// Lines instead of a surface.
+    pub fn of_lines(lines: &[[DVec3; 2]]) -> Skin {
+        let mut tris: Vec<Patch> = lines.iter().map(|[a, b]| ([*a, *b, *b], [0; 3])).collect();
+        let (n, mut tree) = (tris.len(), Vec::new());
+        grow(&mut tris, 0, n, &mut tree);
+        Skin { tris, tree }
+    }
+
+    /// The nearest spot that looks the way `normal` does, or the nearest at all, and its way.
+    pub fn facing(&self, p: DVec3, normal: DVec3) -> Option<(DVec3, DVec3)> {
+        let whole = f64::INFINITY;
+        let found = self.find(p, whole, Some(normal));
+        found
+            .or_else(|| self.find(p, whole, None))
+            .map(|f| (f.0, f.1))
     }
 
     /// The nearest spot within `reach`, and where the surface looks there.
