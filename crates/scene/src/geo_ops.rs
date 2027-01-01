@@ -56,6 +56,8 @@ pub(super) mod hold_ops;
 pub mod land_ops;
 #[path = "liquid_ops.rs"]
 pub(super) mod liquid_ops;
+#[path = "loft_ops.rs"]
+pub(super) mod loft_ops;
 #[path = "make_ops.rs"]
 pub(super) mod make_ops;
 #[path = "modify_ops.rs"]

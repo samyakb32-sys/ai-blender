@@ -194,6 +194,13 @@ pub fn outline(points: &[DVec2], steps: u32) -> Option<Vec<DVec2>> {
         .then(|| c.samples.iter().map(|s| s.p.truncate()).collect())
 }
 
+/// The same for a line with two ends.
+pub(crate) fn outline_open(points: &[DVec2], steps: u32) -> Option<Vec<DVec2>> {
+    let pts: Vec<DVec3> = points.iter().map(|p| p.extend(0.0)).collect();
+    let c = curve(&pts, true, steps, false)?;
+    (!c.closed).then(|| c.samples.iter().map(|s| s.p.truncate()).collect())
+}
+
 fn left(d: DVec2) -> DVec2 {
     DVec2::new(-d.y, d.x)
 }

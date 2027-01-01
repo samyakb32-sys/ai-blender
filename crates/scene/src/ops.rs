@@ -241,6 +241,7 @@ pub fn apply_op_with(
         Op::MeshCushion(o) => geo::shape_ops::mesh_cushion(scene, &cx, o, ch)?,
         Op::MeshLathe(o) => geo::shape_ops::mesh_lathe(scene, &cx, o, ch)?,
         Op::MeshSweep(o) => geo::along_ops::mesh_sweep(scene, &cx, o, ch)?,
+        Op::MeshLoft(o) => geo::loft_ops::mesh_loft(scene, &cx, o, ch)?,
         Op::NodeMove(o) => geo::along_ops::node_move(scene, &cx, o, ch)?,
         Op::MeshTube(o) => geo::shape_ops::mesh_tube(scene, &cx, o, ch)?,
         Op::MeshSubdivide(o) => geo::shape_ops::mesh_subdivide(scene, &cx, o, ch)?,

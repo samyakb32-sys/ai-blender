@@ -29,6 +29,7 @@ pub mod hair;
 pub mod hand;
 pub mod ink;
 pub mod land;
+pub mod loft;
 pub mod modify;
 pub mod noise;
 pub mod onto;

@@ -1773,6 +1773,31 @@ gives the same scene hash. A pile of 1000 mixed boxes, cans and letters over 200
 10 s on this 4-core machine, using one core. The solver is
 [Rapier](https://rapier.rs) (Apache-2.0).
 
+### One surface through several sections
+
+![An open boat, a toy car, a green glass bottle, a clay jug with a handle and a bent steel duct](docs/images/loft.jpg)
+*`examples/loft.jsonl`: every one of these is one `mesh.loft` through four to eight sections; the wheels are not*
+
+```json
+{"op":"mesh.loft","id":"bottle","sections":[
+  {"at":[0,0,0],"size":[0.07,0.05],"round":0.5},
+  {"at":[0,0.15,0],"size":[0.07,0.05],"round":0.5},
+  {"at":[0,0.2,0],"size":0.028},
+  {"at":[0,0.25,0],"size":0.028}]}
+```
+
+- `mesh.loft` lays one smooth skin over cross-sections in their order: hulls, bottles, car bodies, handles, ducts
+  from square to round. It never swings beyond them, so straight parts stay straight. `smooth:false` joins them
+  with straight pieces, `sharp:true` on a section lets an edge go round there.
+- A section is a `size` (one number or `[width, height]`) with `round` from 0, a rectangle, to 1, an ellipse, or
+  an `outline` of points `[right, up]` looking along the way. Outlines with as many points as each other are
+  joined point to point, others by their length. `turn_deg` turns one in its plane.
+- Each section faces along the way; `up` says how it stands. On the way up, outlines are `[x, z]`. Where the
+  way turns back, as from the outside of a jug over the rim and down inside, give `facing:[0,1,0]`.
+- The ends are `flat`, `round` or `open` (`start`, `end`); size 0 makes a tip. `closed:true` makes a ring.
+- `sheet:true` takes outlines as open lines: a hull without a deck, a sail, a slide. `mesh.modify` with `shell`
+  gives it a thickness.
+
 ### Roads, rails and things that drive
 
 ![A red car on a coast road with palms, lamps and a railing, seen from a camera that follows it](docs/images/along.gif)
@@ -3188,7 +3213,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `mesh.sweep`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `mesh.sweep`, `mesh.loft`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

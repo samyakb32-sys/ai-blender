@@ -3439,6 +3439,115 @@
       ],
       "type": "object"
     },
+    "LoftEnd": {
+      "enum": [
+        "flat",
+        "round",
+        "open"
+      ],
+      "type": "string"
+    },
+    "LoftSection": {
+      "additionalProperties": false,
+      "description": "One cross-section: `size` or `outline`.",
+      "properties": {
+        "at": {
+          "description": "Where it stands, in metres.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "facing": {
+          "description": "What this one faces, instead of along the way.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "outline": {
+          "description": "Points `[right, up]` in metres from `at`, looking along the way.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "round": {
+          "description": "With `size`: 1 is an ellipse, the default, 0 a rectangle, between them rounded corners.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sharp": {
+          "description": "Default false. True lets an edge go round here instead of a curve.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoftSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Full width and height (on the way up: along X and Z), or one number for both. 0 makes\na tip, at the first or last section only."
+        },
+        "turn_deg": {
+          "description": "Turns it in its own plane.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "LoftSize": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "Width and height alike, or each."
+    },
     "MarksOn": {
       "enum": [
         "floor",
@@ -5237,6 +5346,125 @@
             "id",
             "outline",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One smooth surface through several cross-sections, in their order: boat hulls, bottles, car\nbodies, shoes, handles, ducts from square to round. The same outline all along: `mesh.sweep`.\nFaces are tagged `side`, `start` and `end`; textures repeat every metre.",
+          "properties": {
+            "closed": {
+              "description": "Default false. True joins the last section with the first: a ring.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LoftEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "facing": {
+              "description": "What all sections face, e.g. `[0,1,0]` for level ones. By default each faces along the\nway from section to section. Needed where the way turns back, as from the outside of a\ncup down into it.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "mesh.loft",
+              "type": "string"
+            },
+            "sections": {
+              "description": "2 to 500 of them.",
+              "items": {
+                "$ref": "#/$defs/LoftSection"
+              },
+              "type": "array"
+            },
+            "sheet": {
+              "description": "Default false. True takes each `outline` as a line with two ends, for a thin surface: a\nsail, an open hull, a slide. `mesh.modify` `shell` gives it a thickness.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "sides": {
+              "description": "Points around, 8..=512, default 48. Outlines that all have as many points as each other\nare joined point to point instead.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "smooth": {
+              "description": "Default true: curves from section to section that never swing beyond them. False joins\nthem with straight pieces.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "smooth_outline": {
+              "description": "Default false. True runs a smooth curve through every `outline`; a point given twice in\na row is a sharp corner.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LoftEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The first end, default `flat`. `round` adds a dome half as deep as the end is wide."
+            },
+            "steps": {
+              "description": "Curve steps between two sections, 1..=64, default 12.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "up": {
+              "description": "What is up for the outlines. Default `[0,1,0]`; `[0,0,1]` where the first section faces\nup or down, so that outlines are `[x, z]` on the way up.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "sections"
           ],
           "type": "object"
         },

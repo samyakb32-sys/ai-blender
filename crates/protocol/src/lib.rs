@@ -72,6 +72,8 @@ pub enum Op {
     MeshTube(MeshTube),
     #[serde(rename = "mesh.sweep")]
     MeshSweep(MeshSweep),
+    #[serde(rename = "mesh.loft")]
+    MeshLoft(MeshLoft),
     #[serde(rename = "node.move")]
     NodeMove(NodeMove),
     #[serde(rename = "motion.formula")]
@@ -285,6 +287,7 @@ impl Op {
             Op::MeshLathe(_) => "mesh.lathe",
             Op::MeshTube(_) => "mesh.tube",
             Op::MeshSweep(_) => "mesh.sweep",
+            Op::MeshLoft(_) => "mesh.loft",
             Op::NodeMove(_) => "node.move",
             Op::MotionFormula(_) => "motion.formula",
             Op::MeshGear(_) => "mesh.gear",
@@ -608,6 +611,96 @@ pub struct MeshSweep {
     /// `[length, gap]` in metres: pieces with gaps between them, as in the middle of a road.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<[f64; 2]>,
+}
+
+/// One smooth surface through several cross-sections, in their order: boat hulls, bottles, car
+/// bodies, shoes, handles, ducts from square to round. The same outline all along: `mesh.sweep`.
+/// Faces are tagged `side`, `start` and `end`; textures repeat every metre.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeshLoft {
+    pub id: String,
+    /// 2 to 500 of them.
+    pub sections: Vec<LoftSection>,
+    /// Default true: curves from section to section that never swing beyond them. False joins
+    /// them with straight pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Curve steps between two sections, 1..=64, default 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Points around, 8..=512, default 48. Outlines that all have as many points as each other
+    /// are joined point to point instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<u32>,
+    /// Default false. True runs a smooth curve through every `outline`; a point given twice in
+    /// a row is a sharp corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_outline: Option<bool>,
+    /// Default false. True joins the last section with the first: a ring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// Default false. True takes each `outline` as a line with two ends, for a thin surface: a
+    /// sail, an open hull, a slide. `mesh.modify` `shell` gives it a thickness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<bool>,
+    /// What all sections face, e.g. `[0,1,0]` for level ones. By default each faces along the
+    /// way from section to section. Needed where the way turns back, as from the outside of a
+    /// cup down into it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing: Option<Vec3>,
+    /// What is up for the outlines. Default `[0,1,0]`; `[0,0,1]` where the first section faces
+    /// up or down, so that outlines are `[x, z]` on the way up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<Vec3>,
+    /// The first end, default `flat`. `round` adds a dome half as deep as the end is wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<LoftEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<LoftEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoftEnd {
+    Flat,
+    Round,
+    Open,
+}
+
+/// Width and height alike, or each.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LoftSize {
+    One(f64),
+    Two([f64; 2]),
+}
+
+/// One cross-section: `size` or `outline`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoftSection {
+    /// Where it stands, in metres.
+    pub at: Vec3,
+    /// Full width and height (on the way up: along X and Z), or one number for both. 0 makes
+    /// a tip, at the first or last section only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<LoftSize>,
+    /// With `size`: 1 is an ellipse, the default, 0 a rectangle, between them rounded corners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<f64>,
+    /// Points `[right, up]` in metres from `at`, looking along the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Vec<[f64; 2]>>,
+    /// Turns it in its own plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_deg: Option<f64>,
+    /// What this one faces, instead of along the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing: Option<Vec3>,
+    /// Default false. True lets an edge go round here instead of a curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharp: Option<bool>,
 }
 
 /// Round a mesh off (Catmull-Clark subdivision, like Blender's modifier) into a new mesh. A
@@ -9565,6 +9658,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.hair" => {
             r##"{"op":"mesh.hair","id":"fur","source":"body","count":30000,"length":"0.04 + 0.03 * noise(p * 5)","comb":[0,-1.5,0],"color":"mix(#3a2110, #b98a55, along)","clump":0.4}"##
         }
+        "mesh.loft" => {
+            r#"{"op":"mesh.loft","id":"bottle","sections":[{"at":[0,0,0],"size":[0.07,0.07],"round":0.4},{"at":[0,0.15,0],"size":[0.07,0.07],"round":0.4},{"at":[0,0.2,0],"size":0.028},{"at":[0,0.25,0],"size":0.028}]}"#
+        }
         "mesh.sweep" => {
             r#"{"op":"mesh.sweep","id":"road","outline":[[-3,-0.1],[3,-0.1],[3,0],[-3,0]],"path":[[0,0,0],[20,0,5],[40,0,0]]}"#
         }
@@ -9750,6 +9846,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "ocean.create" | "water.create" => "mesh.ocean",
         "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"
         | "mesh.wire" | "rope.create" => "mesh.rope",
+        "mesh.skin" | "mesh.bridge" | "mesh.nurbs" | "mesh.hull" | "mesh.sections"
+        | "mesh.bottle" => "mesh.loft",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",

@@ -52,6 +52,7 @@ is printed per request.
 | `scripts.jsonl` | "Hello world" in Hindi as gold letters, eight more Indian scripts, Arabic and Hebrew, and a film with a Hindi title; Chinese without a font is rejected |
 | `trees.jsonl` | An autumn park in the wind with a wood of firs behind it, and all seven kinds of `mesh.tree`; only the leaves of a bare tree are rejected. GIF, GLB |
 | `see_through.jsonl` | A ghost that comes through a wall and fades (`node.fade`), as a GIF; glass, tea and a ruby that colour with depth (`attenuation_color`), a glowing card with soft edges; holes and blending at once are rejected |
+| `loft.jsonl` | An open boat, a toy car, a glass bottle, a jug with an inside and a handle, and a duct from square to round, each through a few cross-sections (`mesh.loft`); a section without size in the middle is rejected |
 | `along.jsonl` | A car on a coast road with a camera behind it and one coming towards it, a toy train on a loop; a picture frame without its own `up` is rejected. GIF, GLB |
 | `grade.jsonl` | The café in black and white, faded, in orange and teal, and in a grade of its own (`grade`); too much contrast is rejected |
 | `cartoon.jsonl` | A woman and a dog walk through a meadow, as a cartoon (GIF), in ink, in pencil and as a poster with thick violet lines (`drawn`); an unknown style is rejected |
