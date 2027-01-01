@@ -1916,6 +1916,18 @@ drifts on top and bursts within seconds, bubbles that rise. It is a second mesh,
 It does not push back on the liquid, and it needs speed: from about 0.6 m/s. A gentle pour into
 a glass has none. At most 80,000 flecks at once, fewer over many frames.
 
+### Lightning and sparks
+
+One command makes a forked bolt, its glow and the light it throws on everything around. With `strikes` it is there
+only at those frames, flashing several times within a third of a second as real lightning does:
+
+```json
+{"op":"lightning.create","id":"bolt","from":[-16,48,-62],"to":[-9,6,-52],"strikes":[20,75]}
+```
+
+![A bolt of lightning behind a tree and a barn with one lit window, under a cloudy night sky with a moon](docs/images/lightning.jpg)
+*The first scene of `examples/lightning.jsonl`; give the picture `glow: true`*
+
 ### Changing whole meshes
 
 ![Six objects made of plain boxes, balls and rings](docs/images/modify.jpg)
@@ -3251,7 +3263,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `mesh.sweep`, `mesh.loft`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `lightning.create`, `node.deform`, `mesh.sweep`, `mesh.loft`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

@@ -596,12 +596,6 @@ fn render(
         ((now + dimmer + night) * 1000.0).round() / 1000.0
     });
     let usual = prep::auto_ev100(&lights, sky.map(|s| prep::dim_sky(s.key)));
-    if !job.only_exposure && ev100 > usual + 4.5 {
-        warnings.push(format!(
-            "the picture is almost black: exposure_ev100 {ev100:.1} is for light far brighter than this; \
-             leave it out, or try about {usual:.1}"
-        ));
-    }
     let exposure = prep::exposure(ev100);
     let around = match (sky, job.preset.as_str()) {
         (Some(sky), _) => sky::Around::Sky(sky),
@@ -1527,6 +1521,12 @@ fn render(
     }
     stats.images = images.len();
     stats.ms = (start.elapsed().as_secs_f64() * 1e6).round() / 1e3;
+    if ev100 > usual + 3.0 && images.first().is_some_and(|i| black(&i.png)) {
+        warnings.push(format!(
+            "the picture is almost black: exposure_ev100 {ev100:.1} is for light far brighter than this; \
+             leave it out, or try about {usual:.1}"
+        ));
+    }
     if behind {
         warnings.push("the focus is behind the camera or closer than its near plane, so everything is blurred".to_owned());
     }
@@ -1549,6 +1549,17 @@ fn render(
         stats,
         warnings,
     })
+}
+
+/// Whether hardly anything can be made out in a picture.
+fn black(png: &[u8]) -> bool {
+    let Ok((_, _, rgba)) = textures::decode_png(png) else {
+        return false;
+    };
+    let seen = rgba
+        .chunks_exact(4)
+        .filter(|p| p[0].max(p[1]).max(p[2]) > 50);
+    seen.count() * 4 < rgba.len() / 100
 }
 
 /// Triangles of one head of hair or lawn that light is traced through.

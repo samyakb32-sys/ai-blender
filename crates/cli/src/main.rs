@@ -446,8 +446,11 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
     let Some(own) = ops.iter().find(named).or(output) else {
         // Names other programs have for it.
         let meant = engine3d_protocol::op_parse_hint(&serde_json::json!({ "op": op }));
-        if meant.starts_with("There is no") || meant.starts_with("Use ") {
-            return Err(meant);
+        let other = meant.strip_prefix(&format!("There is no {op}: use "));
+        if let Some((name, example)) = other.and_then(|o| o.split_once(". ")) {
+            return Err(format!(
+                "no operation '{op}'. Did you mean {name}? {example}"
+            ));
         }
         let names: Vec<&str> = (ops.iter())
             .filter_map(|o| o["properties"]["op"]["const"].as_str())

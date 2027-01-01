@@ -26,6 +26,8 @@ pub(super) mod along_ops;
 pub(super) mod bake_ops;
 #[path = "beast_ops.rs"]
 mod beast_ops;
+#[path = "bolt_ops.rs"]
+pub(super) mod bolt_ops;
 #[path = "break_ops.rs"]
 pub(super) mod break_ops;
 #[path = "city_ops.rs"]

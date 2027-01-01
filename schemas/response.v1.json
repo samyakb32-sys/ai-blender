@@ -12293,6 +12293,120 @@
         },
         {
           "additionalProperties": false,
+          "description": "A bolt of lightning, or a spark: a jagged channel with forks that glows, and the light it\nthrows on everything around. With `strikes` it is there only when it strikes, flashing\nseveral times within 11 frames as real ones do. Makes the node `id` with the mesh `id_mesh`\n(tags `main` and `fork`), the material `id_mat` and the lights `id_light_1` to `_3`. Pictures\ngain by `glow: true`.",
+          "properties": {
+            "color": {
+              "description": "Linear RGB, default a cold blue white.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "forks": {
+              "description": "Side channels, 0 to 60, default 9.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "Where it starts, such as in a cloud.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "glow": {
+              "description": "Times as bright as usual the channel itself looks, default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "jag": {
+              "description": "How crooked it is, 0 to 1, default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "lumens": {
+              "description": "Light it throws around at its brightest, default 150 times its length squared: 54000\nfor 19 m. 0 for none.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "lightning.create",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Of the main channel in metres, default 0.0016 of its length.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "seed": {
+              "description": "Another number, another bolt. Default 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strikes": {
+              "description": "Frames at which it strikes, more than 11 apart. Left out, it stands still, lit.",
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Where it strikes.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A flock of birds, a school of fish, butterflies, bats: each keeps its distance from the next,\ngoes the way the others go and stays with them, turns away before it meets something, leans\ninto turns, beats its wings or its tail and glides. What Blender calls boids. They become\nnodes with keys, so every file format has them.\n\nWhere they go: along `path`, with the node `follow`, or about `at`, in a box `within` if you\ngive one.",
           "properties": {
             "at": {

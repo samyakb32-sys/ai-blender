@@ -110,6 +110,7 @@ run example_hero example examples/hero.jsonl INVALID_VALUE
 run example_water example examples/water.jsonl ""
 run example_floating example examples/floating.jsonl INVALID_VALUE
 run example_soft example examples/soft.jsonl INVALID_VALUE
+run example_lightning example examples/lightning.jsonl INVALID_VALUE
 run example_modify example examples/modify.jsonl INVALID_VALUE
 run example_breaking example examples/breaking.jsonl INVALID_VALUE
 run example_walk example examples/walk.jsonl INVALID_VALUE

@@ -196,6 +196,8 @@ pub enum Op {
     DrawingCreate(DrawingCreate),
     #[serde(rename = "grass.create")]
     GrassCreate(GrassCreate),
+    #[serde(rename = "lightning.create")]
+    LightningCreate(LightningCreate),
     #[serde(rename = "flock.create")]
     FlockCreate(FlockCreate),
     #[serde(rename = "ground.tracks")]
@@ -352,6 +354,7 @@ impl Op {
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
             Op::FlockCreate(_) => "flock.create",
+            Op::LightningCreate(_) => "lightning.create",
             Op::GroundTracks(_) => "ground.tracks",
             Op::ModelCreate(_) => "model.create",
             Op::HouseCreate(_) => "house.create",
@@ -3803,6 +3806,46 @@ pub struct NodeDeform {
     /// As in `mesh.modify`, of these kinds: `bend`, `twist`, `taper`, `lattice`, `pull`, `move`,
     /// `follow`. Ends and cages are measured on all parts together.
     pub steps: Vec<ModifyStep>,
+}
+
+/// A bolt of lightning, or a spark: a jagged channel with forks that glows, and the light it
+/// throws on everything around. With `strikes` it is there only when it strikes, flashing
+/// several times within 11 frames as real ones do. Makes the node `id` with the mesh `id_mesh`
+/// (tags `main` and `fork`), the material `id_mat` and the lights `id_light_1` to `_3`. Pictures
+/// gain by `glow: true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightningCreate {
+    pub id: String,
+    /// Where it starts, such as in a cloud.
+    pub from: Vec3,
+    /// Where it strikes.
+    pub to: Vec3,
+    /// Frames at which it strikes, more than 11 apart. Left out, it stands still, lit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikes: Option<Vec<i64>>,
+    /// Side channels, 0 to 60, default 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forks: Option<u32>,
+    /// How crooked it is, 0 to 1, default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jag: Option<f64>,
+    /// Of the main channel in metres, default 0.0016 of its length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// Linear RGB, default a cold blue white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
+    /// Times as bright as usual the channel itself looks, default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<f64>,
+    /// Light it throws around at its brightest, default 150 times its length squared: 54000
+    /// for 19 m. 0 for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lumens: Option<f64>,
+    /// Another number, another bolt. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// Directional (sun) light. Shines along `direction`.
@@ -9807,6 +9850,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "drawing.create" => {
             r#"{"op":"drawing.create","id":"note","at":[0,1.2,0],"pen":"chalk","strokes":[{"text":"Hello"},{"points":[[-0.2,-0.1],[0.2,-0.1]],"arrow":true}],"from":0,"to":60}"#
         }
+        "lightning.create" => {
+            r#"{"op":"lightning.create","id":"bolt","from":[-5,40,-60],"to":[4,0,-50],"strikes":[10,48]}"#
+        }
         "flock.create" => {
             r#"{"op":"flock.create","id":"gulls","kind":"gull","count":30,"at":[0,10,0],"to":150}"#
         }
@@ -9941,6 +9987,8 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.wire" | "rope.create" => "mesh.rope",
         "node.bend" | "node.twist" | "node.taper" | "node.lattice" | "node.modify"
         | "node.warp" | "group.deform" => "node.deform",
+        "mesh.lightning" | "lightning.strike" | "bolt.create" | "spark.create"
+        | "light.lightning" | "mesh.bolt" | "sky.lightning" => "lightning.create",
         "mesh.skin" | "mesh.nurbs" | "mesh.hull" | "mesh.sections" | "mesh.bottle" => "mesh.loft",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"

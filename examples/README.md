@@ -23,6 +23,7 @@ is printed per request.
 | `cafe_front.jsonl` | A cafe front of extruded walls and letters, brick and plank patterns, terrain and scattered trees; one rejected request |
 | `gears.jsonl` | Two meshing gears from `mesh.extrude`, as an animated GIF; one rejected request |
 | `physics.jsonl` | A wrecking ball through a brick wall (`physics.simulate`), fruit that settles in a bowl, a tablecloth (`mesh.drape`) |
+| `lightning.jsonl` | A thunderstorm over a barn at night with one `lightning.create`; sparks between two copper balls as a GIF, flickering by themselves; one rejected request |
 | `modify.jsonl` | Six objects made of plain boxes, balls, planes and rings with `mesh.modify`: twisted vase, tower with windows, cage, bent arch, stone, ring of rings; a house, a loaf and a word reshaped by a soft cage (`lattice`); handles, tunnels and a neck grown with `bridge`; one rejected request; a house, a street lamp and a car bent whole with `node.deform` |
 | `cuts.jsonl` | `mesh.modify` with a plane, a hand and a path: a ball cut open, letters round an arch, a bird pulled out of a ball, a bar along a coil; a cut that leaves nothing is rejected |
 | `formulas.jsonl` | `mesh.formula`: a lattice ball, a coloured knot, a sea shell, ripples and drops that melt together, and 300 cubes that move by `node.pattern` with `"kind":"formula"`; a solid that is nowhere is rejected |
