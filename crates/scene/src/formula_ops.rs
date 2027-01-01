@@ -255,7 +255,7 @@ pub fn mesh_formula(
         };
         let mut keys = Vec::new();
         let mut skins = Vec::new();
-        let (mut cut, mut count) = (false, 0);
+        let (mut cut, mut count, mut thin) = (false, 0, false);
         for f in 0..=shown {
             let mut values: Vec<f64> = work(&program, all, |k| [place(k), time(f)])
                 .into_iter()
@@ -269,6 +269,9 @@ pub fn mesh_formula(
                 if wall > -cell {
                     *v = v.max(wall);
                 }
+            }
+            if f == 0 {
+                thin = lone(&values, n);
             }
             let (points, quads) = sculpt::surface(lo, cell, n, values);
             count += points.len();
@@ -286,6 +289,13 @@ pub fn mesh_formula(
                 "Inside is where the formula is negative, e.g. \"length(p)-0.5\"; size and at say where to look.",
             ));
         };
+        if thin {
+            ch.warnings.push(format!(
+                "mesh.formula '{}': much of it is thinner than two cells ({cell:.3} m each) and comes out ragged or with holes; make it thicker{}, or the box tighter",
+                o.id,
+                if detail < 200 { ", raise detail (up to 200)" } else { "" }
+            ));
+        }
         if cut {
             ch.notes.push(format!(
                 "mesh.formula '{}': it goes on past the box of size {:?} and is cut off flat there",
@@ -581,4 +591,22 @@ impl Swarm {
             .collect();
         write_track(scene, id, TrackPath::Scale, from, &sizes, 1e-6);
     }
+}
+
+/// Whether a good part of what is inside is one cell thick.
+fn lone(values: &[f64], n: [usize; 3]) -> bool {
+    let steps = [1, n[0], n[0] * n[1]];
+    let (mut all, mut thin) = (0usize, 0usize);
+    for (k, v) in values.iter().enumerate() {
+        if *v >= 0.0 {
+            continue;
+        }
+        all += 1;
+        let out = |j: Option<usize>| j.and_then(|j| values.get(j)).is_none_or(|v| *v >= 0.0);
+        let alone = steps
+            .iter()
+            .any(|s| out(k.checked_sub(*s)) && out(Some(k + s)));
+        thin += usize::from(alone);
+    }
+    thin * 3 > all
 }

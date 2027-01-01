@@ -358,7 +358,8 @@ impl McpServer {
 }
 
 const INSTRUCTIONS: &str = "engine3d: a headless 3D scene engine. Scenes persist across calls \
-(name them with `scene`). Edit with `apply` (a transaction: all ops succeed or none). \
+(name them with `scene`) of this server and of `engine3d serve`; each run of `engine3d apply` on a \
+command line starts empty, so give it the whole scene or a .jsonl with one request per line. Edit with `apply` (a transaction: all ops succeed or none). \
 Check with `inspect` (exact world bounds, hierarchy, topology) and the `check` output \
 (scene problems with fix ops). Look with `render`: \
 each image reports projected_bounds [x0,y0,x1,y1] in pixels, visible_pixels and clipped \

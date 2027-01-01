@@ -84,3 +84,23 @@ fn a_file_without_an_ending_gets_that_of_its_format() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_file_written_over_is_told() {
+    let dir = std::env::temp_dir().join(format!("engine3d-over-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let one = |path: &str| {
+        format!(
+            r#"{{"version":1,"ops":[{{"op":"mesh.box","id":"b"}},{{"op":"node.create","id":"n","mesh":"b"}}],"outputs":[{{"kind":"export","format":"glb","path":"{path}"}}]}}"#
+        )
+    };
+    let two = one("a.glb").replace(r#""version":1"#, r#""version":1,"scene":"t""#);
+    let three = one("b.glb").replace(r#""version":1"#, r#""version":1,"scene":"u""#);
+    let text = [one("a.glb"), two, three].join("\n");
+    let args = ["apply", "-", "--out", dir.to_str().unwrap(), "--no-gpu"];
+    let (ok, said) = engine3d(&args, &text);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(ok, "{said}");
+    let told: Vec<bool> = said.lines().map(|l| l.contains("written over")).collect();
+    assert_eq!(told, [false, true, false], "{said}");
+}

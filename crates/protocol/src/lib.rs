@@ -1380,6 +1380,9 @@ pub struct MeshDisplace {
 
 /// A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on
 /// it from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.
+/// On walls the picture stands upright (its top is +Y) and reads the right way round from
+/// outside; on what faces up, its right is +X and its top -Z. `repeat` of a pattern counts
+/// within one `tile`: `tile` 2 with `repeat` 4 makes tiles of 0.5 m.
 /// With `islands` the surface is cut open and laid out flat, every part with a place of its own
 /// in one picture: to paint labels, faces and packaging. The response notes where each part
 /// is; an export with format `svg` draws it.

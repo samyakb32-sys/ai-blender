@@ -152,6 +152,20 @@ fn points_and_copies_move_with_the_time() {
 }
 
 #[test]
+fn walls_too_thin_for_the_cells_are_told() {
+    let told = |wall: f64, detail: u32| {
+        let f = format!("abs(length(p)-0.8)-{}", wall / 2.0);
+        let op = json!({"op":"mesh.formula","id":"a","solid":f,"detail":detail});
+        let v = run(&Runtime::new(Config::default()), json!([op]), json!([]));
+        assert_eq!(v["ok"], true, "{v}");
+        v["warnings"].to_string().contains("thinner than two cells")
+    };
+    assert!(told(0.03, 64));
+    assert!(!told(0.03, 200));
+    assert!(!told(0.12, 64));
+}
+
+#[test]
 fn mistakes_are_told_where_they_are() {
     let rt = Runtime::new(Config::default());
     for (op, place, says) in [

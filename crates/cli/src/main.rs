@@ -276,6 +276,29 @@ fn requests(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files that an answer says it wrote.
+fn files(resp: &engine3d_protocol::Response) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if let (Some(p), true) = (v["path"].as_str(), m.contains_key("mime")) {
+                    out.push(p.to_owned());
+                }
+                m.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let outputs = resp
+        .outputs
+        .iter()
+        .filter_map(|o| serde_json::to_value(o).ok());
+    outputs.for_each(|o| walk(&o, &mut out));
+    out
+}
+
 /// The request with a file name, after its scene, for every picture and file that has none.
 fn with_paths(req: &str, used: &mut std::collections::HashMap<String, u32>) -> Option<String> {
     let mut v: Value = serde_json::from_str(req).ok()?;
@@ -326,13 +349,21 @@ fn cmd_apply(args: Args) -> Result<bool, String> {
     let mut out = stdout.lock();
     let mut last_scene = None;
     let mut names = std::collections::HashMap::new();
+    let mut written = std::collections::HashSet::new();
     for req in requests(&text) {
         // Nothing is left of a picture without a path once this program ends.
         let req = match named {
             true => with_paths(&req, &mut names).unwrap_or(req),
             false => req,
         };
-        let resp = rt.apply_json(&req);
+        let mut resp = rt.apply_json(&req);
+        for file in files(&resp) {
+            if !written.insert(file.clone()) {
+                resp.warnings.push(format!(
+                    "{file} was written over: an earlier output of this run had the same name; give each its own path"
+                ));
+            }
+        }
         all_ok &= resp.ok && resp.outputs.iter().all(|o| o.ok);
         last_scene = Some(resp.scene.clone());
         let line = if args.brief {

@@ -7177,7 +7177,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on\nit from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.\nWith `islands` the surface is cut open and laid out flat, every part with a place of its own\nin one picture: to paint labels, faces and packaging. The response notes where each part\nis; an export with format `svg` draws it.",
+          "description": "A copy of a mesh with new places for its textures. With `tile` (the default) they lie flat on\nit from six sides at one real size, like Blender's cube projection: for bricks, wood, tiles.\nOn walls the picture stands upright (its top is +Y) and reads the right way round from\noutside; on what faces up, its right is +X and its top -Z. `repeat` of a pattern counts\nwithin one `tile`: `tile` 2 with `repeat` 4 makes tiles of 0.5 m.\nWith `islands` the surface is cut open and laid out flat, every part with a place of its own\nin one picture: to paint labels, faces and packaging. The response notes where each part\nis; an export with format `svg` draws it.",
           "properties": {
             "angle_deg": {
               "description": "Cut where the surface turns by more than this. Default 66; 180 keeps as much together as\ngoes (a box unfolds in one piece).",
