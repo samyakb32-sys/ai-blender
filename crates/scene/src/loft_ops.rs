@@ -29,9 +29,10 @@ pub fn mesh_loft(
         return Err(bad("sections", m));
     }
     for (field, end) in [("start", o.start), ("end", o.end)] {
-        if end.is_some() && (sheet || closed) {
+        if end.is_some_and(|e| e != p::LoftEnd::Open) && (sheet || closed) {
             let what = if sheet { "a sheet" } else { "a closed ring" };
-            return Err(bad(field, format!("{what} has no ends to close")));
+            let text = format!("{what} has no ends to close: leave {field} out");
+            return Err(bad(field, text));
         }
     }
     let steps = o.steps.unwrap_or(12);

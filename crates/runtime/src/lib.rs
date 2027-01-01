@@ -1388,7 +1388,7 @@ impl Runtime {
                             (None, i) => format!("/cameras/{i}"),
                         })
                         .with_id(c)
-                        .with_hint("Create it with camera.look_at first.");
+                        .with_hint("Create it with camera.look_at first; cameras in a file come in with scene.import lights_and_cameras: true.");
                 e.candidates = engine3d_scene::ops::suggest(c, scene.ids_of(Kind::Camera));
                 return Err(e);
             }

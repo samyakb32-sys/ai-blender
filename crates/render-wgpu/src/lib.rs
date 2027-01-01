@@ -595,6 +595,13 @@ fn render(
         let dimmer = DIMS.1 * (1.0 - (-lost * DIMS.0 / DIMS.1).exp());
         ((now + dimmer + night) * 1000.0).round() / 1000.0
     });
+    let usual = prep::auto_ev100(&lights, sky.map(|s| prep::dim_sky(s.key)));
+    if !job.only_exposure && ev100 > usual + 4.5 {
+        warnings.push(format!(
+            "the picture is almost black: exposure_ev100 {ev100:.1} is for light far brighter than this; \
+             leave it out, or try about {usual:.1}"
+        ));
+    }
     let exposure = prep::exposure(ev100);
     let around = match (sky, job.preset.as_str()) {
         (Some(sky), _) => sky::Around::Sky(sky),
@@ -602,6 +609,20 @@ fn render(
         (_, "flat") => sky::Around::Flat,
         _ => sky::Around::Studio,
     };
+    if matches!(around, sky::Around::None) && !job.reflections && job.samples.is_none() {
+        let shiny = draw_ids.iter().find(|id| {
+            let of = |m: &String| scene.materials.get(m);
+            let node = &scene.nodes[*id];
+            let mut worn = node.material.iter().chain(node.materials.values());
+            worn.any(|m| of(m).is_some_and(|m| m.metallic > 0.8 && m.roughness < 0.45))
+        });
+        if let Some(id) = shiny {
+            warnings.push(format!(
+                "'{id}' is shiny metal and with preset \"none\" mirrors nothing, so it looks black: \
+                 reflections: true, quality \"final\" or another preset gives it something to mirror"
+            ));
+        }
+    }
     let air = haze::Air::new(job.haze.as_ref());
     let ground_color = match around.photo() {
         Some(p) => p.ground.extend(1.0).to_array(),

@@ -132,6 +132,8 @@ pub enum Op {
     NodeDelete(NodeDelete),
     #[serde(rename = "node.make_unique")]
     NodeMakeUnique(NodeMakeUnique),
+    #[serde(rename = "node.deform")]
+    NodeDeform(NodeDeform),
     #[serde(rename = "node.copy")]
     NodeCopy(NodeCopy),
     #[serde(rename = "node.pattern")]
@@ -333,6 +335,7 @@ impl Op {
             Op::NodeUpdate(_) => "node.update",
             Op::NodeDelete(_) => "node.delete",
             Op::NodeMakeUnique(_) => "node.make_unique",
+            Op::NodeDeform(_) => "node.deform",
             Op::LightDirectional(_) => "light.directional",
             Op::LightSun(_) => "light.sun",
             Op::LightMoon(_) => "light.moon",
@@ -1637,6 +1640,30 @@ pub enum ModifyStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open: Option<bool>,
     },
+    /// A smooth tube, tagged `bridge`, from one place of the mesh to another, grown together
+    /// with it: a handle on a jug, a neck between two bodies, a tunnel through a block (ends
+    /// that look away from each other), like Blender's Bridge Edge Loops.
+    #[serde(alias = "handle", alias = "tunnel")]
+    Bridge {
+        /// Where it starts and ends: `{"at":[x,y,z],"radius":r}` cuts a round hole where the
+        /// surface is nearest, `{"at":[x,y,z]}` takes the opening nearest to it, a choice of
+        /// faces (`"top"`, `{"where":..}`) makes way for it.
+        between: [BridgeEnd; 2],
+        /// Places its middle goes through on the way. Without, it finds a fitting bow.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<Vec3>,
+        /// How far it goes straight out before it turns; 0 is the shortest way. Fits the ends
+        /// if not set (1 for ends that face each other, 2 for a handle on a flat side).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bow: Option<f64>,
+        /// Thickness halfway, as part of that at the ends. Default 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        middle: Option<f64>,
+        /// Radius in metres of the soft transition at both ends, less than that of the ends:
+        /// the tube is thinner than its hole by this. Default 0, a sharp edge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soft: Option<f64>,
+    },
     /// Closes every opening with a lid tagged `fill`: scans, cups that are to be solid.
     #[serde(alias = "close_holes")]
     Fill,
@@ -1683,7 +1710,16 @@ pub enum ModifyStep {
     },
     /// Moves every point by a formula of `p` (where it is) and `n` (its normal), as in
     /// `material.nodes`: a number moves it along its normal, `vec3(x, y, z)` any way.
-    Move { by: String },
+    Move {
+        by: String,
+        /// Named steps `by` uses, such as `{"k": "smoothstep(0, 1, p.y)"}`.
+        #[serde(
+            default,
+            rename = "let",
+            skip_serializing_if = "std::collections::BTreeMap::is_empty"
+        )]
+        lets: std::collections::BTreeMap<String, Formula>,
+    },
     /// Works the surface like clay, along strokes or all over. The mesh gets finer there by itself.
     Brush(Box<BrushStep>),
     /// Evens out bumps, keeping the size: 1 to 200 rounds, default 10.
@@ -1723,6 +1759,19 @@ pub enum ModifyStep {
     },
 }
 
+/// Where a bridge starts or ends: a spot on the surface or an opening, or faces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BridgeEnd {
+    Spot {
+        at: Vec3,
+        /// Cuts a round hole of this radius. Without, the nearest opening is taken.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+    },
+    Faces(FaceSelector),
+}
+
 /// Moves points of a cage: all that `at` names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1739,7 +1788,7 @@ pub struct CageMove {
 }
 
 /// A copy of a mesh with changes made one after the other, like Blender's modifier stack:
-/// mirror, bend, twist, taper, lattice, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,
+/// mirror, bend, twist, taper, lattice, follow, cut, fill, bridge, pull, brush (sculpting), shell, wire, extrude, delete, tag,
 /// repeat, move, smooth, decimate, remesh, weld, wrap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2406,8 +2455,8 @@ pub struct VolumeCreate {
     pub at: Vec3,
     /// Of the box, in metres.
     pub size: Vec3,
-    /// Share of the light that a metre takes away: fog 0.05 to 0.3, a cloud 10 or more over
-    /// its size in metres.
+    /// Share of the light that a metre takes away: fog outdoors 0.05 to 0.3, in a lit room
+    /// 0.003 to 0.01 (more and it is milk), a cloud 10 or more over its size in metres.
     pub density: Formula,
     /// Light that a metre sends out, any brightness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3744,6 +3793,18 @@ pub struct NodeMakeUnique {
     pub material: Option<String>,
 }
 
+/// Reshapes an object made of several parts as one: everything below the node bends, twists or
+/// leans together, a bottle with its cap and label, a whole model. Coordinates are those of
+/// the node. Each part gets a mesh of its own, `{part}_deformed`, so copies keep their shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDeform {
+    pub node: String,
+    /// As in `mesh.modify`, of these kinds: `bend`, `twist`, `taper`, `lattice`, `pull`, `move`,
+    /// `follow`. Ends and cages are measured on all parts together.
+    pub steps: Vec<ModifyStep>,
+}
+
 /// Directional (sun) light. Shines along `direction`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -4838,6 +4899,10 @@ pub enum ModelKind {
     #[serde(alias = "throw")]
     Blanket,
     Basket,
+    /// A studio's paper sweep: floor that curves up into a wall behind, for product pictures.
+    /// Open to +Z, 4 x 2.5 x 4 m; wider than the picture, so that no edge shows.
+    #[serde(alias = "cove", alias = "cyclorama", alias = "backdrop_paper")]
+    Backdrop,
     #[serde(alias = "shelf")]
     WallShelf,
     #[serde(alias = "coats")]
@@ -9682,6 +9747,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "mesh.hair" => {
             r##"{"op":"mesh.hair","id":"fur","source":"body","count":30000,"length":"0.04 + 0.03 * noise(p * 5)","comb":[0,-1.5,0],"color":"mix(#3a2110, #b98a55, along)","clump":0.4}"##
         }
+        "node.deform" => {
+            r#"{"op":"node.deform","node":"bottle","steps":[{"kind":"bend","axis":"y","toward":"+x","deg":30}]}"#
+        }
         "mesh.loft" => {
             r#"{"op":"mesh.loft","id":"bottle","sections":[{"at":[0,0,0],"size":[0.07,0.07],"round":0.4},{"at":[0,0.15,0],"size":[0.07,0.07],"round":0.4},{"at":[0,0.2,0],"size":0.028},{"at":[0,0.25,0],"size":0.028}]}"#
         }
@@ -9838,11 +9906,12 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "landscape.create" => "mesh.terrain",
         "mesh.uv" | "mesh.uv_project" => "mesh.unwrap",
         "mesh.mirror" | "mesh.solidify" | "mesh.shell" | "mesh.array" | "mesh.bend"
-        | "mesh.twist" | "mesh.taper" | "mesh.deform" | "mesh.simple_deform" | "mesh.wireframe"
-        | "mesh.decimate" | "mesh.simplify" | "mesh.remesh" | "mesh.inset" | "mesh.shrinkwrap"
-        | "mesh.weld" | "mesh.lattice" | "mesh.modifier" | "mesh.modifiers"
-        | "mesh.extrude_faces" | "mesh.brush" | "mesh.clay" | "mesh.crease" | "mesh.inflate"
-        | "sculpt.brush" | "sculpt.stroke" | "node.sculpt" => "mesh.modify",
+        | "mesh.twist" | "mesh.taper" | "mesh.deform" | "mesh.fill" | "mesh.handle"
+        | "mesh.simple_deform" | "mesh.wireframe" | "mesh.decimate" | "mesh.simplify"
+        | "mesh.remesh" | "mesh.inset" | "mesh.shrinkwrap" | "mesh.weld" | "mesh.lattice"
+        | "mesh.modifier" | "mesh.modifiers" | "mesh.extrude_faces" | "mesh.bridge"
+        | "mesh.brush" | "mesh.clay" | "mesh.crease" | "mesh.inflate" | "sculpt.brush"
+        | "sculpt.stroke" | "node.sculpt" => "mesh.modify",
         "node.fracture" | "node.shatter" | "mesh.fracture" | "mesh.shatter" | "mesh.break"
         | "physics.fracture" | "physics.break" | "physics.shatter" | "cell_fracture"
         | "fracture" => "node.break",
@@ -9870,8 +9939,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "ocean.create" | "water.create" => "mesh.ocean",
         "mesh.cable" | "mesh.chain" | "mesh.string" | "mesh.leash" | "mesh.spring"
         | "mesh.wire" | "rope.create" => "mesh.rope",
-        "mesh.skin" | "mesh.bridge" | "mesh.nurbs" | "mesh.hull" | "mesh.sections"
-        | "mesh.bottle" => "mesh.loft",
+        "node.bend" | "node.twist" | "node.taper" | "node.lattice" | "node.modify"
+        | "node.warp" | "group.deform" => "node.deform",
+        "mesh.skin" | "mesh.nurbs" | "mesh.hull" | "mesh.sections" | "mesh.bottle" => "mesh.loft",
         "mesh.road" | "mesh.rail" | "mesh.track" | "mesh.frame" | "mesh.follow" => "mesh.sweep",
         "physics.run" | "physics.rigid_body" | "physics.drop" | "physics.settle" | "node.drop"
         | "rigid_body" => "physics.simulate",

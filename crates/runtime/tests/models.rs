@@ -4,7 +4,7 @@
 use engine3d_runtime::{Config, Runtime};
 use serde_json::{json, Value};
 
-const KINDS: [(&str, [f64; 3]); 71] = [
+const KINDS: [(&str, [f64; 3]); 72] = [
     ("chair", [0.45, 0.88, 0.5]),
     ("armchair", [0.95, 0.85, 0.9]),
     ("sofa", [2.0, 0.85, 0.9]),
@@ -62,6 +62,7 @@ const KINDS: [(&str, [f64; 3]); 71] = [
     ("curtains", [2.0, 2.3, 0.14]),
     ("blanket", [0.52, 0.1, 0.4]),
     ("basket", [0.42, 0.34, 0.42]),
+    ("backdrop", [4.0, 2.5, 4.0]),
     ("wall_shelf", [0.9, 0.2, 0.22]),
     ("coat_rack", [0.62, 1.8, 0.62]),
     ("boots", [0.27, 0.32, 0.29]),

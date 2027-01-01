@@ -5,7 +5,7 @@
 //! engine3d serve [--out DIR] [--assets DIR]           persistent JSON-lines process on stdin/stdout
 //! engine3d mcp [--out DIR] [--assets DIR]             MCP server (JSON-RPC over stdio)
 //! engine3d studio [FILE ..] [--port N] [--out DIR] [--assets DIR]   the scene in a window (the browser)
-//! engine3d schema [OP | --write DIR]                  print or write the JSON Schemas, or one op's
+//! engine3d schema [OP [--text] | --write DIR]         print or write the JSON Schemas, or one op's
 //! engine3d replay LOG                                 replay a session log and check its hash
 //! engine3d gpu                                        create the GPU device and print the adapter
 //! engine3d kernels                                    list the boolean kernels in this build
@@ -44,7 +44,7 @@ const USAGE: &str = "usage:
   engine3d serve [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
   engine3d mcp [--out DIR] [--assets DIR] [--no-gpu] [--studio] [--port N]
   engine3d studio [FILE ..] [--out DIR] [--assets DIR] [--no-gpu] [--port N] [--no-open]    see the scene and change it, in the browser
-  engine3d schema [OP | --write DIR]    all of it, or one operation or output with its fields: schema mesh.box, schema render
+  engine3d schema [OP [--text] | --write DIR]  all of it, or one operation or output with its fields: schema mesh.box --text (to read), schema render
   engine3d replay LOG
   engine3d gpu
   engine3d kernels
@@ -61,6 +61,7 @@ struct Args {
     studio: bool,
     port: Option<u16>,
     open: bool,
+    text: bool,
 }
 
 /// Where the studio is found unless told otherwise.
@@ -78,6 +79,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         studio: false,
         port: None,
         open: true,
+        text: false,
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -89,6 +91,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--out" => a.out = Some(value("--out")?),
             "--log" => a.log = Some(value("--log")?),
+            "--text" => a.text = true,
             "--write" => a.write = Some(value("--write")?),
             "--assets" => a.assets = Some(value("--assets")?),
             "--no-gpu" => a.gpu = false,
@@ -441,6 +444,11 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
     let kind = |o: &&Value| o["properties"]["kind"]["const"] == op;
     let output = outputs.and_then(|o| o.iter().find(kind));
     let Some(own) = ops.iter().find(named).or(output) else {
+        // Names other programs have for it.
+        let meant = engine3d_protocol::op_parse_hint(&serde_json::json!({ "op": op }));
+        if meant.starts_with("There is no") || meant.starts_with("Use ") {
+            return Err(meant);
+        }
         let names: Vec<&str> = (ops.iter())
             .filter_map(|o| o["properties"]["op"]["const"].as_str())
             .collect();
@@ -500,6 +508,109 @@ fn op_schema(all: &Value, op: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/// What a value may be, in a word or two. Names of other kinds are added to `seen`.
+fn kind_of(v: &Value, seen: &mut Vec<String>) -> String {
+    if let Some(r) = v["$ref"].as_str() {
+        let name = r.rsplit('/').next().unwrap_or(r).to_owned();
+        if !seen.contains(&name) {
+            seen.push(name.clone());
+        }
+        return name;
+    }
+    if let Some(c) = v.get("const") {
+        return c.to_string();
+    }
+    if let Some(all) = v["enum"].as_array() {
+        let all: Vec<String> = all.iter().map(Value::to_string).collect();
+        return all.join("|");
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(all) = v[key].as_array() {
+            let all: Vec<String> = (all.iter().filter(|a| a["type"] != "null"))
+                .map(|a| kind_of(a, seen))
+                .collect();
+            return all.join(" or ");
+        }
+    }
+    let words = match &v["type"] {
+        Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
+        one => vec![one.as_str().unwrap_or("anything")],
+    };
+    let words = words.into_iter().filter(|w| *w != "null");
+    let words: Vec<String> = words
+        .map(|w| match w {
+            "array" => {
+                let of = match v.get("items").or(v["prefixItems"].get(0)) {
+                    Some(of) => kind_of(of, seen),
+                    None => "anything".to_owned(),
+                };
+                match v["maxItems"].as_u64().filter(|n| *n <= 4) {
+                    Some(n) => format!("[{n} x {of}]"),
+                    None => format!("[{of}, ..]"),
+                }
+            }
+            "object" if v.get("additionalProperties").is_some_and(Value::is_object) => {
+                format!("{{name: {}}}", kind_of(&v["additionalProperties"], seen))
+            }
+            "object" => {
+                let fields = v["properties"].as_object();
+                let fields =
+                    fields.map(|f| f.iter().map(|(k, v)| format!("{k}: {}", kind_of(v, seen))));
+                let fields: Vec<String> = fields.map(Iterator::collect).unwrap_or_default();
+                format!("{{{}}}", fields.join(", "))
+            }
+            w => w.to_owned(),
+        })
+        .collect();
+    words.join(" or ")
+}
+
+/// One operation as lines to read: each field, what it may be, what it does.
+fn readable(one: &Value, name: &str) -> String {
+    let flat = |v: &Value| {
+        let text = v["description"].as_str().unwrap_or("");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = format!("{name}: {}\n", flat(one));
+    fn fields(
+        v: &Value,
+        out: &mut String,
+        seen: &mut Vec<String>,
+        flat: &dyn Fn(&Value) -> String,
+    ) {
+        let needed = v["required"].as_array();
+        for (k, f) in v["properties"].as_object().into_iter().flatten() {
+            let must = needed.is_some_and(|n| n.iter().any(|n| n == k));
+            let must = if must { ", needed" } else { "" };
+            let (kind, what) = (kind_of(f, seen), flat(f));
+            let gap = if what.is_empty() { "" } else { ": " };
+            *out += &format!("  {k} ({kind}{must}){gap}{what}\n");
+        }
+    }
+    fields(one, &mut out, &mut seen, &flat);
+    let mut i = 0;
+    while i < seen.len() {
+        let d = one["$defs"][&seen[i]].clone();
+        let about = flat(&d);
+        out += &format!("\n{}: {about}\n", seen[i]);
+        let choices = d["oneOf"].as_array().or(d["anyOf"].as_array());
+        if let Some(all) = choices {
+            for c in all {
+                let (kind, what) = (kind_of(c, &mut seen), flat(c));
+                let gap = if what.is_empty() { "" } else { ": " };
+                out += &format!("  - {kind}{gap}{what}\n");
+            }
+        } else if d.get("properties").is_some() {
+            fields(&d, &mut out, &mut seen, &flat);
+        } else {
+            out += &format!("  {}\n", kind_of(&d, &mut seen));
+        }
+        i += 1;
+    }
+    out.trim_end().to_owned()
+}
+
 /// Long answers are often cut by `head`, which is no failure.
 fn print_json(v: &Value) {
     let text = serde_json::to_string_pretty(v).unwrap_or_default();
@@ -511,7 +622,11 @@ fn cmd_schema(args: Args) -> Result<bool, String> {
     let resp = engine3d_protocol::response_schema();
     if let Some(op) = args.positional.first() {
         let one = op_schema(&serde_json::to_value(&req).map_err(|e| e.to_string())?, op)?;
-        print_json(&one);
+        if args.text {
+            let _ = writeln!(std::io::stdout(), "{}", readable(&one, op));
+        } else {
+            print_json(&one);
+        }
         return Ok(true);
     }
     match args.write {

@@ -1267,7 +1267,7 @@ keyframes:
   `washing_machine`, `washbasin`, `toilet`, `bathtub`, `television`, `laptop`, `phone`, `cup`, `glass`,
   `bottle`, `plate`, `bowl`, `tray`, `vase`, `potted_plant`, `book`, `picture`, `clock`, `rug`, `pillow`,
   `pendant_lamp`, `bin`, and outside `fence`, `traffic_light`, `parasol`. To make a place lived in: `curtains`,
-  `blanket` (folded), `basket`, `wall_shelf`, `coat_rack` (with coats, scarf and hat), `boots`, `teddy`,
+  `blanket` (folded), `basket`, `backdrop` (a studio's paper sweep for product pictures), `wall_shelf`, `coat_rack` (with coats, scarf and hat), `boots`, `teddy`,
   `toy_blocks`, `fireplace`, `monitor`, `candle`, `crate`, `barrel`, `chest` (opens), `traffic_cone`, `ladder`.
 - Optional: `at` (the middle of its foot), `facing_deg`, `size` [width, height, depth], `color`,
   `second_color`, `floors`, `lit` (lamps, headlights, some of the windows), `seed` (which books, which
@@ -1937,6 +1937,7 @@ a glass has none. At most 80,000 flecks at once, fewer over many frames.
 | `pull` | Pulls at a place as at clay, less and less out to `reach` |
 | `follow` | Lays a mesh along a path, stretched to it or as long as it was |
 | `bend`, `twist`, `taper` | Between `from` and `to`, or all of it. A plain box is cut finely enough by itself |
+| `bridge` | A smooth tube from one place to another, grown together with the mesh: handles, necks, tunnels |
 | `lattice` | A soft cage of points round the mesh: move some and it goes along, smoothly |
 | `shell` | Gives a surface a thickness; makes a closed mesh hollow |
 | `wire` | Only bars along the edges, as one closed solid |
@@ -1958,6 +1959,30 @@ check whether the result runs into itself.
 
 ![A box house and the same one leaning with a belly, a loaf made from a brick, and the word WOBBLY in waves](docs/images/lattice.jpg)
 *The second scene of `examples/modify.jsonl`: box, brick and letters, each with one `lattice`*
+
+`bridge` grows a tube between two places: `{"at","radius"}` cuts a round hole where the surface is nearest, `{"at"}`
+alone takes the nearest opening, a choice of faces makes way. `soft` rounds the transition, `middle` is the
+thickness halfway, `path` leads it through places, `bow` says how far out it swings. Ends that look away from each
+other become a tunnel through the mesh:
+
+```json
+{"op":"mesh.modify","id":"mug","source":"cup","steps":[{"kind":"bridge","soft":0.006,
+ "between":[{"at":[0.05,0.08,0],"radius":0.014},{"at":[0.05,0.03,0],"radius":0.014}]}]}
+```
+
+![A jug and a kettlebell with handles, a block with round tunnels and a loop over its edge, a golden dumbbell](docs/images/bridge.jpg)
+*The third scene of `examples/modify.jsonl`: every handle, tunnel and neck is one `bridge` step*
+
+`node.deform` does the same to everything below a node together: a bottle with its cap and label, a ready-made
+model, an imported object. It knows `bend`, `twist`, `taper`, `lattice`, `pull`, `move` and `follow`:
+
+```json
+{"op":"model.create","id":"lamp","kind":"street_lamp"}
+{"op":"node.deform","node":"lamp","steps":[{"kind":"bend","axis":"y","toward":"-x","deg":70}]}
+```
+
+![A yellow house that leans, windows, door and roof with it, a bowing street lamp and a toy-like red car on a paper backdrop](docs/images/deform.jpg)
+*The fourth scene of `examples/modify.jsonl`: three ready-made models, one `node.deform` each, on `kind: "backdrop"`*
 
 `lattice` reshapes anything by a few points: `grid` says how many along X, Y and Z, each of the `moves` names some
 of them (`null`: all along that axis) and shifts them `by` metres or draws them apart or together by `scale`.

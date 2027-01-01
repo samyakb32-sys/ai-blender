@@ -78,6 +78,7 @@ fn kind(k: M) -> Kind {
         M::Curtains => Kind::Curtains,
         M::Blanket => Kind::Blanket,
         M::Basket => Kind::Basket,
+        M::Backdrop => Kind::Backdrop,
         M::WallShelf => Kind::WallShelf,
         M::CoatRack => Kind::CoatRack,
         M::Boots => Kind::Boots,

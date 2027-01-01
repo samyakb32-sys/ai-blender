@@ -287,6 +287,39 @@
       ],
       "type": "string"
     },
+    "BridgeEnd": {
+      "anyOf": [
+        {
+          "properties": {
+            "at": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "radius": {
+              "description": "Cuts a round hole of this radius. Without, the nearest opening is taken.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FaceSelector"
+        }
+      ],
+      "description": "Where a bridge starts or ends: a spot on the surface or an opening, or faces."
+    },
     "BrushKind": {
       "description": "What a brush does to the surface it goes over.",
       "oneOf": [
@@ -3606,80 +3639,89 @@
       "type": "string"
     },
     "ModelKind": {
-      "enum": [
-        "chair",
-        "armchair",
-        "sofa",
-        "stool",
-        "bench",
-        "table",
-        "round_table",
-        "desk",
-        "bed",
-        "bookcase",
-        "cabinet",
-        "wardrobe",
-        "table_lamp",
-        "floor_lamp",
-        "street_lamp",
-        "car",
-        "van",
-        "truck",
-        "bus",
-        "sailboat",
-        "house",
-        "apartments",
-        "office",
-        "shop",
-        "barn",
-        "room",
-        "counter",
-        "kitchen",
-        "fridge",
-        "stove",
-        "washing_machine",
-        "washbasin",
-        "toilet",
-        "bathtub",
-        "television",
-        "laptop",
-        "phone",
-        "cup",
-        "glass",
-        "bottle",
-        "plate",
-        "bowl",
-        "tray",
-        "vase",
-        "potted_plant",
-        "book",
-        "picture",
-        "clock",
-        "rug",
-        "pillow",
-        "pendant_lamp",
-        "bin",
-        "fence",
-        "traffic_light",
-        "parasol",
-        "curtains",
-        "blanket",
-        "basket",
-        "wall_shelf",
-        "coat_rack",
-        "boots",
-        "teddy",
-        "toy_blocks",
-        "fireplace",
-        "monitor",
-        "candle",
-        "crate",
-        "barrel",
-        "chest",
-        "traffic_cone",
-        "ladder"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "chair",
+            "armchair",
+            "sofa",
+            "stool",
+            "bench",
+            "table",
+            "round_table",
+            "desk",
+            "bed",
+            "bookcase",
+            "cabinet",
+            "wardrobe",
+            "table_lamp",
+            "floor_lamp",
+            "street_lamp",
+            "car",
+            "van",
+            "truck",
+            "bus",
+            "sailboat",
+            "house",
+            "apartments",
+            "office",
+            "shop",
+            "barn",
+            "room",
+            "counter",
+            "kitchen",
+            "fridge",
+            "stove",
+            "washing_machine",
+            "washbasin",
+            "toilet",
+            "bathtub",
+            "television",
+            "laptop",
+            "phone",
+            "cup",
+            "glass",
+            "bottle",
+            "plate",
+            "bowl",
+            "tray",
+            "vase",
+            "potted_plant",
+            "book",
+            "picture",
+            "clock",
+            "rug",
+            "pillow",
+            "pendant_lamp",
+            "bin",
+            "fence",
+            "traffic_light",
+            "parasol",
+            "curtains",
+            "blanket",
+            "basket",
+            "wall_shelf",
+            "coat_rack",
+            "boots",
+            "teddy",
+            "toy_blocks",
+            "fireplace",
+            "monitor",
+            "candle",
+            "crate",
+            "barrel",
+            "chest",
+            "traffic_cone",
+            "ladder"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "backdrop",
+          "description": "A studio's paper sweep: floor that curves up into a wall behind, for product pictures.\nOpen to +Z, 4 x 2.5 x 4 m; wider than the picture, so that no edge shows.",
+          "type": "string"
+        }
+      ]
     },
     "ModifyStep": {
       "description": "One change to a whole mesh. Lengths are in metres, in the mesh's own coordinates.",
@@ -4053,6 +4095,67 @@
         },
         {
           "additionalProperties": false,
+          "description": "A smooth tube, tagged `bridge`, from one place of the mesh to another, grown together\nwith it: a handle on a jug, a neck between two bodies, a tunnel through a block (ends\nthat look away from each other), like Blender's Bridge Edge Loops.",
+          "properties": {
+            "between": {
+              "description": "Where it starts and ends: `{\"at\":[x,y,z],\"radius\":r}` cuts a round hole where the\nsurface is nearest, `{\"at\":[x,y,z]}` takes the opening nearest to it, a choice of\nfaces (`\"top\"`, `{\"where\":..}`) makes way for it.",
+              "items": {
+                "$ref": "#/$defs/BridgeEnd"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "bow": {
+              "description": "How far it goes straight out before it turns; 0 is the shortest way. Fits the ends\nif not set (1 for ends that face each other, 2 for a handle on a flat side).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "bridge",
+              "type": "string"
+            },
+            "middle": {
+              "description": "Thickness halfway, as part of that at the ends. Default 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Places its middle goes through on the way. Without, it finds a fitting bow.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "soft": {
+              "description": "Radius in metres of the soft transition at both ends, less than that of the ends:\nthe tube is thinner than its hole by this. Default 0, a sharp edge.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "between"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Closes every opening with a lid tagged `fill`: scans, cups that are to be solid.",
           "properties": {
             "kind": {
@@ -4231,6 +4334,13 @@
             "kind": {
               "const": "move",
               "type": "string"
+            },
+            "let": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Formula"
+              },
+              "description": "Named steps `by` uses, such as `{\"k\": \"smoothstep(0, 1, p.y)\"}`.",
+              "type": "object"
             }
           },
           "required": [
@@ -6788,7 +6898,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, lattice, follow, cut, fill, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
+          "description": "A copy of a mesh with changes made one after the other, like Blender's modifier stack:\nmirror, bend, twist, taper, lattice, follow, cut, fill, bridge, pull, brush (sculpting), shell, wire, extrude, delete, tag,\nrepeat, move, smooth, decimate, remesh, weld, wrap.",
           "properties": {
             "id": {
               "description": "The new mesh.",
@@ -8481,6 +8591,32 @@
             "op",
             "id",
             "mesh"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reshapes an object made of several parts as one: everything below the node bends, twists or\nleans together, a bottle with its cap and label, a whole model. Coordinates are those of\nthe node. Each part gets a mesh of its own, `{part}_deformed`, so copies keep their shape.",
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "const": "node.deform",
+              "type": "string"
+            },
+            "steps": {
+              "description": "As in `mesh.modify`, of these kinds: `bend`, `twist`, `taper`, `lattice`, `pull`, `move`,\n`follow`. Ends and cages are measured on all parts together.",
+              "items": {
+                "$ref": "#/$defs/ModifyStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "node",
+            "steps"
           ],
           "type": "object"
         },
@@ -10545,7 +10681,7 @@
             },
             "density": {
               "$ref": "#/$defs/Formula",
-              "description": "Share of the light that a metre takes away: fog 0.05 to 0.3, a cloud 10 or more over\nits size in metres."
+              "description": "Share of the light that a metre takes away: fog outdoors 0.05 to 0.3, in a lit room\n0.003 to 0.01 (more and it is milk), a cloud 10 or more over its size in metres."
             },
             "detail": {
               "description": "Grid cells along the longest side, 8 to 200, default 64.",

@@ -4,14 +4,15 @@ use super::super::{finite, finite3, new_id, require, suggest, Changes, Ctx};
 use super::decal_ops::spread;
 use super::{in_range, insert_along, OUT_OF_RANGE};
 use crate::model::{Kind, MeshAsset, Node, Scene, Shapes};
+use engine3d_geometry::bridge;
 use engine3d_geometry::brush;
 use engine3d_geometry::cut;
 use engine3d_geometry::expr::{compile, Fault, Program, Setting, Var, BATCH};
 use engine3d_geometry::modify::{self, Deform};
 use engine3d_geometry::path::Course;
-use engine3d_geometry::Mesh;
+use engine3d_geometry::{Face, Mesh};
 use engine3d_protocol::{self as p, ErrorCode, ErrorInfo};
-use glam::{DQuat, DVec3};
+use glam::{DMat4, DQuat, DVec3};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -45,7 +46,11 @@ pub fn mesh_modify(
         (None, Some(n)) => {
             require(scene, cx, "node", n, Kind::Node)?;
             let m = format!("node '{n}' shows no mesh");
-            let bad = || cx.err(ErrorCode::InvalidValue, "node", m).with_id(&o.id);
+            let bad = || {
+                let hint = "node.deform bends everything below a node as one.";
+                let e = cx.err(ErrorCode::InvalidValue, "node", m).with_id(&o.id);
+                e.with_hint(hint)
+            };
             scene.nodes[n].mesh.clone().ok_or_else(bad)?
         }
         _ => {
@@ -125,6 +130,130 @@ pub fn mesh_modify(
     Ok(())
 }
 
+/// Bends everything below a node as one.
+pub fn node_deform(
+    scene: &mut Scene,
+    cx: &Ctx,
+    o: &p::NodeDeform,
+    ch: &mut Changes,
+) -> Result<(), ErrorInfo> {
+    use p::ModifyStep as S;
+    require(scene, cx, "node", &o.node, Kind::Node)?;
+    let bad = |field: &str, text: String| {
+        let e = cx.err(ErrorCode::InvalidValue, field, text);
+        e.with_id(&o.node)
+    };
+    if !(1..=MAX_STEPS).contains(&o.steps.len()) {
+        let text = format!("give 1 to {MAX_STEPS} steps, got {}", o.steps.len());
+        return Err(bad("steps", text));
+    }
+    for (i, s) in o.steps.iter().enumerate() {
+        let whole = matches!(
+            s,
+            S::Bend { .. }
+                | S::Twist { .. }
+                | S::Taper { .. }
+                | S::Lattice { .. }
+                | S::Pull { .. }
+                | S::Move { .. }
+                | S::Follow { .. }
+        );
+        if !whole {
+            let text = "several parts together can bend, twist, taper, lattice, pull, move and \
+                        follow; other steps are for one mesh: mesh.modify";
+            return Err(bad(&format!("steps/{i}/kind"), text.into()));
+        }
+    }
+    // All parts in one mesh, each face with the number of its part before its tag.
+    let mut parts: Vec<(String, Arc<MeshAsset>, DMat4)> = Vec::new();
+    let mut todo = vec![(o.node.clone(), DMat4::IDENTITY)];
+    while let Some((id, place)) = todo.pop() {
+        let node = &scene.nodes[&id];
+        for c in node.children.iter().rev() {
+            todo.push((c.clone(), place * scene.nodes[c].local.matrix()));
+        }
+        let Some(mesh) = &node.mesh else { continue };
+        let asset = scene.meshes[mesh].clone();
+        if node.skin.is_some() || asset.shapes.is_some() || asset.moves.is_some() {
+            let text = format!(
+                "'{id}' has joints, named shapes or a mesh that moves: bend its mesh alone \
+                 with mesh.modify"
+            );
+            return Err(bad("node", text));
+        }
+        if place.determinant().abs() < 1e-18 {
+            return Err(bad("node", format!("'{id}' is scaled to nothing")));
+        }
+        parts.push((id, Arc::new(asset), place));
+    }
+    if parts.is_empty() {
+        return Err(bad("node", "nothing below this node shows a mesh".into()));
+    }
+    let mut all = Mesh::default();
+    let colored = parts.iter().any(|p| !p.1.mesh.colors.is_empty());
+    for (k, (_, asset, place)) in parts.iter().enumerate() {
+        let (m, first) = (&asset.mesh, all.positions.len() as u32);
+        let to = |p: &[f64; 3]| place.transform_point3(DVec3::from_array(*p)).to_array();
+        all.positions.extend(m.positions.iter().map(to));
+        if colored {
+            all.colors.extend(&m.colors);
+            all.colors.resize(all.positions.len(), [1.0; 3]);
+        }
+        all.faces.extend(m.faces.iter().map(|f| Face {
+            indices: f.indices.iter().map(|i| i + first).collect(),
+            uvs: f.uvs.clone(),
+            tag: Some(format!("{k}:{}", f.tag.as_deref().unwrap_or(""))),
+        }));
+    }
+    let stack = Stack {
+        cx,
+        id: &o.node,
+        others: BTreeMap::new(),
+        born: RefCell::default(),
+    };
+    let all = stack.run(&all, &o.steps, None)?;
+    let mut made: Vec<(Mesh, BTreeMap<u32, u32>)> = vec![Default::default(); parts.len()];
+    for f in &all.faces {
+        let tag = f.tag.as_deref().unwrap_or("");
+        let (k, tag) = tag.split_once(':').unwrap_or(("0", tag));
+        let (m, ids) = &mut made[k.parse::<usize>().unwrap_or(0)];
+        let mut own = |i: &u32| {
+            *ids.entry(*i).or_insert_with(|| {
+                m.positions.push(all.positions[*i as usize]);
+                m.colors.extend(all.colors.get(*i as usize));
+                m.positions.len() as u32 - 1
+            })
+        };
+        let indices = f.indices.iter().map(&mut own).collect();
+        m.faces.push(Face {
+            indices,
+            uvs: f.uvs.clone(),
+            tag: (!tag.is_empty()).then(|| tag.to_owned()),
+        });
+    }
+    for ((id, asset, place), (mut m, _)) in parts.into_iter().zip(made) {
+        let back = place.inverse();
+        for p in &mut m.positions {
+            *p = back.transform_point3(DVec3::from_array(*p)).to_array();
+        }
+        if asset.mesh.colors.is_empty() {
+            m.colors.clear();
+        }
+        m.smooth_deg = asset.mesh.smooth_deg;
+        let mut name = format!("{id}_deformed");
+        while scene.kind_of(&name).is_some() {
+            name.push('_');
+        }
+        scene.meshes.insert(name.clone(), MeshAsset::new(m));
+        ch.create_quietly(&name);
+        let mut node = Node::clone(&scene.nodes[&id]);
+        node.mesh = Some(name);
+        scene.nodes.insert(id.clone(), Arc::new(node));
+        ch.update(&id);
+    }
+    Ok(())
+}
+
 /// The named shapes on a mesh whose points are these mixes of the old one's.
 fn mixed(shapes: &Shapes, mixes: &[Option<modify::Mix>]) -> Shapes {
     let one = |by: &Vec<[f32; 3]>| {
@@ -154,13 +283,17 @@ fn work_out(program: &Program, at: &[DVec3], n: &[DVec3]) -> Vec<DVec3> {
 }
 
 fn formula(text: &str, wide: bool) -> Result<Program, Fault> {
+    formula_with(&BTreeMap::new(), text, wide)
+}
+
+fn formula_with(lets: &BTreeMap<String, String>, text: &str, wide: bool) -> Result<Program, Fault> {
     let var = |name| Var {
         name,
         wide: true,
         wind: [DVec3::ZERO; 2],
     };
     let setting = Setting {
-        lets: &BTreeMap::new(),
+        lets,
         vars: &[var("p"), var("n")],
         seed: 0,
         reach: None,
@@ -512,6 +645,59 @@ impl Stack<'_> {
                 }
             }
             S::Fill => cut::fill_openings(m),
+            S::Bridge {
+                between,
+                path,
+                bow,
+                middle,
+                soft,
+            } => {
+                slow()?;
+                let mut ends = [(); 2].map(|()| bridge::End::Faces(Default::default()));
+                for (i, (to, e)) in ends.iter_mut().zip(between).enumerate() {
+                    let here = field(&format!("between/{i}"));
+                    *to = match e {
+                        p::BridgeEnd::Faces(f) => bridge::End::Faces(self.faces(m, f, &here)?),
+                        p::BridgeEnd::Spot { at, radius } => {
+                            let at = finite3(self.cx, &format!("{here}/at"), *at)?;
+                            let at = DVec3::from_array(at);
+                            match radius {
+                                None => bridge::End::Opening(at),
+                                Some(r) => {
+                                    let r = self.positive(&format!("{here}/radius"), *r)?;
+                                    bridge::End::Round(at, r)
+                                }
+                            }
+                        }
+                    };
+                }
+                if path.len() > 100 {
+                    return Err(self.bad(&field("path"), "give up to 100 places"));
+                }
+                let mut way = Vec::new();
+                for (i, at) in path.iter().enumerate() {
+                    let at = finite3(self.cx, &field(&format!("path/{i}")), *at)?;
+                    way.push(DVec3::from_array(at));
+                }
+                let within = |name: &str, v: Option<f64>, or: Option<f64>, lo: f64, hi: f64| {
+                    let Some(v) = v else { return Ok(or) };
+                    let v = finite(self.cx, &field(name), v)?;
+                    if (lo..=hi).contains(&v) {
+                        return Ok(Some(v));
+                    }
+                    Err(self.bad(&field(name), format!("must be {lo} to {hi}, got {v}")))
+                };
+                let how = bridge::Bridge {
+                    path: way,
+                    bow: within("bow", *bow, None, 0.0, 10.0)?,
+                    middle: within("middle", *middle, Some(1.0), 0.05, 20.0)?.unwrap_or(1.0),
+                    soft: within("soft", *soft, Some(0.0), 0.0, 1e6)?.unwrap_or(0.0),
+                };
+                bridge::bridge(m, &ends, &how).map_err(|(end, text)| {
+                    let end = end.map(|i| field(&format!("between/{i}")));
+                    self.bad(end.as_deref().unwrap_or(place), text)
+                })?
+            }
             S::Pull {
                 at,
                 by,
@@ -624,12 +810,14 @@ impl Stack<'_> {
                     })
                 }
             }
-            S::Move { by } => {
+            S::Move { by, lets } => {
+                let lets = lets.iter().map(|(k, v)| (k.clone(), v.text())).collect();
                 let field = field("by");
-                let (program, along) = match formula(by, false) {
+                let (program, along) = match formula_with(&lets, by, false) {
                     Ok(p) => (p, true),
                     Err(_) => {
-                        let p = formula(by, true).map_err(|f| self.bad(&field, f.message))?;
+                        let p = formula_with(&lets, by, true)
+                            .map_err(|f| self.bad(&field, f.message))?;
                         (p, false)
                     }
                 };

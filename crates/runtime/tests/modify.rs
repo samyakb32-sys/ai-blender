@@ -51,6 +51,15 @@ fn a_stack_of_steps_makes_solids() {
     let v = closed(&tower);
     assert!((v - 6.0 * (1.0 - 4.0 * 0.064)).abs() < 1e-3, "{v}");
 
+    // A handle on one side, a tunnel from the front to the back.
+    let mug = made(
+        cube(),
+        json!([{"kind":"bridge","between":[{"at":[0.5,0.3,0],"radius":0.1},{"at":[0.5,-0.3,0],"radius":0.1}],"soft":0.03},
+            {"kind":"bridge","between":[{"at":[0,0,0.5],"radius":0.2},{"at":[0,0,-0.5],"radius":0.2}]}]),
+    );
+    let v = closed(&mug);
+    assert!((0.88..0.91).contains(&v), "{v}");
+
     // The top half as wide, by a cage of eight points: a cut-off pyramid.
     let stump = made(
         cube(),
@@ -208,6 +217,20 @@ fn steps_that_cannot_be_say_why() {
             "0 to 1 along y",
         ),
         (
+            cube(),
+            json!([{"kind":"bridge","between":["top",{"at":[0.5,0,0],"radius":0.9}]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/between/1",
+            "smaller",
+        ),
+        (
+            cube(),
+            json!([{"kind":"bridge","between":[{"at":[0,0,0]},"top"]}]),
+            "INVALID_VALUE",
+            "/ops/1/steps/0/between/0",
+            "no opening",
+        ),
+        (
             sheet,
             json!([{"kind":"remesh"}]),
             "INVALID_VALUE",
@@ -308,4 +331,33 @@ fn steps_that_cannot_be_say_why() {
         );
         assert!(e["message"].as_str().unwrap().contains(says), "{e}");
     }
+}
+
+#[test]
+fn an_object_of_several_parts_bends_as_one() {
+    let ops = json!([
+        {"op":"mesh.box","id":"b","size":[0.2,1,0.2]},
+        {"op":"node.create","id":"all"},
+        {"op":"node.create","id":"low","mesh":"b","parent":"all","translation":[0,0.5,0]},
+        {"op":"node.create","id":"high","mesh":"b","parent":"all","translation":[0,1.5,0],"scale":[1,1,1]},
+        {"op":"node.create","id":"other","mesh":"b","translation":[3,0.5,0]},
+        {"op":"node.deform","node":"all","steps":[{"kind":"move","let":{"k":"p.y * p.y"},"by":"vec3(k, 0, 0)"}]}]);
+    let r = run(ops, json!([{"kind":"inspect"}]));
+    assert!(r.ok, "{:?}", r.error);
+    let r = serde_json::to_value(&r).unwrap();
+    let nodes = r["outputs"][0]["inspect"]["nodes"].as_array().unwrap();
+    let max = |id: &str| {
+        let n = nodes.iter().find(|n| n["id"] == id).unwrap();
+        n["world_bounds"]["max"][0].as_f64().unwrap()
+    };
+    // Measured from the foot of the whole: 1 m up it is 1 m over, 2 m up 4 m.
+    assert!((max("low") - 1.1).abs() < 1e-6 && (max("high") - 4.1).abs() < 1e-6);
+    assert!((max("other") - 3.1).abs() < 1e-6);
+    let r = run(
+        json!([{"op":"mesh.box","id":"b"},{"op":"node.create","id":"n","mesh":"b"},
+            {"op":"node.deform","node":"n","steps":[{"kind":"shell","thickness":0.1}]}]),
+        json!([]),
+    );
+    let e = r.error.unwrap();
+    assert_eq!(e.path.as_deref(), Some("/ops/2/steps/0/kind"));
 }

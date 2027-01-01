@@ -176,10 +176,51 @@ pub const MAX_BAKE_FRAMES: i64 = 10_000;
 /// Most baked channel samples (channels x frames) one export may hold.
 pub const MAX_BAKE_SAMPLES: u64 = 1_000_000;
 
+/// The scene with pictures of roughness alone made into ones of roughness and metal, which is
+/// what files hold. None if it has none.
+fn packed(scene: &Scene) -> Option<Scene> {
+    let mut out: Option<Scene> = None;
+    for (id, m) in &scene.materials {
+        let (Some(rough), None) = (
+            m.textures.get("roughness"),
+            m.textures.get("metallic_roughness"),
+        ) else {
+            continue;
+        };
+        let Some(picture) = scene.textures.get(rough).filter(|t| t.film.is_none()) else {
+            continue;
+        };
+        let channel = engine3d_import::image::Channel {
+            png: &picture.bytes,
+            channel: 0,
+            inverted: false,
+        };
+        let name = format!("{rough}_packed");
+        let out = out.get_or_insert_with(|| scene.clone());
+        if !out.textures.contains_key(&name) {
+            let both = engine3d_import::image::pack(Some(channel), None);
+            let Some(both) = both
+                .ok()
+                .and_then(|b| engine3d_scene::model::TextureAsset::from_png(b).ok())
+            else {
+                continue;
+            };
+            out.textures.insert(name.clone(), both);
+        }
+        let mut m = engine3d_scene::model::Material::clone(m);
+        m.textures.remove("roughness");
+        m.textures.insert("metallic_roughness".into(), name);
+        out.materials.insert(id.clone(), m.into());
+    }
+    out
+}
+
 /// Export the scene at its rest pose (plus tracks as animations if requested) to GLB.
 /// Constraints are exported as their result: driven nodes get their solved translation or
 /// rotation, and, when animating, a channel for each sampled at every frame.
 pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo> {
+    let packed = packed(scene);
+    let scene = packed.as_ref().unwrap_or(scene);
     let mut warnings = Vec::new();
     if !scene.volumes.is_empty() {
         let names: Vec<&str> = scene.volumes.keys().map(String::as_str).collect();
@@ -410,8 +451,8 @@ pub fn export_glb(scene: &Scene, opts: GlbOptions) -> Result<Exported, ErrorInfo
                 "occlusion" => mat["occlusionTexture"] = info,
                 "emissive" => mat["emissiveTexture"] = info,
                 other => warnings.push(format!(
-                    "material '{id}': the single-channel `{other}` texture has no glTF slot and \
-                     was not exported; pack it into `metallic_roughness` (G channel) instead"
+                    "material '{id}': the single-channel `{other}` texture is not in the file: \
+                     it cannot be read, or the material has a `metallic_roughness` one too"
                 )),
             }
         }
@@ -1605,8 +1646,20 @@ mod tests {
         assert_eq!(
             out.warnings.len(),
             1,
-            "single-channel roughness has no glTF slot"
+            "a roughness picture that cannot be read is left out"
         );
+        // A real one goes in with metal, which the file keeps together.
+        let s = build(&[
+            r#"{"op":"texture.create","id":"rough","pattern":{"kind":"wood","map":"roughness","size":64}}"#,
+            r#"{"op":"material.create","id":"m","roughness_texture":"rough"}"#,
+            r#"{"op":"mesh.box","id":"cube"}"#,
+            r#"{"op":"node.create","id":"n","mesh":"cube","material":"m"}"#,
+        ]);
+        let out = export_glb(&s, GlbOptions::default()).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let doc: Value = serde_json::from_slice(glb::read(&out.bytes).unwrap().0).unwrap();
+        let mat = &doc["materials"][0]["pbrMetallicRoughness"];
+        assert_eq!(mat["metallicRoughnessTexture"]["index"], 0);
     }
 
     #[test]

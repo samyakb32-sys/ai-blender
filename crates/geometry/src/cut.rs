@@ -90,11 +90,15 @@ pub fn fill_openings(m: &Mesh) -> Mesh {
 /// Closed lines along open borders, the way round a lid over them goes.
 fn openings(m: &Mesh, on: impl Fn(u32, u32) -> bool) -> Vec<Vec<u32>> {
     let all = (0..m.faces.len()).collect();
+    let edges = borders(m, &all);
+    lines((edges.into_iter()).filter_map(|(a, b, _)| on(a, b).then_some((b, a))))
+}
+
+/// Closed lines from edges that lead from one point to the next.
+pub(crate) fn lines(edges: impl Iterator<Item = (u32, u32)>) -> Vec<Vec<u32>> {
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (a, b, _) in borders(m, &all) {
-        if on(a, b) {
-            next.entry(b).or_default().push(a);
-        }
+    for (a, b) in edges {
+        next.entry(a).or_default().push(b);
     }
     let mut lines = Vec::new();
     while let Some((&first, _)) = next.iter().next() {

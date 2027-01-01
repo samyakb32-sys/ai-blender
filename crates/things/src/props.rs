@@ -235,6 +235,38 @@ pub fn blanket(k: &mut Kit, o: &Look, notes: &mut Notes) {
 }
 
 /// Of withies woven round upright rods.
+/// Paper that runs over the floor and up behind.
+pub fn backdrop(k: &mut Kit, o: &Look) {
+    let [w, h, d] = dims(o, [4.0, 2.5, 4.0]);
+    let paint = Paint {
+        double_sided: true,
+        ..Paint::new("paper", o.color.unwrap_or([0.72, 0.71, 0.69]), 0.9)
+    };
+    let paper = k.paint(paint);
+    let r = h.min(d) * 0.45;
+    let mut line = vec![[0.0, d / 2.0]];
+    line.extend((0..=24).map(|i| {
+        let a = f64::from(i) / 24.0 * PI / 2.0;
+        [r * (1.0 - a.cos()), r - d / 2.0 - r * a.sin()]
+    }));
+    line.push([h, -d / 2.0]);
+    let mut m = Mesh::default();
+    for [y, z] in &line {
+        for x in [-w / 2.0, w / 2.0] {
+            m.positions.push([x, *y, *z]);
+        }
+    }
+    for i in 0..line.len() as u32 - 1 {
+        let (a, b) = (2 * i, 2 * i + 2);
+        m.faces.push(Face {
+            indices: vec![a, a + 1, b + 1, b],
+            uvs: Vec::new(),
+            tag: None,
+        });
+    }
+    k.add(0, paper, m, HERE);
+}
+
 pub fn basket(k: &mut Kit, o: &Look) {
     let [w, h, d] = dims(o, [0.42, 0.34, 0.42]);
     let c = o.color.unwrap_or([0.50, 0.33, 0.16]);

@@ -1,11 +1,11 @@
 //! Simple solids that stand in for a mesh in a game: few, rounded out, with few corners.
 
 use crate::shape::{closed, Form, Part};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use rapier3d_f64::parry::shape::ConvexPolyhedron;
 use rapier3d_f64::parry::transformation::vhacd::{VHACDParameters, VHACD};
 use rapier3d_f64::prelude as r;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +111,96 @@ fn parts(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<Shape> {
     out
 }
 
+/// Flat on two sides with straight edges between them, such as a wall with windows: its front in
+/// as few pieces without inward corners as come easily, each as thick as the plate. None for
+/// anything else, or if there are too many.
+fn plate(points: &[DVec3], triangles: &[[u32; 3]]) -> Option<Vec<Shape>> {
+    let (lo, hi) = span(points);
+    let near = (hi - lo).max_element() * 1e-6;
+    let axis = (0..3).find(|&k| {
+        let mut all = points.iter().map(|p| p[k]);
+        all.all(|v| v - lo[k] < near || hi[k] - v < near)
+    })?;
+    let front = |i: &u32| hi[axis] - points[*i as usize][axis] < near;
+    let flat = |i: u32| {
+        let p = points[i as usize];
+        DVec2::new(p[(axis + 1) % 3], p[(axis + 2) % 3])
+    };
+    let mut parts: Vec<Vec<u32>> = triangles
+        .iter()
+        .filter(|t| t.iter().all(front))
+        .map(|t| t.to_vec())
+        .collect();
+    if parts.len() > 2000 {
+        return None;
+    }
+    // Two that share an edge become one, as long as that has no inward corner.
+    let convex = |p: &[u32]| {
+        let n = p.len();
+        (0..n).all(|i| {
+            let [a, b, c] = [0, 1, 2].map(|k| flat(p[(i + k) % n]));
+            let (u, v) = (b - a, c - b);
+            u.perp_dot(v) >= -1e-9 * u.length() * v.length()
+        })
+    };
+    let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
+    for (i, p) in parts.iter().enumerate() {
+        edges.extend((0..p.len()).map(|k| ((p[k], p[(k + 1) % p.len()]), i)));
+    }
+    for i in 0..parts.len() {
+        let mut k = 0;
+        while k < parts[i].len() {
+            let (p, n) = (&parts[i], parts[i].len());
+            let (a, b) = (p[k], p[(k + 1) % n]);
+            k += 1;
+            let Some(&j) = edges.get(&(b, a)).filter(|j| **j != i) else {
+                continue;
+            };
+            let other = &parts[j];
+            let Some(at) = other.iter().position(|v| *v == a) else {
+                continue;
+            };
+            // From b round this one to a, then on round the other one, short of b.
+            let mut both: Vec<u32> = (0..n).map(|s| p[(k + s) % n]).collect();
+            both.extend((1..other.len() - 1).map(|s| other[(at + s) % other.len()]));
+            if convex(&both) {
+                parts[j].clear();
+                edges.extend((0..both.len()).map(|k| ((both[k], both[(k + 1) % both.len()]), i)));
+                parts[i] = both;
+                k = 0;
+            }
+        }
+    }
+    parts.retain(|p| !p.is_empty());
+    if parts.is_empty() || parts.len() > SEVERAL {
+        return None;
+    }
+    let solid = |p: &Vec<u32>| {
+        let side = |z: f64| {
+            p.iter().map(move |i| {
+                let mut q = points[*i as usize];
+                q[axis] = z;
+                q
+            })
+        };
+        hull(&side(lo[axis]).chain(side(hi[axis])).collect::<Vec<_>>())
+    };
+    parts.iter().map(solid).collect()
+}
+
+/// Whether a closed mesh in one piece has a hole right through it.
+fn pierced(triangles: &[[u32; 3]]) -> bool {
+    let (mut corners, mut edges) = (HashSet::new(), HashSet::new());
+    for t in triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            corners.insert(a);
+            edges.insert((a.min(b), a.max(b)));
+        }
+    }
+    corners.len() + triangles.len() < edges.len() + 2
+}
+
 fn pieces(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<Shape> {
     let Some(one) = hull(points) else {
         return vec![block(points)];
@@ -121,9 +211,14 @@ fn pieces(points: &[DVec3], triangles: &[[u32; 3]]) -> Vec<Shape> {
         form: Form::Auto,
     };
     let solid = (points.to_vec(), triangles.to_vec());
-    // A closed mesh that fills its hull needs no pieces.
-    if closed(&part) && volume(&solid) > volume(&one) * 0.9 {
+    // A closed mesh that fills its hull needs no pieces, unless one sees through it somewhere:
+    // a window is a small part of a wall.
+    let fills = if pierced(triangles) { 0.995 } else { 0.9 };
+    if closed(&part) && volume(&solid) > volume(&one) * fills {
         return vec![one];
+    }
+    if let Some(all) = plate(points, triangles).filter(|_| closed(&part)) {
+        return all;
     }
     let settings = VHACDParameters {
         max_convex_hulls: MOST as u32,
@@ -336,6 +431,47 @@ mod tests {
         let fence = one(&fence);
         assert!(fence.len() <= MOST);
         assert!(fence.iter().map(outward).sum::<f64>() < 0.1);
+    }
+
+    #[test]
+    fn a_window_stays_open() {
+        // A wall 4 m wide and 2.5 m high with an opening of 1 x 0.8 m.
+        let outer = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.5], [0.0, 2.5]];
+        let inner = [[1.5, 1.0], [2.5, 1.0], [2.5, 1.8], [1.5, 1.8]];
+        let mut points = Vec::new();
+        for z in [0.0, 0.1] {
+            points.extend(
+                outer
+                    .iter()
+                    .chain(&inner)
+                    .map(|p| DVec3::new(p[0], p[1], z)),
+            );
+        }
+        let mut triangles: Vec<[u32; 3]> = Vec::new();
+        let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        };
+        for i in 0..4u32 {
+            let j = (i + 1) % 4;
+            quad(i + 8, j + 8, j + 12, i + 12);
+            quad(j, i, i + 4, j + 4);
+            quad(i, j, j + 8, i + 8);
+            quad(j + 4, i + 4, i + 12, j + 12);
+        }
+        let all = solids(&points, &triangles, Solid::Pieces);
+        assert!((3..=8).contains(&all.len()), "{}", all.len());
+        let fills: f64 = all.iter().map(outward).sum();
+        assert!((fills - 0.92).abs() < 1e-9, "{fills}");
+        // Nothing in the way through the middle of it.
+        let middle = DVec3::new(2.0, 1.4, 0.05);
+        for (p, t) in &all {
+            let inside = t.iter().all(|t| {
+                let [a, b, c] = t.map(|i| p[i as usize]);
+                (b - a).cross(c - a).dot(middle - a) < 0.0
+            });
+            assert!(!inside);
+        }
     }
 
     #[test]

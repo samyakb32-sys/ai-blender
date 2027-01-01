@@ -562,6 +562,10 @@ fn rest_on(scene: &Scene, upper: &Item, lower: &Item) -> Option<Vec<Op>> {
     }
     let t = node.local.translation;
     let dy = top - upper.bounds.min.y;
+    // So deep it was set in on purpose: a window frame in its wall, a wall behind a bench.
+    if dy > 0.35 * (upper.bounds.max.y - upper.bounds.min.y) {
+        return None;
+    }
     Some(vec![Op::NodeUpdate(NodeUpdate {
         id: upper.id.to_owned(),
         translation: Some([t[0], round(t[1] + dy), t[2]]),
@@ -663,7 +667,7 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
             continue;
         }
         // Fixable when every member's own transform moves it in world space one to one.
-        let fix = |dy: f64| -> Vec<Op> {
+        let fix = |by: DVec3| -> Vec<Op> {
             let roots: Vec<&str> = members
                 .iter()
                 .map(|&i| items[i].id)
@@ -683,7 +687,11 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
                     let t = scene.nodes[*id].local.translation;
                     Op::NodeUpdate(NodeUpdate {
                         id: (*id).to_owned(),
-                        translation: Some([t[0], round(t[1] + dy), t[2]]),
+                        translation: Some([
+                            round(t[0] + by.x),
+                            round(t[1] + by.y),
+                            round(t[2] + by.z),
+                        ]),
                         ..Default::default()
                     })
                 })
@@ -733,6 +741,21 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
                 nodes: names,
             });
         } else if low > TOL {
+            // A little way off a wall or a rail it was meant to hang on.
+            let things = &items;
+            let beside = members.iter().flat_map(|&i| {
+                let b = &things[i].bounds;
+                (0..n)
+                    .filter(|k| !members.contains(k))
+                    .filter_map(move |k| {
+                        let o = &things[k].bounds;
+                        let way =
+                            (o.min - b.max).max(DVec3::ZERO) - (b.min - o.max).max(DVec3::ZERO);
+                        let sides = way.to_array().iter().filter(|d| **d != 0.0).count();
+                        (sides == 1 && way.length() < low.min(NEAR)).then_some((way, things[k].id))
+                    })
+            });
+            let beside = beside.min_by(|a, b| a.0.length().total_cmp(&b.0.length()));
             // Constraints set every member's height: it hangs there on purpose.
             let held = members.iter().all(|&i| under(&lifted, items[i].id));
             issues.push(Issue {
@@ -746,13 +769,16 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
                     "{} {:.3} m above the floor (y = {floor}) and not resting on anything{}",
                     plural(&names, "hangs", "touching each other hang"),
                     low,
-                    if names.len() > 1 {
-                        "; the fix lowers them together"
-                    } else {
-                        ""
+                    match &beside {
+                        Some((way, id)) => format!(
+                            "; '{id}' is only {:.1} mm away, the fix moves it there",
+                            way.length() * 1000.0
+                        ),
+                        None if names.len() > 1 => "; the fix lowers them together".to_owned(),
+                        None => String::new(),
                     }
                 ),
-                fix: fix(-low),
+                fix: fix(beside.map_or(DVec3::NEG_Y * low, |(way, _)| way)),
                 nodes: names,
             });
         } else if low < -TOL
@@ -768,12 +794,15 @@ fn support(scene: &Scene, items: &[Item], floor: f64, issues: &mut Vec<Issue>) {
                     plural(&names, "reaches", "touching each other reach"),
                     -low
                 ),
-                fix: fix(-low),
+                fix: fix(DVec3::NEG_Y * low),
                 nodes: names,
             });
         }
     }
 }
+
+/// What hangs this close to something was meant to touch it, in metres.
+const NEAR: f64 = 0.03;
 
 /// Round to 1 µm so suggested values read cleanly.
 fn round(v: f64) -> f64 {
