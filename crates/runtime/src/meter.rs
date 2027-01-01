@@ -278,7 +278,11 @@ fn measure(
     } else {
         (-1.5, 3.0, 7.0)
     };
-    let wanted = if day { DAY } else { EVENING };
+    let wanted = if day {
+        by_daylight(scene, job)
+    } else {
+        EVENING
+    };
     // What is burnt tells only that it is too bright, not by how much.
     let near = if day { 0.7 } else { 0.25 };
     let mut ev = outdoors - first;
@@ -292,7 +296,7 @@ fn measure(
         let Some(image) = out.images.first() else {
             break;
         };
-        let step = off(&image.png, wanted)?;
+        let step = off(&image.png, wanted, wanted < DIM)?;
         done = (ev + step).clamp(outdoors - least, outdoors + most);
         if step.abs() < near || (done - ev).abs() < 0.05 {
             break;
@@ -306,9 +310,28 @@ fn measure(
 /// lamplight darker again.
 const DAY: f64 = 0.20;
 const EVENING: f64 = 0.10;
+/// Rooms below this are seen as in the evening.
+const DIM: f64 = 0.14;
+
+/// The same for a room with a sun outside: a low one leaves it as dark as it makes the evening.
+fn by_daylight(scene: &Scene, job: &RenderJob) -> f64 {
+    let suns = scene.lights.values().filter_map(|l| match **l {
+        Light::Directional {
+            moon: None, lux, ..
+        } => Some(lux),
+        _ => None,
+    });
+    let lux = suns.fold(0.0, f64::max);
+    // Below 50 it is no sun but a number without a meaning.
+    if job.hdri.is_some() || lux < 50.0 {
+        return DAY;
+    }
+    let share = (lux / 500.0).ln() / (20_000f64 / 500.0).ln();
+    EVENING * (DAY / EVENING).powf(share.clamp(0.0, 1.0))
+}
 
 /// By how many stops a picture is too bright. Windows are left out: they may burn out.
-fn off(png: &[u8], wanted: f64) -> Result<f64, ErrorInfo> {
+fn off(png: &[u8], wanted: f64, dim: bool) -> Result<f64, ErrorInfo> {
     let bad = |m| ErrorInfo::new(ErrorCode::Internal, m);
     let rgba = engine3d_import::image::read(png, "")
         .map_err(bad)?
@@ -319,9 +342,9 @@ fn off(png: &[u8], wanted: f64) -> Result<f64, ErrorInfo> {
         .map(|p| 0.2126 * light(p[0]) + 0.7152 * light(p[1]) + 0.0722 * light(p[2]))
         .collect();
     all.sort_by(f64::total_cmp);
-    // By lamplight there is no window: a tenth of the picture may be near white, no more.
+    // By lamplight or a low sun windows hardly count: a tenth of the picture may be near white, no more.
     let high = all.get(all.len() * 9 / 10).copied().unwrap_or(0.0);
-    let most = if wanted == EVENING {
+    let most = if dim {
         (high / 0.55).log2()
     } else {
         f64::NEG_INFINITY
