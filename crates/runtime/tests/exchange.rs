@@ -77,9 +77,13 @@ fn unit(v: &[f64]) -> Vec<f64> {
 
 /// Everything that `inspect` tells of two scenes is the same.
 fn same(rt: &Runtime, a: &str, b: &str, frames: &[i64], still_lights: bool) {
+    // Blender goes straight from one turn to the next and not along the arc.
+    let by = if b == "blend" { 1e-4 } else { 1e-5 };
     let (one, two) = (looks(rt, a, frames), looks(rt, b, frames));
     for ((one, two), f) in one.iter().zip(&two).zip(frames) {
-        let (n, m) = (by_id(&one["nodes"]), by_id(&two["nodes"]));
+        let (n, mut m) = (by_id(&one["nodes"]), by_id(&two["nodes"]));
+        // There the bones of a skin are in an object of their own.
+        m.retain(|id, _| b != "blend" || !id.ends_with("_rig"));
         assert_eq!(n.keys().collect::<Vec<_>>(), m.keys().collect::<Vec<_>>());
         for (id, n) in &n {
             let what = format!("{b}, {id} at frame {f}");
@@ -87,11 +91,11 @@ fn same(rt: &Runtime, a: &str, b: &str, frames: &[i64], still_lights: bool) {
             let at = "world_translation";
             // A skinned mesh stands where its joints put it.
             if n["world_bounds"].is_null() {
-                near(&list(&m[at]), &list(&n[at]), 1e-5, &what);
+                near(&list(&m[at]), &list(&n[at]), by, &what);
             }
             for k in ["min", "max"] {
                 let (n, m) = (&n["world_bounds"][k], &m["world_bounds"][k]);
-                near(&list(m), &list(n), 1e-5, &what);
+                near(&list(m), &list(n), by, &what);
             }
             for k in ["faces", "vertices", "genus", "closed_manifold"] {
                 assert_eq!(n["topology"][k], m["topology"][k], "{what}: {k}");
@@ -101,12 +105,12 @@ fn same(rt: &Runtime, a: &str, b: &str, frames: &[i64], still_lights: bool) {
         assert_eq!(n.len(), m.len());
         for (id, n) in &n {
             let m = &m[id];
-            near(&list(&m["eye"]), &list(&n["eye"]), 1e-5, id);
+            near(&list(&m["eye"]), &list(&n["eye"]), by, id);
             let way = |c: &Value| {
                 let (e, t) = (list(&c["eye"]), list(&c["target"]));
                 unit(&[t[0] - e[0], t[1] - e[1], t[2] - e[2]])
             };
-            near(&way(m), &way(n), 1e-5, id);
+            near(&way(m), &way(n), by, id);
             let fov = |c: &Value| c["vertical_fov_deg"].as_f64().unwrap();
             near(&[fov(m)], &[fov(n)], 1e-4, id);
         }
@@ -116,7 +120,7 @@ fn same(rt: &Runtime, a: &str, b: &str, frames: &[i64], still_lights: bool) {
             for (id, n) in &n {
                 assert_eq!(n["kind"], m[id]["kind"]);
                 for k in ["position", "direction", "size"] {
-                    near(&list(&m[id][k]), &list(&n[k]), 1e-5, &format!("{id} {k}"));
+                    near(&list(&m[id][k]), &list(&n[k]), by, &format!("{id} {k}"));
                 }
             }
         }
@@ -202,7 +206,7 @@ fn a_whole_scene_goes_out_and_comes_back() {
     let rt = Runtime::new(Config::default());
     good(&rt, "s", stage(), json!([]));
     let want = gltf(&rt, "s");
-    for format in ["fbx", "usda", "usdz"] {
+    for format in ["fbx", "usda", "usdz", "blend"] {
         let v = again(&rt, "s", format);
         // The picture of a text file lies beside it, so by itself it has none.
         let alone = json!(["scene.import: picture 'tiles': not found; left out"]);
@@ -233,7 +237,7 @@ fn a_whole_scene_goes_out_and_comes_back() {
 
 #[test]
 fn files_are_the_same_every_time() {
-    for format in ["fbx", "usda", "usdz"] {
+    for format in ["fbx", "usda", "usdz", "blend"] {
         let make = || {
             let rt = Runtime::new(Config::default());
             good(&rt, "s", stage(), json!([]));
@@ -253,9 +257,49 @@ fn cloth_moves_in_every_format() {
     ]);
     let v = ask(&rt, "s", ops, json!([]));
     assert_eq!(v["ok"], true, "{v}");
-    for format in ["fbx", "usda", "usdz"] {
+    for format in ["fbx", "usda", "usdz", "blend"] {
         again(&rt, "s", format);
         same(&rt, "s", format, &[0, 4, 9, 14], true);
+    }
+}
+
+#[test]
+fn a_blend_file_keeps_what_changes_in_materials_and_lamps() {
+    let rt = Runtime::new(Config::default());
+    let ops = json!([
+        {"op":"texture.create","id":"tiles","pattern":{"kind":"bricks","repeat":2}},
+        {"op":"material.create","id":"m","base_color_texture":"tiles","base_color":[1,1,1,1]},
+        {"op":"material.create","id":"glow","emissive":[2,1,0]},
+        {"op":"material.create","id":"sign","emissive":[1,1,1],"emissive_texture":"tiles"},
+        {"op":"mesh.box","id":"b"},
+        {"op":"node.create","id":"one","mesh":"b","material":"m"},
+        {"op":"node.create","id":"two","mesh":"b","material":"glow","translation":[2,0,0]},
+        {"op":"node.create","id":"three","mesh":"b","material":"sign","translation":[-2,0,0]},
+        {"op":"value.animate","id":"sign","keys":{"emissive":[[0,[0,1,0]],[20,[4,0,1]]]}},
+        {"op":"light.point","id":"bulb","position":[0,3,1],"lumens":800},
+        {"op":"value.animate","id":"m","keys":{"base_color":[[0,[1,0,0,1]],[20,[0,0,1,1]]],"roughness":[[0,0.2],[20,0.8]]}},
+        {"op":"value.animate","id":"glow","keys":{"emissive":[[0,[2,1,0]],[20,[0,3,1]]]}},
+        {"op":"value.animate","id":"bulb","keys":{"lumens":[[0,800],[20,100]]}},
+        // It stays where its keys put it, which is not where the node is at rest.
+        {"op":"track.set","node":"two","path":"translation","keys":[[0,[5,0,0]],[20,[5,0,0]]]}
+    ]);
+    good(&rt, "s", ops, json!([]));
+    again(&rt, "s", "blend");
+    same(&rt, "s", "blend", &[0, 10, 20], true);
+    let at = |scene: &str, frame: f64| {
+        let s = rt.session(scene);
+        let s = s.lock().unwrap().snapshot();
+        let s = serde_json::to_value(&*s.posed(Some(frame))).unwrap();
+        json!([
+            s["materials"]["m"]["base_color"],
+            s["materials"]["m"]["roughness"],
+            s["materials"]["glow"]["emissive"],
+            s["materials"]["sign"]["emissive"],
+            s["lights"]["bulb"]
+        ])
+    };
+    for f in [0.0, 5.0, 13.0, 20.0] {
+        close(&at("s", f), &at("blend", f), &format!("frame {f}"));
     }
 }
 

@@ -375,7 +375,7 @@ fn binary(_: &str) -> Result<Vec<u8>, String> {
     Err("this build was made without usd".into())
 }
 
-fn crc(bytes: &[u8]) -> u32 {
+pub(crate) fn crc(bytes: &[u8]) -> u32 {
     let table: [u32; 256] = std::array::from_fn(|i| {
         (0..8).fold(i as u32, |c, _| {
             if c & 1 == 1 {

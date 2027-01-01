@@ -54,6 +54,8 @@ enum Axes {
 struct Reader<'a, 'l> {
     file: &'a File,
     stage: Stage<'a>,
+    /// What a file of our own says its lamps were multiplied by.
+    made: Option<f64>,
     doc: Document,
     materials: Materials<'a, 'l>,
     /// Metres of one unit.
@@ -76,6 +78,8 @@ struct Made {
     mesh: usize,
     groups: Vec<String>,
     shapes: Vec<(String, f64)>,
+    /// When each is there, for shapes that follow one another.
+    times: Vec<f64>,
 }
 
 /// The nodes made of a set of things.
@@ -108,6 +112,7 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
     let mut me = Reader {
         file: &file,
         stage: Stage::new(first, last.max(first), fps),
+        made: Some(scene.f("engine3d_light")).filter(|m| *m > 0.0 && m.is_finite()),
         doc: Document::default(),
         materials: Materials::new(load),
         unit,
@@ -156,6 +161,9 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
     doc.warnings.extend(me.notes);
     Ok(doc)
 }
+
+/// A field of a material, when it changes and whether at once, and what it is then.
+type Change = (&'static str, (Vec<f64>, bool), Vec<Vec<f64>>);
 
 /// How much of a spot's half angle its soft edge takes. In Blender it is a share of the cosines
 /// and goes over evenly from both sides; here it is a share of the angle and comes up as a
@@ -790,6 +798,7 @@ impl<'a> Reader<'a, '_> {
             mesh: self.doc.meshes.len() - 1,
             groups: body.groups,
             shapes: body.shape_names,
+            times: body.shape_times,
         })
     }
 
@@ -804,6 +813,29 @@ impl<'a> Reader<'a, '_> {
         if moves.drivers > 0 {
             self.notes
                 .insert("shapes moved by drivers stand still".into());
+        }
+        if !made.times.is_empty() {
+            // One after another: at any time the two around it are on.
+            let t = &made.times;
+            let Some((times, step)) = self.stage.span(&moves, |p| p == "eval_time") else {
+                return;
+            };
+            let row = |f: &f64| {
+                let now = moves.at("eval_time", 0, *f).unwrap_or(0.0) / 100.0;
+                let mut on = vec![0.0; t.len()];
+                let k = t.partition_point(|t| *t <= now);
+                if k == 0 || k == t.len() {
+                    on[k.saturating_sub(1)] = 1.0;
+                } else {
+                    let by = (now - t[k - 1]) / (t[k] - t[k - 1]);
+                    (on[k - 1], on[k]) = (1.0 - by, by);
+                }
+                // The first is the mesh itself.
+                on.split_off(1)
+            };
+            let rows = times.iter().map(row).collect();
+            self.channel(node, GPath::Weights, &times, step, rows, 1e-5);
+            return;
         }
         let still: Vec<String> = key
             .list("block")
@@ -1018,6 +1050,7 @@ impl<'a> Reader<'a, '_> {
             } else {
                 1.0
             };
+        let own = own / self.made.unwrap_or(1.0);
         match l.n("type") {
             1 => own * LUMENS_PER_WATT,
             // Watts reach farther in larger units.
@@ -1113,35 +1146,90 @@ impl<'a> Reader<'a, '_> {
             };
             let moves = Curves::of(&tree);
             let paths: BTreeSet<String> = moves.paths().map(str::to_owned).collect();
+            let mut found: BTreeMap<&str, (String, [f64; 4])> = BTreeMap::new();
             for p in paths {
-                let found = input_of(&p).and_then(|(n, k)| Materials::field(m, &n, k));
-                let Some((what, own)) = found else {
-                    self.notes.insert(format!(
-                        "material '{}': what moves in its nodes was read only in part",
-                        m.name()
-                    ));
-                    continue;
-                };
-                let Some((times, step)) = self.stage.span(&moves, |q| q == p) else {
-                    continue;
-                };
-                let glow = self.doc.materials[i].emissive;
-                let wide = if what == "base_color" { 4 } else { 1 };
-                let rows = times.iter().map(|f| {
-                    let v: Vec<f64> = (0..wide)
-                        .map(|k| moves.at(&p, k, *f).unwrap_or(own[k]))
-                        .collect();
-                    match what {
-                        // Its colour stays, its strength goes along.
-                        "emissive" if own[0] > 0.0 => {
-                            glow.map(|g| g * v[0].max(0.0) / own[0]).to_vec()
-                        }
-                        "emissive" => vec![v[0].max(0.0); 3],
-                        _ => v.iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+                match material::Spot::of(&p).and_then(|s| Materials::field(m, &s)) {
+                    Some((what, own)) => {
+                        found.entry(what).or_insert((p, own));
                     }
-                });
-                if let Some(k) = self.keys(&times, step, rows.collect(), 1e-4) {
-                    out.push(base(GTarget::Material(i), what, (step, k)));
+                    None => {
+                        self.notes.insert(format!(
+                            "material '{}': what moves in its nodes was read only in part",
+                            m.name()
+                        ));
+                    }
+                }
+            }
+            let now = self.doc.materials[i].clone();
+            let on = GTarget::Material(i);
+            // Some of what is found, over its time; `None` where that part stands still.
+            let over = |names: &[&str]| {
+                let ours: Vec<&str> = names
+                    .iter()
+                    .filter_map(|n| Some(&*found.get(n)?.0))
+                    .collect();
+                self.stage.span(&moves, |p| ours.contains(&p))
+            };
+            let at = |name: &str, f: f64| -> Option<[f64; 4]> {
+                let (p, own) = found.get(name)?;
+                Some([0, 1, 2, 3].map(|k| moves.at(p, k, f).unwrap_or(own[k])))
+            };
+            let mut all: Vec<Change> = Vec::new();
+            if let Some(span) = over(&["base_color", "alpha"]) {
+                let one = |f: &f64| {
+                    let mut c = now.base_color;
+                    if let Some(v) = at("base_color", *f) {
+                        c[..3].copy_from_slice(&v[..3]);
+                    }
+                    if let Some(v) = at("alpha", *f) {
+                        c[3] = v[0];
+                    }
+                    c.map(|v| v.clamp(0.0, 1.0)).to_vec()
+                };
+                let rows = span.0.iter().map(one).collect();
+                all.push(("base_color", span, rows));
+            }
+            if let Some(span) = over(&["glow", "strength"]) {
+                let strong = (found.get("strength").map(|s| s.1[0]))
+                    .unwrap_or_else(|| Materials::strength(m));
+                let plain = match strong > 0.0 {
+                    true => now.emissive.map(|g| g / strong),
+                    false => [1.0; 3],
+                };
+                let one = |f: &f64| {
+                    let by = at("strength", *f).map_or(strong, |v| v[0]);
+                    let c = at("glow", *f).map_or(plain, |v| [v[0], v[1], v[2]]);
+                    c.map(|c| (c * by).max(0.0)).to_vec()
+                };
+                let rows = span.0.iter().map(one).collect();
+                all.push(("emissive", span, rows));
+            }
+            for what in ["metallic", "roughness", "transmission"] {
+                if let Some(span) = over(&[what]) {
+                    let one = |f: &f64| vec![at(what, *f).map_or(0.0, |v| v[0].clamp(0.0, 1.0))];
+                    let rows = span.0.iter().map(one).collect();
+                    all.push((what, span, rows));
+                }
+            }
+            if let Some(span) = over(&["location", "rotation", "scale"]) {
+                let (to, turn, scale) = now.place.to_bottom();
+                let rows: Vec<UvPlace> = (span.0.iter())
+                    .map(|f| {
+                        let two = |n: &str, or: [f64; 2]| at(n, *f).map_or(or, |v| [v[0], v[1]]);
+                        let turn = at("rotation", *f).map_or(turn, |v| v[2]);
+                        UvPlace::from_bottom(two("location", to), turn, two("scale", scale))
+                    })
+                    .collect();
+                let mut add = |what, how: &dyn Fn(&UvPlace) -> Vec<f64>| {
+                    all.push((what, span.clone(), rows.iter().map(how).collect()));
+                };
+                add("texture_offset", &|p| p.offset.to_vec());
+                add("texture_scale", &|p| p.scale.to_vec());
+                add("texture_turn_deg", &|p| vec![p.turn_deg]);
+            }
+            for (what, (times, step), rows) in all {
+                if let Some(k) = self.keys(&times, step, rows, 1e-4) {
+                    out.push(base(on, what, (step, k)));
                 }
             }
         }
@@ -1189,7 +1277,7 @@ impl<'a> Reader<'a, '_> {
         if let Some(v) = scene.sub("view_settings") {
             // 1 in Blender is 683 cd/m2 here, and white at 1.2 times two to the exposure.
             let ev = (683.0f64 / 1.2).log2() - v.f("exposure");
-            if ev.is_finite() && ev.abs() < 30.0 {
+            if ev.is_finite() && ev.abs() < 30.0 && self.made.is_none() {
                 set.push(format!(
                     "\"exposure_ev100\":{}",
                     (ev * 100.0).round() / 100.0
@@ -1274,13 +1362,6 @@ fn area(m: &engine3d_geometry::Mesh, face: usize) -> f64 {
 }
 
 /// The node and input that a path of a node tree means.
-fn input_of(path: &str) -> Option<(String, usize)> {
-    let rest = path.strip_prefix("nodes[\"")?;
-    let (name, rest) = rest.split_once("\"].inputs[")?;
-    let (i, field) = rest.split_once(']')?;
-    (field == ".default_value").then_some((name.replace("\\\"", "\""), i.parse().ok()?))
-}
-
 fn tint(l: &At) -> [f64; 3] {
     let own = [l.f("r"), l.f("g"), l.f("b")].map(|c| c.max(0.0));
     // By its warmth in degrees, if that is on.

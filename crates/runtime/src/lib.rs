@@ -1100,6 +1100,10 @@ impl Runtime {
                 engine3d_formats::fbx::export(scene, animation)?,
                 "application/octet-stream",
             ),
+            p::ExportFormat::Blend => (
+                engine3d_formats::blend::export(scene, animation)?,
+                "application/x-blender",
+            ),
             p::ExportFormat::Usda => (
                 engine3d_formats::usd::export(scene, animation, false, stem)?,
                 "model/vnd.usda",
@@ -1264,6 +1268,13 @@ impl Runtime {
         let mut cameras: Vec<String> = req.cameras.clone().unwrap_or_default();
         if let Some(c) = &req.camera {
             cameras.insert(0, c.clone());
+        }
+        if let (true, 1, Some(only)) = (
+            cameras.is_empty(),
+            scene.cameras.len(),
+            scene.cameras.keys().next(),
+        ) {
+            cameras.push(only.clone());
         }
         if cameras.is_empty() {
             return Err(ErrorInfo::new(

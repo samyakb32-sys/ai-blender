@@ -31,6 +31,8 @@ pub struct Body {
     /// How far each point goes with each shape.
     pub shapes: Vec<Vec<[f64; 3]>>,
     pub shape_names: Vec<(String, f64)>,
+    /// When each is there, the mesh itself first, if they follow one another.
+    pub shape_times: Vec<f64>,
     pub creases: BTreeSet<Edge>,
     pub sharp: BTreeSet<Edge>,
     pub bevels: BTreeMap<Edge, f64>,
@@ -382,14 +384,23 @@ fn read_shapes(m: &At, body: &mut Body) {
         return;
     };
     body.mesh.positions = rest.iter().map(|p| p.to_array()).collect();
+    // Not some of each, but one after another.
+    let times: Vec<f64> = blocks.iter().map(|b| b.f("pos")).collect();
+    let row = key.n("type") == 0
+        && blocks.len() > 1
+        && sets.iter().all(Option::is_some)
+        && times.windows(2).all(|t| t[0] < t[1]);
+    if row {
+        body.shape_times = times;
+    }
     for (b, to) in blocks.iter().zip(&sets).skip(1) {
         let Some(to) = to else { continue };
-        let from = sets.get(count(b, "relative")).and_then(|s| s.as_ref());
+        let from = (sets.get(count(b, "relative")).filter(|_| !row)).and_then(|s| s.as_ref());
         let from = from.unwrap_or(rest);
         let way = to.iter().zip(from).map(|(a, b)| (*a - *b).to_array());
         body.shapes.push(way.collect());
         let off = b.n("flag") & 1 != 0;
-        let on = if off { 0.0 } else { b.f("curval") };
+        let on = if off || row { 0.0 } else { b.f("curval") };
         body.shape_names.push((b.name(), on));
     }
 }

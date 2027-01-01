@@ -14,8 +14,8 @@ const DEEP: usize = 64;
 enum Value<'a> {
     Is([f64; 4]),
     Picture(Picture<'a>),
-    /// The colours of the points.
-    Points,
+    /// The colours of the points, times a colour.
+    Points([f64; 3]),
 }
 
 #[derive(Clone)]
@@ -25,6 +25,8 @@ struct Picture<'a> {
     channel: Option<usize>,
     inverted: bool,
     times: [f64; 3],
+    /// Only whether it is more than this counts.
+    above: Option<f64>,
     place: UvPlace,
 }
 
@@ -173,7 +175,7 @@ impl<'a> Reader<'a> {
             "ShaderNodeRGB" | "ShaderNodeValue" => Value::Is(plain(out)),
             "ShaderNodeVertexColor" | "ShaderNodeAttribute" => {
                 self.colored = true;
-                Value::Points
+                Value::Points([1.0; 3])
             }
             "NodeReroute" | "ShaderNodeRGBToBW" | "ShaderNodeClamp" => match first() {
                 Some(s) => self.value(t, around, &s, deep),
@@ -310,6 +312,10 @@ impl<'a> Reader<'a> {
                 times: p.times.map(|t| t * c[0]),
                 ..p.clone()
             }),
+            (Some(Value::Picture(p)), Some(Value::Is(c)), 16) => Value::Picture(Picture {
+                above: Some(c[0]),
+                ..p.clone()
+            }),
             (Some(Value::Is(c)), Some(Value::Picture(p)), 1) if (c[0] - 1.0).abs() < 1e-6 => {
                 Value::Picture(Picture {
                     inverted: !p.inverted,
@@ -373,6 +379,16 @@ impl<'a> Reader<'a> {
                 let times = [0, 1, 2].map(|k| p.times[k] * (1.0 + (c[k] - 1.0) * by));
                 Value::Picture(Picture { times, ..p })
             }
+            (Value::Points(p), Value::Is(c)) | (Value::Is(c), Value::Points(p)) if how == 2 => {
+                Value::Points([0, 1, 2].map(|k| p[k] * (1.0 + (c[k] - 1.0) * by)))
+            }
+            // The colours of the points go on top of a picture here too.
+            (Value::Picture(p), Value::Points(c)) | (Value::Points(c), Value::Picture(p))
+                if how == 2 && by == 1.0 =>
+            {
+                let times = [0, 1, 2].map(|k| p.times[k] * c[k]);
+                Value::Picture(Picture { times, ..p })
+            }
             (a, b) => {
                 let sure = how == 0 && (by == 0.0 || by == 1.0);
                 if !sure {
@@ -406,6 +422,7 @@ impl<'a> Reader<'a> {
             channel: (out.s("identifier") == "Alpha").then_some(3),
             inverted: false,
             times: [1.0; 3],
+            above: None,
             place: vector
                 .map(|v| self.place(t, around, &v, deep))
                 .unwrap_or_default(),
@@ -903,7 +920,7 @@ impl<'a, 'l> Materials<'a, 'l> {
         let mut under = None;
         match &look.base {
             Value::Is(c) => base = [c[0], c[1], c[2]],
-            Value::Points => {}
+            Value::Points(c) => base = *c,
             Value::Picture(p) => {
                 if p.channel.is_some() || p.inverted {
                     r.note("one channel of a picture, or its opposite, as a colour was read as the picture");
@@ -920,13 +937,17 @@ impl<'a, 'l> Materials<'a, 'l> {
         let (mut cutoff, mut blend) = (None, false);
         match &look.alpha {
             Value::Is(c) => solid = c[0].clamp(0.0, 1.0),
-            Value::Points => {}
+            Value::Points(_) => {}
             Value::Picture(p) => {
                 blend = match m.has("surface_render_method") {
                     true => m.n("surface_render_method") == 1,
                     false => m.n("blend_method") == 5,
                 };
-                cutoff = (!blend).then_some(0.5);
+                blend &= p.above.is_none();
+                cutoff = (!blend).then_some(p.above.unwrap_or(0.5).clamp(0.0, 1.0));
+                if blend {
+                    solid = p.times[0].clamp(0.0, 1.0);
+                }
                 let own = p.channel == Some(3)
                     && !p.inverted
                     && under.is_some_and(|u| u.id() == p.image.id());
@@ -949,7 +970,7 @@ impl<'a, 'l> Materials<'a, 'l> {
         let num = |v: &Value| match v {
             Value::Is(c) => c[0].clamp(0.0, 1.0),
             Value::Picture(p) => p.times[0].clamp(0.0, 1.0),
-            Value::Points => 0.5,
+            Value::Points(_) => 0.5,
         };
         let (rough, metal) = (num(&look.rough), num(&look.metal));
         let mut channel = |doc: &mut Document, v: &Value<'a>, r: &mut Reader| match v {
@@ -1024,22 +1045,116 @@ impl<'a, 'l> Materials<'a, 'l> {
         }
     }
 
-    /// Which field of a material the input of one of its nodes is, for what moves it.
-    pub fn field(m: &At<'a>, node: &str, input: usize) -> Option<(&'static str, [f64; 4])> {
+    /// How strongly a material glows.
+    pub fn strength(m: &At<'a>) -> f64 {
+        let Some(t) = m.go("nodetree") else {
+            return 1.0;
+        };
+        let one = |n: At<'a>| {
+            let name = match &*n.s("idname") {
+                "ShaderNodeBsdfPrincipled" => "Emission Strength",
+                "ShaderNodeEmission" => "Strength",
+                _ => return None,
+            };
+            let all = n.list("inputs");
+            Some(plain(all.iter().find(|s| s.s("name") == name)?)[0])
+        };
+        t.list("nodes").into_iter().find_map(one).unwrap_or(1.0)
+    }
+
+    /// Which field of a material a number of one of its nodes is, for what moves it, and what
+    /// it is at rest.
+    pub fn field(m: &At<'a>, of: &Spot) -> Option<(&'static str, [f64; 4])> {
         let t = m.go("nodetree")?;
-        let node = t.list("nodes").into_iter().find(|n| n.s("name") == node)?;
-        let sock = *node.list("inputs").get(input)?;
+        let node = t
+            .list("nodes")
+            .into_iter()
+            .find(|n| n.s("name") == of.node)?;
+        let all = node.list(if of.out { "outputs" } else { "inputs" });
+        let sock = match &of.socket {
+            Ok(k) => *all.get(*k)?,
+            Err(name) => *all.iter().find(|s| s.s("name") == **name)?,
+        };
         let what = match (&*node.s("idname"), &*sock.s("name")) {
+            ("ShaderNodeRGB", _) => {
+                // A colour that the picture is multiplied by, if nothing else is done to it.
+                let links = Tree::new(&t).links;
+                let mut at = node.id();
+                let mut what = None;
+                for _ in 0..DEEP {
+                    let to = |n: At<'a>| {
+                        let from = |s: &At<'a>| links.get(&s.id()).is_some_and(|l| l.0.id() == at);
+                        let into = n
+                            .list("inputs")
+                            .into_iter()
+                            .find(from)?
+                            .s("name")
+                            .to_string();
+                        Some((n, into))
+                    };
+                    let (next, into) = t.list("nodes").into_iter().find_map(to)?;
+                    match &*next.s("idname") {
+                        "ShaderNodeBsdfPrincipled" => {
+                            what = Some(match &into[..] {
+                                "Base Color" => "base_color",
+                                "Emission Color" | "Emission" => "glow",
+                                _ => return None,
+                            });
+                            break;
+                        }
+                        "ShaderNodeMix" | "ShaderNodeMixRGB" => at = next.id(),
+                        _ => return None,
+                    }
+                }
+                what?
+            }
             (_, "Base Color")
             | ("ShaderNodeBsdfDiffuse" | "ShaderNodeBsdfGlossy" | "ShaderNodeBsdfGlass", "Color") => {
                 "base_color"
             }
+            ("ShaderNodeBsdfPrincipled", "Alpha") => "alpha",
             (_, "Metallic") => "metallic",
             (_, "Roughness") => "roughness",
-            (_, "Emission Strength") | ("ShaderNodeEmission", "Strength") => "emissive",
+            (_, "Emission Strength") | ("ShaderNodeEmission", "Strength") => "strength",
+            ("ShaderNodeBsdfPrincipled", "Emission Color" | "Emission")
+            | ("ShaderNodeEmission", "Color") => "glow",
             (_, "Transmission Weight" | "Transmission") => "transmission",
+            ("ShaderNodeMapping", "Location") if node.n("custom1") != 1 => "location",
+            ("ShaderNodeMapping", "Rotation") if node.n("custom1") != 1 => "rotation",
+            ("ShaderNodeMapping", "Scale") if node.n("custom1") != 1 => "scale",
             _ => return None,
         };
         Some((what, plain(&sock)))
+    }
+}
+
+/// A number in a tree of nodes.
+pub struct Spot {
+    node: String,
+    out: bool,
+    /// Its place among the sockets, or its name.
+    socket: Result<usize, String>,
+}
+
+impl Spot {
+    /// From `nodes["..."].inputs[3].default_value`, or the name in place of the 3.
+    pub fn of(path: &str) -> Option<Spot> {
+        let plain = |s: &str| s.replace("\\\"", "\"");
+        let rest = path.strip_prefix("nodes[\"")?;
+        let (name, rest) = rest.split_once("\"].")?;
+        let (out, rest) = match rest.strip_prefix("outputs[") {
+            Some(r) => (true, r),
+            None => (false, rest.strip_prefix("inputs[")?),
+        };
+        let inner = rest.strip_suffix("].default_value")?;
+        let socket = match inner.strip_prefix('"').and_then(|i| i.strip_suffix('"')) {
+            Some(name) => Err(plain(name)),
+            None => Ok(inner.parse().ok()?),
+        };
+        Some(Spot {
+            node: plain(name),
+            out,
+            socket,
+        })
     }
 }

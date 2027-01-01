@@ -33,7 +33,7 @@ print(s.inspect(["case"])["nodes"][0]["world_bounds"])
 for rec in s.render(camera="cam", size=[256, 256]):
     png = eng.artifact(rec["id"])
     print(rec["pass"], len(png), rec["objects"])
-glb = s.export_glb()                   # or s.export("fbx"), s.export("usdz")
+glb = s.export_glb()                   # or s.export("blend"), s.export("fbx"), s.export("usdz")
 ```
 
 - `Engine.apply(request)` takes the protocol request (dict or JSON text; `version` and

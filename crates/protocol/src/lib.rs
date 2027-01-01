@@ -8593,6 +8593,9 @@ pub enum ExportFormat {
     Glb,
     /// Binary FBX 7.4, in centimetres.
     Fbx,
+    /// Blender's own file: opens there by a double click, with materials as nodes, rigs, lights,
+    /// cameras and everything that moves.
+    Blend,
     /// USD in one file with its textures.
     Usdz,
     /// USD as text; textures are written beside it.

@@ -188,3 +188,23 @@ fn repeated_frames_keep_their_order() {
     }
     assert_eq!(got, want);
 }
+
+/// The only camera of a scene needs no name; of two, one has to be named.
+#[test]
+fn a_lone_camera_is_taken_without_its_name() {
+    let Some(rt) = runtime() else { return };
+    let eye = |id: &str| json!({"op":"camera.look_at","id":id,"eye":[0,0,10],"target":[0,0,0]});
+    let picture = json!({"kind":"render","size":[64,64]});
+    let ask = |ops: Value| {
+        let all = json!({"version":1,"scene":"lone","ops":ops,"outputs":[picture]});
+        serde_json::to_value(rt.apply_value(all)).unwrap()["outputs"][0].clone()
+    };
+    let none = ask(json!([{"op":"mesh.box","id":"m","size":[1,1,1]},
+        {"op":"node.create","id":"cube","mesh":"m"}]));
+    assert_eq!(none["error"]["path"], "/outputs/0/camera", "{none:#}");
+    let one = ask(json!([eye("only")]));
+    assert_eq!(one["ok"], true, "{one:#}");
+    assert!(cube_in(&one["artifacts"][0]).is_some(), "{one:#}");
+    let two = ask(json!([eye("other")]));
+    assert_eq!(two["error"]["path"], "/outputs/0/camera", "{two:#}");
+}

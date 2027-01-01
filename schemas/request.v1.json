@@ -1289,6 +1289,11 @@
           "type": "string"
         },
         {
+          "const": "blend",
+          "description": "Blender's own file: opens there by a double click, with materials as nodes, rigs, lights,\ncameras and everything that moves.",
+          "type": "string"
+        },
+        {
           "const": "usdz",
           "description": "USD in one file with its textures.",
           "type": "string"

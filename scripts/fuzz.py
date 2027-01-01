@@ -675,7 +675,7 @@ def fuzz_files(server, rng, end):
     page = server.apply("source", [], [{"kind": "export", "format": "html", "inline": True, "page": {"title": "</title>\u0000 & <b>", "spin": True}}])
     if not page["outputs"][0]["ok"]:
         finding("export", json.dumps(page["outputs"][0]["error"]), SOURCE)
-    for fmt in ("fbx", "usda", "usdz"):
+    for fmt in ("fbx", "usda", "usdz", "blend"):
         r = server.apply("source", [], [{"kind": "export", "format": fmt, "inline": True}])
         out = r["outputs"][0]
         if not out["ok"]:
@@ -685,6 +685,7 @@ def fuzz_files(server, rng, end):
     if "usdz" in others:
         package = zipfile.ZipFile(io.BytesIO(others["usdz"]))
         others["usdc"] = package.read(package.namelist()[0])
+    others["blend2"] = others.pop("blend", b"")
     others["blend"] = gzip.decompress((ROOT / "crates/import/tests/data/plain4.blend").read_bytes())
     text = others.get("usda", b"").decode()
     # A second of the recording is enough to break.
@@ -732,7 +733,7 @@ def fuzz_files(server, rng, end):
             **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in single.items()},
         }[kind]()
         data = base64.b64encode(data).decode()
-        fmt = {"text": "usda", "xml": "3mf"}.get(kind, kind if kind in ("obj", "stl", *single, *others) else "glb")
+        fmt = {"text": "usda", "xml": "3mf", "blend2": "blend"}.get(kind, kind if kind in ("obj", "stl", *single, *others) else "glb")
         if fmt not in ("obj", "stl", *single) and rng.random() < 0.7:
             views = rng.random() < 0.5
             ops = [{"op": "scene.import", "format": fmt, "data_base64": data, "lights_and_cameras": views}]

@@ -305,7 +305,7 @@ quality for final pictures without slowing the defaults:
 
 `render.settings` keeps any of these, and `camera`, `size`, `preset` and `exposure_ev100`, with
 the scene: a render uses them for what it leaves out. Sending it again replaces them all, and
-undo restores them. `inspect` lists them under `render`.
+undo restores them. `inspect` lists them under `render`. A scene with one camera needs no `camera` at all.
 
 ```json
 {"op": "render.settings", "camera": "cam", "size": [900, 700], "background": [0.55, 0.72, 0.62], "ground": true, "tonemap": "agx"}
@@ -2870,7 +2870,8 @@ all inside.
 |---|---|---|
 | `glb` | The web, Godot, Blender | inside |
 | `html` | People: a page to look at and turn, see above | inside |
-| `fbx` | Unity, Unreal, Maya, 3ds Max, Blender (binary 7.4, centimetres, Y up) | inside |
+| `blend` | Blender, to go on working there: see [below](#blender-files-blend) | inside |
+| `fbx` | Unity, Unreal, Maya, 3ds Max (binary 7.4, centimetres, Y up) | inside |
 | `usdz` | One file to pass on: Apple devices, Omniverse, Houdini | inside |
 | `usda` | USD as text, to read or change by hand | beside it, in `<name>_textures/` |
 
@@ -2932,6 +2933,27 @@ all inside.
   frames are where Blender's own evaluation has them. Letters have another font, in the same place
   and size. Under parents stretched unevenly things can stand slightly differently; a warning says so.
 - The reader is written from what the files say of themselves and from experiments; it has no code of Blender.
+
+![A park rendered here, and its file open in Blender](docs/images/to_blender.jpg)
+*`examples/to_blender.jsonl`: rendered here, and the `.blend` it wrote, open in Blender 4.0.2 at the same frame*
+
+```json
+{"kind":"export","format":"blend","path":"park.blend"}
+```
+
+- **Saves one too**, without Blender: double-click it and go on working there. Objects with their names and parents, polygons as they
+  are, UVs, sharp edges, painted colours, several materials on one mesh; materials as a Principled BSDF with pictures packed inside;
+  rigs as real armatures with weights; shape keys; cameras, all four lamps; keys of everything that moves, also of colours, glow and lamps.
+- Lamps keep their strength to each other and are set so that Blender's own view (AgX) shows them well; in a room by day the exposure is
+  raised. A pale even sky stands in for ours. Things look alike there, not the same.
+- Moving cloth and soft things are kept as one shape for each key. A mesh with too many points and keys for that stands
+  still, and a liquid has its last shape; `warnings` says which. Use `usdz` for those.
+- Not in it: smoke and fire, skies and photos around, lamps' light patterns and lists (`only`, `except`), soap-film and rainbow colours,
+  physics settings, and the recipe: a character is its meshes and bones there, its walk is keys.
+- Files over 4 MB are packed, as with Blender's own "Compress". `"animation": false` leaves the motion out.
+- Tested in Blender 4.0.2 and 5.3.1 on our example scenes: every mesh, camera and light within 1 mm of where it is here at three frames (liquids
+  and meshes that stand still for the reasons above aside), no faulty mesh, pictures rendered with Cycles; in 4.0.2 also opened in the window, edited, undone and saved again. What we wrote
+  comes back here as it was. Other versions are not tested.
 
 ### Files for 3D printers, and plain shapes
 

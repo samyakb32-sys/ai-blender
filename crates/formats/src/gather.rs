@@ -33,6 +33,8 @@ pub struct Gathered<'a> {
     pub parts: Vec<Part<'a>>,
     /// Frames per second.
     pub rate: f64,
+    /// Ticks per second.
+    pub ticks: f64,
     pub warnings: Vec<String>,
     /// First and last moment that anything moves, in seconds.
     pub span: Option<(f64, f64)>,
@@ -169,6 +171,7 @@ pub fn gather(scene: &Scene, animation: bool) -> Result<Gathered<'_>, ErrorInfo>
         doc,
         parts,
         rate,
+        ticks: 1.0 / scene.ticks_to_seconds(1),
         warnings,
         span,
     })

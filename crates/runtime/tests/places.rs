@@ -83,7 +83,7 @@ fn every_format_keeps_where_pictures_lie() {
         let from = format!("from{i}");
         good(&rt, &from, json!(one(m)), json!([]));
         let was = scene_of(&rt, &from).materials["m"].place;
-        for format in ["glb", "fbx", "usdz"] {
+        for format in ["glb", "fbx", "usdz", "blend"] {
             let v = good(
                 &rt,
                 &from,
@@ -115,25 +115,23 @@ fn every_format_keeps_where_pictures_lie() {
 }
 
 #[test]
-fn a_scrolling_picture_scrolls_in_a_glb_too() {
+fn a_scrolling_picture_scrolls_in_files_that_can_hold_it() {
     let rt = new();
     let mut ops = one(json!({"op":"material.create","id":"m","base_color_texture":"t"}));
     ops.push(json!({"op":"value.animate","id":"m","keys":{
         "texture_offset":[[0,[0,0]],[30,[2,1]]],"texture_scale":[[0,1],[30,3]]}}));
-    let v = good(
-        &rt,
-        "a",
-        json!(ops),
-        json!([{"kind":"export","format":"glb","inline":true}]),
-    );
+    good(&rt, "a", json!(ops), json!([]));
     assert_eq!(places(&rt, "a", 15.0), [2.0, 2.0, 1.0, 0.5, 0.0]);
-    let ops =
-        json!([{"op":"scene.import","prefix":"q_","format":"glb","data_base64":base64_of(&v)}]);
-    good(&rt, "b", ops, json!([]));
-    for frame in [0.0, 7.0, 15.0, 30.0] {
-        let (a, b) = (places(&rt, "a", frame), places(&rt, "b", frame));
-        let near = a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5);
-        assert!(near, "{frame}: {a:?} {b:?}");
+    for format in ["glb", "blend"] {
+        let out = json!([{"kind":"export","format":format,"inline":true}]);
+        let v = good(&rt, "a", json!([]), out);
+        let ops = json!([{"op":"scene.import","prefix":"q_","format":format,"data_base64":base64_of(&v)}]);
+        good(&rt, format, ops, json!([]));
+        for frame in [0.0, 7.0, 15.0, 30.0] {
+            let (a, b) = (places(&rt, "a", frame), places(&rt, format, frame));
+            let near = a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5);
+            assert!(near, "{format} {frame}: {a:?} {b:?}");
+        }
     }
 }
 

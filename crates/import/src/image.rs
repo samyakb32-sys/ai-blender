@@ -9,6 +9,17 @@ const MOST: u32 = 8192;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// The mean colour of a picture, as light.
+pub fn mean(png: &[u8]) -> Option<[f64; 3]> {
+    let small = read(png, "picture").ok()?.thumbnail(16, 16).to_rgb8();
+    let count = f64::from(small.width() * small.height()).max(1.0);
+    let mut sum = [0.0; 3];
+    for p in small.pixels() {
+        (0..3).for_each(|k| sum[k] += from_srgb(f64::from(p.0[k]) / 255.0));
+    }
+    Some(sum.map(|v| v / count))
+}
+
 /// A PNG as it is; JPEG, TGA and BMP turned into one. TGA is known by its name only.
 pub fn to_png(bytes: Vec<u8>, name: &str) -> Result<Vec<u8>, String> {
     if bytes.starts_with(PNG) {

@@ -11,6 +11,7 @@ use glam::DMat4;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+pub mod blend;
 mod change;
 mod clips;
 pub mod fbx;

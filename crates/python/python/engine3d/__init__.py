@@ -144,7 +144,7 @@ class Scene:
         return self.export("glb", animation, path)
 
     def export(self, format: str = "glb", animation: bool = True, path: str | None = None) -> bytes:
-        """The scene as a file: ``glb``, ``fbx``, ``usdz`` or ``usda`` (whose pictures are
+        """The scene as a file: ``glb``, ``blend``, ``fbx``, ``usdz`` or ``usda`` (whose pictures are
         written beside ``path``)."""
         out: Json = {"kind": "export", "format": format, "animation": animation}
         if path is not None:
