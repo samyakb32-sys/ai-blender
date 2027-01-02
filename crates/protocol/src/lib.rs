@@ -7965,7 +7965,7 @@ pub struct RenderSettings {
     pub hdri: Option<Hdri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure_ev100: Option<Exposure>,
-    /// `standard`, `high` or `final`.
+    /// `draft`, `standard`, `high` or `final`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     /// Light paths for each pixel with `final`.
@@ -8095,6 +8095,12 @@ impl RenderRequest {
             let m = "a drawn look has no light paths: quality 'final' is for real ones".to_owned();
             return Err(bad("/quality", m).with_hint("Use \"quality\": \"high\" with drawn."));
         }
+        let other = self.passes.iter().flatten().position(|p| p != "color");
+        if let (Some("draft"), Some(i)) = (self.quality.as_deref(), other) {
+            let m = "a draft shows colours only".to_owned();
+            return Err(bad(&format!("/passes/{i}"), m)
+                .with_hint("Leave `quality` out for the other passes."));
+        }
         type Choice<'a> = (&'a str, &'a Option<String>, &'a [&'a str], &'a str);
         let choices: [Choice; 3] = [
             (
@@ -8106,8 +8112,8 @@ impl RenderRequest {
             (
                 "quality",
                 &self.quality,
-                &["standard", "high", "final"],
-                "Qualities are standard, high and final.",
+                &["draft", "standard", "high", "final"],
+                "Qualities are draft, standard, high and final.",
             ),
             (
                 "tonemap",
@@ -8511,6 +8517,9 @@ pub struct RenderRequest {
     /// picture of a scene: true soft shadows, reflections in reflections, light through rooms
     /// and a real lens for `focus`. Tens of seconds to minutes a picture without a fast
     /// processor; see `samples`.
+    /// `draft`: a quick look at shapes, colours and textures with one soft shadow, made without
+    /// a graphics driver in hundredths of a second, also with `--no-gpu`. It follows the
+    /// strongest sun only, not lamps, exposure, photos around or mirrors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     /// Light paths for each pixel with `quality: "final"`, 4 to 4096, default 64: more takes

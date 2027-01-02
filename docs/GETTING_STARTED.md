@@ -97,7 +97,7 @@ scenes to start from. `engine3d schema animal.create` lists the fields of one co
 | What you see | What helps |
 |---|---|
 | `engine3d` is not found | Open a new terminal, or give the whole path |
-| `GPU_UNAVAILABLE` on a render | No graphics driver was found. On Linux: `apt install mesa-vulkan-drivers`, which also draws without a graphics card, only slower. Everything but pictures works without |
+| `GPU_UNAVAILABLE` on a render | No graphics driver was found. On Linux: `apt install mesa-vulkan-drivers`, which also draws without a graphics card, only slower. Without one, ask for `"quality": "draft"`: quick pictures that need none |
 | The studio's 3D view stays empty | WebGL 2 is turned off in the browser |
 | The address of the studio is another | Another engine3d was running already. Ask the AI for the address, or look at its messages |
 | Final pictures take long | `"quality":"final"` follows light as it really goes. Use `"high"` until all is as you want it |

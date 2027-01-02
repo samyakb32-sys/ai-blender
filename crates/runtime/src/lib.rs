@@ -27,6 +27,7 @@ pub mod artifacts;
 mod clips;
 mod colours;
 mod compose;
+pub mod draft;
 mod film;
 mod labels;
 mod lit;
@@ -1623,9 +1624,17 @@ impl Runtime {
                 }
             }
         }
+        if req.quality.as_deref() == Some("draft") {
+            let mut out = draft::pictures(scene, req, &cameras, frames, times, &views, size)?;
+            if let Some(l) = &req.labels {
+                let times: Vec<f64> = (0..frames.len()).map(time).collect();
+                Self::label(scene, l, &times, &mut out, result)?;
+            }
+            return Ok(out);
+        }
         let Some(renderer) = &self.renderer else {
             return Err(ErrorInfo::new(ErrorCode::GpuUnavailable, "this runtime has no renderer")
-                .with_hint("Start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
+                .with_hint("Ask for \"quality\": \"draft\", which needs no graphics driver, or start the process with rendering enabled (the CLI enables it unless --no-gpu is given)."));
         };
         let hdri = match &req.hdri {
             None => None,

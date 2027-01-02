@@ -7502,7 +7502,7 @@
               ]
             },
             "quality": {
-              "description": "`standard`, `high` or `final`.",
+              "description": "`draft`, `standard`, `high` or `final`.",
               "type": [
                 "string",
                 "null"
@@ -17778,7 +17778,7 @@
           ]
         },
         "quality": {
-          "description": "`standard`, `high` or `final`.",
+          "description": "`draft`, `standard`, `high` or `final`.",
           "type": [
             "string",
             "null"

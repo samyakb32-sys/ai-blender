@@ -23,7 +23,16 @@ pub fn size(png: &[u8]) -> Result<[u32; 2], String> {
 }
 
 /// A PNG of RGB or RGBA pixels.
-pub fn still(pixels: &[u8], [w, h]: [u32; 2]) -> Result<Vec<u8>, String> {
+pub fn still(pixels: &[u8], size: [u32; 2]) -> Result<Vec<u8>, String> {
+    packed(pixels, size, png::Compression::default())
+}
+
+/// The same, a little larger but sooner.
+pub fn hasty(pixels: &[u8], size: [u32; 2]) -> Result<Vec<u8>, String> {
+    packed(pixels, size, png::Compression::Fast)
+}
+
+fn packed(pixels: &[u8], [w, h]: [u32; 2], how: png::Compression) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w, h);
     enc.set_color(match pixels.len() / (w as usize * h as usize).max(1) {
@@ -31,6 +40,7 @@ pub fn still(pixels: &[u8], [w, h]: [u32; 2]) -> Result<Vec<u8>, String> {
         _ => png::ColorType::Rgb,
     });
     enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(how);
     let mut to = enc.write_header().map_err(|e| e.to_string())?;
     to.write_image_data(pixels).map_err(|e| e.to_string())?;
     to.finish().map_err(|e| e.to_string())?;

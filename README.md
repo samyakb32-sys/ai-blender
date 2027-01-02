@@ -358,7 +358,7 @@ quality for final pictures without slowing the defaults:
 
 | Option | Default | Alternative |
 |---|---|---|
-| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away); `final`: whole light paths, for the last picture, see [below](#final-quality-light-followed-path-by-path) |
+| `quality` | `standard`: 4x MSAA, 3x3 shadow filter | `draft`: a look while building, see [below](#drafts-a-look-after-every-step); `high`: also 2x2 supersampling (box-filtered in linear light) and contact-hardening shadows (PCSS: crisp where an object touches a surface, softer further away); `final`: whole light paths, for the last picture, see [below](#final-quality-light-followed-path-by-path) |
 | `tonemap` | `aces`: filmic, desaturates bright colours | `neutral` (Khronos PBR Neutral): base colours come out as set; `agx`: Blender's default view transform, photographic; `standard`: no curve, exactly the colours as they are, what is brighter than white is cut off |
 | `background` | dark grey `[0.045, 0.05, 0.06]` | any linear RGB 0..1, shown as set whatever the exposure and tone mapper; `ground` fades into it. It gives no light and is not reflected |
 | `transparent` | `false` | `true`: a PNG (also `apng`, `gif`) with alpha and nothing behind the objects: see [Cut-outs](#cut-outs-nothing-behind-the-objects) |
@@ -386,6 +386,24 @@ written to the object-ID or depth pass. Measured on the CI software rasteriser (
 | `standard` | `high`, `ground`, `neutral` |
 |---|---|
 | ![standard](docs/images/quality_standard.png) | ![high](docs/images/quality_high.png) |
+
+### Drafts: a look after every step
+
+`"quality": "draft"` draws with the processor alone. There is no graphics driver to start, so the
+first picture of a fresh command does not wait for one, and it works with `--no-gpu` and on
+machines that have none. It shows shapes, colours, textures, holes in leaves, simple glass and metal, and one
+shadow from the strongest sun (or from over the viewer's left shoulder); `objects` reports
+visible pixels and boxes as always. `ground`, `background`, `transparent`, `labels`, `gif`,
+`apng`, `video`, `panorama` and films work.
+
+![draft](docs/images/draft.jpg)
+
+A mug of a few parts, 700 x 700: the whole command took 0.05 s on four cores, with the program's
+start; a room with a person about 0.2 s, a city of millions of triangles about 2 s.
+
+It leaves out lamps, exposure, photos around, mirrored things, smoke and fire, grading, focus and blur, and says so
+in `warnings` where the scene or the request has them. Other passes than `color` are refused.
+Example: `examples/draft.jsonl`. Tests: `crates/runtime/tests/draft.rs`.
 
 ### Final quality: light followed path by path
 
@@ -3671,7 +3689,7 @@ pictures of a few samples Cycles' trained noise remover does better than the fil
   `cargo build --release -p engine3d-cli --no-default-features --features manifold,fbx`.
 - Rendering needs a Vulkan, Metal or DX12 adapter. On machines without a GPU (and in CI)
   Mesa lavapipe works: `apt install mesa-vulkan-drivers`. Without any adapter, render
-  outputs fail with `GPU_UNAVAILABLE` and everything else still works. The render tests
+  outputs fail with `GPU_UNAVAILABLE` unless they ask for `"quality": "draft"`, and everything else still works. The render tests
   print `SKIPPED` without an adapter; set `E3_REQUIRE_GPU=1` to make that a failure.
   wgpu's usual variables apply, e.g. `WGPU_BACKEND=vulkan`.
 - Dependencies: serde, serde_json, schemars, glam, blake3, base64, wgpu, pollster, png,

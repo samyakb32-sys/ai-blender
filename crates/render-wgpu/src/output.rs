@@ -3,7 +3,7 @@
 use engine3d_geometry::Aabb;
 use engine3d_protocol::VisibleObject;
 use engine3d_scene::{Pose, Scene};
-use glam::{DMat4, DVec4};
+use glam::DMat4;
 
 use crate::gpu::{COLOR_FORMAT, DEPTH_FORMAT, DEPTH_OUT_FORMAT, ID_FORMAT, LAYER_FORMATS};
 
@@ -444,7 +444,8 @@ pub fn projected_objects(
         .enumerate()
         .map(|(i, id)| {
             let bounds = pose.node_bounds(scene, id).unwrap_or(Aabb::EMPTY);
-            let (projected_bounds, clipped) = project_bounds(&bounds, view_proj, w, h);
+            let (projected_bounds, clipped) =
+                engine3d_runtime::draft::project_bounds(&bounds, view_proj, w, h);
             VisibleObject {
                 node: id.clone(),
                 object_id: i as u32 + 1,
@@ -455,44 +456,6 @@ pub fn projected_objects(
             }
         })
         .collect()
-}
-
-/// Pixel-space bounds `[xmin, ymin, xmax, ymax]` (y down) of an AABB's corners. Corners
-/// behind the near plane are skipped and mark the result clipped.
-fn project_bounds(b: &Aabb, view_proj: DMat4, w: u32, h: u32) -> ([f64; 4], bool) {
-    if b.is_empty() {
-        return ([0.0; 4], true);
-    }
-    let (wf, hf) = (w as f64, h as f64);
-    let mut out = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut clipped = false;
-    let mut any = false;
-    for c in b.corners() {
-        let p: DVec4 = view_proj * c.extend(1.0);
-        if p.w <= 1e-9 || p.z < 0.0 {
-            clipped = true;
-            continue;
-        }
-        any = true;
-        let x = (p.x / p.w * 0.5 + 0.5) * wf;
-        let y = (0.5 - p.y / p.w * 0.5) * hf;
-        out[0] = out[0].min(x);
-        out[1] = out[1].min(y);
-        out[2] = out[2].max(x);
-        out[3] = out[3].max(y);
-    }
-    if !any {
-        return ([0.0; 4], true);
-    }
-    if out[0] < 0.0 || out[1] < 0.0 || out[2] > wf || out[3] > hf {
-        clipped = true;
-    }
-    (out.map(|v| (v * 1000.0).round() / 1000.0), clipped)
 }
 
 fn encode_rgb8(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, png::EncodingError> {

@@ -847,7 +847,7 @@ def fuzz_films(server, rng, end):
             sounds.append(bent({**kind, **more}, "Sound"))
         cut = {"kind": "render", "size": [32, 32], "camera": "cc", "transparent": True, "inline": True}
         cut["passes"] = rng.sample(["color", "object_id", "depth", "base_color", "normal", "surface", "exr"], rng.randint(1, 4))
-        cut |= {k: v for k, v in {"ground": True, "quality": rng.choice(["high", "final"]), "samples": 4, "drawn": "cartoon", "grade": "noir"}.items() if rng.random() < 0.4}
+        cut |= {k: v for k, v in {"ground": True, "quality": rng.choice(["draft", "high", "final"]), "samples": 4, "drawn": "cartoon", "grade": "noir"}.items() if rng.random() < 0.4}
         if rng.random() < 0.3:
             cut["stereo"] = rng.choice(["red_cyan", "side_by_side", {"mode": "top_bottom", "eyes": 10 ** rng.uniform(-4, 2)}, {"distance": 10 ** rng.uniform(-3, 4)}])
             if rng.random() < 0.8:
