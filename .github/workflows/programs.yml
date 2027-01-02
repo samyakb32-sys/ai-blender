@@ -1,12 +1,24 @@
 # The program ready to run, for Windows, macOS and Linux.
 #
 # A tag such as v0.1.0 makes a draft release with all of them. Nobody sees it until the owner
-# presses "Publish release". Started by hand, or when what it builds from changes, it only builds
-# and keeps the files with the run.
+# presses "Publish release". Started by hand with "Make a draft release" ticked, it makes the tag
+# too. Otherwise, or when what it builds from changes, it only builds and keeps the files with the
+# run.
 name: programs
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Make a draft release
+        type: boolean
+        default: false
+      version:
+        description: Name of the release
+        default: v0.1.0
+      commit:
+        description: Commit to build (all 40 characters; the last one that passed every check)
+        default: 78d9b65664a8ed45a3e59838d673706dd58715cd
   push:
     tags: ["v*"]
     branches: ["**"]
@@ -16,8 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: programs-${{ github.ref }}
-  cancel-in-progress: true
+  group: programs-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   build:
@@ -37,6 +49,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - name: Rust
         run: |
           rustup toolchain install 1.97 --profile minimal
@@ -88,7 +102,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
     needs: build
     runs-on: ubuntu-22.04
     permissions:
@@ -101,5 +115,12 @@ jobs:
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft --title "engine3d $TAG" --generate-notes
+          TAG: ${{ inputs.release && inputs.version || github.ref_name }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+          MAKE_TAG: ${{ inputs.release }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "'$TAG' is no name like v0.1.0"; exit 1; }
+          if [ "$MAKE_TAG" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT"
+          fi
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "engine3d $TAG" --generate-notes
