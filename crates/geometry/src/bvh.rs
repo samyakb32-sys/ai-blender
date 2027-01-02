@@ -4,6 +4,7 @@
 //! flattened to eight children per node, so that a ray tests eight boxes or four triangles at
 //! once. Rays are single precision, like the vertices the GPU draws.
 
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use glam::{Affine3A, Vec3, Vec4};
@@ -112,6 +113,7 @@ fn rows(v: [Vec3; WIDE]) -> [[f32; WIDE]; 3] {
     [0, 1, 2].map(|k| v.map(|v| v[k]))
 }
 
+#[inline(always)]
 fn cross(a: [Vec4; 3], b: [Vec4; 3]) -> [Vec4; 3] {
     [
         a[1] * b[2] - b[1] * a[2],
@@ -120,6 +122,7 @@ fn cross(a: [Vec4; 3], b: [Vec4; 3]) -> [Vec4; 3] {
     ]
 }
 
+#[inline(always)]
 fn dot(a: [Vec4; 3], b: [Vec4; 3]) -> Vec4 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -306,6 +309,7 @@ struct Way {
 }
 
 impl Way {
+    #[inline(always)]
     fn new(org: Vec3, dir: Vec3) -> Way {
         // No component is zero: that would make 0 * infinity of a ray along a box's side.
         let safe = |d: f32| {
@@ -330,9 +334,9 @@ type Stack = [(u32, f32); 192];
 type Met = (u32, [f32; WIDE]);
 
 impl Wide {
-    /// Puts the children the ray meets on the stack, the nearest on top.
+    /// Puts the children the ray meets on the stack, the nearest on top unless `any` will do.
     #[inline(always)]
-    fn open(&self, (mut lanes, near): Met, stack: &mut Stack, top: &mut usize) {
+    fn open(&self, (mut lanes, near): Met, any: bool, stack: &mut Stack, top: &mut usize) {
         let first = *top;
         while lanes != 0 {
             let i = lanes.trailing_zeros() as usize;
@@ -341,7 +345,7 @@ impl Wide {
                 break;
             }
             let mut j = *top;
-            while j > first && stack[j - 1].1 < near[i & (WIDE - 1)] {
+            while !any && j > first && stack[j - 1].1 < near[i & (WIDE - 1)] {
                 stack[j] = stack[j - 1];
                 j -= 1;
             }
@@ -416,16 +420,21 @@ pub struct Copy {
     pub tree: Arc<Bvh>,
     pub into: Affine3A,
     pub first: u32,
+    /// Which thing it is, for [`Grove::trace_but`].
+    pub what: u32,
     /// Its box in the world.
     pub min: Vec3,
     pub max: Vec3,
 }
 
-/// Trees of meshes that stand in many places, each kept once, under one tree of their boxes;
-/// and a tree of all other triangles.
+/// Trees of meshes that stand in many places, each kept once, and a tree of all other triangles,
+/// under one tree of the boxes of the first and of branches of the second.
 pub struct Grove {
     pub loose: Arc<Bvh>,
+    /// Nodes and leaves of `loose` that come after the copies in the numbers at the ends of `top`.
+    branches: Vec<u32>,
     copies: Vec<Copy>,
+    /// Empty when there are no copies.
     top: Vec<Wide>,
 }
 
@@ -445,7 +454,13 @@ impl Grove {
             })
             .collect();
         let mut top = Vec::new();
+        let mut branches = Vec::new();
         if !items.is_empty() {
+            for (child, (min, max)) in loose.branches((copies.len() * 2).clamp(64, 4096)) {
+                let id = (copies.len() + branches.len()) as u32;
+                items.push(Item { min, max, id });
+                branches.push(child);
+            }
             let mut nodes = vec![Node {
                 min: Vec3::ZERO,
                 max: Vec3::ZERO,
@@ -455,7 +470,12 @@ impl Grove {
             build(&mut nodes, 0, &mut items, 0, (0, 1), &mut Vec::new());
             top = widen(&nodes, |n| items[n.first as usize].id).0;
         }
-        Grove { loose, copies, top }
+        Grove {
+            loose,
+            branches,
+            copies,
+            top,
+        }
     }
 
     /// See [`Bvh::trace`].
@@ -467,13 +487,27 @@ impl Grove {
         any: bool,
         accept: impl Fn(&Hit) -> bool,
     ) -> Option<Hit> {
+        self.trace_but(org, dir, max, any, accept, &[])
+    }
+
+    /// The same where `plain` says of some [`Copy::what`] that all hits are fine, which need
+    /// not be asked about one by one.
+    pub fn trace_but(
+        &self,
+        org: Vec3,
+        dir: Vec3,
+        max: f32,
+        any: bool,
+        accept: impl Fn(&Hit) -> bool,
+        plain: &[bool],
+    ) -> Option<Hit> {
         #[cfg(target_arch = "x86_64")]
         if at_once() {
             // SAFETY: it needs what was just looked for.
             #[allow(unsafe_code)]
-            return unsafe { self.trace_at_once(org, dir, max, any, accept) };
+            return unsafe { self.trace_at_once(org, dir, max, any, (accept, plain)) };
         }
-        self.trace_with(org, dir, max, any, accept, Wide::met)
+        self.trace_with(org, dir, max, any, (accept, plain), Wide::met)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -484,7 +518,7 @@ impl Grove {
         dir: Vec3,
         max: f32,
         any: bool,
-        accept: impl Fn(&Hit) -> bool,
+        accept: (impl Fn(&Hit) -> bool, &[bool]),
     ) -> Option<Hit> {
         self.trace_with(org, dir, max, any, accept, |n, w, l| n.met_at_once(w, l))
     }
@@ -496,19 +530,19 @@ impl Grove {
         dir: Vec3,
         max: f32,
         any: bool,
-        accept: impl Fn(&Hit) -> bool,
+        (accept, plain): (impl Fn(&Hit) -> bool, &[bool]),
         boxes: impl Fn(&Wide, &Way, f32) -> Met,
     ) -> Option<Hit> {
         let mut stack: Stack = [(0, 0.0); 192];
-        let mut best = self
-            .loose
-            .trace_with(&mut stack, 0, org, dir, max, any, &accept, &boxes);
-        if self.top.is_empty() || any && best.is_some() {
-            return best;
-        }
-        let mut limit = best.map_or(max, |h| h.t);
         let way = Way::new(org, dir);
-        stack[0] = (0, 0.0);
+        if self.top.is_empty() {
+            return self
+                .loose
+                .trace_with(&mut stack, 0, 0, (&way, dir), max, any, accept, boxes);
+        }
+        let mut best: Option<Hit> = None;
+        let mut limit = max;
+        // `stack` starts with the root.
         let mut top = 1;
         while top > 0 {
             top -= 1;
@@ -518,20 +552,44 @@ impl Grove {
             }
             if at & IS_LEAF == 0 {
                 let n = &self.top[at as usize];
-                n.open(boxes(n, &way, limit), &mut stack, &mut top);
+                n.open(boxes(n, &way, limit), any, &mut stack, &mut top);
                 continue;
             }
-            let c = &self.copies[(at & !IS_LEAF) as usize];
+            let at = (at & !IS_LEAF) as usize;
+            // The rest of the list is free for the tree in there.
+            let Some(c) = self.copies.get(at) else {
+                let from = self.branches[at - self.copies.len()];
+                let own = (&way, dir);
+                let met = (self.loose)
+                    .trace_with(&mut stack, top, from, own, limit, any, &accept, &boxes);
+                if let Some(h) = met {
+                    if any {
+                        return met;
+                    }
+                    if h.t < limit || best.is_none_or(|b| h.tri < b.tri) {
+                        limit = h.t;
+                        best = met;
+                    }
+                }
+                continue;
+            };
             let (o, d) = (c.into.transform_point3(org), c.into.transform_vector3(dir));
             let own = |h: &Hit| Hit {
                 tri: h.tri + c.first,
                 ..*h
             };
-            // The rest of the list is free for the tree in there.
-            let own_hits = |h: &Hit| accept(&own(h));
-            let met = c
-                .tree
-                .trace_with(&mut stack, top, o, d, limit, any, own_hits, &boxes);
+            let all = plain.get(c.what as usize) == Some(&true);
+            let own_hits = |h: &Hit| all || accept(&own(h));
+            let met = c.tree.trace_with(
+                &mut stack,
+                top,
+                0,
+                (&Way::new(o, d), d),
+                limit,
+                any,
+                own_hits,
+                &boxes,
+            );
             let Some(h) = met else {
                 continue;
             };
@@ -680,18 +738,54 @@ impl Bvh {
         accept: impl Fn(&Hit) -> bool,
     ) -> Option<Hit> {
         let mut stack = [(0, 0.0); 192];
-        self.trace_with(&mut stack, 0, org, dir, max, any, accept, Wide::met)
+        let way = (&Way::new(org, dir), dir);
+        self.trace_with(&mut stack, 0, 0, way, max, any, accept, Wide::met)
     }
 
-    /// The same with a list that is there already, of which the first `kept` stay.
+    /// Some `many` nodes and leaves that hold all there is between them, the large ones opened
+    /// first, and their boxes.
+    fn branches(&self, many: usize) -> Vec<(u32, (Vec3, Vec3))> {
+        let mut done = Vec::new();
+        if self.nodes.is_empty() {
+            return done;
+        }
+        // The size as a number that sorts the same, and which of `boxes` it is.
+        let mut open = BinaryHeap::from([(u32::MAX, 0)]);
+        let nowhere = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let mut boxes = vec![(0, nowhere)];
+        while done.len() + open.len() < many {
+            let Some((_, k)) = open.pop() else {
+                break;
+            };
+            let n = &self.nodes[boxes[k].0 as usize];
+            for (i, &child) in n.child.iter().enumerate() {
+                let [min, max] = [0, 1].map(|s| Vec3::from_array(n.sides[s].map(|row| row[i])));
+                // Those of no use have no box.
+                if min.x > max.x {
+                    continue;
+                }
+                if child & IS_LEAF != 0 {
+                    done.push((child, (min, max)));
+                } else {
+                    open.push((area(min, max).to_bits(), boxes.len()));
+                    boxes.push((child, (min, max)));
+                }
+            }
+        }
+        done.extend(open.into_iter().map(|(_, k)| boxes[k]));
+        done
+    }
+
+    /// The same with a list that is there already, of which the first `kept` stay, and from a
+    /// node or leaf on.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn trace_with(
         &self,
         stack: &mut Stack,
         kept: usize,
-        org: Vec3,
-        dir: Vec3,
+        from: u32,
+        (way, dir): (&Way, Vec3),
         max: f32,
         any: bool,
         accept: impl Fn(&Hit) -> bool,
@@ -700,13 +794,12 @@ impl Bvh {
         if self.nodes.is_empty() || kept == stack.len() {
             return None;
         }
-        let way = Way::new(org, dir);
-        let from = way.from.map(Vec4::splat);
+        let org = way.from.map(Vec4::splat);
         let along = [0, 1, 2].map(|k| Vec4::splat(dir[k]));
         let (zero, one) = (Vec4::ZERO, Vec4::ONE);
         let mut best: Option<Hit> = None;
         let mut limit = max;
-        stack[kept] = (0, 0.0);
+        stack[kept] = (from, 0.0);
         let mut top = kept + 1;
         while top > kept {
             top -= 1;
@@ -718,7 +811,7 @@ impl Bvh {
                 let l = &self.leaves[(at & !IS_LEAF) as usize];
                 let p = cross(along, l.e2);
                 let f = dot(l.e1, p).recip();
-                let s = [0, 1, 2].map(|k| from[k] - l.v0[k]);
+                let s = [0, 1, 2].map(|k| org[k] - l.v0[k]);
                 let u = f * dot(s, p);
                 let q = cross(s, l.e1);
                 let v = f * dot(along, q);
@@ -756,7 +849,7 @@ impl Bvh {
                 continue;
             }
             let n = &self.nodes[at as usize];
-            n.open(boxes(n, &way, limit), stack, &mut top);
+            n.open(boxes(n, way, limit), any, stack, &mut top);
         }
         best
     }
@@ -913,6 +1006,7 @@ mod tests {
                 tree: tree.clone(),
                 into: place.inverse(),
                 first,
+                what: 0,
                 min,
                 max,
             });

@@ -10,7 +10,7 @@ on:
   push:
     tags: ["v*"]
     branches: ["**"]
-    paths: [".github/workflows/programs.yml", "Cargo.lock", "crates/cli/build.rs"]
+    paths: [".github/workflows/programs.yml", "Cargo.lock", "crates/cli/build.rs", "scripts/build_fast.py"]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           - { target: x86_64-apple-darwin, on: macos-15-intel }
           - { target: x86_64-pc-windows-msvc, on: windows-2022 }
     runs-on: ${{ matrix.on }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -42,10 +42,17 @@ jobs:
           rustup toolchain install 1.97 --profile minimal
           rustup default 1.97
       - name: Build
-        run: cargo build --release --locked -p engine3d-cli
+        # Twice, the second time knowing from a few jobs what runs often.
+        run: |
+          if [ "${{ runner.os }}" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -yq mesa-vulkan-drivers
+          fi
+          python=$(command -v python3 || command -v python)
+          "$python" scripts/build_fast.py
       - name: Try it
         run: |
-          exe=target/release/engine3d
+          exe=target/fast/engine3d
           "$exe" --version
           # A file, not a picture: these machines have no graphics card.
           echo '{"version":1,"scene":"a","ops":[{"op":"model.create","id":"c","kind":"chair"}],"outputs":[{"kind":"export","format":"glb","path":"chair.glb"}]}' > try.json
@@ -61,11 +68,11 @@ jobs:
             python scripts/licences.py ${{ matrix.target }} > "pack/$name/THIRD_PARTY_LICENCES.txt"
           cd pack
           if [ "${{ runner.os }}" = Windows ]; then
-            cp ../target/release/engine3d.exe "$name/"
+            cp ../target/fast/engine3d.exe "$name/"
             7z a -bd "$name.zip" "$name" > /dev/null
             sha256sum "$name.zip" > "$name.zip.sha256"
           else
-            cp ../target/release/engine3d "$name/"
+            cp ../target/fast/engine3d "$name/"
             strip "$name/engine3d" || true
             if [ "${{ runner.os }}" = macOS ]; then codesign --force --sign - "$name/engine3d"; fi
             tar czf "$name.tar.gz" "$name"

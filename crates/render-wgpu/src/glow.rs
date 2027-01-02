@@ -29,6 +29,7 @@ fn exposed_lut(tonemap: Tonemap) -> Vec<f32> {
 pub fn shown(tonemap: Tonemap, x: f32) -> f32 {
     match tonemap {
         Tonemap::Standard => x.min(1.0),
+        Tonemap::Wide => engine3d_runtime::wide(x),
         Tonemap::Aces => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
         Tonemap::Neutral => {
             if x < 0.08 {
@@ -61,7 +62,7 @@ pub fn displayed(tonemap: Tonemap, c: Vec3) -> Vec3 {
     let c = c.max(Vec3::ZERO);
     let each = |c: Vec3| Vec3::from_array(c.to_array().map(|x| shown(tonemap, x)));
     let out = match tonemap {
-        Tonemap::Standard | Tonemap::Aces => each(c),
+        Tonemap::Standard | Tonemap::Aces | Tonemap::Wide => each(c),
         Tonemap::Neutral => {
             let (start, desat) = (0.76, 0.15);
             let x = c.min_element();
@@ -116,7 +117,7 @@ pub struct Source {
 fn white(tonemap: Tonemap) -> f32 {
     match tonemap {
         Tonemap::Aces => 2.0,
-        Tonemap::Neutral | Tonemap::Standard => 1.0,
+        Tonemap::Neutral | Tonemap::Standard | Tonemap::Wide => 1.0,
         Tonemap::Agx => 4.0,
     }
 }

@@ -44,6 +44,8 @@ use crate::textures::{FullTexture, SmallTexture};
 pub const TEXEL: u32 = 1;
 /// Rays per gather point (a square number: they are stratified).
 const RAYS: usize = 196;
+/// The same where paths carry the light to what is seen: only to know which places matter.
+const PATH_RAYS: usize = 25;
 /// More of them for each part of the hemisphere beside one where the sky is seen, if it is seen
 /// in less than this share of all: a window is found by a few rays only.
 const WINDOW_RAYS: usize = 12;
@@ -52,6 +54,8 @@ const WINDOW: f32 = 0.3;
 const PANE: f32 = 0.4;
 /// Rays per coarse cell, for the second and later bounces.
 const CELL_RAYS: usize = 64;
+/// The same where paths carry the light most of the way.
+const PATH_CELL_RAYS: usize = 16;
 /// Patches a coarse cell casts its rays from.
 const CELL_POINTS: usize = 8;
 /// Bounces between coarse cells.
@@ -66,8 +70,11 @@ const BRIGHT_RAYS: usize = 36;
 const WATCHING: usize = 256;
 /// ... and where most bright points are hidden, as in a lantern seen through its holes.
 const BRIGHT_RAYS_HIDDEN: usize = 400;
+const PATH_BRIGHT_RAYS_HIDDEN: usize = 48;
 /// Coarse cells there can be in one place, with walls between them.
 const ROOMS: usize = 32;
+/// The same where paths carry the light most of the way.
+const PATH_ROOMS: usize = 8;
 /// Rays from a corner of a patch for the light in just that place.
 const CORNER_RAYS: usize = 144;
 /// Locks the corners known so far are shared among.
@@ -207,6 +214,7 @@ impl Tree {
                 tree: tree.clone(),
                 into: glam::Affine3A::from_mat4(s.model).inverse(),
                 first: s.first,
+                what: i as u32,
                 min: s.bounds.0,
                 max: s.bounds.1,
             });
@@ -247,6 +255,16 @@ pub struct Maps {
     pub emissive: Option<Arc<FullTexture>>,
 }
 
+impl Maps {
+    fn any(&self) -> bool {
+        self.base.is_some()
+            || self.normal.is_some()
+            || self.roughness.is_some()
+            || self.metallic_roughness.is_some()
+            || self.emissive.is_some()
+    }
+}
+
 pub struct Object {
     pub source: Source,
     /// World normals of a skinned object's vertices.
@@ -265,6 +283,8 @@ pub struct Object {
     pub thin: bool,
     /// Hair, grass or leaves: light finds its way between them, so they are no wall.
     loose: bool,
+    /// Has pictures, which are looked at where a ray meets it.
+    pub pictures: bool,
     bounds: (Vec3, Vec3),
 }
 
@@ -403,6 +423,9 @@ impl Lighting<'_> {
         let light = &self.lights[i];
         // A disc about the direction `d`, for lamps with a size.
         let spread = |d: Vec3, radius: f32| {
+            if at.0 * radius == 0.0 {
+                return Vec3::ZERO;
+            }
             let (t, b) = d.any_orthonormal_pair();
             let (s, c) = (at.1 * std::f32::consts::TAU).sin_cos();
             (t * c + b * s) * (at.0.sqrt() * radius)
@@ -465,6 +488,9 @@ pub struct Scene {
     /// Per triangle: its object, first patch and divisions per side.
     info: Vec<(u32, u32, u32)>,
     pub objects: Vec<Object>,
+    /// Which of them are solid all over, of one piece and hidden from nobody: a ray that meets
+    /// one need not ask more.
+    plain: Vec<bool>,
     patch_tri: Vec<u32>,
     /// Bounding radius of the objects.
     pub radius: f32,
@@ -730,6 +756,38 @@ impl Around {
     pub fn any(&self, scene: &Scene, side: u32, pos: Vec3, n: Vec3, mut u: f32) -> (Vec3, f32) {
         let g = pos / self.size - 0.5;
         let (base, f) = (g.floor(), g - g.floor());
+        let face_of = |axis: usize| axis as u8 * 2 + (n[axis] < 0.0) as u8;
+        // One drawn way by way, which mostly settles it.
+        let share = |u: &mut f32, chance: f32| {
+            let met = *u < chance;
+            *u = if met {
+                *u / chance
+            } else {
+                (*u - chance) / (1.0 - chance).max(1e-9)
+            };
+            met
+        };
+        let mut left = 1.0;
+        let axis = (0..2).find(|&k| {
+            let part = n[k] * n[k];
+            let met = share(&mut u, (part / left).clamp(0.0, 1.0));
+            left = (left - part).max(1e-9);
+            met
+        });
+        let axis = axis.unwrap_or(2);
+        let o = [0, 1, 2].map(|k| f32::from(u8::from(share(&mut u, f[k]))));
+        let drawn = (
+            (base + Vec3::from_array(o)).as_ivec3().to_array(),
+            face_of(axis),
+        );
+        // Places with walls through them stay drawn, and are gone into below.
+        let mut drawn = match self.cells.get(&drawn).map_or(&[][..], |s| s) {
+            _ if n[axis] * n[axis] < 0.02 => None,
+            [] => None,
+            [one] if one.alike => return (Vec3::from_slice(&one.light), one.light[3]),
+            _ => Some(drawn),
+        };
+        u = u.clamp(0.0, 0.999_999);
         // Places on the grid nobody looked at yet, and how much each counts.
         let mut places = [(0.0f32, [0i32; 3], 0u8); 24];
         let mut count = 0;
@@ -763,7 +821,11 @@ impl Around {
             let mut left = u * total;
             if left >= known || lights.is_empty() {
                 left = (left - known).max(0.0);
-                let Some((at, within)) = pick(places.iter().map(|p| p.0), left) else {
+                let first = drawn.take();
+                let first = first.and_then(|d| places.iter().position(|p| (p.1, p.2) == d));
+                let first = first.map(|at| (at, u * places[at].0));
+                let Some((at, within)) = first.or_else(|| pick(places.iter().map(|p| p.0), left))
+                else {
                     break;
                 };
                 let (w, place, face) = places[at];
@@ -1156,6 +1218,7 @@ impl Scene {
                 blends: inst.blends(),
                 thin,
                 loose,
+                pictures: source.maps.any(),
                 bounds,
                 source,
                 normals,
@@ -1192,6 +1255,11 @@ impl Scene {
                 patch_tri.extend(std::iter::repeat_n(t as u32, (n * n) as usize));
             }
         }
+        let hidden = crate::gpu::UNSEEN | crate::gpu::UNMIRRORED | crate::gpu::SHADOWLESS;
+        let plain = |o: &Object| {
+            !(o.hides(hidden) || o.clear || o.blends || o.cutoff.is_some() || o.source.fade.0 > 0)
+        };
+        let plain = objects.iter().map(plain).collect();
         let tree = Tree::new(tris, &stands, kept.take());
         *kept = (tree.tris.len() <= MAX_TRIANGLES).then(|| tree.clone());
         let panes = objects
@@ -1203,6 +1271,7 @@ impl Scene {
             panes,
             grove: tree.grove,
             tris: tree.tris,
+            plain,
             info,
             objects,
             patch_tri,
@@ -1271,28 +1340,32 @@ impl Scene {
         } else {
             crate::gpu::UNMIRRORED
         };
-        self.grove.trace(org, dir, max, any, |h| {
+        let fine = |h: &crate::bvh::Hit| {
             let o = self.object(h.tri);
             (glass || !o.clear) && !o.hides(hidden) && self.solid(o, h)
-        })
+        };
+        self.grove.trace_but(org, dir, max, any, fine, &self.plain)
     }
 
-    /// What a ray meets first, glass included, passing over the hits that `skip` names.
+    /// What a ray meets first, glass included, passing over the hits that `skip` names. With
+    /// `plain` it names none of things that are solid and hidden from nobody.
     pub fn trace_past(
         &self,
         org: Vec3,
         dir: Vec3,
+        plain: bool,
         skip: impl Fn(&crate::bvh::Hit) -> bool,
     ) -> Option<crate::bvh::Hit> {
-        self.grove.trace(org, dir, f32::INFINITY, false, |h| {
-            !skip(h) && self.solid(self.object(h.tri), h)
-        })
+        let fine = |h: &crate::bvh::Hit| !skip(h) && self.solid(self.object(h.tri), h);
+        let plain = if plain { &self.plain[..] } else { &[] };
+        self.grove
+            .trace_but(org, dir, f32::INFINITY, false, fine, plain)
     }
 
     /// What the camera sees along a ray, glass included.
     pub fn trace_seen(&self, org: Vec3, dir: Vec3) -> Option<crate::bvh::Hit> {
         let unseen = |h: &crate::bvh::Hit| self.object(h.tri).hides(crate::gpu::UNSEEN);
-        self.trace_past(org, dir, unseen)
+        self.trace_past(org, dir, true, unseen)
     }
 
     /// Where a ray meets one object, be it where nothing of it is to be seen.
@@ -1366,7 +1439,7 @@ impl Scene {
         // Metres in glass times what it takes: from where it is entered to where it is left.
         let taken = std::cell::Cell::new(Vec3::ZERO);
         let met = [const { std::cell::Cell::new(0) }; 4];
-        let blocked = self.grove.trace(org, dir, max, true, |h| {
+        let stops = |h: &crate::bvh::Hit| {
             let o = self.object(h.tri);
             if o.hides(crate::gpu::SHADOWLESS) {
                 return false;
@@ -1416,7 +1489,10 @@ impl Scene {
             };
             tint.set(tint.get() * Vec3::ONE.lerp(c * inst.transmission(), solid));
             false
-        });
+        };
+        let blocked = self
+            .grove
+            .trace_but(org, dir, max, true, stops, &self.plain);
         let taken = taken.get().max(Vec3::ZERO);
         blocked.is_none().then(|| tint.get() * (-taken).exp())
     }
@@ -1624,14 +1700,17 @@ impl Scene {
 
     /// Find what a camera sees and cast the rays its image needs. `view_proj` maps the world
     /// to clip space with y up in the image. Without `gather` only the surfaces are found; it
-    /// says which rays to cast, for others than in the picture before.
+    /// says which rays to cast, for others than in the picture before. With `paths` it is for
+    /// [`Scene::around`].
     pub fn view(
         &self,
         view_proj: DMat4,
         [w, h]: [u32; 2],
         around: sky::Around,
         gather: Option<u32>,
+        paths: bool,
     ) -> View {
+        let rays = if paths { PATH_RAYS } else { RAYS };
         let other = gather
             .filter(|g| *g > 0)
             .map_or((0.0, 0.0), |g| spread(g as usize % 64, 64, (0.0, 0.0)));
@@ -1656,7 +1735,7 @@ impl Scene {
                 let o = self.object(h.tri);
                 o.clear || o.hides(crate::gpu::UNSEEN)
             };
-            let Some(h) = self.trace_past(org, d, hidden) else {
+            let Some(h) = self.trace_past(org, d, true, hidden) else {
                 return Texel::default();
             };
             let geo = self.geometric(h.tri);
@@ -1700,7 +1779,7 @@ impl Scene {
             let made = par::map(places.len(), |i| {
                 let (x, y) = places[i];
                 let t = &view.texels[y * tw + x];
-                let mut hits = vec![MISS; RAYS];
+                let mut hits = vec![MISS; rays];
                 let turn = lattice(x / step, y / step);
                 let turn = ((turn.0 + other.0).fract(), (turn.1 + other.1).fract());
                 let f = self.fan(t.pos, t.normal, t.geo, turn, around, &mut hits);
@@ -2120,6 +2199,7 @@ impl Scene {
                 }
                 g.push(i);
             }
+            let rooms = if paths { PATH_ROOMS } else { ROOMS };
             // Per group: which of its cells each patch goes to, those there already first.
             let split = par::map(order.len(), |g| {
                 let old = index.get(&order[g]).map_or(&[][..], |v| v);
@@ -2134,7 +2214,7 @@ impl Scene {
                         let p = head((new[i].pos, new[i].normal));
                         let found = heads.iter().position(|h| self.together(*h, p));
                         found.unwrap_or_else(|| {
-                            if heads.len() < ROOMS {
+                            if heads.len() < rooms {
                                 heads.push(p);
                                 return heads.len() - 1;
                             }
@@ -2169,8 +2249,7 @@ impl Scene {
                 more = views.iter().map(|v| self.more(v, &out)).collect();
             }
             lit.extend(new);
-            // Where paths carry the light most of the way, half will do.
-            let rays = if paths { CELL_RAYS / 2 } else { CELL_RAYS };
+            let rays = if paths { PATH_CELL_RAYS } else { CELL_RAYS };
             par::for_each(&mut cells[first..], |c| {
                 c.hits = vec![MISS; rays];
                 // Points spread over the cell, each casting a share of the rays.
@@ -2240,7 +2319,12 @@ impl Scene {
         };
         let mut glows = glow(&cells, BRIGHT_RAYS / 4);
         if mostly_hidden(&glows) {
-            glows = glow(&cells, BRIGHT_RAYS_HIDDEN / 4);
+            let most = if paths {
+                PATH_BRIGHT_RAYS_HIDDEN
+            } else {
+                BRIGHT_RAYS_HIDDEN
+            };
+            glows = glow(&cells, most / 4);
         }
         cells
             .iter_mut()
@@ -3092,6 +3176,7 @@ mod tests {
                 [64, 64],
                 sky::Around::None,
                 Some(0),
+                false,
             );
             let image = &scene.solve(&[view], &DARK, false, &[]).0[0];
             let mean = image.light.iter().map(|l| l[0]).sum::<f32>() / image.light.len() as f32;
@@ -3189,6 +3274,7 @@ mod tests {
                 [32, 32],
                 sky::Around::Flat,
                 Some(0),
+                false,
             );
             let lit = Lighting {
                 around: sky::Around::Flat,
@@ -3240,6 +3326,7 @@ mod tests {
             [48, 48],
             sky::Around::None,
             Some(0),
+            false,
         );
         let image = &scene.solve(&[view], &DARK, false, &[]).0[0];
         let most = image.light.iter().map(|c| c[0]).fold(0.0, f32::max);

@@ -319,6 +319,26 @@ pub enum Tonemap {
     Agx,
     /// No curve: colours as they are, cut off at white. Blender's `Standard`.
     Standard,
+    /// Not to be looked at: the light as powers of two, for what has to measure it. See
+    /// [`wide`]. A plain backdrop is white.
+    Wide,
+}
+
+/// Linear background colour of pictures without a sky unless the request names one.
+pub const BACKGROUND: [f64; 3] = [0.045, 0.05, 0.06];
+
+/// Stops to either side of 1 that [`Tonemap::Wide`] reaches.
+const WIDE_STOPS: f32 = 12.0;
+
+/// What [`Tonemap::Wide`] shows (linear) for light of this strength.
+pub fn wide(light: f32) -> f32 {
+    let least = (-WIDE_STOPS).exp2();
+    ((light.max(least).log2() + WIDE_STOPS) / (2.0 * WIDE_STOPS)).min(1.0)
+}
+
+/// The light that [`wide`] shows so.
+pub fn unwide(shown: f32) -> f32 {
+    ((shown * 2.0 - 1.0) * WIDE_STOPS).exp2()
 }
 
 /// What the renderer produced for one render output.

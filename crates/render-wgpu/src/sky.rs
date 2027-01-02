@@ -463,14 +463,23 @@ impl SkyMap {
     }
 
     fn whole(&self, d: Vec3, level: usize) -> glam::Vec4 {
+        self.found(SkyMap::place(d), level)
+    }
+
+    /// Where a direction is, both ways from 0 to 1.
+    fn place(d: Vec3) -> (f32, f32) {
+        let flat = (d.x * d.x + d.z * d.z).sqrt();
+        let u = angle(d.z, d.x) / std::f32::consts::TAU + 0.5;
+        (u, row(angle(d.y, flat)))
+    }
+
+    fn found(&self, (u, v): (f32, f32), level: usize) -> glam::Vec4 {
         let (size, x0, y0) = match level {
             0 => (self.sharp, 0, 0),
             n => (BLURRED, (n - 1) * BLURRED[0], self.sharp[1]),
         };
-        let flat = (d.x * d.x + d.z * d.z).sqrt();
-        let u = angle(d.z, d.x) / std::f32::consts::TAU + 0.5;
         let x = u * size[0] as f32 - 0.5;
-        let y = (row(angle(d.y, flat)) * size[1] as f32 - 0.5).clamp(0.0, size[1] as f32 - 1.0);
+        let y = (v * size[1] as f32 - 0.5).clamp(0.0, size[1] as f32 - 1.0);
         // The places on both sides, which are neighbours across the seam too.
         let left = x as i32 - i32::from(x < 0.0);
         let (fx, fy) = (x - left as f32, y - y as usize as f32);
@@ -491,7 +500,9 @@ impl SkyMap {
     pub fn at(&self, d: Vec3, rough: f32) -> Vec3 {
         let l = rough.clamp(0.0, 1.0) * 4.0;
         let i = (l as usize).min(3);
-        self.level(d, i).lerp(self.level(d, i + 1), l - i as f32)
+        let at = SkyMap::place(d);
+        let [a, b] = [i, i + 1].map(|i| self.found(at, i).truncate());
+        a.lerp(b, l - i as f32)
     }
 }
 

@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use engine3d_protocol::{ErrorCode, ErrorInfo, RenderStats, VisibleObject};
+use engine3d_runtime::BACKGROUND;
 use engine3d_runtime::{
     CloudKind, DrawnStyle, RenderBackend, RenderJob, RenderOutput, RenderedImage,
 };
@@ -163,11 +164,9 @@ fn seen_by(cam: &engine3d_scene::model::Camera, aspect: f64) -> blur::Seen {
     (cam.projection(aspect) * view, -view.row(2))
 }
 
-/// Linear background colour unless the request names one.
 /// How much darker a picture gets as the sun goes down, in stops: at first this share of what
 /// is lost, and never more than this many.
 const DIMS: (f64, f64) = (0.55, 3.6);
-const BACKGROUND: [f64; 3] = [0.045, 0.05, 0.06];
 
 /// Which adapter the renderer ended up on.
 #[derive(Debug, Clone)]
@@ -629,6 +628,8 @@ fn render(
     };
     // Nothing named: the sky shows.
     let background = job.background.or(sky.is_none().then_some(BACKGROUND));
+    let measured = job.tonemap == engine3d_runtime::Tonemap::Wide;
+    let background = background.map(|b| if measured { [1.0; 3] } else { b });
 
     let (nc, nf) = (cameras.len(), job.frames.len());
     let total = nc * nf;
@@ -1141,7 +1142,7 @@ fn render(
                             .iter()
                             .map(|cam| {
                                 let vp = cam.projection(aspect) * cam.view();
-                                world.view(vp, size, around, Some(0))
+                                world.view(vp, size, around, Some(0), true)
                             })
                             .collect();
                         (Vec::new(), world.around(&views, &lighting))
@@ -1152,7 +1153,7 @@ fn render(
                             .map(|cam| cam.projection(aspect) * cam.view())
                             .collect();
                         let views = |with: Option<u32>| -> Vec<gi::View> {
-                            let one = |c: &glam::DMat4| world.view(*c, [w, h], around, with);
+                            let one = |c: &glam::DMat4| world.view(*c, [w, h], around, with, false);
                             clips.iter().map(one).collect()
                         };
                         let (images, near_light) = if job.bounce {

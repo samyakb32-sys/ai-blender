@@ -1033,7 +1033,8 @@ impl<'a> Tracer<'a> {
         } else {
             crate::gpu::UNMIRRORED
         };
-        let hit = self.scene.trace_past(org, dir, |h| {
+        let plain = p.crossed.reach <= 0.0;
+        let hit = self.scene.trace_past(org, dir, plain, |h| {
             if self.scene.object(h.tri).hides(hidden) {
                 return true;
             }
@@ -1196,7 +1197,9 @@ impl<'a> Tracer<'a> {
         let even = self.scene.smooth(h.tri, h.u, h.v) * side;
         let mut n = even;
         // How much of a picture a pixel covers here: of smaller things it sees the mean.
-        let share = {
+        let share = if !o.pictures {
+            0.0
+        } else {
             let wide = self.pixel.0 * h.t + self.pixel.1;
             let t = &self.scene.tris[h.tri as usize];
             let [a, b, c] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]

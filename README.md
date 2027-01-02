@@ -32,6 +32,9 @@ New here? [First steps](docs/GETTING_STARTED.md): get the program, look at it, a
 cargo build --release
 ```
 
+`python scripts/build_fast.py` takes about 25 minutes and builds the program as it is released, in `target/fast`: path
+traced pictures take less time with it.
+
 This needs cmake, a C++17 compiler and network access the first time, for the Manifold
 boolean kernel (see [Geometry](#geometry)). For a pure-Rust build with no C++:
 `cargo build --release -p engine3d-cli --no-default-features --features boolmesh`.
@@ -3553,13 +3556,13 @@ card ([method, caveats, all numbers](bench/speed_vs_blender/README.md)):
 
 | Job | engine3d | Blender | |
 |---|---:|---:|---|
-| Kitchen: change one thing, quick picture (Eevee) | 0.10 s | 5.29 s | 56x faster |
-| 2000 objects: change one thing, quick picture | 1.08 s | 11.7 s | 11x faster |
-| Kitchen, path traced, 32 samples, noise removed (Cycles) | 5.9 s | 9.6 s | 1.6x faster |
-| 2000 objects, the same | 9.2 s | 6.2 s | **1.5x slower** |
-| 39 blocks falling, 60 frames | 0.09 s | 0.18 s | 2.0x faster |
-| Cloth that never passes through itself, 60 frames | 5.5 s | 12.7 s | 2.3x faster |
-| Cloth, where Blender's may pass through itself | 5.5 s | 4.1 s | **1.3x slower** |
+| Kitchen: change one thing, quick picture (Eevee) | 0.13 s | 5.07 s | 38x faster |
+| 2000 objects: change one thing, quick picture | 1.08 s | 11.3 s | 10x faster |
+| Kitchen, path traced, 32 samples, noise removed (Cycles) | 4.7 s | 9.4 s | 2.0x faster |
+| 2000 objects, the same | 6.5 s | 6.1 s | **1.06x slower** |
+| 39 blocks falling, 60 frames | 0.08 s | 0.17 s | 2.0x faster |
+| Cloth that never passes through itself, 60 frames | 4.8 s | 12.5 s | 2.6x faster |
+| Cloth, where Blender's may pass through itself | 4.8 s | 4.1 s | **1.2x slower** |
 
 With a graphics card these would look different, Eevee's most of all; that is not measured. For rough path traced
 pictures of a few samples Cycles' trained noise remover does better than the filter here.

@@ -4,7 +4,7 @@
 
 use engine3d_scene::model::Light;
 use engine3d_scene::{Pose, Scene};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 use crate::{RenderBackend, RenderJob, Tonemap};
 use engine3d_protocol::{ErrorCode, ErrorInfo};
@@ -231,7 +231,8 @@ pub fn read(
     Ok(Some(Read { evs, day }))
 }
 
-/// What picture `j` needs: rendered small, until it is neither black nor burnt out.
+/// What picture `j` needs: rendered small, once, and then looked at brighter and darker until it
+/// is neither black nor burnt out.
 fn measure(
     renderer: &dyn RenderBackend,
     scene: &Scene,
@@ -249,7 +250,7 @@ fn measure(
         passes: vec!["color".into()],
         high_quality: false,
         samples: job.samples.map(|_| 8),
-        tonemap: Tonemap::Neutral,
+        tonemap: Tonemap::Wide,
         transparent: false,
         ao: false,
         reflections: false,
@@ -287,17 +288,18 @@ fn measure(
     // What is burnt tells only that it is too bright, not by how much.
     let near = if day { 0.7 } else { 0.25 };
     let mut ev = outdoors - first;
-    let mut done = ev;
+    let one = RenderJob {
+        exposure_ev100: Some(ev),
+        ..small
+    };
+    let Some(image) = renderer.render(scene, &one)?.images.into_iter().next() else {
+        return Ok(ev);
+    };
+    let behind = job.background.unwrap_or(crate::BACKGROUND);
+    let seen = light_in(&image.png, behind)?;
+    let (from, mut done) = (ev, ev);
     for _ in 0..if day { 5 } else { 8 } {
-        let one = RenderJob {
-            exposure_ev100: Some(ev),
-            ..small.clone()
-        };
-        let out = renderer.render(scene, &one)?;
-        let Some(image) = out.images.first() else {
-            break;
-        };
-        let step = off(&image.png, wanted, wanted < DIM)?;
+        let step = off(&seen, (from - ev).exp2(), wanted);
         done = (ev + step).clamp(outdoors - least, outdoors + most);
         if step.abs() < near || (done - ev).abs() < 0.05 {
             break;
@@ -331,30 +333,79 @@ fn by_daylight(scene: &Scene, job: &RenderJob) -> f64 {
     EVENING * (DAY / EVENING).powf(share.clamp(0.0, 1.0))
 }
 
-/// By how many stops a picture is too bright. Windows are left out: they may burn out.
-fn off(png: &[u8], wanted: f64, dim: bool) -> Result<f64, ErrorInfo> {
+/// A pixel: the light in it, or how bright a plain backdrop is there, whatever the exposure.
+enum Dot {
+    Light(Vec3),
+    Behind(f64),
+}
+
+/// What a picture made with [`Tonemap::Wide`] tells.
+fn light_in(png: &[u8], behind: [f64; 3]) -> Result<Vec<Dot>, ErrorInfo> {
     let bad = |m| ErrorInfo::new(ErrorCode::Internal, m);
     let rgba = engine3d_import::image::read(png, "")
         .map_err(bad)?
         .to_rgba8();
-    let light = |v: u8| (f64::from(v) / 255.0).powf(2.2);
-    let mut all: Vec<f64> = rgba
+    let light: Vec<f32> = (0..=255).map(|v| crate::unwide(from_srgb(v))).collect();
+    let behind = luminance(Vec3::from_array(behind.map(|v| v as f32)));
+    Ok(rgba
         .chunks_exact(4)
-        .map(|p| 0.2126 * light(p[0]) + 0.7152 * light(p[1]) + 0.0722 * light(p[2]))
+        .map(|p| match [p[0], p[1], p[2]] {
+            [255, 255, 255] => Dot::Behind(behind),
+            c => Dot::Light(Vec3::from_array(c.map(|v| light[v as usize]))),
+        })
+        .collect())
+}
+
+/// By how many stops a picture would be too bright with `more` times the light. Windows are left
+/// out: they may burn out.
+fn off(seen: &[Dot], more: f64, wanted: f64) -> f64 {
+    let mut all: Vec<f64> = seen
+        .iter()
+        .map(|d| match d {
+            Dot::Light(c) => luminance(neutral(*c * more as f32)),
+            Dot::Behind(v) => *v,
+        })
         .collect();
     all.sort_by(f64::total_cmp);
     // By lamplight or a low sun windows hardly count: a tenth of the picture may be near white, no more.
     let high = all.get(all.len() * 9 / 10).copied().unwrap_or(0.0);
-    let most = if dim {
+    let most = if wanted < DIM {
         (high / 0.55).log2()
     } else {
         f64::NEG_INFINITY
     };
     let burnt = all.iter().filter(|v| **v > 0.80).count() as f64 / all.len().max(1) as f64;
     if burnt > 0.6 {
-        return Ok(3.0);
+        return 3.0;
     }
     let kept: Vec<f64> = all.into_iter().filter(|v| *v <= 0.80).collect();
     let mean = kept.iter().map(|v| (v + 0.002).ln()).sum::<f64>() / kept.len().max(1) as f64;
-    Ok((mean.exp() / wanted).log2().max(most))
+    (mean.exp() / wanted).log2().max(most)
+}
+
+fn luminance(c: Vec3) -> f64 {
+    f64::from(c.dot(Vec3::new(0.2126, 0.7152, 0.0722)))
+}
+
+fn from_srgb(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// [`Tonemap::Neutral`], by which the brightness of rooms was chosen.
+fn neutral(c: Vec3) -> Vec3 {
+    let (start, x) = (0.76, c.min_element());
+    let c = c - if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    let peak = c.max_element();
+    if peak < start {
+        return c.max(Vec3::ZERO);
+    }
+    let d = 1.0 - start;
+    let new = 1.0 - d * d / (peak + d - start);
+    let g = 1.0 - 1.0 / (0.15 * (peak - new) + 1.0);
+    (c * (new / peak)).lerp(Vec3::splat(new), g)
 }

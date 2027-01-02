@@ -29,47 +29,29 @@ pub fn clean(p: &Picture) -> Vec<Option<Vec3>> {
     let [w, h] = p.size;
     let known: Vec<Known> = par::map(p.pixels.len(), |i| p.pixels[i].known());
     let tint = tints(&known, w, h);
-    let mut light: [Vec<Vec3>; 2] = [0, 1].map(|i| {
-        known
-            .iter()
-            .zip(&tint)
-            .map(|(k, t)| k.light[i] / *t)
-            .collect()
-    });
-    let mut off: Vec<Vec3> = known
-        .iter()
-        .zip(&tint)
-        .map(|(k, t)| k.off / (*t * *t))
-        .collect();
+    let all = w * h;
+    let mut light: [Vec<Vec3>; 2] = [0, 1].map(|k| par::map(all, |i| known[i].light[k] / tint[i]));
+    let off = par::map(all, |i| known[i].off / (tint[i] * tint[i]));
     // Points spread evenly are less far off than chance would have them: by how much, the two
     // halves tell.
-    let apart: Vec<f32> = (light[0].iter().zip(&light[1]))
-        .map(|(a, b)| (*a - *b).length_squared() * 0.5)
-        .collect();
+    let apart = par::map(all, |i| (light[0][i] - light[1][i]).length_squared() * 0.5);
     let apart = blurred(&apart, w, h, 4);
-    let meant = blurred(
-        &off.iter().map(|v| v.element_sum()).collect::<Vec<_>>(),
-        w,
-        h,
-        4,
-    );
-    for (v, (a, m)) in off.iter_mut().zip(apart.iter().zip(&meant)) {
-        *v *= (a / m.max(1e-12)).clamp(0.02, 2.0);
-    }
-    calm(&mut light, &mut off, w, h);
-    let smooth = [0, 1, 2].map(|c| {
-        let v: Vec<f32> = off.iter().map(|v| v[c]).collect();
-        blurred(&v, w, h, 1)
+    let meant = blurred(&par::map(all, |i| off[i].element_sum()), w, h, 4);
+    let mut off = par::map(all, |i| {
+        off[i] * (apart[i] / meant[i].max(1e-12)).clamp(0.02, 2.0)
     });
-    let off: Vec<Vec3> = (0..w * h)
-        .map(|i| off[i].max(Vec3::from_array([0, 1, 2].map(|c| smooth[c][i])) * 0.7))
-        .collect();
+    calm(&mut light, &mut off, w, h);
+    let smooth = [0, 1, 2].map(|c| blurred(&par::map(all, |i| off[i][c]), w, h, 1));
+    let off = par::map(all, |i| {
+        off[i].max(Vec3::from_array([0, 1, 2].map(|c| smooth[c][i])) * 0.7)
+    });
     let sheets = Sheets::new(&known, &light, &off, [w, h]);
     let bands = par::map(h.div_ceil(BAND), |b| {
         band(&sheets, b * BAND..((b + 1) * BAND).min(h))
     });
-    let light = bands.into_iter().flatten();
-    (light.zip(&tint)).map(|(c, t)| c.map(|c| c * *t)).collect()
+    par::map(all, |i| {
+        bands[i / (BAND * w)][i % (BAND * w)].map(|c| c * tint[i])
+    })
 }
 
 fn sqrt(v: Vec3) -> Vec3 {
@@ -135,30 +117,33 @@ fn tints(known: &[Known], w: usize, h: usize) -> Vec<Vec3> {
 
 /// Single pixels far brighter than all around them are chance finds: to the level of those.
 fn calm(light: &mut [Vec<Vec3>; 2], off: &mut [Vec3], w: usize, h: usize) {
-    let mean: Vec<f32> = (light[0].iter().zip(&light[1]))
-        .map(|(a, b)| (*a + *b).element_sum() / 6.0)
-        .collect();
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let mut most = 0.0f32;
-            for b in y.saturating_sub(1)..(y + 2).min(h) {
-                for a in x.saturating_sub(1)..(x + 2).min(w) {
-                    if (a, b) != (x, y) {
-                        most = most.max(mean[b * w + a]);
-                    }
+    let mean = par::map(w * h, |i| (light[0][i] + light[1][i]).element_sum() / 6.0);
+    let less = |i: usize, off: Vec3| {
+        let (x, y) = (i % w, i / w);
+        let mut most = 0.0f32;
+        for b in y.saturating_sub(1)..(y + 2).min(h) {
+            for a in x.saturating_sub(1)..(x + 2).min(w) {
+                if (a, b) != (x, y) {
+                    most = most.max(mean[b * w + a]);
                 }
             }
-            let limit = most * 1.5 + 0.02;
-            let unsure = off[i].element_sum() / 3.0 > (0.15 * mean[i]).powi(2);
-            if mean[i] > limit && unsure {
-                let k = limit / mean[i];
-                light[0][i] *= k;
-                light[1][i] *= k;
-                off[i] *= k * k;
+        }
+        let limit = most * 1.5 + 0.02;
+        let unsure = off.element_sum() / 3.0 > (0.15 * mean[i]).powi(2);
+        (mean[i] > limit && unsure).then(|| limit / mean[i])
+    };
+    let [a, b] = light;
+    let rows = a.chunks_mut(w).zip(b.chunks_mut(w)).zip(off.chunks_mut(w));
+    let mut rows: Vec<_> = rows.enumerate().collect();
+    par::for_each(&mut rows, |(y, ((a, b), off))| {
+        for x in 0..w {
+            if let Some(k) = less(*y * w + x, off[x]) {
+                a[x] *= k;
+                b[x] *= k;
+                off[x] *= k * k;
             }
         }
-    }
+    });
 }
 
 /// One number per pixel for each of three channels.

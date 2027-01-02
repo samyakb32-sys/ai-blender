@@ -1296,7 +1296,7 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
     if (on_photo) {
         open = open + (diffuse_color * environment(n, 1.0)
             + environment(r, s.rough) * env_brdf(f0, edge, s.rough, n_dot_v)) * frame.env.x;
-        if (bare) {
+        if (bare && frame.env.z < 3.5) {
             // What is behind went through a camera's curve, which leaves shadows lighter beside
             // the lit floor than the light itself is: the same curve here.
             o.hdr = tone_mapped(o.hdr) / max(tone_mapped(open), vec3<f32>(1e-6));
@@ -1311,7 +1311,10 @@ fn shade(in: VertexOut, front: bool) -> Shaded {
 }
 
 fn tone_mapped(hdr: vec3<f32>) -> vec3<f32> {
-    if (frame.env.z > 2.5) {
+    if (frame.env.z > 3.5) {
+        // For measuring: `wide` in the runtime.
+        return clamp(log2(max(hdr, vec3<f32>(exp2(-12.0)))) / 24.0 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (frame.env.z > 2.5) {
         return clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0));
     } else if (frame.env.z > 1.5) {
         return agx(hdr);
