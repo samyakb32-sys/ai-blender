@@ -168,3 +168,20 @@ fn a_moving_scene_as_a_gif() {
     assert!(out.ok, "{:?} {:?}", out.error, r.error);
     assert_eq!(out.artifacts[0].mime, "image/gif");
 }
+
+#[test]
+fn a_scene_without_a_camera_is_seen_whole() {
+    let req = json!({"version": 1, "ops": [
+        {"op": "part.create", "id": "view", "steps": [{"add": "box", "size": [3, 1, 1]}]}],
+        "outputs": [{"kind": "render", "quality": "draft", "size": [120, 60]}]});
+    let r = serde_json::to_value(Runtime::new(Config::default()).apply_value(req)).unwrap();
+    let a = &r["outputs"][0]["artifacts"][0];
+    assert_eq!(a["camera"], "view_", "{r}");
+    let b: Vec<f64> = serde_json::from_value(a["objects"][0]["projected_bounds"].clone()).unwrap();
+    assert!(b[0] > 1.0 && b[2] < 119.0 && b[2] - b[0] > 60.0, "{b:?}");
+
+    let empty = json!({"version": 1, "ops": [],
+        "outputs": [{"kind": "render", "quality": "draft"}]});
+    let r = serde_json::to_value(Runtime::new(Config::default()).apply_value(empty)).unwrap();
+    assert_eq!(r["outputs"][0]["error"]["path"], "/outputs/0/camera", "{r}");
+}

@@ -196,6 +196,8 @@ pub enum Op {
     DrawingCreate(DrawingCreate),
     #[serde(rename = "grass.create")]
     GrassCreate(GrassCreate),
+    #[serde(rename = "part.create")]
+    PartCreate(PartCreate),
     #[serde(rename = "lightning.create")]
     LightningCreate(LightningCreate),
     #[serde(rename = "flock.create")]
@@ -356,6 +358,7 @@ impl Op {
             Op::DrawingCreate(_) => "drawing.create",
             Op::GrassCreate(_) => "grass.create",
             Op::FlockCreate(_) => "flock.create",
+            Op::PartCreate(_) => "part.create",
             Op::LightningCreate(_) => "lightning.create",
             Op::GroundTracks(_) => "ground.tracks",
             Op::ModelCreate(_) => "model.create",
@@ -3843,6 +3846,161 @@ pub struct NodeDeform {
     /// As in `mesh.modify`, of these kinds: `bend`, `twist`, `taper`, `lattice`, `pull`, `move`,
     /// `follow`. Ends and cages are measured on all parts together.
     pub steps: Vec<ModifyStep>,
+}
+
+/// A solid part in one command, as a machinist would say it: what to put there, what to take
+/// away, which edges to round, in this order. Mugs, brackets, lids, boxes for electronics, knobs,
+/// bolts. Makes the node `id`, its mesh `{id}_mesh` and, with a colour, the material `{id}_mat`.
+/// `{"id":"mug","color":[0.02,0.12,0.35],"steps":[{"add":"cylinder","radius":0.04,"to":[0,0.09,0]},
+/// {"add":"tube","radius":0.005,"path":[[0.038,0.073,0],[0.063,0.045,0],[0.038,0.017,0]]},
+/// {"cut":"cylinder","radius":0.036,"from":[0,0.005,0],"to":[0,0.1,0]}]}`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartCreate {
+    pub id: String,
+    /// One after the other, 1 to 500. Places are in metres, in the part's own frame. The first
+    /// adds something.
+    pub steps: Vec<PartStep>,
+    /// Where the part's origin goes, default `[0, 0, 0]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    /// A material that is there already. Or say `color`, `roughness`, `metallic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// Linear RGB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    /// Default 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    /// 1 for bare metal. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<f64>,
+    /// Clear varnish or glaze on top, 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coat: Option<f64>,
+    /// Takes the place of the part with this ID: say all steps anew. Place, material, movement
+    /// and what hangs on it stay unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+/// One step of a part: exactly one of `add`, `cut`, `keep`, `round` or `chamfer` says what. With
+/// `add`, `cut` or `keep`, a `round` or `chamfer` is for the edges of that shape alone.
+///
+/// Shapes: `box` (`from` and `to` are opposite corners; or `size`, in the middle of `at`);
+/// `cylinder` (`from` and `to` are the middles of its ends; or `height` and `axis`, in the middle
+/// of `at`; `radius`, `top_radius` at `to`); `hex` (the same with `width` across the flats, or
+/// `screw` for a bolt's head, and `head: "nut"` for a nut); `sphere` (`radius`, `at`); `torus`
+/// (`radius`, `tube`, `axis`, `at`); `tube` (`path`, `radius`); `extrude` (`outline`, `height` along
+/// `axis`, in the middle of `at`); `lathe` (`profile` of `[radius, height]`, `axis`, `at`); `text`
+/// (`text`, `width` of the letters' height, `height` of the relief, facing +Z); `hole` (only to
+/// cut: `from` where the screw goes in, `to` its end; `screw` and `head`, or `radius`); `thread` (a
+/// real one, from `from` to `to`: `screw`, or `radius` and `pitch`; cut, it makes a threaded hole).
+/// Or the ID of any closed mesh, such as a gear of `mesh.gear`, at `at`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartStep {
+    /// Puts this shape there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<String>,
+    /// Takes this shape away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    /// Leaves only what is inside this shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
+    /// Rounds edges by this radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<f64>,
+    /// Breaks edges flat by this width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamfer: Option<f64>,
+    /// Which edges, as in `mesh.bevel`. Default all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<EdgeSelector>,
+    /// Default the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec3>,
+    /// Its middle (of a mesh, `lathe` or `text` its origin), in place of `from` and `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec3>,
+    /// Turned about `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_euler_deg: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tube: Option<f64>,
+    /// Default y; z for `extrude`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<Vec3>>,
+    /// As in `mesh.extrude`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Vec<[f64; 2]>>,
+    /// As in `mesh.lathe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Vec<[f64; 2]>>,
+    /// A smooth curve through the points of `outline`, `profile` or `path`. Default only for
+    /// `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A metric screw, `M2` to `M24`: the right hole, thread or nut for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screw: Option<String>,
+    /// What a `hole` is like at `from`. Default `plain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<PartHead>,
+    /// From one ridge of a `thread` to the next. Default as usual for the screw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f64>,
+    /// Room all round between a cut `thread` or `hex` and what goes in, default 0.0001. Printed
+    /// ones want 0.0002. An added `thread` gets that much thinner; default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<f64>,
+    /// Corners round a circle, 3 to 1024. Default 48.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+    /// The same again in a row, grid or ring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Pattern>,
+    /// Name of its faces, for `edges`, colours of their own or `mesh.modify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+/// How a screw hole begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PartHead {
+    /// The screw slips through.
+    Plain,
+    /// Sunk wide and flat for a cylinder head.
+    Counterbore,
+    /// A cone for a countersunk head.
+    Countersink,
+    /// Narrow: to cut a thread in, or for a screw that cuts its own.
+    Tap,
+    /// For a brass insert pressed in hot, M2 to M6.
+    Insert,
+    /// Of a `hex`: as thick as a nut.
+    Nut,
 }
 
 /// A bolt of lightning, or a spark: a jagged channel with forks that glows, and the light it
@@ -8446,7 +8604,8 @@ pub struct GifRange {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderRequest {
-    /// One camera ID.
+    /// One camera ID. Left out: the scene's only camera; in a scene without any, one that sees
+    /// everything from the front, right and above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<String>,
     /// Several camera IDs; each produces its own image.
@@ -10316,6 +10475,9 @@ pub fn op_example(name: &str) -> Option<&'static str> {
         "drawing.create" => {
             r#"{"op":"drawing.create","id":"note","at":[0,1.2,0],"pen":"chalk","strokes":[{"text":"Hello"},{"points":[[-0.2,-0.1],[0.2,-0.1]],"arrow":true}],"from":0,"to":60}"#
         }
+        "part.create" => {
+            r#"{"op":"part.create","id":"lid","color":[0.6,0.6,0.62],"metallic":1,"steps":[{"add":"box","to":[0.06,0.01,0.04],"round":0.002},{"cut":"hole","screw":"M4","head":"countersink","from":[0.01,0.01,0.02],"to":[0.01,0,0.02],"pattern":{"kind":"linear","count":2,"step":[0.04,0,0]}}]}"#
+        }
         "lightning.create" => {
             r#"{"op":"lightning.create","id":"bolt","from":[-5,40,-60],"to":[4,0,-50],"strikes":[10,48]}"#
         }
@@ -10400,7 +10562,7 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "texture.movie" | "texture.load" => "texture.create",
         "texture.scroll" | "uv.animate" | "texture.move" => "value.animate",
         "texture.transform" | "texture.tile" | "material.mapping" => "material.update",
-        "mesh.revolve" | "mesh.spin" | "mesh.vase" | "mesh.screw" => "mesh.lathe",
+        "mesh.revolve" | "mesh.spin" | "mesh.vase" => "mesh.lathe",
         "mesh.pipe" | "mesh.curve" | "mesh.capsule" | "mesh.loft" => "mesh.tube",
         "mesh.smooth" | "mesh.subsurf" | "mesh.subdivision" => "mesh.subdivide",
         "mesh.prism" | "mesh.polygon" | "mesh.shape" => "mesh.extrude",
@@ -10456,6 +10618,9 @@ pub fn op_parse_hint(op: &serde_json::Value) -> String {
         | "mesh.wire" | "rope.create" => "mesh.rope",
         "node.bend" | "node.twist" | "node.taper" | "node.lattice" | "node.modify"
         | "node.warp" | "group.deform" => "node.deform",
+        "mesh.screw" | "part.add" | "part.make" | "solid.create" | "mesh.solid" | "mesh.part"
+        | "mesh.csg" | "mesh.thread" | "mesh.bolt_nut" | "mesh.hole" | "mesh.nut"
+        | "cad.create" | "cad.part" => "part.create",
         "mesh.lightning" | "lightning.strike" | "bolt.create" | "spark.create"
         | "light.lightning" | "mesh.bolt" | "sky.lightning" => "lightning.create",
         "mesh.skin" | "mesh.nurbs" | "mesh.hull" | "mesh.sections" | "mesh.bottle" => "mesh.loft",

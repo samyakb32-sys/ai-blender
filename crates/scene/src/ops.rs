@@ -1030,6 +1030,7 @@ pub fn apply_op_with(
         Op::ModelSvg(o) => geo::svg_ops::model_svg(scene, &cx, o, ch, assets)?,
         Op::DrawingCreate(o) => geo::draw_ops::create(scene, &cx, o, ch, assets)?,
         Op::GrassCreate(o) => geo::grass_ops::grass_create(scene, &cx, o, ch)?,
+        Op::PartCreate(o) => geo::part_ops::part_create(scene, &cx, o, ch)?,
         Op::LightningCreate(o) => geo::bolt_ops::lightning_create(scene, &cx, o, ch)?,
         Op::FlockCreate(o) => geo::flock_ops::flock_create(scene, &cx, o, ch)?,
         Op::GroundTracks(o) => geo::tread_ops::ground_tracks(scene, &cx, o, ch)?,

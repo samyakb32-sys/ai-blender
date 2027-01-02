@@ -401,6 +401,10 @@ visible pixels and boxes as always. `ground`, `background`, `transparent`, `labe
 A mug of a few parts, 700 x 700: the whole command took 0.05 s on four cores, with the program's
 start; a room with a person about 0.2 s, a city of millions of triangles about 2 s.
 
+A render in a scene without any camera, of any quality, is taken by one that sees everything from the front, right and
+above (`view`; it does not stay in the scene), so a first look needs no camera at all:
+`{"kind":"render","quality":"draft"}`.
+
 It leaves out lamps, exposure, photos around, mirrored things, smoke and fire, grading, focus and blur, and says so
 in `warnings` where the scene or the request has them. Other passes than `color` are refused.
 Example: `examples/draft.jsonl`. Tests: `crates/runtime/tests/draft.rs`.
@@ -3459,6 +3463,32 @@ kinematics, the halves of each piston look at each other, and drivers turn the d
   how well supports come off are not looked at, and nothing was printed for real to test this. `solid_g` is the weight
   if it is filled.
 
+### Solid parts in one command
+
+![A mug, a box for electronics, a bolt and its nut](docs/images/parts.jpg)
+*`examples/parts.jsonl`: each of the four is one `part.create`*
+
+`part.create` takes the steps of a part in order, and makes the node, its mesh and its material:
+
+```json
+{"op":"part.create","id":"mug","color":[0.02,0.12,0.35],"coat":1,"steps":[
+  {"add":"cylinder","radius":0.04,"to":[0,0.09,0]},
+  {"add":"tube","radius":0.005,"path":[[0.038,0.073,0],[0.063,0.045,0],[0.038,0.017,0]]},
+  {"cut":"cylinder","radius":0.036,"from":[0,0.005,0],"to":[0,0.1,0]}]}
+```
+
+- A step is `add`, `cut`, `keep` (only what is inside), `round` or `chamfer` (with `edges` as in `mesh.bevel`).
+- Shapes: `box` from corner to corner, `cylinder` and `hex` from end to end (or `size`/`height` round `at`), `sphere`, `torus`,
+  `tube`, `extrude`, `lathe`, `text`, `hole`, `thread`, or the ID of any closed mesh. `pattern` repeats one.
+- `{"cut":"hole","screw":"M4","head":"countersink",…}` knows the sizes of metric screws M2 to M24: `plain`,
+  `counterbore`, `countersink`, `tap`, and `insert` for brass inserts.
+- `thread` is a real helix with the 60 degree profile, outside (`add`) or in a hole (`cut`). `play` leaves room for printing.
+  In the tests an M8 screw stands in its nut without touching it.
+- `"replace": true` makes the part anew and keeps its place, material and what hangs on it. A mistake names its step: `/ops/0/steps/3/screw`.
+
+The sizes are the usual ones (coarse pitch, medium clearance); thread tolerance classes, inch and pipe threads
+are not there, and no printed bolt was tried. Threads end up in STEP as many small faces. Tests: `crates/runtime/tests/parts.rs`.
+
 ### Parts for the workshop: STEP, measured drawings, DXF
 
 ![A bracket, and the measured drawing made of it](docs/images/bracket.jpg)
@@ -3534,7 +3564,7 @@ adds one armature node, `<skin>_rig`.
 - Outputs (`inspect`, `check`, `export`, `render`) run on the committed revision and fail on
   their own without rolling back the edit. `export` with `"sidecar": true` also writes
   `<stem>.sidecar.json` for the Blender bridge.
-- Ops: `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `lightning.create`, `node.deform`, `mesh.sweep`, `mesh.loft`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
+- Ops: `part.create`, `mesh.box`, `mesh.cylinder`, `mesh.sphere`, `mesh.torus`, `mesh.plane`, `mesh.cushion`, `mesh.lathe`, `mesh.tube`, `mesh.rope`, `mesh.formula`, `mesh.ocean`, `mesh.terrain`, `grass.create`, `ground.tracks`, `flock.create`, `lightning.create`, `node.deform`, `mesh.sweep`, `mesh.loft`, `mesh.sculpt`, `mesh.subdivide`, `mesh.extrude`, `mesh.text`, `model.svg`, `drawing.create`, `mesh.polygons`, `mesh.displace`, `mesh.unwrap`, `mesh.modify`, `mesh.bevel`, `mesh.boolean`, `mesh.import`, `mesh.delete`, `render.settings`,
   `scene.import`, `node.pattern`, `node.move`, `node.scatter`, `physics.simulate`, `mesh.drape`, `mesh.liquid`, `mesh.hair`, `mesh.tree`, `volume.smoke`, `volume.create`, `volume.delete`, `material.create`, `material.nodes`, `material.update`, `node.create`, `node.update`,
   `node.delete`, `light.delete`, `camera.delete`, `node.copy`, `node.make_unique`, `node.decal`, `node.bake`, `node.paint`, `texture.create`, `light.directional`, `light.sun`, `light.moon`, `light.point`, `light.spot`, `light.area`, `camera.look_at`, `camera.frame`, `track.set`,
   `track.delete`, `value.animate`, `skin.create`, `skin.delete`, `mesh.shapes`, `shape.set`, `constraint.rest`, `constraint.align`, `constraint.offset`, `constraint.attach`,

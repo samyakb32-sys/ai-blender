@@ -228,11 +228,14 @@ pub fn of(mesh: &Mesh, label: impl Fn(usize) -> u32) -> Option<Brep> {
     let draw = mesh.to_draw_mesh();
     let mut tris = Vec::new();
     let mut labels = Vec::new();
+    let mut wound = Vec::new();
     for (k, t) in draw.indices.chunks_exact(3).enumerate() {
         let t = [t[0], t[1], t[2]].map(|i| draw.source_vertex[i as usize]);
         if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
             tris.push(t);
-            labels.push(label(draw.triangle_face[k] as usize));
+            let face = draw.triangle_face[k] as usize;
+            labels.push(label(face));
+            wound.push(mesh.faces[face].tag.as_deref() == Some("thread"));
         }
     }
     let mut found: HashMap<(u32, u32), usize> = HashMap::with_capacity(tris.len() * 3);
@@ -269,7 +272,13 @@ pub fn of(mesh: &Mesh, label: impl Fn(usize) -> u32) -> Option<Brep> {
         .collect();
     // The face each flat piece belongs to: its own, or that of something round.
     let mut owner: Vec<usize> = (0..flats.len()).collect();
+    // Ridges of a screw look like short pieces of a cylinder, which they are not.
+    let mut kept = vec![false; flats.len()];
+    (flat_of.iter().zip(&wound)).for_each(|(k, w)| kept[*k] |= w);
     for (s, members) in round(&net, &flats) {
+        if members.iter().any(|k| kept[*k]) {
+            continue;
+        }
         let (one, two): (Vec<usize>, Vec<usize>) = whole(&net, &flats, &flat_of, &s, members);
         for m in [one, two] {
             if !m.is_empty() {

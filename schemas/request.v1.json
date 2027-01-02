@@ -12726,6 +12726,108 @@
         },
         {
           "additionalProperties": false,
+          "description": "A solid part in one command, as a machinist would say it: what to put there, what to take\naway, which edges to round, in this order. Mugs, brackets, lids, boxes for electronics, knobs,\nbolts. Makes the node `id`, its mesh `{id}_mesh` and, with a colour, the material `{id}_mat`.\n`{\"id\":\"mug\",\"color\":[0.02,0.12,0.35],\"steps\":[{\"add\":\"cylinder\",\"radius\":0.04,\"to\":[0,0.09,0]},\n{\"add\":\"tube\",\"radius\":0.005,\"path\":[[0.038,0.073,0],[0.063,0.045,0],[0.038,0.017,0]]},\n{\"cut\":\"cylinder\",\"radius\":0.036,\"from\":[0,0.005,0],\"to\":[0,0.1,0]}]}`",
+          "properties": {
+            "at": {
+              "description": "Where the part's origin goes, default `[0, 0, 0]`.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "coat": {
+              "description": "Clear varnish or glaze on top, 0 to 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "Linear RGB.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "material": {
+              "description": "A material that is there already. Or say `color`, `roughness`, `metallic`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "metallic": {
+              "description": "1 for bare metal. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "part.create",
+              "type": "string"
+            },
+            "replace": {
+              "description": "Takes the place of the part with this ID: say all steps anew. Place, material, movement\nand what hangs on it stay unless given.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "rotation_euler_deg": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "roughness": {
+              "description": "Default 0.5.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "steps": {
+              "description": "One after the other, 1 to 500. Places are in metres, in the part's own frame. The first\nadds something.",
+              "items": {
+                "$ref": "#/$defs/PartStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "steps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A bolt of lightning, or a spark: a jagged channel with forks that glows, and the light it\nthrows on everything around. With `strikes` it is there only when it strikes, flashing\nseveral times within 11 frames as real ones do. Makes the node `id` with the mesh `id_mesh`\n(tags `main` and `fork`), the material `id_mat` and the lights `id_light_1` to `_3`. Pictures\ngain by `glow: true`.",
           "properties": {
             "color": {
@@ -16673,7 +16775,7 @@
               ]
             },
             "camera": {
-              "description": "One camera ID.",
+              "description": "One camera ID. Left out: the scene's only camera; in a scene without any, one that sees\neverything from the front, right and above.",
               "type": [
                 "string",
                 "null"
@@ -17602,6 +17704,41 @@
       ],
       "type": "string"
     },
+    "PartHead": {
+      "description": "How a screw hole begins.",
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "The screw slips through.",
+          "type": "string"
+        },
+        {
+          "const": "counterbore",
+          "description": "Sunk wide and flat for a cylinder head.",
+          "type": "string"
+        },
+        {
+          "const": "countersink",
+          "description": "A cone for a countersunk head.",
+          "type": "string"
+        },
+        {
+          "const": "tap",
+          "description": "Narrow: to cut a thread in, or for a screw that cuts its own.",
+          "type": "string"
+        },
+        {
+          "const": "insert",
+          "description": "For a brass insert pressed in hot, M2 to M6.",
+          "type": "string"
+        },
+        {
+          "const": "nut",
+          "description": "Of a `hex`: as thick as a nut.",
+          "type": "string"
+        }
+      ]
+    },
     "PartRadius": {
       "anyOf": [
         {
@@ -17619,6 +17756,291 @@
         }
       ],
       "description": "One radius, or half extents along X, Y and Z."
+    },
+    "PartStep": {
+      "additionalProperties": false,
+      "description": "One step of a part: exactly one of `add`, `cut`, `keep`, `round` or `chamfer` says what. With\n`add`, `cut` or `keep`, a `round` or `chamfer` is for the edges of that shape alone.\n\nShapes: `box` (`from` and `to` are opposite corners; or `size`, in the middle of `at`);\n`cylinder` (`from` and `to` are the middles of its ends; or `height` and `axis`, in the middle\nof `at`; `radius`, `top_radius` at `to`); `hex` (the same with `width` across the flats, or\n`screw` for a bolt's head, and `head: \"nut\"` for a nut); `sphere` (`radius`, `at`); `torus`\n(`radius`, `tube`, `axis`, `at`); `tube` (`path`, `radius`); `extrude` (`outline`, `height` along\n`axis`, in the middle of `at`); `lathe` (`profile` of `[radius, height]`, `axis`, `at`); `text`\n(`text`, `width` of the letters' height, `height` of the relief, facing +Z); `hole` (only to\ncut: `from` where the screw goes in, `to` its end; `screw` and `head`, or `radius`); `thread` (a\nreal one, from `from` to `to`: `screw`, or `radius` and `pitch`; cut, it makes a threaded hole).\nOr the ID of any closed mesh, such as a gear of `mesh.gear`, at `at`.",
+      "properties": {
+        "add": {
+          "description": "Puts this shape there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "Its middle (of a mesh, `lathe` or `text` its origin), in place of `from` and `to`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "axis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Axis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default y; z for `extrude`."
+        },
+        "chamfer": {
+          "description": "Breaks edges flat by this width.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cut": {
+          "description": "Takes this shape away.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "edges": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EdgeSelector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which edges, as in `mesh.bevel`. Default all."
+        },
+        "from": {
+          "description": "Default the origin.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "head": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartHead"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a `hole` is like at `from`. Default `plain`."
+        },
+        "height": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "keep": {
+          "description": "Leaves only what is inside this shape.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outline": {
+          "description": "As in `mesh.extrude`.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "path": {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pattern"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The same again in a row, grid or ring."
+        },
+        "pitch": {
+          "description": "From one ridge of a `thread` to the next. Default as usual for the screw.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "play": {
+          "description": "Room all round between a cut `thread` or `hex` and what goes in, default 0.0001. Printed\nones want 0.0002. An added `thread` gets that much thinner; default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "As in `mesh.lathe`.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "radius": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rotation_euler_deg": {
+          "description": "Turned about `at`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "round": {
+          "description": "Rounds edges by this radius.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screw": {
+          "description": "A metric screw, `M2` to `M24`: the right hole, thread or nut for it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "segments": {
+          "description": "Corners round a circle, 3 to 1024. Default 48.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "smooth": {
+          "description": "A smooth curve through the points of `outline`, `profile` or `path`. Default only for\n`path`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tag": {
+          "description": "Name of its faces, for `edges`, colours of their own or `mesh.modify`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "top_radius": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tube": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "width": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ParticleHit": {
       "description": "What becomes of a particle that meets something.",

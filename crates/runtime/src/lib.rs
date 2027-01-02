@@ -481,6 +481,29 @@ pub struct RenderedImage {
     pub objects: Vec<p::VisibleObject>,
 }
 
+/// The scene with a camera that sees all of it, for a scene that has none, and its name.
+fn onlooker(scene: &Scene, [w, h]: [u32; 2]) -> Result<(String, Scene), ErrorInfo> {
+    let mut with = scene.clone();
+    let mut name = "view".to_owned();
+    while with.kind_of(&name).is_some() {
+        name.push('_');
+    }
+    let op = serde_json::json!({"op": "camera.frame", "id": name, "direction": [0.5, 0.45, 1],
+        "margin": 0.1, "aspect": f64::from(w.max(1)) / f64::from(h.max(1))});
+    let op: p::Op = serde_json::from_value(op)
+        .map_err(|e| ErrorInfo::new(ErrorCode::Internal, e.to_string()))?;
+    engine3d_scene::apply_op(&mut with, &op, 0, &mut Changes::default()).map_err(|e| {
+        let m = format!(
+            "the scene has no camera, and none could be placed: {}",
+            e.message
+        );
+        ErrorInfo::new(ErrorCode::InvalidValue, m)
+            .with_path("/camera")
+            .with_hint("Make one with camera.look_at or camera.frame and name it here.")
+    })?;
+    Ok((name, with))
+}
+
 /// The size of a render that names none.
 fn usual_size(req: &p::RenderRequest) -> [u32; 2] {
     if req.panorama {
@@ -1424,6 +1447,13 @@ impl Runtime {
         ) {
             cameras.push(only.clone());
         }
+        let mut seen = None;
+        if cameras.is_empty() && scene.cameras.is_empty() {
+            let (name, with) = onlooker(scene, req.size.unwrap_or(usual_size(req)))?;
+            cameras.push(name);
+            seen = Some(with);
+        }
+        let scene = seen.as_ref().unwrap_or(scene);
         if cameras.is_empty() {
             return Err(ErrorInfo::new(
                 ErrorCode::InvalidValue,

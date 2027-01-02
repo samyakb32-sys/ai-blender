@@ -74,6 +74,8 @@ pub(super) mod node_ops;
 pub mod ocean_ops;
 #[path = "paint_ops.rs"]
 pub(super) mod paint_ops;
+#[path = "part_ops.rs"]
+pub(super) mod part_ops;
 #[path = "particle_ops.rs"]
 pub(super) mod particle_ops;
 #[path = "perch_ops.rs"]
@@ -690,7 +692,7 @@ pub(super) fn mesh_boolean(
         p::BooleanOp::Difference => BoolOp::Difference,
         p::BooleanOp::Intersection => BoolOp::Intersection,
     };
-    if o.tools.is_empty() {
+    if o.tools.is_empty() && !(op == BoolOp::Union && o.base.pattern.is_some()) {
         return Err(cx.err(ErrorCode::InvalidValue, "tools", "give at least one tool"));
     }
     // Cache key: kernel, operator version, operation and every placed input.
