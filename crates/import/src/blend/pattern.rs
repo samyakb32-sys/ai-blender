@@ -19,6 +19,8 @@ pub struct Spot {
     pub n: DVec3,
     pub uv: DVec2,
     pub color: DVec3,
+    /// Of a hair: how far along it, its length, and a number of its own.
+    pub hair: Option<DVec3>,
 }
 
 type Calc = Box<dyn Fn(&[DVec3]) -> DVec3 + Send + Sync>;
@@ -332,6 +334,10 @@ fn wrap(v: f64, high: f64, low: f64) -> f64 {
     } else {
         v - wide * ((v - low) / wide).floor()
     }
+}
+
+fn none_of(w: &mut Weaver) -> usize {
+    w.is(0.0)
 }
 
 /// Numbers as the node "Math" numbers them.
@@ -908,6 +914,17 @@ impl<'a, 'w> Weaver<'a, 'w> {
                         ));
                         self.is(0.5)
                     }
+                }
+            }
+            "ShaderNodeHairInfo" => {
+                let of = |f: fn(DVec3) -> f64| move |s: &Spot| DVec3::splat(s.hair.map_or(0.0, f));
+                match &*which {
+                    "Is Strand" => self.spot(of(|_| 1.0)),
+                    "Intercept" => self.spot(of(|h| h.x)),
+                    "Length" => self.spot(of(|h| h.y)),
+                    "Random" => self.spot(of(|h| h.z)),
+                    "Tangent Normal" => self.spot(|s| s.n),
+                    _ => self.is(0.0),
                 }
             }
             "ShaderNodeObjectInfo" => match &*which {
@@ -1676,6 +1693,26 @@ impl<'a, 'w> Weaver<'a, 'w> {
                 s.base = get!(&["Color"], 1.0);
                 s.rough = get!(&["Roughness"], 0.0);
                 self.bumps(t, around, node, &mut s, deep);
+            }
+            "ShaderNodeBsdfHairPrincipled" => {
+                let how = super::material::hair_kind(node);
+                let of = match how {
+                    0 => [get!(&["Color"], 0.02), none_of(self), none_of(self)],
+                    1 => [
+                        get!(&["Melanin"], 0.8),
+                        get!(&["Melanin Redness"], 1.0),
+                        get!(&["Tint"], 1.0),
+                    ],
+                    _ => [
+                        get!(&["Absorption Coefficient"], 0.5),
+                        none_of(self),
+                        none_of(self),
+                    ],
+                };
+                s.base = self.calc(of, move |v| {
+                    super::material::hair_color(how, [v[0], v[1], v[2]])
+                });
+                s.rough = get!(&["Roughness"], 0.3);
             }
             "ShaderNodeEmission" | "ShaderNodeBackground" => {
                 let (glow, by) = (get!(&["Color"], 1.0), get!(&["Strength"], 1.0));

@@ -1,10 +1,13 @@
 //! Meshes as they are in the file, with what else each point and face carries.
 
 use super::file::{At, Place};
-use super::nodes::geo::Geo;
+use super::nodes::{
+    self,
+    geo::{Attr, Attrs, Cloud, Geo, Lines},
+};
 use super::skin::Thick;
 use engine3d_geometry::{Face, Mesh, AUTO_SMOOTH_DEG};
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, DVec4};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Edge = (u32, u32);
@@ -20,6 +23,7 @@ pub enum On {
     Edge,
     Face,
     Corner,
+    Curve,
 }
 
 /// A mesh on its way through the modifiers. The tag of a face is its material's number, and
@@ -56,6 +60,8 @@ pub struct Body {
     pub more: Geo,
     /// Of a curve: whether its lines are still to be given the thickness that the curve has.
     pub curve: Option<bool>,
+    /// Lines that are seen as hair.
+    pub hair: Lines,
 }
 
 pub fn tag(material: i64, smooth: bool) -> String {
@@ -74,6 +80,9 @@ pub fn read_tag(t: Option<&str>) -> (usize, bool) {
 /// the mesh, older ones in one for its points, one for its edges and so on.
 fn layer(m: &At, on: On, name: Option<&str>, kinds: &[&str]) -> Option<(Vec<f64>, usize)> {
     let (place, list, count) = match on {
+        On::Point if m.has("curve_size") => (0, "point_data", m.n("point_size")),
+        On::Point if m.has("totpoint") => (0, "pdata", m.n("totpoint")),
+        On::Curve => (4, "curve_data", m.n("curve_size")),
         On::Point => (0, "vdata", m.n("totvert")),
         On::Edge => (1, "edata", m.n("totedge")),
         On::Face => (2, "pdata", m.n("totpoly")),
@@ -145,6 +154,66 @@ fn layer(m: &At, on: On, name: Option<&str>, kinds: &[&str]) -> Option<(Vec<f64>
         }
     }
     None
+}
+
+/// Hair and points of their own kind: lines or loose points with values.
+pub fn loose(data: &At) -> Option<(Lines, Cloud)> {
+    let of = data.sub("geometry").unwrap_or(*data);
+    let lines = of.has("curve_size");
+    let (p, _) = layer(&of, On::Point, Some("position"), &["float3"])?;
+    let p: Vec<DVec3> = p.chunks_exact(3).map(DVec3::from_slice).collect();
+    let all = p.len();
+    let mut attrs = Attrs::new();
+    let mut put = |name: &str, on: On, to: nodes::geo::On, kinds: &[&str]| {
+        let Some((v, wide)) = layer(&of, on, Some(name), kinds) else {
+            return;
+        };
+        let v = v.chunks_exact(wide).map(|v| match *v {
+            [x, y, z, ..] => DVec4::new(x, y, z, 0.0),
+            [x, y] => DVec4::new(x, y, 0.0, 0.0),
+            _ => DVec4::splat(v[0]),
+        });
+        let (v, yes) = (v.collect(), false);
+        attrs.insert(name.into(), Attr { on: to, v, yes });
+    };
+    put("radius", On::Point, nodes::geo::On::Point, &["float1"]);
+    if !lines {
+        return Some((Lines::default(), Cloud { p, attrs }));
+    }
+    put(
+        "surface_uv_coordinate",
+        On::Curve,
+        nodes::geo::On::Curve,
+        &["float2"],
+    );
+    put(
+        "material_index",
+        On::Curve,
+        nodes::geo::On::Curve,
+        &["int1"],
+    );
+    let closed = layer(&of, On::Curve, Some("cyclic"), &["bool1"]);
+    let count = usize::try_from(of.n("curve_size")).ok()?;
+    let ends = of.numbers("curve_offsets", "int");
+    let n = (0..count).map(|i| {
+        let (a, b) = (*ends.get(i)?, *ends.get(i + 1)?);
+        (a >= 0.0 && b >= a && b <= all as f64).then_some((b - a) as usize)
+    });
+    let n: Vec<usize> = n.collect::<Option<_>>()?;
+    if n.iter().sum::<usize>() != all {
+        return None;
+    }
+    let closed = (0..count).map(|i| closed.as_ref().is_some_and(|c| c.0[i] != 0.0));
+    let closed = closed.collect();
+    Some((
+        Lines {
+            p,
+            n,
+            closed,
+            attrs,
+        },
+        Cloud::default(),
+    ))
 }
 
 /// Structures of files before 4.0: of the list, or of the pointer older ones have besides.

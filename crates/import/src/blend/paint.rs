@@ -165,6 +165,7 @@ pub fn paint(
                 n: n64,
                 uv: t.uv[0] * w[0] + t.uv[1] * w[1] + t.uv[2] * w[2],
                 color: mid(&t.color),
+                hair: None,
             };
             program.run(&at, &mut room);
             let f = room[facing];
@@ -246,4 +247,43 @@ pub fn paint(
     }
     out.uvs = Some(cut.faces.into_iter().map(|f| f.uvs).collect());
     Some(out)
+}
+
+/// The colours of a material at spots that have no surface to paint on, such as along hairs, and
+/// the material to go with them.
+pub fn along(
+    m: &At,
+    as_read: &GMaterial,
+    spots: &[Spot],
+    world: DMat4,
+    around: &mut dyn Around3,
+    version: u32,
+) -> Option<(GMaterial, Vec<[f32; 3]>, Vec<String>)> {
+    let tree = Tree::new(&m.go("nodetree")?);
+    let surface = super::material::input(&tree.end()?, &["Surface"])?;
+    let mut w = Weaver::new(around, world, version);
+    let skin = w.skin(&tree, &Vec::new(), &surface, 0);
+    let notes = w.notes.iter().cloned().collect();
+    let program = w.program;
+    let all = par::map(spots.len(), |i| {
+        let mut room = Vec::new();
+        program.run(&spots[i], &mut room);
+        [skin.base, skin.rough, skin.metal, skin.glow].map(|k| room[k])
+    });
+    let n = all.len().max(1) as f64;
+    let mid = |k: usize| all.iter().map(|a| a[k]).sum::<DVec3>() / n;
+    let (rough, metal) = (mid(1).x.clamp(0.0, 1.0), mid(2).x.clamp(0.0, 1.0));
+    let material = GMaterial {
+        textures: Vec::new(),
+        place: UvPlace::default(),
+        alpha_cutoff: None,
+        alpha_blend: false,
+        base_color: [1.0; 4],
+        roughness: rough,
+        metallic: metal,
+        emissive: mid(3).max(DVec3::ZERO).to_array(),
+        ..as_read.clone()
+    };
+    let one = |a: &[DVec3; 4]| a[0].clamp(DVec3::ZERO, DVec3::ONE).as_vec3().to_array();
+    Some((material, all.iter().map(one).collect(), notes))
 }

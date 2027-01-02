@@ -1,0 +1,2 @@
+{"version":1,"scene":"meadow_toy","ops":[{"op":"scene.import","path":"meadow_toy.blend","lights_and_cameras":true},{"op":"render.settings","hdri":{"color":[0.3,0.36,0.45]},"exposure_ev100":9.15,"tonemap":"agx","camera":"Camera","size":[960,720]}],"outputs":[{"kind":"render","path":"meadow_toy","frames":[30],"quality":"high"}]}
+{"version":1,"scene":"meadow_toy","ops":[{"op":"node.update","id":"body_ParticleSystem","fur":2}]}

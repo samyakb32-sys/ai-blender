@@ -395,9 +395,18 @@ fn damaged_files_do_no_harm() {
     let packed = std::fs::read(data("form4.blend")).unwrap();
     let mut unpacked = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
     std::io::Read::read_to_end(&mut unpacked, &mut form).unwrap();
+    // And one with all kinds of hair.
+    let mut hair = Vec::new();
+    let packed = std::fs::read(data("hair4.blend")).unwrap();
+    let mut unpacked = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
+    std::io::Read::read_to_end(&mut unpacked, &mut hair).unwrap();
     let mut n = 7u64;
-    for k in 0..210 {
-        let mut bad = if k < 150 { plain.clone() } else { form.clone() };
+    for k in 0..230 {
+        let mut bad = match k {
+            0..150 => plain.clone(),
+            150..210 => form.clone(),
+            _ => hair.clone(),
+        };
         for _ in 0..12 {
             n = n
                 .wrapping_mul(6364136223846793005)
@@ -470,4 +479,238 @@ fn materials_lights_and_cameras() {
         assert!(near(c("cam").fov_y_deg, 32.2688) && near(c("cam").far, 250.0));
         assert!(near(c("plan").ortho_height.unwrap(), 4.5));
     }
+}
+
+/// How long hairs are, and where their roots, middles and tips lie: middle and spread of each.
+fn hairs(doc: &Document, name: &str, n: usize) -> Option<(Vec<f64>, Vec<[DVec3; 2]>)> {
+    let i = doc.nodes.iter().position(|d| {
+        d.name
+            .as_deref()
+            .is_some_and(|q| q.starts_with(&format!("{name}_Particle")))
+    })?;
+    let world = at_time(doc, 0.0)[i];
+    let p = &doc.meshes[doc.nodes[i].mesh?].primitives[0].mesh.positions;
+    let rings = p.len() / 3 / n;
+    if rings * 3 * n != p.len() || rings < 2 {
+        eprintln!("{name}: {} points are not {n} hairs", p.len());
+        return None;
+    }
+    let mid: Vec<DVec3> = p
+        .chunks_exact(3)
+        .map(|c| c.iter().map(|p| DVec3::from_array(*p)).sum::<DVec3>() / 3.0)
+        .map(|p| world.transform_point3(p))
+        .map(|p| DVec3::new(p.x, -p.z, p.y))
+        .collect();
+    let all: Vec<&[DVec3]> = mid.chunks_exact(rings).collect();
+    let both = |v: Vec<DVec3>| {
+        let m = v.iter().sum::<DVec3>() / v.len() as f64;
+        let far = v.iter().map(|p| (*p - m) * (*p - m)).sum::<DVec3>() / v.len() as f64;
+        [m, DVec3::new(far.x.sqrt(), far.y.sqrt(), far.z.sqrt())]
+    };
+    let at = |t: f64| {
+        let x = t * (rings - 1) as f64;
+        let k = (x as usize).min(rings - 2);
+        all.iter()
+            .map(|h| h[k].lerp(h[k + 1], x - k as f64))
+            .collect()
+    };
+    let long: Vec<DVec3> = all
+        .iter()
+        .map(|h| DVec3::splat(h.windows(2).map(|p| p[0].distance(p[1])).sum()))
+        .collect();
+    let long = both(long);
+    Some((
+        vec![long[0].x, long[1].x],
+        vec![both(at(0.0)), both(at(0.5)), both(at(1.0))],
+    ))
+}
+
+/// Hair is left to chance, so it is as dense, long, curly and wild as in Blender.
+#[test]
+fn hair_is_as_in_blender() {
+    let mut off = Vec::new();
+    for file in ["hair4", "hair5"] {
+        let doc = open(&format!("{file}.blend"));
+        assert!(doc.warnings.is_empty(), "{:#?}", doc.warnings);
+        let truth = std::fs::read_to_string(data(&format!("{file}.json"))).unwrap();
+        let truth: Value = serde_json::from_str(&truth).unwrap();
+        for (name, t) in truth.as_object().unwrap() {
+            let n = t["n"].as_u64().unwrap() as usize;
+            let Some((long, spots)) = hairs(&doc, name, n) else {
+                off.push(format!("{file} {name}: not there"));
+                continue;
+            };
+            let num = |v: &Value| v.as_f64().unwrap();
+            for k in 0..2 {
+                let want = num(&t["length"][k]);
+                if (long[k] - want).abs() > 0.03 {
+                    off.push(format!(
+                        "{file} {name}: length {k} {:.3} not {want:.3}",
+                        long[k]
+                    ));
+                }
+            }
+            let of = |w: &str| {
+                let one =
+                    |k: usize| DVec3::new(num(&t[w][0][k]), num(&t[w][1][k]), num(&t[w][2][k]));
+                [one(0), one(1)]
+            };
+            let want = ["root", "mid", "tip"].map(of);
+            for (w, (a, b)) in ["root", "mid", "tip"].iter().zip(spots.iter().zip(&want)) {
+                // Where a single parent stands is left to chance as well.
+                let (da, db) = (a[0] - spots[0][0], b[0] - want[0][0]);
+                let d = [
+                    (da - db).abs().max_element(),
+                    (a[1] - b[1]).abs().max_element(),
+                ];
+                if d[0] > 0.07 || d[1] > 0.05 {
+                    off.push(format!(
+                        "{file} {name}: {w} {da:.3} {:.3} not {db:.3} {:.3}",
+                        a[1], b[1]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Things on hairs and things that fly stand, turn and grow as in Blender, all together.
+#[test]
+fn what_hairs_and_particles_show_is_as_in_blender() {
+    let mut off = Vec::new();
+    for file in ["parts4", "parts5"] {
+        let doc = open(&format!("{file}.blend"));
+        assert!(doc.warnings.is_empty(), "{:#?}", doc.warnings);
+        let truth = std::fs::read_to_string(data(&format!("{file}.json"))).unwrap();
+        let truth: Value = serde_json::from_str(&truth).unwrap();
+        // Blender's Z up to ours and back.
+        let up = DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+        for (frame, all) in truth.as_object().unwrap() {
+            let t = (frame.parse::<f64>().unwrap() - 1.0) / 25.0;
+            let worlds = at_time(&doc, t);
+            let mut ours: BTreeMap<&str, Vec<DMat4>> = BTreeMap::new();
+            for (d, m) in doc.nodes.iter().zip(&worlds) {
+                let Some((of, i)) = d.name.as_deref().and_then(|n| n.rsplit_once('_')) else {
+                    continue;
+                };
+                let small = m.x_axis.truncate().length() < 1e-3;
+                if i.parse::<usize>().is_ok() && d.mesh.is_some() && !small {
+                    ours.entry(of).or_default().push(up.inverse() * *m * up);
+                }
+            }
+            let names = all.as_object().unwrap();
+            for name in ours.keys().filter(|n| !names.contains_key(**n)) {
+                off.push(format!("{file} {frame} {name}: should not be there"));
+            }
+            for (name, t) in names {
+                // Where a single one starts is left to chance.
+                if t["n"].as_u64() == Some(1) {
+                    continue;
+                }
+                let Some(ours) = ours.get(name.as_str()) else {
+                    off.push(format!("{file} {frame} {name}: is missing"));
+                    continue;
+                };
+                let n = ours.len() as f64;
+                let want = t["n"].as_f64().unwrap();
+                if (n - want).abs() > 0.03 * want {
+                    off.push(format!("{file} {frame} {name}: {n} not {want}"));
+                }
+                let mut worst = (0.0, String::new());
+                for r in 0..3 {
+                    for c in 0..4 {
+                        let v = || ours.iter().map(|m| m.col(c)[r]);
+                        let mean = v().sum::<f64>() / n;
+                        let wide = (v().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
+                        let w = |k: usize| t["m"][r][c][k].as_f64().unwrap();
+                        let slack = 0.03 + 3.0 * (wide + w(1)) / n.sqrt().min(want.sqrt());
+                        let d = (mean - w(0)).abs().max((wide - w(1)).abs()) / slack;
+                        if d > worst.0 {
+                            worst = (
+                                d,
+                                format!("{r}{c} {mean:.3} {wide:.3} not {:.3} {:.3}", w(0), w(1)),
+                            );
+                        }
+                    }
+                }
+                if worst.0 > 1.0 {
+                    off.push(format!("{file} {frame} {name}: {}", worst.1));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Combed hair lies just as in Blender; lines and newer hair are as thick as they say.
+#[test]
+fn combed_hair_lies_as_in_blender() {
+    let mut off = Vec::new();
+    for file in ["comb4", "comb5"] {
+        let doc = open(&format!("{file}.blend"));
+        assert!(doc.warnings.is_empty(), "{:#?}", doc.warnings);
+        let truth = std::fs::read_to_string(data(&format!("{file}.json"))).unwrap();
+        let truth: Value = serde_json::from_str(&truth).unwrap();
+        let worlds = at_time(&doc, 0.0);
+        let plain = |v: &Value| DVec3::from_array([0, 1, 2].map(|k| v[k].as_f64().unwrap()));
+        let find = |name: &str| {
+            let of = |d: &engine3d_import::document::GNode| {
+                let n = d.name.as_deref().unwrap_or_default();
+                d.mesh.is_some() && (n == name || n.starts_with(&format!("{name}_")))
+            };
+            let hair = |m: usize| doc.meshes[m].primitives[0].mesh.faces[0].tag.as_deref();
+            let i = (0..doc.nodes.len())
+                .find(|i| of(&doc.nodes[*i]) && hair(doc.nodes[*i].mesh.unwrap()) == Some("hair"));
+            let i = i.unwrap_or_else(|| panic!("{name} is not there"));
+            let p = &doc.meshes[doc.nodes[i].mesh.unwrap()].primitives[0]
+                .mesh
+                .positions;
+            let at = |p: &[f64; 3]| worlds[i].transform_point3(DVec3::from_array(*p));
+            let all: Vec<DVec3> = p.iter().map(at).collect();
+            all.iter()
+                .map(|p| DVec3::new(p.x, -p.z, p.y))
+                .collect::<Vec<_>>()
+        };
+        for (name, hairs) in truth.as_object().unwrap() {
+            let p = find(name);
+            let hairs = hairs.as_array().unwrap();
+            let rings = p.len() / 3 / hairs.len();
+            let mid: Vec<DVec3> = p
+                .chunks_exact(3)
+                .map(|c| c.iter().sum::<DVec3>() / 3.0)
+                .collect();
+            for (i, (h, ours)) in hairs.iter().zip(mid.chunks_exact(rings)).enumerate() {
+                let far = |q: DVec3| {
+                    let near = ours.windows(2).map(|w| {
+                        let d = w[1] - w[0];
+                        let t = ((q - w[0]).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                        q.distance(w[0] + d * t)
+                    });
+                    near.fold(f64::MAX, f64::min)
+                };
+                let h: Vec<DVec3> = h.as_array().unwrap().iter().map(plain).collect();
+                let ends = h[0].distance(ours[0]).max(h[8].distance(ours[rings - 1]));
+                let most = h.iter().map(|q| far(*q)).fold(0.0, f64::max);
+                if ends > 0.01 || most > 0.02 {
+                    off.push(format!(
+                        "{file} {name} {i}: ends {ends:.3}, between {most:.3}"
+                    ));
+                }
+            }
+        }
+        for (name, high, thick) in [("grass", 1.2, 0.06), ("wire", 1.0, 0.1)] {
+            let p = find(name);
+            let top = p.iter().map(|p| p.z).fold(0.0, f64::max);
+            assert!((top - high).abs() < 0.02, "{name} is {top} high");
+            let wide = p
+                .chunks_exact(3)
+                .map(|c| c[0].distance(c[1]))
+                .fold(0.0, f64::max);
+            // A tube with three sides looks as wide as a round one when its sides are this wide.
+            let thick = thick * std::f64::consts::FRAC_PI_3;
+            assert!((wide - thick).abs() < 0.002, "{name} is {wide} thick");
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
 }

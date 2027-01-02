@@ -688,7 +688,11 @@ impl Gpu {
                 info.name
             ));
         }
-        let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        let limits = wgpu::Limits {
+            // Big meshes need more than the quarter of a gigabyte that is promised everywhere.
+            max_buffer_size: adapter.limits().max_buffer_size,
+            ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("engine3d"),
             required_limits: limits.clone(),
@@ -1388,9 +1392,9 @@ impl Gpu {
         scene: &Scene,
         hashes: impl IntoIterator<Item = &'a str>,
         counts: &mut CacheCounts,
-    ) {
+    ) -> Result<(), ErrorInfo> {
         let wanted: HashSet<&str> = hashes.into_iter().collect();
-        for asset in scene.meshes.values() {
+        for (id, asset) in &scene.meshes {
             if !wanted.contains(asset.hash.as_str()) {
                 continue;
             }
@@ -1421,6 +1425,22 @@ impl Gpu {
             } else {
                 bytemuck::cast_slice(&dm.indices)
             };
+            let (need, most) = (
+                vbytes.len().max(ibytes.len()) as u64,
+                self.device.limits().max_buffer_size,
+            );
+            if need > most {
+                return Err(ErrorInfo::new(
+                    ErrorCode::GpuUnavailable,
+                    format!(
+                        "mesh '{id}' is too large for this graphics card: {} MB of points, and {} MB are possible",
+                        need >> 20,
+                        most >> 20
+                    ),
+                )
+                .with_id(id)
+                .with_hint("Make it lighter with mesh.modify (kind \"decimate\"), or split it into several meshes."));
+            }
             let vertices = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1449,6 +1469,7 @@ impl Gpu {
                 }),
             );
         }
+        Ok(())
     }
 
     /// Upload the per-draw-vertex joints and weights of `skin` on `mesh_hash` (the mesh

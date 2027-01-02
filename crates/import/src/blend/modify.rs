@@ -48,11 +48,24 @@ pub trait Others {
 
 /// Changes the body and says what could not be done.
 pub fn apply(object: &At, body: &mut Body, others: &mut dyn Others) -> Vec<String> {
+    before(object, body, others, None)
+}
+
+/// The same with only those that come before one of them.
+pub fn before(
+    object: &At,
+    body: &mut Body,
+    others: &mut dyn Others,
+    stop: Option<usize>,
+) -> Vec<String> {
     let mut left = Vec::new();
     for m in object.list("modifiers") {
         let Some(head) = m.sub("modifier") else {
             continue;
         };
+        if stop == Some(m.id()) {
+            break;
+        }
         // Switched off for pictures.
         if head.n("mode") & 2 == 0 {
             continue;
@@ -61,7 +74,8 @@ pub fn apply(object: &At, body: &mut Body, others: &mut dyn Others) -> Vec<Strin
         if let Err(why) = one(object, &m, body, others) {
             left.push(format!("modifier '{name}': {why}"));
         }
-        if body.mesh.faces.is_empty() && body.wires.is_empty() && body.more.is_empty() {
+        let none = body.mesh.faces.is_empty() && body.wires.is_empty() && body.more.is_empty();
+        if none && body.more.lines.p.is_empty() {
             break;
         }
     }
@@ -76,7 +90,7 @@ const FEW: usize = 20_000;
 
 /// Gives lines and points that are left over a thickness, and makes few copies part of the mesh.
 fn ended(object: &At, body: &mut Body) -> Result<(), String> {
-    let mut why = Ok(());
+    let why = Ok(());
     if body.curve == Some(true) {
         let data = object.go("data").ok_or("its curve is missing")?;
         let tube = curve::around(&data, &body.more.lines)?;
@@ -88,8 +102,8 @@ fn ended(object: &At, body: &mut Body) -> Result<(), String> {
             f.indices.iter_mut().for_each(|i| *i += start);
             f
         }));
-    } else if body.curve.is_none() && !body.more.lines.p.is_empty() && body.mesh.faces.is_empty() {
-        why = Err("its nodes make lines without a thickness, which cannot be seen".into());
+    } else if body.curve.is_none() {
+        body.hair = std::mem::take(&mut body.more.lines);
     }
     body.more.lines = Lines::default();
     if body.more.is_empty() {
@@ -236,15 +250,13 @@ fn one<'a>(
         "ArmatureModifierData" | "EdgeSplitModifierData" | "WeightedNormalModifierData"
         | "CollisionModifierData" | "SurfaceModifierData" | "UVProjectModifierData"
         | "NormalEditModifierData" | "DataTransferModifierData" | "WeightVGEditModifierData"
-        | "WeightVGMixModifierData" | "WeightVGProximityModifierData" => Ok(()),
+        | "WeightVGMixModifierData" | "WeightVGProximityModifierData"
+        | "ParticleSystemModifierData" => Ok(()),
         "MultiresModifierData" => Err("sculpted detail of several levels is not read; the \
              base shape is there. Apply it in Blender first"
             .into()),
         "ClothModifierData" | "SoftbodyModifierData" | "FluidModifierData" => {
             Err("a simulation of Blender is not read; mesh.cloth, body.soft and mesh.liquid make one here".into())
-        }
-        "ParticleSystemModifierData" => {
-            Err("particles and hair are not read; mesh.hair and mesh.scatter make them here".into())
         }
         other => {
             let what = other.trim_end_matches("ModifierData");

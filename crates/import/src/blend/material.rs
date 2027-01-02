@@ -6,7 +6,7 @@ use super::pattern::{Around3, Pixels};
 use crate::document::*;
 use crate::gltf::Loader;
 use crate::image;
-use glam::DMat4;
+use glam::{DMat4, DVec3};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -662,6 +662,30 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
+            "ShaderNodeBsdfHairPrincipled" => {
+                let how = hair_kind(node);
+                let names = match how {
+                    0 => ["Color", "", ""],
+                    1 => ["Melanin", "Melanin Redness", "Tint"],
+                    _ => ["Absorption Coefficient", "", ""],
+                };
+                let of = names.map(|n| match n {
+                    "" => Value::Is([0.0; 4]),
+                    n => get(&[n], 0.0),
+                });
+                look.rough = get(&["Roughness"], 0.3);
+                look.base = match of {
+                    [Value::Is(a), Value::Is(b), Value::Is(c)] => {
+                        let c = hair_color(how, [a, b, c].map(|v| DVec3::new(v[0], v[1], v[2])));
+                        Value::Is([c.x, c.y, c.z, 1.0])
+                    }
+                    [a, ..] => a,
+                };
+            }
+            "ShaderNodeBsdfHair" => {
+                look.base = get(&["Color"], 0.8);
+                look.rough = get(&["RoughnessU"], 0.1);
+            }
             other => {
                 let name = node.s("name");
                 let _ = other;
@@ -728,6 +752,38 @@ pub fn outside<'a>(around: &Around<'a>, out: &At<'a>) -> Option<(Tree<'a>, Aroun
     let (tree, node) = around.pop()?;
     let sock = input(&node, &[&out.s("identifier")])?;
     Some((tree, around, sock))
+}
+
+/// How a hair shader is told its colour: 0 the colour itself, 1 by pigments, 2 by what it soaks up.
+pub fn hair_kind(node: &At) -> i64 {
+    match node.go("storage").filter(|s| s.has("parametrization")) {
+        Some(s) => s.n("parametrization"),
+        None => node.n("custom1"),
+    }
+}
+
+/// The colour of much hair together, from what one hair soaks up. The numbers of the pigments
+/// and the way from one to the other are those of the paper by Chiang and others (2016), with
+/// hairs as rough around as they are by default.
+pub fn hair_color(how: i64, v: [DVec3; 3]) -> DVec3 {
+    const ROUGH: f64 = 0.3;
+    let b = ROUGH;
+    let d = 5.969 - 0.215 * b + 2.532 * b * b - 10.73 * b.powi(3)
+        + 5.574 * b.powi(4)
+        + 0.245 * b.powi(5);
+    let soaked = |c: DVec3| c.map(|c| (c.clamp(1e-5, 1.0).ln() / d).powi(2));
+    let sigma = match how {
+        0 => return v[0].clamp(DVec3::ZERO, DVec3::ONE),
+        1 => {
+            let all = -(1.0_f64 - v[0].x.clamp(0.0, 1.0)).max(1e-4).ln();
+            let red = v[1].x.clamp(0.0, 1.0);
+            DVec3::new(0.506, 0.841, 1.653) * all * (1.0 - red)
+                + DVec3::new(0.343, 0.733, 1.924) * all * red
+                + soaked(v[2])
+        }
+        _ => v[0].max(DVec3::ZERO),
+    };
+    sigma.map(|s| (-s.sqrt() * d).exp())
 }
 
 /// Whether what is half solid blends, or is cut out where it is less than half.
@@ -898,6 +954,38 @@ impl<'a, 'l> Materials<'a, 'l> {
         doc.materials.push(material);
         self.from.push(from);
         (doc.materials.len() - 1, made.uvs)
+    }
+
+    /// A material on hair whose colour goes by where it is: the material without pictures, and
+    /// the colour at each of the spots.
+    pub fn strands(
+        &mut self,
+        doc: &mut Document,
+        m: usize,
+        spots: &[super::pattern::Spot],
+        (world, name): (DMat4, &str),
+        seen: &dyn Fn(&At) -> DMat4,
+        version: u32,
+    ) -> Option<(usize, Vec<[f32; 3]>)> {
+        let (from, as_read) = (self.from[m], doc.materials[m].clone());
+        let mut near = Near {
+            materials: self,
+            doc,
+            seen,
+        };
+        let (mut material, colors, notes) =
+            paint::along(&from, &as_read, spots, world, &mut near, version)?;
+        let of = as_read.name.unwrap_or_default();
+        for n in notes {
+            let n = format!("material '{of}': {n}");
+            if !doc.warnings.contains(&n) {
+                doc.warnings.push(n);
+            }
+        }
+        material.name = Some(format!("{of}_{name}"));
+        doc.materials.push(material);
+        self.from.push(from);
+        Some((doc.materials.len() - 1, colors))
     }
 
     /// The bytes of a picture as PNG.

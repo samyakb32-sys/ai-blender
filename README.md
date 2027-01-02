@@ -3311,7 +3311,7 @@ all inside.
   modifier, and the scene time, so that what it turns goes on turning. Copies stay copies: a forest is one tree and its places.
   199 small node trees are compared with Blender 4.0.2 and 252 with 5.3.1: areas, volumes and points are the same but for five
   that go by an order the file doesn't keep, or cut a line at other points. Points spread by chance are as dense as in Blender, but stand
-  elsewhere. Not read: simulation zones (they stay at their start), pictures within the nodes, lists, volumes, hair; text in a box doesn't shrink to its height.
+  elsewhere. Not read: simulation zones (they stay at their start), pictures within the nodes, lists, volumes; text in a box doesn't shrink to its height.
   What is not known is named in `warnings`.
 
 ![A hill with trees, stones, a fence, winding stairs and a windmill, all made by nodes, in Blender and here](docs/images/garden.jpg)
@@ -3335,9 +3335,20 @@ all inside.
 *`examples/digger.jsonl`: two moments of `digger.blend`, rendered here with `quality: "high"`. Two small handles lead the arm and bucket by inverse
 kinematics, the halves of each piston look at each other, and drivers turn the drums as far as it drives and set the lamp*
 
+- Hair, fur and particles are grown here from their settings, without what Blender keeps in its memory: hair of particle systems
+  with its children (simple and between), clumps, curls, waves, twists, roughness, lengths and groups, combed hair where it was combed,
+  the new hair curves and the lines that nodes leave, with their thickness from root to tip and the colours of Hair Info, Principled Hair and Hair BSDF. What hair
+  or particles show (an object, a collection, with its turn and size) arrives as light copies, and what flies, falls, spins and dies moves with time
+  (up to 3000 at once per system). 33 kinds of hair and some 37 particle systems are compared with Blender 4.0.2 and 5.3.1. Where each single hair or particle stands is chance and so differs; how many there are, how long,
+  how curled and how wide they spread is the same, and combed hair lies the same. Not read: flocks, liquids and key to key,
+  force fields and collisions; curves for clumps and roughness count as even; on a surface that changes its shape hair stays as at the first frame.
+
+![A woolly toy lamb on a tuft of grass with pebbles and a fountain of sparks, in Blender and here](docs/images/meadow_toy.jpg)
+*`examples/meadow_toy.jsonl`: `meadow_toy.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below): 50,000 curly hairs, grass, pebbles laid by hair, and sparks*
+
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
   and tone mapping. In a picture they belong to the render here, not to the scene.
-- Not read, with a warning: hair and particles, NURBS
+- Not read, with a warning: NURBS
   surfaces, metaballs, grease pencil, linked files, physics.
 - Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
   frames are where Blender's own evaluation has them. Letters have another font, in the same place

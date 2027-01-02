@@ -399,7 +399,7 @@ fn render(
         .filter(|m| scene.meshes[*m].moves.is_none())
         .map(|m| scene.meshes[m].hash.as_str())
         .collect();
-    gpu.upload_meshes(scene, mesh_hashes, &mut counts);
+    gpu.upload_meshes(scene, mesh_hashes, &mut counts)?;
     for id in &draw_ids {
         if let (Some(skin), Some(mesh)) = (
             engine3d_scene::Pose::skin_of(scene, id),
@@ -931,7 +931,7 @@ fn render(
                         .borrow_mut()
                         .retain(|k, _| !old.iter().any(|h| k.starts_with(h.as_str())));
                     let wanted = shapes.iter().map(String::as_str);
-                    gpu.upload_meshes(now, wanted, &mut CacheCounts::default());
+                    gpu.upload_meshes(now, wanted, &mut CacheCounts::default())?;
                     passing = shapes;
                     for id in &draw_ids {
                         let mesh = now.nodes[id].mesh.as_ref();

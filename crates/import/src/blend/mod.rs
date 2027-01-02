@@ -9,6 +9,7 @@ mod curve;
 mod drive;
 mod file;
 mod form;
+mod hair;
 mod lead;
 mod material;
 mod mesh;
@@ -25,13 +26,13 @@ mod skin;
 use crate::document::*;
 use crate::gltf::Loader;
 use engine3d_geometry::Mesh;
-use file::{At, File};
+use file::{At, File, Place};
 use glam::{DMat4, DQuat, DVec3};
+use hair::{Ground, Rules, Strand};
 use material::Materials;
 use mesh::Body;
 use motion::Curves;
-use paint::Ground;
-use pattern::Pixels;
+use pattern::{Pixels, Spot};
 use pose::{Rig, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -44,6 +45,9 @@ const SURFACE: i64 = 3;
 const TEXT: i64 = 4;
 const BLOBS: i64 = 5;
 const LAMP: i64 = 10;
+/// Hair of its own kind, and loose points.
+const STRANDS: i64 = 27;
+const POINTS: i64 = 28;
 const CAMERA: i64 = 11;
 const ARMATURE: i64 = 25;
 /// A cage: only what it does to others is seen.
@@ -60,6 +64,9 @@ const LUMENS_PER_WATT: f64 = 683.0;
 pub fn is_blend(bytes: &[u8]) -> bool {
     bytes.starts_with(b"BLENDER")
 }
+
+/// Most things that particles carry through the air.
+const MOST_FLYING: usize = 3_000;
 
 /// How a node stands to the thing in the file: cameras, lamps and bones keep their own axes.
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +117,16 @@ struct Set {
     bones: HashMap<usize, Vec<usize>>,
     /// Bones that lean over, which their nodes cannot say, so nothing may hang on them.
     leaning: HashSet<(usize, usize)>,
+}
+
+impl Set {
+    fn none() -> Set {
+        Set {
+            nodes: HashMap::new(),
+            bones: HashMap::new(),
+            leaning: HashSet::new(),
+        }
+    }
 }
 
 pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
@@ -246,6 +263,24 @@ fn gather<'a>(
     }
     for child in c.list("children").iter().filter_map(|l| l.go("collection")) {
         gather(&child, without, seen, done, out);
+    }
+}
+
+/// All things of a collection, also those that are only seen where they are shown.
+fn inside<'a>(
+    c: &At<'a>,
+    seen: &mut HashSet<usize>,
+    done: &mut HashSet<usize>,
+    out: &mut Vec<At<'a>>,
+) {
+    if !done.insert(c.id()) {
+        return;
+    }
+    let own = c.list("gobject");
+    let own = own.iter().filter_map(|l| l.go("ob"));
+    out.extend(own.filter(|o| seen.insert(o.id())));
+    for child in c.list("children").iter().filter_map(|l| l.go("collection")) {
+        inside(&child, seen, done, out);
     }
 }
 
@@ -570,7 +605,11 @@ impl<'a> Reader<'a, '_> {
         let node = set.nodes[&o.id()];
         let name = o.name();
         match o.n("type") {
-            MESH | CURVE | TEXT => self.shape(o, node, set),
+            // What only carries its hair or particles is not seen itself.
+            MESH if !o.list("particlesystem").is_empty()
+                && o.has("duplicator_visibility_flag")
+                && o.n("duplicator_visibility_flag") & 2 == 0 => {}
+            MESH | CURVE | TEXT | STRANDS | POINTS => self.shape(o, node, set),
             LAMP => self.doc.nodes[node].light = self.light(o),
             CAMERA => self.doc.nodes[node].camera = self.camera(o),
             SURFACE => self.note(
@@ -584,11 +623,11 @@ impl<'a> Reader<'a, '_> {
             EMPTY | ARMATURE | LATTICE => {}
             _ => self.note(
                 &name,
-                "is of a kind that is not read (grease pencil, hair, points, volume or sound)",
+                "is of a kind that is not read (grease pencil, volume or sound)",
             ),
         }
-        if !o.list("particlesystem").is_empty() {
-            self.note(&name, "has particles or hair, which were left out");
+        if o.n("type") == MESH {
+            self.particles(o, node, set, deep);
         }
         if o.n("transflag") & (16 | 512) != 0 {
             self.note(
@@ -596,7 +635,12 @@ impl<'a> Reader<'a, '_> {
                 "shows its children at its points or faces; that was left out",
             );
         }
-        // It stands for a whole collection.
+        self.collection(o, node, deep);
+    }
+
+    /// A whole collection, if a thing stands for one.
+    fn collection(&mut self, o: &At<'a>, node: usize, deep: usize) {
+        let name = o.name();
         let Some(c) = o
             .go("dup_group")
             .filter(|_| o.n("type") == EMPTY && o.n("transflag") & 256 != 0)
@@ -625,6 +669,502 @@ impl<'a> Reader<'a, '_> {
             Some((node, DMat4::from_translation(-off))),
             deep + 1,
         );
+    }
+
+    /// The body of a thing as one of its modifiers finds it, and as it was before all of them.
+    fn until(&mut self, o: &At<'a>, m: usize) -> Result<(Body, Body), String> {
+        let bare = self.raw(o)?;
+        let mut body = bare.clone();
+        let frame = self.stage.first;
+        let mut near = Near {
+            reader: self,
+            of: *o,
+            frame,
+        };
+        modify::before(o, &mut body, &mut near, Some(m));
+        Ok((bare, body))
+    }
+
+    /// Hair, and things shown by hair or by particles.
+    fn particles(&mut self, o: &At<'a>, node: usize, set: &Set, deep: usize) {
+        for p in o.list("particlesystem") {
+            let Some(s) = p.go("part") else { continue };
+            let by = o.list("modifiers").into_iter().find(|m| {
+                m.is("ParticleSystemModifierData") && m.go("psys").is_some_and(|q| q.id() == p.id())
+            });
+            let Some(by) = by else { continue };
+            if by.sub("modifier").is_some_and(|h| h.n("mode") & 2 == 0) {
+                continue;
+            }
+            let turn = self.stage.world(o, self.stage.first);
+            let rules = Rules::new(p, s, turn.to_scale_rotation_translation().1);
+            if let Err(why) = self.system(o, node, (set, deep), &rules, by.id()) {
+                let what = if rules.hair() { "hair" } else { "particles" };
+                self.note(&o.name(), &format!("has {what} '{}': {why}", p.s("name")));
+            }
+        }
+    }
+
+    fn system(
+        &mut self,
+        o: &At<'a>,
+        node: usize,
+        (set, deep): (&Set, usize),
+        r: &Rules<'a>,
+        by: usize,
+    ) -> Result<(), String> {
+        let s = &r.s;
+        let kind = s.n("ren_as");
+        let shows = match kind {
+            6 if r.hair() => Vec::new(),
+            7 | 8 => self.shown_by(s),
+            // Plain points and the ways of particles are not in its pictures either.
+            _ => return Ok(()),
+        };
+        if kind != 6 && shows.is_empty() {
+            return Ok(());
+        }
+        let (bare, body) = self.until(o, by)?;
+        if body.mesh.faces.is_empty() {
+            return Err("there is no surface for it".into());
+        }
+        let world = self.stage.world(o, self.stage.first);
+        let (raw, on) = (Ground::new(&bare, &world), Ground::new(&body, &world));
+        let first = self.stage.first;
+        let near = Near {
+            reader: self,
+            of: *o,
+            frame: first,
+        };
+        if form::alive(o, &near) {
+            self.note(
+                &o.name(),
+                "has hair or particles on a surface that changes its shape; they stay as at the first frame",
+            );
+        }
+        if !r.hair() {
+            return self.thrown(o, node, r, &shows, (&raw, &on, &world), deep);
+        }
+        let parents = r.parents(&raw, &on, &world)?;
+        let (mut all, thick) = r.seen(parents, &raw, &on);
+        if kind != 6 {
+            return self.stuck(o, node, r, &shows, (&all, &world), deep);
+        }
+        if s.n("child_flag") & 15 != 0 {
+            self.note(
+                &o.name(),
+                "has hair with curves for clumps or roughness, which were read as even",
+            );
+        }
+        // Back to the space of the thing, where it also has its thickness.
+        let back = world.inverse();
+        for h in &mut all {
+            for p in &mut h.p {
+                *p = back.transform_point3(*p);
+            }
+            h.normal = world
+                .transpose()
+                .transform_vector3(h.normal)
+                .normalize_or(DVec3::Z);
+        }
+        let n = all.iter().map(Strand::length).sum::<f64>() / all.len().max(1) as f64;
+        if thick > 1.0 {
+            self.note(
+                &o.name(),
+                &format!(
+                    "has {:.0} hairs; {} thicker ones stand for them",
+                    thick * all.len() as f64,
+                    all.len()
+                ),
+            );
+        }
+        let wide = |t: f64| r.wide(t) * thick;
+        let bends = (wide(0.5) - (wide(0.0) + wide(1.0)) / 2.0).abs() > 0.1 * wide(0.0).max(1e-12);
+        let slots = self.slots(o);
+        let slot = (s.n("omat") - 1).clamp(0, slots.len().max(1) as i64 - 1) as usize;
+        let material = slots.get(slot).copied().flatten();
+        let wears = self.worn(material);
+        let least = match (wears.is_some_and(|(_, lost)| lost), bends) {
+            (true, _) => 6,
+            (_, true) => 4,
+            _ => 1,
+        };
+        hair::simpler(&mut all, (n * 0.005).max(wide(0.0) * 0.15), least);
+        let rings = all.first().map_or(1, |h| h.p.len()).max(2) as f64;
+        let across = |_: usize, k: usize| wide(k as f64 / (rings - 1.0));
+        self.strands(
+            o,
+            node,
+            set,
+            (&all, &body.groups, r.p.s("name")),
+            &across,
+            wears,
+        );
+        Ok(())
+    }
+
+    /// A material's number, and whether its colour goes by where one is on it.
+    fn worn(&mut self, m: Option<At<'a>>) -> Option<(usize, bool)> {
+        let m = m?;
+        let mut doc = std::mem::take(&mut self.doc);
+        let i = self.materials.take(&mut doc, &m);
+        self.doc = doc;
+        Some((i, self.materials.lost.contains_key(&i)))
+    }
+
+    /// Hairs as a mesh of their own below a thing, bent by the same bones.
+    fn strands(
+        &mut self,
+        o: &At<'a>,
+        node: usize,
+        set: &Set,
+        (all, groups, name): (&[Strand], &[String], String),
+        wide: &(dyn Fn(usize, usize) -> f64 + Sync),
+        wears: Option<(usize, bool)>,
+    ) {
+        let Some(made) = self.hairs(o, (all, &name), wide, wears) else {
+            return;
+        };
+        let held = made.1;
+        let made = Made {
+            mesh: made.0,
+            groups: groups.to_vec(),
+            shapes: Vec::new(),
+            times: Vec::new(),
+        };
+        let n = self.node(format!("{}_{name}", o.name()), Some(node), DMat4::IDENTITY);
+        self.doc.nodes[n].mesh = Some(made.mesh);
+        if held {
+            self.bend(o, n, &made, set);
+        }
+    }
+
+    /// Hairs as a mesh, and whether any of them belongs to vertex groups.
+    fn hairs(
+        &mut self,
+        o: &At<'a>,
+        (all, name): (&[Strand], &str),
+        wide: &(dyn Fn(usize, usize) -> f64 + Sync),
+        wears: Option<(usize, bool)>,
+    ) -> Option<(usize, bool)> {
+        let rings = all.first()?.p.len();
+        let mut material = wears.map(|w| w.0);
+        let pictures = material.is_some_and(|m| !self.doc.materials[m].textures.is_empty());
+        let lost = wears.is_some_and(|w| w.1);
+        let mut mesh = hair::tubes(all, wide, pictures && !lost);
+        if let Some(m) = material.filter(|_| lost) {
+            let spots = all.iter().flat_map(|h| {
+                let long = h.length();
+                h.p.iter().enumerate().map(move |(k, p)| Spot {
+                    p: *p,
+                    n: h.normal,
+                    uv: h.uv,
+                    color: DVec3::ONE,
+                    hair: Some(DVec3::new(
+                        k as f64 / (rings - 1).max(1) as f64,
+                        long,
+                        h.chance,
+                    )),
+                    ..Spot::default()
+                })
+            });
+            let spots: Vec<Spot> = spots.collect();
+            let first = self.stage.first;
+            let mut doc = std::mem::take(&mut self.doc);
+            let (stage, file) = (&self.stage, self.file);
+            let seen = |of: &At| stage.world(&file.again(of), first);
+            let world = self.stage.world(o, first);
+            let made = self.materials.strands(
+                &mut doc,
+                m,
+                &spots,
+                (world, name),
+                &seen,
+                self.file.version,
+            );
+            self.doc = doc;
+            if let Some((m, colors)) = made {
+                material = Some(m);
+                mesh.colors = colors.iter().flat_map(|c| [*c; 3]).collect();
+            }
+        }
+        for p in &mut mesh.positions {
+            *p = turn(*p).map(|v| v * self.unit);
+        }
+        let held = all.iter().any(|h| !h.groups.is_empty());
+        let weights = all
+            .iter()
+            .flat_map(|h| std::iter::repeat_n(h.groups.clone(), rings * 3));
+        let prim = GPrim {
+            material,
+            by_tag: Vec::new(),
+            skin_weights: held.then(|| weights.collect()),
+            shapes: Vec::new(),
+            normals: Vec::new(),
+            moves: Vec::new(),
+            mesh,
+        };
+        self.doc.meshes.push(GMesh {
+            name: Some(format!("{}_{name}", o.name())),
+            shapes: Vec::new(),
+            primitives: vec![prim],
+        });
+        Some((self.doc.meshes.len() - 1, held))
+    }
+
+    /// Lines that are seen as hair: as thick as they say, or a hundredth across.
+    fn lined(
+        &mut self,
+        o: &At<'a>,
+        of: &nodes::geo::Lines,
+        slots: &[Option<Place>],
+    ) -> Option<usize> {
+        let (mut all, wide, which) = hair::of_lines(of);
+        let most = all.len();
+        if most == 0 {
+            return None;
+        }
+        let material = slots.get(which).copied().flatten();
+        let material = material.map(|m| self.file.at(m));
+        let wears = self.worn(material);
+        let every = most.div_ceil(hair::MOST);
+        if every > 1 {
+            self.note(
+                &o.name(),
+                &format!(
+                    "has {most} hairs; {} thicker ones stand for them",
+                    most.div_ceil(every)
+                ),
+            );
+            all = all.into_iter().step_by(every).collect();
+        }
+        let across = |i: usize, k: usize| wide[i * every][k] * every as f64;
+        self.hairs(o, (&all, "hair"), &across, wears).map(|m| m.0)
+    }
+
+    /// The things that hairs or particles show, and how many of each in a row.
+    fn shown_by(&self, s: &At<'a>) -> Vec<(At<'a>, usize)> {
+        if s.n("ren_as") == 7 {
+            return s.go("dup_ob").into_iter().map(|o| (o, 1)).collect();
+        }
+        let Some(c) = s.go("dup_group") else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        let (mut seen, mut done) = (HashSet::new(), HashSet::new());
+        inside(&c, &mut seen, &mut done, &mut all);
+        let counts = s.list("dupliweights");
+        let counted = s.n("draw") & 64 != 0 && s.n("draw") & 1024 == 0;
+        let of = |o: &At| {
+            let own = counts
+                .iter()
+                .find(|w| w.go("ob").is_some_and(|q| q.id() == o.id()));
+            own.filter(|_| counted)
+                .map_or(1, |w| w.n("count").clamp(0, 1000) as usize)
+        };
+        all.into_iter().map(|o| (o, of(&o))).collect()
+    }
+
+    /// A node below a thing that is not stretched as the thing is, and what leads from the world
+    /// to it.
+    fn even(&mut self, o: &At<'a>, node: usize, world: &DMat4) -> (usize, DMat4) {
+        let size = world.to_scale_rotation_translation().0;
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-4 * b.abs();
+        if near(size.x, size.y) && near(size.y, size.z) {
+            return (node, world.inverse());
+        }
+        let undo = DMat4::from_scale(size.map(|v| if v.abs() > 1e-9 { 1.0 / v } else { 1.0 }));
+        let at = self.local(undo, Axes::Ours, Axes::Ours);
+        let n = self.node(format!("{}_particles", o.name()), Some(node), at);
+        (n, (*world * undo).inverse())
+    }
+
+    /// Whether so many more copies are still to be had; says so if not.
+    fn room(&mut self, o: &At<'a>, n: usize) -> usize {
+        let left = MOST_COPIES.saturating_sub(self.copies);
+        if n > left {
+            self.note(
+                &o.name(),
+                &format!("has too many copies; {} were left out", n - left),
+            );
+        }
+        self.copies += n.min(left);
+        n.min(left)
+    }
+
+    /// Copies of things on hairs.
+    fn stuck(
+        &mut self,
+        o: &At<'a>,
+        node: usize,
+        r: &Rules<'a>,
+        shows: &[(At<'a>, usize)],
+        (all, world): (&[Strand], &DMat4),
+        deep: usize,
+    ) -> Result<(), String> {
+        let whole = r.s.n("ren_as") == 8 && r.s.n("draw") & 16384 != 0;
+        let each = if whole { shows.len() } else { 1 };
+        let n = self.room(o, all.len() * each) / each;
+        let counts: Vec<usize> = shows.iter().map(|s| s.1).collect();
+        let (below, back) = self.even(o, node, world);
+        let first = self.stage.first;
+        let none = Set::none();
+        for (i, h) in all.iter().take(n).enumerate() {
+            let which = match whole {
+                true => 0..shows.len(),
+                false => {
+                    let k = r.pick(i, &counts);
+                    k..k + 1
+                }
+            };
+            for (thing, _) in &shows[which] {
+                let own = self.stage.world(thing, first);
+                let m = back * hair::copy(r, h, i, &own, whole);
+                self.shows(o, thing, i, below, &m, &none, deep);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shows(
+        &mut self,
+        o: &At<'a>,
+        thing: &At<'a>,
+        i: usize,
+        below: usize,
+        m: &DMat4,
+        none: &Set,
+        deep: usize,
+    ) -> usize {
+        let at = self.local(*m, Axes::Ours, Self::axes(thing));
+        let n = self.node(format!("{}_{}", o.name(), i + 1), Some(below), at);
+        match thing.n("type") {
+            MESH | CURVE | TEXT | STRANDS | POINTS => self.shape(thing, n, none),
+            LAMP => self.doc.nodes[n].light = self.light(thing),
+            EMPTY if deep < DEEP => self.collection(thing, n, deep),
+            _ => {}
+        }
+        n
+    }
+
+    /// Things that particles carry through the air.
+    fn thrown(
+        &mut self,
+        o: &At<'a>,
+        node: usize,
+        r: &Rules<'a>,
+        shows: &[(At<'a>, usize)],
+        (raw, on, world): (&Ground, &Ground, &DMat4),
+        deep: usize,
+    ) -> Result<(), String> {
+        let s = &r.s;
+        match s.n("phystype") {
+            0 | 1 => {}
+            _ => return Err("they move as a flock, a liquid or from key to key, which is not read; flock.create, mesh.liquid and mesh.particles make such things".into()),
+        }
+        let whole = s.n("ren_as") == 8 && s.n("draw") & 16384 != 0;
+        let each = if whole { shows.len() } else { 1 };
+        let asked = s.n("totpart").clamp(0, 10_000_000) as usize * each;
+        let still = r.stays();
+        let most = match still {
+            true => self.room(o, asked) / each,
+            false => self.room(o, asked.min(MOST_FLYING)) / each,
+        };
+        if !still && asked > MOST_FLYING {
+            self.note(
+                &o.name(),
+                &format!("throws {asked} things; {MOST_FLYING} of them are shown"),
+            );
+        }
+        let (first, last) = (self.stage.first, self.stage.last);
+        let scene = self.stage.scene.get();
+        let on_earth = |s: At| {
+            let falls = s
+                .sub("physics_settings")
+                .is_none_or(|p| p.n("flag") & 1 != 0);
+            let g = s
+                .sub("physics_settings")
+                .map_or([0.0; 3], |p| p.v("gravity"));
+            falls.then(|| DVec3::from_array(g))
+        };
+        let gravity = scene.and_then(on_earth).unwrap_or_default();
+        if !still {
+            let fields = self.file.all(b"OB").iter().any(|f| {
+                f.go("pd")
+                    .is_some_and(|p| p.n("forcefield") != 0 || p.n("deflect") != 0)
+            });
+            if fields || s.f("brownfac") != 0.0 {
+                self.note(
+                    &o.name(),
+                    "has particles among winds, other forces or things they bounce off; here they only fly and fall",
+                );
+            }
+        }
+        let counts: Vec<usize> = shows.iter().map(|s| s.1).collect();
+        // What is in the air does not go along with what threw it.
+        let moves = self.stage.times(o, true).is_some();
+        let (below, back) = self.even(o, node, world);
+        if moves && !still {
+            self.note(
+                &o.name(),
+                "throws particles while it moves; they all go along with it here",
+            );
+        }
+        let none = Set::none();
+        let unborn = (s.n("flag") & (1 << 5) != 0, s.n("flag") & (1 << 6) != 0);
+        for (i, f) in r.flights(raw, on, world, most).iter().enumerate() {
+            // Before it is there and after it is gone.
+            let (from, to) = (
+                if unborn.0 { first } else { f.from },
+                if unborn.1 { last + 1.0 } else { f.to },
+            );
+            if from > last || to <= first {
+                continue;
+            }
+            let which = match whole {
+                true => 0..shows.len(),
+                false => {
+                    let k = r.pick(i, &counts);
+                    k..k + 1
+                }
+            };
+            let mut frames = Vec::new();
+            if from > first {
+                frames.extend([first, (from - 0.02).max(first)]);
+            }
+            let (a, b) = (from.max(first), to.min(last));
+            frames.push(a);
+            if !still {
+                let n = ((b - a) / 2.0).ceil().clamp(1.0, 200.0);
+                frames.extend((1..=n as usize).map(|k| a + (b - a) * k as f64 / n));
+            } else if b > a {
+                frames.push(b);
+            }
+            if to < last {
+                frames.extend([to + 0.02, last.max(to + 0.02)]);
+            }
+            for (thing, _) in &shows[which] {
+                let own = self.stage.world(thing, first);
+                let at = |t: f64| {
+                    let m =
+                        back * r.flown(f, t.clamp(f.from, f.to.max(f.from)), gravity, &own, whole);
+                    match t >= from && t <= to {
+                        true => m,
+                        false => m * DMat4::from_scale(DVec3::splat(1e-5)),
+                    }
+                };
+                let n = self.shows(o, thing, i, below, &at(first), &none, deep);
+                let row: Vec<DMat4> = frames
+                    .iter()
+                    .map(|t| self.local(at(*t), Axes::Ours, Self::axes(thing)))
+                    .collect();
+                if row.len() > 1 {
+                    self.moves(n, &frames, false, &row);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn note(&mut self, name: &str, what: &str) {
@@ -678,6 +1218,12 @@ impl<'a> Reader<'a, '_> {
                     names
                 };
                 body.groups = names.iter().map(|g| g.s("name")).collect();
+                Ok(body)
+            }
+            STRANDS | POINTS => {
+                let (lines, cloud) = mesh::loose(&data).ok_or("its points are missing")?;
+                let mut body = Body::default();
+                (body.more.lines, body.more.cloud) = (lines, cloud);
                 Ok(body)
             }
             TEXT => curve::words(&data, &mut warn).map(|mesh| Body {
@@ -778,10 +1324,14 @@ impl<'a> Reader<'a, '_> {
                 Some(b) => self.copied(o, b),
                 None => Vec::new(),
             };
-            let bare = |b: &Body| b.mesh.faces.is_empty() && !with.is_empty();
+            let lines = body.as_mut().map(|b| std::mem::take(&mut b.hair));
+            let lines = lines.and_then(|l| self.lined(o, &l, &body.as_ref()?.slots.clone()));
+            let bare = |b: &Body| b.mesh.faces.is_empty() && (!with.is_empty() || lines.is_some());
             let made = body.filter(|b| !bare(b)).and_then(|b| self.finish(o, b));
             self.bodies.remove(&o.id());
             self.meshes.insert(key.clone(), made);
+            let mut with = with;
+            with.extend(lines.map(|m| (m, DMat4::IDENTITY)));
             self.with.insert(key.clone(), Rc::new(with));
         }
         let with = self.with[&key].clone();
@@ -1006,7 +1556,7 @@ impl<'a> Reader<'a, '_> {
         for m in lost.collect::<Vec<_>>() {
             let tag = Some(m.to_string());
             let all = mesh.faces.iter().enumerate();
-            let ground = Ground {
+            let ground = paint::Ground {
                 faces: all.filter(|f| f.1.tag == tag).map(|f| f.0).collect(),
                 within: within.clone(),
                 world: self.stage.world(o, first),
