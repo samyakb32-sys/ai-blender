@@ -1116,6 +1116,8 @@ struct Over {
     worth: f32,
     /// Area a point picked from it stands for.
     stands: f32,
+    /// From its middle two of its sides, for points all over it.
+    sides: [Vec3; 2],
 }
 
 impl Excess {
@@ -1603,6 +1605,20 @@ impl Scene {
             (i as f32 + c) / n as f32,
             ((r / 2) as f32 + c) / n as f32,
         )
+    }
+
+    /// Two sides of a patch, as seen from the third corner.
+    fn patch_sides(&self, patch: u32) -> [Vec3; 2] {
+        let tri = self.patch_tri[patch as usize] as usize;
+        let (_, first, n) = self.info[tri];
+        let (k, mut i) = (patch - first, 0);
+        while (i + 1) * (2 * n - i - 1) <= k {
+            i += 1;
+        }
+        // Every other one in a row stands on its head.
+        let turned = !(k - i * (2 * n - i)).is_multiple_of(2);
+        let part = if turned { -1.0 } else { 1.0 } / n as f32;
+        [self.tris[tri].e1 * part, self.tris[tri].e2 * part]
     }
 
     /// Cast `out.len()` cosine-weighted rays from `pos` about `normal`, and note what each
@@ -2477,6 +2493,7 @@ impl Scene {
                 normal: p.normal,
                 over,
                 area,
+                sides: self.patch_sides(p.id / 2),
                 ..Over::default()
             };
             excess.push((p.id, one));
@@ -2686,8 +2703,12 @@ fn bright_points(patches: &mut [Over]) -> Vec<Bright> {
         p.stands = step / (luminance(p.over) * p.worth);
         while next < acc && out.len() < BRIGHT_POINTS {
             next += step;
+            // Not all in the middle: the middles of a lantern's walls may all lie behind its holes.
+            let (u, v) = spread(out.len(), BRIGHT_POINTS, (0.5, 0.5));
+            let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+            let [a, b] = p.sides;
             out.push(Bright {
-                pos: p.pos,
+                pos: p.pos + a * (u - 1.0 / 3.0) + b * (v - 1.0 / 3.0),
                 normal: p.normal,
                 flux: p.over * p.stands,
                 power: luminance(p.over) * p.stands,
@@ -2746,6 +2767,37 @@ impl View {
         v.map(|c| c / sum.max(1e-9))
     }
 
+    /// Value at a texel of the plane that fits those of the gather points that reach it best. Their
+    /// mean would stay the same round every point and change between them: steps in what is an
+    /// even slope.
+    fn slope(&self, t: &Texel, x: usize, y: usize, values: &[[f32; 4]]) -> [f32; 4] {
+        let (across, along) = t.normal.any_orthonormal_pair();
+        let unit = 1.0 / (t.size * TILE as f32);
+        // Sums of weights times 1, u and v, by 1, u and v and by the values.
+        let (mut by, mut of) = (Mat3::ZERO, [Vec3::ZERO; 4]);
+        let (mut low, mut high) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
+        self.blend(t, x, y, |s, w| {
+            let d = (self.samples[s].pos - t.pos) * unit;
+            let at = Vec3::new(1.0, d.dot(across), d.dot(along));
+            let k = at * w;
+            by += Mat3::from_cols(k, k * at.y, k * at.z);
+            for (c, v) in values[s].into_iter().enumerate() {
+                of[c] += k * v;
+                low[c] = low[c].min(v);
+                high[c] = high[c].max(v);
+            }
+        });
+        // Points in one line or a single one say nothing of the slope.
+        let flat = (by.y_axis.y + by.z_axis.z) * slope_ridge() + by.x_axis.x * 1e-4 + 1e-12;
+        by.y_axis.y += flat;
+        by.z_axis.z += flat;
+        let first = by.inverse().x_axis;
+        std::array::from_fn(|c| match low[c] <= high[c] {
+            true => first.dot(of[c]).clamp(low[c], high[c]),
+            false => 0.0,
+        })
+    }
+
     fn image(
         &self,
         scene: &Scene,
@@ -2793,6 +2845,9 @@ impl View {
             values = par::map(self.samples.len(), |i| {
                 let s = &self.samples[i];
                 let (x, y) = (s.at[0] as usize, s.at[1] as usize);
+                if slope_mode() > 1 {
+                    return self.slope(&self.texels[y * w + x], x, y, &values);
+                }
                 self.average(&self.texels[y * w + x], x, y, &values)
             });
         }
@@ -2824,6 +2879,9 @@ impl View {
             let t = &self.texels[i];
             if t.normal == Vec3::ZERO {
                 return [0.0; 4];
+            }
+            if slope_mode() > 0 {
+                return self.slope(t, i % w, i / w, &values);
             }
             self.average(t, i % w, i / w, &values)
         });
@@ -3370,4 +3428,13 @@ mod tests {
             assert_eq!(scene.patch(tri, u, v), p);
         }
     }
+}
+
+fn slope_mode() -> u32 {
+    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("SL").map_or(0, |s| s.parse().unwrap()))
+}
+fn slope_ridge() -> f32 {
+    static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| std::env::var("SR").map_or(0.05, |s| s.parse().unwrap()))
 }

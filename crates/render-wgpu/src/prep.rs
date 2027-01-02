@@ -836,7 +836,8 @@ pub struct SunShadow {
 
 /// In a landscape one texel of `whole`, the map of all there is, is half a metre: shadows of
 /// cars and people are a blur. So up to three finer ones, finest first: of what is right before
-/// the camera, of what is within a sixth of the scene, and of what it looks at.
+/// the camera, of what is within a sixth of the scene, and of what it looks at. In a smaller scene
+/// one is enough, of what it looks at: a small thing on a wide floor.
 pub fn fine_maps(
     cam: &engine3d_scene::Camera,
     aspect: f64,
@@ -844,7 +845,7 @@ pub fn fine_maps(
     all: &Aabb,
 ) -> Vec<SunMap> {
     let reach = (all.max - all.min).length() * 0.5;
-    if all.is_empty() || reach < 20.0 {
+    if all.is_empty() {
         return Vec::new();
     }
     // Steps, so that the texels stay where they are while things move a little.
@@ -868,7 +869,8 @@ pub fn fine_maps(
             true => [first * even, first * even * even],
             false => [reach / 36.0, reach / 6.0],
         };
-        for r in sizes.map(step) {
+        let small = reach < 20.0;
+        for r in sizes.map(step).into_iter().filter(|_| !small) {
             // The ball around the pyramid that is seen, eye and all.
             balls.push((eye + ahead * (r / t.max(1.0)), r));
         }
@@ -1395,6 +1397,9 @@ mod tests {
         };
         let near = cam([0.0, 2.0, 10.0], [0.0, 1.0, 0.0]);
         assert!(maps(5.0, &near).0.is_empty());
+        // A nut on a table: one map, of the nut.
+        let (nut, table) = maps(2.0, &cam([0.0, 0.3, 0.4], [0.0, 0.0, 0.0]));
+        assert!(nut.len() == 1 && nut[0].texel < table / 3.0);
         for (c, looks_at) in [
             (near, DVec3::Y),
             // From afar through a long lens.
