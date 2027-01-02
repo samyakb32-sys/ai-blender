@@ -163,6 +163,28 @@ def test_engine_to_blender_to_engine(tmp_path):
             assert close(a[0], c[0]) and close(a[1], c[1]), (node, f, a, c)
 
 
+def test_lamps_shine_out_of_bulbs(tmp_path):
+    """A glowing ball round a lamp throws no shadow in Blender; one beside it, or a dull one, does."""
+    eng = engine3d.Engine(gpu=False, out=str(tmp_path), assets=str(tmp_path))
+    ball = {"op": "mesh.sphere", "id": "ball", "radius": 0.05}
+    glow = {"op": "material.create", "id": "glow", "emissive": [4, 3, 2]}
+    dull = {"op": "material.create", "id": "dull"}
+    at = {"bulb": ("glow", [0, 1, 0]), "near": ("glow", [0.2, 1, 0]), "shell": ("dull", [0, 1, 0])}
+    nodes = [{"op": "node.create", "id": i, "mesh": "ball", "material": m, "translation": p}
+             for i, (m, p) in at.items()]
+    lamp = {"op": "light.point", "id": "lamp", "position": [0, 1, 0], "lumens": 900}
+    r = eng.scene("bulb").apply([ball, glow, dull, *nodes, lamp],
+                                outputs=[{"kind": "export", "format": "blend", "path": "bulb.blend"}])
+    assert r["ok"], r
+    look = tmp_path / "look.py"
+    look.write_text("import bpy\nprint('SHADOWS', {o.name: o.visible_shadow for o in bpy.data.objects "
+                    "if o.type == 'MESH'})\nprint('ENGINE3D_BRIDGE_OK')\n")
+    p = subprocess.run([BLENDER, "-b", str(tmp_path / "bulb.blend"), "--python", str(look)],
+                       capture_output=True, text=True, timeout=600)
+    line = next(x for x in p.stdout.splitlines() if x.startswith("SHADOWS"))
+    assert line == "SHADOWS {'bulb': False, 'near': True, 'shell': True}", line
+
+
 def test_area_light(tmp_path):
     """glTF has no area lights: the sidecar brings one back, and the way out says it is lost."""
     eng = engine3d.Engine(gpu=False, out=str(tmp_path), assets=str(tmp_path))

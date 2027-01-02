@@ -49,9 +49,13 @@ pub fn clean(p: &Picture) -> Vec<Option<Vec3>> {
     let bands = par::map(h.div_ceil(BAND), |b| {
         band(&sheets, b * BAND..((b + 1) * BAND).min(h))
     });
-    par::map(all, |i| {
-        bands[i / (BAND * w)][i % (BAND * w)].map(|c| c * tint[i])
-    })
+    let mut out = par::map(all, |i| bands[i / (BAND * w)][i % (BAND * w)]);
+    if let Some(over) = spread(p, &known, &tint, &out) {
+        for (c, more) in out.iter_mut().zip(over) {
+            *c = c.map(|c| c + more);
+        }
+    }
+    par::map(all, |i| out[i].map(|c| c * tint[i]))
 }
 
 fn sqrt(v: Vec3) -> Vec3 {
@@ -113,6 +117,92 @@ fn tints(known: &[Known], w: usize, h: usize) -> Vec<Vec3> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Light that came in a few far too bright paths, shared out over the surface around each: as dots
+/// it would only be noise, and without it things lit by a small bright spot would be too dark.
+/// `clean`: the other light, without its noise.
+fn spread(
+    p: &Picture,
+    known: &[Known],
+    tint: &[Vec3],
+    clean: &[Option<Vec3>],
+) -> Option<Vec<Vec3>> {
+    let [w, h] = p.size;
+    if known.iter().all(|k| k.over == Vec3::ZERO) {
+        return None;
+    }
+    /// What there is to tell surfaces apart by.
+    #[derive(Clone, Copy, Default)]
+    struct Place {
+        normal: Vec3,
+        at: Vec3,
+        /// How far from its plane another place may be to count as the same surface.
+        thick: f32,
+        /// How bright it is, as a power of e.
+        bright: f32,
+        /// One surface, not an edge between two.
+        whole: bool,
+    }
+    let eye = p.eye.as_vec3();
+    let places = par::map(w * h, |i| {
+        let k = &known[i];
+        let light = clean[i].unwrap_or(Vec3::ZERO).element_sum() / 3.0;
+        Place {
+            normal: k.normal.normalize_or_zero(),
+            at: k.at,
+            thick: (0.01 * k.at.distance(eye)).max(1e-9),
+            bright: (light + 0.02).ln(),
+            whole: !k.empty && k.normal.length() > 0.95,
+        }
+    });
+    // The mean of what `like` says of those around, `step` apart.
+    let around = |light: &[Vec3], i: usize, step: usize, like: &dyn Fn(&Place) -> f32| {
+        let (x, y) = (i % w, i / w);
+        let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+        for (b, up) in [1.0, 4.0, 6.0, 4.0, 1.0].into_iter().enumerate() {
+            let v = y + b * step;
+            if v < 2 * step || v >= h + 2 * step {
+                continue;
+            }
+            for (a, side) in [1.0, 4.0, 6.0, 4.0, 1.0].into_iter().enumerate() {
+                let u = x + a * step;
+                if u < 2 * step || u >= w + 2 * step {
+                    continue;
+                }
+                let j = (v - 2 * step) * w + u - 2 * step;
+                if places[j].whole {
+                    let g = up * side * like(&places[j]);
+                    sum += light[j] * g;
+                    weight += g;
+                }
+            }
+        }
+        (weight > 0.0).then(|| sum / weight)
+    };
+    let mut light = par::map(w * h, |i| known[i].over / tint[i]);
+    // Each round looks twice as far (Dammertz et al. 2010).
+    for step in [1, 2, 4, 8, 16] {
+        light = par::map(w * h, |i| {
+            let p = &places[i];
+            if !p.whole {
+                return light[i];
+            }
+            let like = |q: &Place| {
+                let off = (q.at - p.at).dot(p.normal) / p.thick;
+                let (off, step) = (off * off, q.bright - p.bright);
+                p.normal.dot(q.normal).max(0.0).powi(8) * (-off - step * step).exp()
+            };
+            around(&light, i, step, &like).unwrap_or(light[i])
+        });
+    }
+    // Edges are as what is beside them.
+    Some(par::map(w * h, |i| {
+        if places[i].whole {
+            return light[i];
+        }
+        around(&light, i, 1, &|_| 1.0).unwrap_or(Vec3::ZERO)
+    }))
 }
 
 /// Single pixels far brighter than all around them are chance finds: to the level of those.
@@ -429,6 +519,21 @@ fn blurred_row(v: &[f32], out: &mut [f32]) {
 mod tests {
     use super::*;
     use crate::shine::paths::tests::noisy;
+
+    #[test]
+    fn far_too_bright_paths_are_shared_out() {
+        let light = |much: f32| -> Vec<f32> {
+            let p = crate::shine::paths::tests::flash([101, 101], 0.5, much);
+            clean(&p).iter().map(|c| c.unwrap().x).collect()
+        };
+        assert!(light(0.0).iter().all(|c| (c - 0.5).abs() < 1e-3));
+        let lit = light(400.0);
+        // Nothing of it is lost (the picture's border turns some back), and no dot is left.
+        let more: f32 = lit.iter().map(|c| c - 0.5).sum();
+        assert!((more - 100.0).abs() < 12.0, "{more}");
+        let most = lit.iter().fold(0.0f32, |a, c| a.max(*c));
+        assert!(most < 0.55, "{most}");
+    }
 
     #[test]
     fn fading_is_what_it_should_be() {

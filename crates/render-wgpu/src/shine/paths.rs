@@ -26,7 +26,9 @@ const LONGEST: usize = 48;
 const SHEETS: usize = 160;
 /// Brightest light one path brings back from beyond a matt surface: rare bright ones would
 /// leave dots.
-const MOST: f32 = 6.0;
+const MOST: f32 = 2.0;
+/// What is above goes to the surface around ([`Known::over`]), up to this.
+const OVER: f32 = 2000.0;
 /// Smoother than this a surface is a mirror.
 const MIRROR: f32 = 0.04;
 /// Cells around and from top to bottom in the table of bright directions.
@@ -57,6 +59,9 @@ pub struct Pixel {
     albedo2: Vec3,
     normal: Vec3,
     normal2: Vec3,
+    /// Light too bright for one pixel, and where its surface is.
+    over: Vec3,
+    at: Vec3,
     /// How many met nothing at all.
     missed: f32,
     /// How many met each object first, by its number, if that is wanted ([`Extra::count`]).
@@ -116,6 +121,10 @@ pub struct Known {
     pub albedo_off: Vec3,
     pub normal: Vec3,
     pub normal_off: Vec3,
+    /// Light that single paths brought too much of: for the surface around, not the pixel.
+    pub over: Vec3,
+    /// Where the surface is.
+    pub at: Vec3,
     /// Nothing was met here.
     pub empty: bool,
 }
@@ -127,6 +136,8 @@ impl Pixel {
         self.albedo2 += w.albedo * w.albedo;
         self.normal += w.normal;
         self.normal2 += w.normal * w.normal;
+        self.over += w.over;
+        self.at += w.at;
         self.missed += f32::from(w.missed);
         if let Some((object, at)) = w.object {
             match self.seen.iter_mut().find(|s| s.object == object) {
@@ -180,6 +191,8 @@ impl Pixel {
             albedo_off,
             normal,
             normal_off,
+            over: self.over / n,
+            at: self.at / (n - self.missed).max(1.0),
             empty: self.missed >= n,
         }
     }
@@ -196,6 +209,9 @@ impl Pixel {
 #[derive(Default)]
 struct Walk {
     light: Vec3,
+    /// What was too bright to be added to one pixel, and where its first surface is.
+    over: Vec3,
+    at: Vec3,
     under: Vec3,
     under_weight: Vec3,
     albedo: Vec3,
@@ -1146,7 +1162,12 @@ impl Tracer<'_> {
                     return;
                 }
                 let limit = if matt_so_far > 0 { MOST } else { BRIGHTEST };
-                w.light += c.max(Vec3::ZERO) * (limit / most.max(limit));
+                let c = c.max(Vec3::ZERO);
+                let kept = c * (limit / most.max(limit));
+                w.light += kept;
+                if matt_so_far > 0 {
+                    w.over += (c - kept) * (OVER / most.max(OVER));
+                }
             };
             let found = self.meet(org, dir, &p);
             // What is before the first surface is put over the picture later.
@@ -1247,6 +1268,7 @@ impl Tracer<'_> {
             }
             if first {
                 w.normal = s.n;
+                w.at = s.pos;
                 if x.count {
                     let id = self.scene.object(h.tri).source.instance.object_id & 0xffff;
                     w.object = Some((id, s.pos));
@@ -1489,6 +1511,28 @@ pub mod tests {
             }
             assert_eq!(second(i), y);
         }
+    }
+
+    /// A level floor seen from above, where every path brings `light` and one of them in all
+    /// brings `much` too much for a pixel.
+    pub fn flash(size: [usize; 2], light: f32, much: f32) -> Picture {
+        let mut p = noisy(size, 0, |_, _| (1.0, 0.0));
+        p.eye = DVec3::Y * 20.0;
+        for (i, pixel) in p.pixels.iter_mut().enumerate() {
+            for k in 0..4 {
+                let flash = k == 0 && i == size[0] * size[1] / 2;
+                let w = Walk {
+                    light: Vec3::splat(light),
+                    over: Vec3::splat(if flash { much } else { 0.0 }),
+                    at: Vec3::new((i % size[0]) as f32, 0.0, (i / size[0]) as f32) * 0.1,
+                    albedo: Vec3::ONE,
+                    normal: Vec3::Y,
+                    ..Walk::default()
+                };
+                pixel.add(k, &w);
+            }
+        }
+        p
     }
 
     /// A picture of matt surfaces of these colours in this light, by paths that each bring

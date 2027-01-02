@@ -460,6 +460,7 @@ impl Writer<'_> {
         let curves = self.bones_move(rig);
         let o = Object {
             at,
+            bulb: false,
             name: &rig.name,
             kind: super::ARMATURE,
             data,

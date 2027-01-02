@@ -150,9 +150,10 @@ PNGs on the same machine.
 - **Shadows**: each of the four strongest suns with `shadows` on (or the default key light,
   when a scene has no lights) gets a 2048² shadow map fitted to the drawn objects, with 3x3 PCF. It is
   drawn once per frame and shared by all cameras, and reused across requests while the
-  light and the shadow casters are unchanged. Where a scene is larger than 40 m, the strongest sun gets
-  up to three finer maps per camera on top: right before it, within a sixth of the scene, and round
-  what it looks at (aim it at the subject), so that a car in a valley has the shadow of a car. In the
+  light and the shadow casters are unchanged. The strongest sun gets a finer map per camera on top,
+  round what it looks at (aim it at the subject), so that a small part on a table has smooth shadow
+  edges. Where a scene is larger than 40 m there are two more, right before the camera and within a
+  sixth of the scene, so that a car in a valley has the shadow of a car. In the
   valley test that made a small standard picture about 30 % slower. With `quality: "high"` a sun
   is as narrow as the real one under `preset: "sky"`, and like a large lamp elsewhere. Turn shadows
   off per light with `"shadows": false`.
@@ -512,8 +513,13 @@ glass. `roughness` spreads the rays: brushed metal, frosted glass.
 
 ![A lantern throws stars on the wall and floor](docs/images/lantern.jpg)
 
-  Beside Cycles, the faint glow that such a shut-in lamp leaves around its stars is too strong at `high`
-  and too weak at `final`; the stars themselves are right.
+With `quality: "final"` light that only few paths find, such as what leaves a lantern through its
+holes, is shared out over the surface it falls on. It is neither lost nor left as white dots:
+
+![The lantern at final quality, before and now: the walls glow evenly](docs/images/lantern_final.jpg)
+
+Beside Cycles, the faint glow that such a shut-in lamp leaves around its stars is right at `final`
+and nearly twice as strong at `high`.
 
 - `alpha_blend` takes the alpha of a picture or formula as it is, with soft edges; `alpha_cutoff`
   makes it holes instead.

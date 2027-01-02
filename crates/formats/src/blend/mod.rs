@@ -88,6 +88,8 @@ struct Object<'a> {
     /// The armature that bends it.
     bent: u64,
     curves: Vec<Curve>,
+    /// Lamps shine out of it.
+    bulb: bool,
 }
 
 /// What an object hangs on: another, or a bone of it, and how it sits there.
@@ -293,8 +295,15 @@ impl Writer<'_> {
             .i("rotmode", &[0])
             .i("dt", &[5])
             .i("empty_drawtype", &[2])
-            // Lamps themselves are not seen here either.
-            .i("restrictflag", &[if o.kind == LAMP { 8 } else { 0 }])
+            // Lamps themselves are not seen here either, and bulbs throw no shadow.
+            .i(
+                "restrictflag",
+                &[match o.kind {
+                    LAMP => 8,
+                    _ if o.bulb => 256,
+                    _ => 0,
+                }],
+            )
             .f("empty_drawsize", &[0.1])
             .f("col", &[1.0; 4])
             .i("shapenr", &[1]);
@@ -553,6 +562,7 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
         w.rig(r, rigs.place(k), hung(r.within));
     }
 
+    let bulbs = bulbs(doc);
     let mut shared: HashMap<shape::Key, (u64, usize)> = HashMap::new();
     let (mut cameras, mut lamps) = (BTreeMap::new(), BTreeMap::new());
     let mut eye = 0;
@@ -586,6 +596,7 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
                     materials: 0,
                     bent: 0,
                     curves: w.goes(i, DQuat::IDENTITY),
+                    bulb: false,
                 },
                 None,
             );
@@ -606,6 +617,7 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
             materials: 0,
             bent: 0,
             curves: Vec::new(),
+            bulb: bulbs.contains(&i),
         };
         let face = if looks { facing() } else { DQuat::IDENTITY };
         if let Some(m) = n.mesh {
@@ -673,6 +685,49 @@ pub fn export(scene: &Scene, animation: bool) -> Result<crate::Files, ErrorInfo>
         beside: Vec::new(),
         warnings,
     })
+}
+
+/// Glowing things all round a lamp. Here the lamp shines out of them; in Blender they would keep
+/// its light in.
+fn bulbs(doc: &Document) -> HashSet<usize> {
+    let worlds = doc.worlds(&doc.places(None));
+    let lamps: Vec<DVec3> = (doc.nodes.iter().zip(&worlds))
+        .filter(|(n, _)| n.light.is_some())
+        .map(|(_, w)| w.w_axis.truncate())
+        .collect();
+    let glows = |m: Option<usize>| m.is_some_and(|m| doc.materials[m].emissive != [0.0; 3]);
+    let round = |i: &usize| {
+        let n = &doc.nodes[*i];
+        let Some(mesh) = n.mesh.filter(|_| n.skin.is_none()) else {
+            return false;
+        };
+        let parts = &doc.meshes[mesh].primitives;
+        if lamps.is_empty() || !parts.iter().all(|p| glows(p.material)) {
+            return false;
+        }
+        let world = worlds[*i];
+        lamps.iter().any(|lamp| {
+            // How much of all directions the faces cover: all if it is inside, else none.
+            let mut angle = 0.0;
+            for p in parts {
+                let at = |i: u32| {
+                    let p = DVec3::from_array(p.mesh.positions[i as usize]);
+                    world.transform_point3(p) - *lamp
+                };
+                for f in &p.mesh.faces {
+                    let v = &f.indices;
+                    for k in 2..v.len() {
+                        let [a, b, c] = [v[0], v[k - 1], v[k]].map(at);
+                        let (la, lb, lc) = (a.length(), b.length(), c.length());
+                        let below = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+                        angle += 2.0 * a.dot(b.cross(c)).atan2(below);
+                    }
+                }
+            }
+            angle.abs() > 3.9 * std::f64::consts::PI
+        })
+    };
+    (0..doc.nodes.len()).filter(round).collect()
 }
 
 /// Large files are packed, as Blender does it with "Compress".

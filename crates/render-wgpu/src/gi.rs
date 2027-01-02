@@ -577,6 +577,9 @@ pub struct Held {
     pub time: f64,
 }
 
+/// How much light is taken to be level where few gather points tell of a slope.
+const LEVEL: f32 = 0.05;
+
 /// Pictures whose light is averaged at most, so that what changes is followed soon.
 const PICTURES: f32 = 12.0;
 
@@ -2705,7 +2708,11 @@ fn bright_points(patches: &mut [Over]) -> Vec<Bright> {
             next += step;
             // Not all in the middle: the middles of a lantern's walls may all lie behind its holes.
             let (u, v) = spread(out.len(), BRIGHT_POINTS, (0.5, 0.5));
-            let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+            let (u, v) = if u + v > 1.0 {
+                (1.0 - u, 1.0 - v)
+            } else {
+                (u, v)
+            };
             let [a, b] = p.sides;
             out.push(Bright {
                 pos: p.pos + a * (u - 1.0 / 3.0) + b * (v - 1.0 / 3.0),
@@ -2788,7 +2795,7 @@ impl View {
             }
         });
         // Points in one line or a single one say nothing of the slope.
-        let flat = (by.y_axis.y + by.z_axis.z) * slope_ridge() + by.x_axis.x * 1e-4 + 1e-12;
+        let flat = (by.y_axis.y + by.z_axis.z) * LEVEL + by.x_axis.x * 1e-4 + 1e-12;
         by.y_axis.y += flat;
         by.z_axis.z += flat;
         let first = by.inverse().x_axis;
@@ -2845,9 +2852,6 @@ impl View {
             values = par::map(self.samples.len(), |i| {
                 let s = &self.samples[i];
                 let (x, y) = (s.at[0] as usize, s.at[1] as usize);
-                if slope_mode() > 1 {
-                    return self.slope(&self.texels[y * w + x], x, y, &values);
-                }
                 self.average(&self.texels[y * w + x], x, y, &values)
             });
         }
@@ -2880,10 +2884,7 @@ impl View {
             if t.normal == Vec3::ZERO {
                 return [0.0; 4];
             }
-            if slope_mode() > 0 {
-                return self.slope(t, i % w, i / w, &values);
-            }
-            self.average(t, i % w, i / w, &values)
+            self.slope(t, i % w, i / w, &values)
         });
         (self.finish(scene, light, l), (values, count))
     }
@@ -3428,13 +3429,4 @@ mod tests {
             assert_eq!(scene.patch(tri, u, v), p);
         }
     }
-}
-
-fn slope_mode() -> u32 {
-    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("SL").map_or(0, |s| s.parse().unwrap()))
-}
-fn slope_ridge() -> f32 {
-    static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("SR").map_or(0.05, |s| s.parse().unwrap()))
 }
