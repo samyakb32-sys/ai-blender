@@ -3289,7 +3289,7 @@ all inside.
   The textures of these are the old kinds: pictures, clouds, marble, wood, Voronoi, Musgrave, blends and so on. Patterns made of
   noise are as large and as strong as in Blender, but have their hills elsewhere. Remesh closes open shapes first and keeps all
   squares (no adaptivity); where many branches of a Skin meet, its faces can be cut otherwise (`examples/relics.jsonl`).
-  Not read: hooks on bones, cages with shape keys of their own; Shrinkwrap's
+  Not read: cages with shape keys of their own; Shrinkwrap's
   "Target Normal Project" goes to the nearest spot instead; movement in time does not go together with shape keys.
 
 ![The same file in Blender and here: a waving flag, a vase in a cage, a train on a curve, a star laid onto a ball, a leaning plant](docs/images/bent.jpg)
@@ -3320,12 +3320,25 @@ all inside.
 ![A bare tree, an ape of blocks, a dented stone and a golden sign on sand, in Blender and here](docs/images/relics.jpg)
 *`examples/relics.jsonl`: `relics.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below): a tree of the Skin modifier, an ape of Remesh's blocks, a ground and a stone displaced by textures, and words written by nodes. The stone's dents lie elsewhere, and the letters have another font*
 
-- Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
-  Follow Path constraints, at the speed of the file. Only what the objects play now is read.
+- Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, at the speed of the file.
+  Only what the objects play now is read.
+- Rigs work as they do in Blender, without baking: chains of bones that reach (inverse kinematics, with poles, limits,
+  locks and stiffness, several at once, blended in and out), bones along a curve (Spline IK), and for things and bones alike the constraints
+  Copy Location, Rotation, Scale and Transforms, the four Limits, Maintain Volume, Transformation, Damped, Locked and
+  Track To, Stretch To, Child Of, Floor, Pivot, Armature, Action and Follow Path, each in any of its spaces. Drivers are worked
+  out too, with their variables and the usual Python sums (`sin(frame/8)*2`, `a if b > 0 else c`), on places, bones, shapes, lamps,
+  materials, modifiers and constraints; what else Python could do (functions of your own) is not run, and named in `warnings`.
+  368 parts of such rigs are compared with Blender 4.0.2 and 5.3.1 at four moments: to 2 mm, but for chains without a pole, which
+  have many ways to reach (up to 3 cm on chains of 2 m). Not read: Clamp To, Shrinkwrap and Camera Solver constraints, stretching IK.
+
+![A digger with a long arm over the sand, its bucket swinging to a heap](docs/images/digger.jpg)
+*`examples/digger.jsonl`: two moments of `digger.blend`, rendered here with `quality: "high"`. Two small handles lead the arm and bucket by inverse
+kinematics, the halves of each piston look at each other, and drivers turn the drums as far as it drives and set the lamp*
+
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
   and tone mapping. In a picture they belong to the render here, not to the scene.
 - Not read, with a warning: hair and particles, NURBS
-  surfaces, metaballs, grease pencil, drivers, inverse kinematics (bake it in Blender first; a still pose is right), linked files, physics.
+  surfaces, metaballs, grease pencil, linked files, physics.
 - Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
   frames are where Blender's own evaluation has them. Letters have another font, in the same place
   and size. Under parents stretched unevenly things can stand slightly differently; a warning says so.

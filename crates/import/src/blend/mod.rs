@@ -6,8 +6,10 @@
 
 mod chaos;
 mod curve;
+mod drive;
 mod file;
 mod form;
+mod lead;
 mod material;
 mod mesh;
 mod modify;
@@ -17,6 +19,7 @@ mod old;
 mod paint;
 mod pattern;
 mod pose;
+mod reach;
 mod skin;
 
 use crate::document::*;
@@ -150,6 +153,7 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
             16.0 / 9.0
         },
     };
+    me.stage.scene.set(Some(scene));
     let shown = shown(&scene);
     if shown.is_empty() {
         me.notes
@@ -1011,7 +1015,8 @@ impl<'a> Reader<'a, '_> {
             };
             let mut doc = std::mem::take(&mut self.doc);
             let stage = &self.stage;
-            let seen = |of: &At| stage.world(of, first);
+            let file = self.file;
+            let seen = |of: &At| stage.world(&file.again(of), first);
             let (now, uvs) = self
                 .materials
                 .paint(&mut doc, m, &ground, &seen, self.file.version);
@@ -1038,11 +1043,7 @@ impl<'a> Reader<'a, '_> {
         }
         self.doc.nodes[node].weights = Some(made.shapes.iter().map(|s| s.1).collect());
         let Some(key) = data.go("key") else { return };
-        let moves = Curves::of(&key);
-        if moves.drivers > 0 {
-            self.notes
-                .insert("shapes moved by drivers stand still".into());
-        }
+        let moves = self.stage.moves(&key);
         if !made.times.is_empty() {
             // One after another: at any time the two around it are on.
             let t = &made.times;
@@ -1066,8 +1067,8 @@ impl<'a> Reader<'a, '_> {
             self.channel(node, GPath::Weights, &times, step, rows, 1e-5);
             return;
         }
-        let still: Vec<String> = key
-            .list("block")
+        let blocks = key.list("block");
+        let still: Vec<String> = blocks
             .iter()
             .filter(|b| b.n("flag") & 1 != 0)
             .map(|b| b.name())
@@ -1091,7 +1092,13 @@ impl<'a> Reader<'a, '_> {
             return;
         };
         let at = |f: &f64| {
-            let one = |(p, s): (&String, &(String, f64))| moves.at(p, 0, *f).unwrap_or(s.1);
+            let one = |(p, s): (&String, &(String, f64))| {
+                // No further than its slider goes.
+                let b = blocks.iter().find(|b| b.name() == s.0);
+                let ends = b.map_or([0.0, 1.0], |b| [b.f("slidermin"), b.f("slidermax")]);
+                let kept = |v: f64| v.min(ends[1]).max(ends[0]);
+                moves.at(p, 0, *f).map_or(s.1, kept)
+            };
             paths.iter().zip(&made.shapes).map(one).collect()
         };
         let rows = times.iter().map(at).collect();
@@ -1344,7 +1351,7 @@ impl<'a> Reader<'a, '_> {
             let Some(i) = self.lights.get(&l.id()).copied() else {
                 continue;
             };
-            let moves = Curves::of(l);
+            let moves = self.stage.moves(l);
             if let Some((times, step)) = self.stage.span(&moves, |p| p == "energy") {
                 let one = |f: &f64| vec![self.power(l, moves.at("energy", 0, *f))];
                 let rows: Vec<Vec<f64>> = times.iter().map(one).collect();
@@ -1369,7 +1376,7 @@ impl<'a> Reader<'a, '_> {
             let Some(tree) = m.go("nodetree") else {
                 continue;
             };
-            let moves = Curves::of(&tree);
+            let moves = self.stage.moves(&tree);
             let paths: BTreeSet<String> = moves.paths().map(str::to_owned).collect();
             let mut found: BTreeMap<&str, (String, [f64; 4])> = BTreeMap::new();
             for p in paths {
@@ -1548,12 +1555,22 @@ impl<'a> Reader<'a, '_> {
             .into_iter()
             .filter(|o| set.bones.contains_key(&o.id()))
             .collect();
+        // By anybody, or as what an action constraint picks from.
+        let mut played: HashSet<usize> = HashSet::new();
+        for o in self.file.all(b"OB") {
+            played.extend(o.go("adt").and_then(|a| a.go("action")).map(|a| a.id()));
+            let pose = o.go("pose").map(|p| p.list("chanbase"));
+            for b in pose.iter().flatten().chain([&o]) {
+                let by = b.list("constraints").into_iter();
+                let by = by.filter_map(|c| Some(c.go("data")?.go("act")?.id()));
+                played.extend(by);
+            }
+        }
         for r in rigs {
             let Some(rig) = self.stage.rig(&r) else {
                 continue;
             };
-            let now = r.go("adt").and_then(|a| a.go("action")).map(|a| a.id());
-            for a in all.iter().filter(|a| Some(a.id()) != now) {
+            for a in all.iter().filter(|a| !played.contains(&a.id())) {
                 let c = Curves::only(a);
                 let fits = c
                     .paths()
@@ -1616,6 +1633,13 @@ impl modify::Others for Near<'_, '_, '_> {
         s.world(&self.of, self.frame).inverse() * s.world(&of, self.frame)
     }
 
+    fn bone(&self, of: &At, name: &str) -> Option<DMat4> {
+        let s = &self.reader.stage;
+        let of = self.reader.file.again(of);
+        let rig = s.rig(&of)?;
+        Some(self.seen(&of) * s.bone(&of, &rig, rig.named(name)?, self.frame))
+    }
+
     fn pixels(&mut self, image: &At) -> Option<Arc<Pixels>> {
         let image = self.reader.file.again(image);
         let r = &mut self.reader;
@@ -1637,12 +1661,12 @@ impl modify::Others for Near<'_, '_, '_> {
 
     fn value(&self, m: &At, name: &str, i: usize) -> Option<f64> {
         let path = own_path(m, name);
-        self.reader.stage.curves(&self.of).at(&path, i, self.frame)
+        self.reader.stage.moves(&self.of).at(&path, i, self.frame)
     }
 
     fn changes(&self, m: &At) -> bool {
         let path = own_path(m, "");
-        let c = self.reader.stage.curves(&self.of);
+        let c = self.reader.stage.moves(&self.of);
         let found = c.paths().any(|p| p.starts_with(&path));
         found
     }
@@ -1650,7 +1674,8 @@ impl modify::Others for Near<'_, '_, '_> {
     fn moves(&self, of: &At) -> bool {
         let s = &self.reader.stage;
         let of = self.reader.file.again(of);
-        s.times(&self.of, true).is_some() || s.times(&of, true).is_some()
+        let posed = || s.rig(&of).and_then(|r| s.pose_times(&of, &r)).is_some();
+        s.times(&self.of, true).is_some() || s.times(&of, true).is_some() || posed()
     }
 }
 

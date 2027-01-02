@@ -16,12 +16,14 @@ struct Key {
     period: f64,
 }
 
-struct Curve {
+pub struct Curve {
     keys: Vec<Key>,
     /// Goes on straight past its ends.
     straight: bool,
     /// Repeats before and after: 1 the same again, 2 further on each time, 3 there and back.
     again: Option<[i64; 2]>,
+    /// The numbers of a sum of powers of the frame, and whether it comes on top.
+    powers: Option<(Vec<f64>, bool)>,
 }
 
 type Set = HashMap<(String, usize), Curve>;
@@ -40,12 +42,11 @@ struct Strip {
 pub struct Curves {
     set: Set,
     strips: Vec<Strip>,
-    pub drivers: usize,
     /// Changes of curves that are not known here.
     pub unknown: bool,
 }
 
-fn curve(c: &At, unknown: &mut bool) -> Option<Curve> {
+pub fn curve(c: &At, unknown: &mut bool) -> Option<Curve> {
     let n = c.n("totvert").max(0) as usize;
     let key = |b: &At| Key {
         at: [0, 1, 2].map(|k| [b.nth("vec", k * 3), b.nth("vec", k * 3 + 1)]),
@@ -71,7 +72,7 @@ fn curve(c: &At, unknown: &mut bool) -> Option<Curve> {
     }
     keys.retain(|k| k.at.iter().flatten().all(|v| v.is_finite()));
     keys.sort_by(|a, b| a.at[1][0].total_cmp(&b.at[1][0]));
-    let mut again = None;
+    let (mut again, mut powers) = (None, None);
     for m in c.list("modifiers") {
         // Switched off.
         if m.n("flag") & 8 != 0 {
@@ -79,13 +80,20 @@ fn curve(c: &At, unknown: &mut bool) -> Option<Curve> {
         }
         match m.go("data") {
             Some(d) if d.is("FMod_Cycles") => again = Some([d.n("before_mode"), d.n("after_mode")]),
+            Some(d) if d.is("FMod_Generator") && d.n("mode") == 0 => {
+                let n = d.n("arraysize").clamp(0, 64) as usize;
+                let mut all = d.numbers("coefficients", "float");
+                all.truncate(n);
+                powers = Some((all, d.n("flag") & 1 != 0));
+            }
             _ => *unknown = true,
         }
     }
-    (!keys.is_empty()).then_some(Curve {
+    (!keys.is_empty() || powers.is_some()).then_some(Curve {
         keys,
         straight: c.n("extend") == 1,
         again,
+        powers,
     })
 }
 
@@ -148,7 +156,6 @@ impl Curves {
     pub fn of(id: &At) -> Curves {
         let mut out = Curves::default();
         let Some(adt) = id.go("adt") else { return out };
-        out.drivers = adt.list("drivers").len();
         let slot = |s: &At, name: &str| s.has(name).then(|| s.n(name));
         if let Some(a) = adt.go("action") {
             out.set = action(&a, slot(&adt, "slot_handle"), &mut out.unknown);
@@ -181,9 +188,13 @@ impl Curves {
 
     /// One action, of a thing that is not playing it now.
     pub fn only(a: &At) -> Curves {
-        let mut unknown = false;
         let slots = a.row("slot_array", a.n("slot_array_num").max(0) as usize);
         let slot = slots.into_iter().flatten().next().map(|s| s.n("handle"));
+        Curves::slot(a, slot)
+    }
+
+    pub fn slot(a: &At, slot: Option<i64>) -> Curves {
+        let mut unknown = false;
         let set = action(a, slot, &mut unknown);
         Curves {
             set,
@@ -230,8 +241,12 @@ impl Curves {
         let (mut lo, mut hi, mut jumps) = (f64::MAX, f64::MIN, true);
         for (key, c) in self.set.iter().filter(|c| ours(&c.0 .0)) {
             let _ = key;
-            lo = lo.min(c.keys[0].at[1][0]);
-            hi = hi.max(c.keys[c.keys.len() - 1].at[1][0]);
+            if let (Some(a), Some(b)) = (c.keys.first(), c.keys.last()) {
+                (lo, hi) = (lo.min(a.at[1][0]), hi.max(b.at[1][0]));
+            }
+            if c.powers.is_some() {
+                (lo, hi, jumps) = (lo.min(0.0), hi.max(last), false);
+            }
             jumps &= c.keys.iter().all(|k| k.kind == 0);
             if c.again.is_some() || (c.straight && c.keys.len() > 1) {
                 (lo, hi) = (lo.min(0.0), hi.max(last));
@@ -260,7 +275,19 @@ impl Curves {
 }
 
 impl Curve {
-    fn at(&self, frame: f64) -> f64 {
+    pub fn at(&self, frame: f64) -> f64 {
+        let keyed = || match self.keys.is_empty() {
+            true => 0.0,
+            false => self.keyed(frame),
+        };
+        let Some((by, more)) = &self.powers else {
+            return keyed();
+        };
+        let sum = by.iter().rev().fold(0.0, |s, b| s * frame + b);
+        sum + if *more { keyed() } else { 0.0 }
+    }
+
+    fn keyed(&self, frame: f64) -> f64 {
         let (first, last) = (&self.keys[0], &self.keys[self.keys.len() - 1]);
         let (a, b) = (first.at[1], last.at[1]);
         let long = b[0] - a[0];

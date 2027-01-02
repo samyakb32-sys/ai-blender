@@ -441,11 +441,13 @@ pub fn curve(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String>
 /// Points that hang on another thing and go where it goes.
 pub fn hook(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> {
     let on = m.go("object").ok_or("it hangs on nothing")?;
-    if !m.s("subtarget").is_empty() {
-        return Err("it hangs on a bone, which is not read, and was left out".into());
-    }
+    let bone = m.s("subtarget");
+    let now = match bone.is_empty() {
+        true => others.seen(&on),
+        false => others.bone(&on, &bone).ok_or("its bone is not there")?,
+    };
     let rest = DMat4::from_cols_array(&m.v::<16>("parentinv"));
-    let to = others.seen(&on) * rest;
+    let to = now * rest;
     let n = body.mesh.positions.len();
     let mut part = share(m, "name", m.n("flag") & 2 != 0, body);
     if part.is_none() {

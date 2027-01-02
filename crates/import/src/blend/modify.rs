@@ -28,6 +28,8 @@ pub trait Others {
     fn body(&mut self, of: &At) -> Option<Body>;
     /// From the space of `of` to that of the thing that is changed.
     fn seen(&self, of: &At) -> DMat4;
+    /// The same for a bone of it.
+    fn bone(&self, of: &At, name: &str) -> Option<DMat4>;
     /// The colours of a picture as they are stored.
     fn pixels(&mut self, image: &At) -> Option<Arc<Pixels>>;
     /// From the space of the thing that is changed to the world.
