@@ -3897,7 +3897,9 @@ pub struct PartCreate {
 /// `screw` for a bolt's head, and `head: "nut"` for a nut); `sphere` (`radius`, `at`); `torus`
 /// (`radius`, `tube`, `axis`, `at`); `tube` (`path`, `radius`); `extrude` (`outline`, `height` along
 /// `axis`, in the middle of `at`); `lathe` (`profile` of `[radius, height]`, `axis`, `at`); `text`
-/// (`text`, `width` of the letters' height, `height` of the relief, facing +Z); `hole` (only to
+/// (`text`, `width` of the letters' height, `height` of the relief, facing +Z); `drawing` (`file`, a
+/// DXF of a CAD program: what its lines enclose, holes left open, `height` along `axis`, in the
+/// middle of `at`; its zero stays on `at`; readable from the `axis`' side); `hole` (only to
 /// cut: `from` where the screw goes in, `to` its end; `screw` and `head`, or `radius`); `thread` (a
 /// real one, from `from` to `to`: `screw`, or `radius` and `pitch`; cut, it makes a threaded hole).
 /// Or the ID of any closed mesh, such as a gear of `mesh.gear`, at `at`.
@@ -3945,7 +3947,7 @@ pub struct PartStep {
     pub width: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tube: Option<f64>,
-    /// Default y; z for `extrude`.
+    /// Default y; z for `extrude` and `drawing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<Axis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3962,6 +3964,16 @@ pub struct PartStep {
     pub smooth: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Asset path of a `.dxf` for `drawing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Only these layers of the `drawing`: an outline first, then its pockets with less `height`.
+    /// Default all with full lines that are switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<String>>,
+    /// Of the `drawing`: `mm`, `cm`, `m`, `in` or `ft`. Default as its file says, else `mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     /// A metric screw, `M2` to `M24`: the right hole, thread or nut for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screw: Option<String>,

@@ -16881,7 +16881,7 @@
     },
     "PartStep": {
       "additionalProperties": false,
-      "description": "One step of a part: exactly one of `add`, `cut`, `keep`, `round` or `chamfer` says what. With\n`add`, `cut` or `keep`, a `round` or `chamfer` is for the edges of that shape alone.\n\nShapes: `box` (`from` and `to` are opposite corners; or `size`, in the middle of `at`);\n`cylinder` (`from` and `to` are the middles of its ends; or `height` and `axis`, in the middle\nof `at`; `radius`, `top_radius` at `to`); `hex` (the same with `width` across the flats, or\n`screw` for a bolt's head, and `head: \"nut\"` for a nut); `sphere` (`radius`, `at`); `torus`\n(`radius`, `tube`, `axis`, `at`); `tube` (`path`, `radius`); `extrude` (`outline`, `height` along\n`axis`, in the middle of `at`); `lathe` (`profile` of `[radius, height]`, `axis`, `at`); `text`\n(`text`, `width` of the letters' height, `height` of the relief, facing +Z); `hole` (only to\ncut: `from` where the screw goes in, `to` its end; `screw` and `head`, or `radius`); `thread` (a\nreal one, from `from` to `to`: `screw`, or `radius` and `pitch`; cut, it makes a threaded hole).\nOr the ID of any closed mesh, such as a gear of `mesh.gear`, at `at`.",
+      "description": "One step of a part: exactly one of `add`, `cut`, `keep`, `round` or `chamfer` says what. With\n`add`, `cut` or `keep`, a `round` or `chamfer` is for the edges of that shape alone.\n\nShapes: `box` (`from` and `to` are opposite corners; or `size`, in the middle of `at`);\n`cylinder` (`from` and `to` are the middles of its ends; or `height` and `axis`, in the middle\nof `at`; `radius`, `top_radius` at `to`); `hex` (the same with `width` across the flats, or\n`screw` for a bolt's head, and `head: \"nut\"` for a nut); `sphere` (`radius`, `at`); `torus`\n(`radius`, `tube`, `axis`, `at`); `tube` (`path`, `radius`); `extrude` (`outline`, `height` along\n`axis`, in the middle of `at`); `lathe` (`profile` of `[radius, height]`, `axis`, `at`); `text`\n(`text`, `width` of the letters' height, `height` of the relief, facing +Z); `drawing` (`file`, a\nDXF of a CAD program: what its lines enclose, holes left open, `height` along `axis`, in the\nmiddle of `at`; its zero stays on `at`; readable from the `axis`' side); `hole` (only to\ncut: `from` where the screw goes in, `to` its end; `screw` and `head`, or `radius`); `thread` (a\nreal one, from `from` to `to`: `screw`, or `radius` and `pitch`; cut, it makes a threaded hole).\nOr the ID of any closed mesh, such as a gear of `mesh.gear`, at `at`.",
       "properties": {
         "add": {
           "description": "Puts this shape there.",
@@ -16912,7 +16912,7 @@
               "type": "null"
             }
           ],
-          "description": "Default y; z for `extrude`."
+          "description": "Default y; z for `extrude` and `drawing`."
         },
         "chamfer": {
           "description": "Breaks edges flat by this width.",
@@ -16939,6 +16939,13 @@
             }
           ],
           "description": "Which edges, as in `mesh.bevel`. Default all."
+        },
+        "file": {
+          "description": "Asset path of a `.dxf` for `drawing`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "from": {
           "description": "Default the origin.",
@@ -16975,6 +16982,16 @@
           "description": "Leaves only what is inside this shape.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "layers": {
+          "description": "Only these layers of the `drawing`: an outline first, then its pockets with less `height`.\nDefault all with full lines that are switched on.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -17151,6 +17168,13 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "description": "Of the `drawing`: `mm`, `cm`, `m`, `in` or `ft`. Default as its file says, else `mm`.",
+          "type": [
+            "string",
             "null"
           ]
         },

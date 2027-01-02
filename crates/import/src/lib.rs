@@ -14,6 +14,7 @@ use std::collections::HashMap;
 pub mod blend;
 pub mod bvh;
 pub mod document;
+pub mod dxf;
 #[cfg(feature = "fbx")]
 pub mod fbx;
 pub mod gltf;

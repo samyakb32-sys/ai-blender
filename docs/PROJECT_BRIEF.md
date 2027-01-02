@@ -17,7 +17,7 @@ Goals:
 2. **Fewer agent calls and tokens**: one request can build, check and render.
 3. **Good images**: GPU rendering with PBR materials, shadows, and opt-in quality options.
 4. **Animation and rigging**: keyframes, rigid rigs, skinned meshes.
-5. **Interchange**: one web page with its own viewer (export `html`), with the light of a path-traced render kept on the surfaces if asked (`baked_light`, also for GLB), glTF/GLB, FBX and USD import and export, STEP files from CAD programs (parts with names, places and colours, closed solids), Blender's own .blend files read and written (without Blender; modifiers, Geometry Nodes, materials made of nodes, hair and particles, and rigs with constraints, inverse kinematics and drivers are worked out here), OBJ, STL, PLY and 3MF import, STL/3MF/OBJ/PLY of one moment (closed for 3D printers on request, and checked for what will go wrong on a given printer), STEP files with true round faces, measured drawings and DXF for workshops, plus a Blender bridge.
+5. **Interchange**: one web page with its own viewer (export `html`), with the light of a path-traced render kept on the surfaces if asked (`baked_light`, also for GLB), glTF/GLB, FBX and USD import and export, STEP files from CAD programs (parts with names, places and colours, closed solids), DXF drawings as steps of a part, Blender's own .blend files read and written (without Blender; modifiers, Geometry Nodes, materials made of nodes, hair and particles, and rigs with constraints, inverse kinematics and drivers are worked out here), OBJ, STL, PLY and 3MF import, STL/3MF/OBJ/PLY of one moment (closed for 3D printers on request, and checked for what will go wrong on a given printer), STEP files with true round faces, measured drawings and DXF for workshops, plus a Blender bridge.
 6. **A render feedback loop**: agents see what is on screen (pixel counts, bounds, IDs).
 
 ## Roles
@@ -138,7 +138,7 @@ history and hashes on every step). Full method and caveats are in `bench/README.
 
 ## Quality bar for every change
 
-Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 142 checks:
+Each stage ships tests and a runnable example. `scripts/check_all.sh` runs 143 checks:
 fmt, clippy (both kernels), release build, all tests, schemas up to date, every example,
 the MCP and Python front ends, the Blender bridge, and the agent suite. Speedups are
 only claimed from valid, same-work comparisons, and skipped checks are reported.

@@ -14,3 +14,5 @@ Blender 4.0, free to use.
 `scripts/scan_files.py`, free to use.
 
 `bearing.step`: our own design, written with OpenCascade 8, free to use.
+
+`motor_plate.dxf`: our own drawing, written with ezdxf, free to use.

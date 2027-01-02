@@ -934,11 +934,15 @@ fn import_format(
             )
             .with_hint(if f.eq_ignore_ascii_case("svg") {
                 "A drawing becomes solids with model.svg."
+            } else if f.eq_ignore_ascii_case("dxf") {
+                "A DXF becomes a solid with part.create: {\"add\":\"drawing\",\"file\":\"plate.dxf\",\"height\":0.003}."
             } else {
                 "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz), blend, step or bvh."
             })
         });
     }
+    let flat = |p: &str| p.to_ascii_lowercase().ends_with(".dxf");
+    let fallback = fallback.filter(|_| !path.as_deref().is_some_and(flat));
     path.as_deref()
         .and_then(Format::from_path)
         .or(fallback)
@@ -949,7 +953,7 @@ fn import_format(
                 "cannot tell the format; set `format`",
             )
             .with_hint(
-                "obj, stl, ply, 3mf, gltf, glb, fbx, usd, blend, step or bvh; for an SVG use model.svg.",
+                "obj, stl, ply, 3mf, gltf, glb, fbx, usd, blend, step or bvh; for an SVG use model.svg, for a DXF part.create with the shape `drawing`.",
             )
         })
 }

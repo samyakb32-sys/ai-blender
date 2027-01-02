@@ -33,7 +33,7 @@ cargo build --release
 ```
 
 `python scripts/build_fast.py` takes about 25 minutes and builds the program as it is released, in `target/fast`: path
-traced pictures take less time with it.
+traced pictures take less time with it, and it is a quarter smaller than `cargo build --release` makes it.
 
 This needs cmake, a C++17 compiler and network access the first time, for the Manifold
 boolean kernel (see [Geometry](#geometry)). For a pure-Rust build with no C++:
@@ -3536,6 +3536,29 @@ files saved by SolidWorks, Fusion, CATIA or Inventor themselves. Not read: sketc
 layers, STEP with ready-made triangles only, compressed `.stpz`. Curved faces are triangles here, so a
 changed part goes out with round faces found again, free-form ones as flat pieces.
 Tests: `crates/runtime/tests/step_files.rs`.
+
+### DXF drawings into solid parts
+
+![A DXF drawing with its layers in colours, and the plate, pocket and cover made from it](docs/images/laser_cut.jpg)
+*`examples/laser_cut.jsonl`: one file, three layers; above as drawn, below as made*
+
+```json
+{"op":"part.create","id":"plate","steps":[
+  {"add":"drawing","file":"motor_plate.dxf","layers":["PLATE"],"height":0.008,"axis":"y"},
+  {"cut":"drawing","file":"motor_plate.dxf","layers":["POCKET"],"height":0.008,"axis":"y","at":[0,0.005,0]}]}
+```
+
+- A `drawing` is a step like any other: add it, cut with it, round its edges, drill it, save it as STEP. An outline inside another
+  is a hole, one inside the hole solid again. The drawing's zero stays on `at`, so its layers fit each other.
+- Lines and arcs that only meet at their ends are joined, gaps up to a thousandth of the drawing closed (said in the warnings),
+  lines drawn twice taken once. Lines, arcs, circles, polylines with bulges, ellipses, splines and blocks in blocks are read.
+- Without `layers`, hidden layers and dashed or centre lines are left out; texts, sizes and hatches always. The notes count them.
+- The unit comes from the file (`unit` overrules it); if it names none, millimetres are taken and a note says so.
+
+Checked with 19 drawings of known area, written by ezdxf (releases 12 to 2018) or by our own DXF export: area within 0.05 % with `segments` 360 (the usual 48 corners make a circle 0.3 % smaller). Not tried:
+files saved by AutoCAD or other programs themselves. Not read: binary DXF and DWG, filled areas without an outline, things that stand
+on edge. Where three lines meet in a point, which belong together is a guess (warned).
+Tests: `crates/runtime/tests/dxf_files.rs` and `crates/import/src/dxf.rs`.
 
 ### Blender bridge
 

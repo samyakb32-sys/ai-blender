@@ -88,6 +88,7 @@ run example_terrace example examples/terrace.jsonl DUPLICATE_ID
 run example_cafe_front example examples/cafe_front.jsonl INVALID_VALUE
 run example_bracket example examples/bracket.jsonl INVALID_VALUE
 run example_parts example examples/parts.jsonl INVALID_VALUE
+run example_laser_cut example examples/laser_cut.jsonl INVALID_VALUE
 run example_cad_file example examples/cad_file.jsonl INVALID_VALUE
 run example_draft example examples/draft.jsonl INVALID_VALUE
 run example_printing example examples/printing.jsonl INVALID_VALUE

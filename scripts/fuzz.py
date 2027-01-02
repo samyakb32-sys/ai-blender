@@ -301,11 +301,12 @@ class Server:
     def __init__(self, exe, patience=None):
         self.exe, self.err = exe, tempfile.TemporaryFile()
         self.limit = patience or (60 if "/debug/" in str(exe) else 15)  # a city takes 16 s unoptimised
+        self.assets = tempfile.TemporaryDirectory()
         self.start()
 
     def start(self):
         self.p = subprocess.Popen(
-            ["bash", "-c", 'ulimit -v 6000000; exec "$0" serve --no-gpu', self.exe],
+            ["bash", "-c", 'ulimit -v 6000000; exec "$0" serve --no-gpu --assets "$1"', self.exe, self.assets.name],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, bufsize=0,
         )  # fmt: skip
 
@@ -731,10 +732,11 @@ def fuzz_files(server, rng, end):
     r = server.apply("turned", [part], out)
     step = base64.b64decode(r["outputs"][0]["artifacts"][0]["data_base64"]).decode()
     steps = [step, (ROOT / "examples/assets/bearing.step").read_text()]
+    plan = (ROOT / "examples/assets/motor_plate.dxf").read_text()
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["step", "step", "json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
+        kind = rng.choice(["dxf", "dxf", "dxf", "step", "step", "json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
         if kind == "svg":
             op = {"op": "drawing.create", "id": "d", "svg": damage_text(rng, SVG), "pen": rng.choice(["pen", "chalk"])} if rng.random() < 0.3 else {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
             try:
@@ -744,6 +746,22 @@ def fuzz_files(server, rng, end):
                 server.apply("drawing", [{"op": "history.undo"}])
             except Dead as e:
                 finding("dead", str(e), op)
+            continue
+        if kind == "dxf":
+            # Most of the file is a head; what is drawn comes after.
+            at = plan.index("ENTITIES") if rng.random() < 0.6 else 0
+            bad = plan[:at] + damage_text(rng, plan[at:])
+            Path(server.assets.name, "d.dxf").write_bytes(bad.encode("utf-8", "replace"))
+            step = {"add": "drawing", "file": "d.dxf", "height": 0.01, "layers": rng.choice([None, None, ["PLATE"], ["COVER"]])}
+            op = {"op": "part.create", "id": "d", "steps": [{k: v for k, v in step.items() if v}]}
+            try:
+                r = server.apply("flat", [op], [{"kind": "inspect"}])
+                if r["ok"]:
+                    server.apply("flat", [{"op": "history.undo"}])
+                elif not r["error"].get("path") or r["error"]["code"] == "INTERNAL":
+                    finding("error", json.dumps(r["error"]), bad)
+            except Dead as e:
+                finding("dead", str(e), bad)
             continue
         if kind == "gif":
             data = base64.b64encode(damage_bytes(rng, base64.b64decode(GIF))).decode()

@@ -1,23 +1,28 @@
 //! `part.create`: a solid part from steps, on a bench of its own.
 
-use super::super::{apply_op, finite3, new_id, require, set_trs, Changes, Ctx};
+use super::super::{apply_op, finite3, new_id, require, set_trs, AssetLoader, Changes, Ctx};
 use super::physics_ops::invalid;
 use super::{count, positive, prefix_path};
 use crate::model::{Kind, MeshAsset, Scene};
+use engine3d_geometry::extrude::{area2, crossing, extrude, regions, tidy};
+use engine3d_geometry::flat::Area;
 use engine3d_geometry::sweep::lathe;
 use engine3d_geometry::thread::{hexagon, rod, Screw};
 use engine3d_geometry::Mesh;
+use engine3d_import::dxf;
 use engine3d_protocol::{
     self as p, Axis, BooleanOp, EdgeSelector, ErrorCode, ErrorInfo, Op, Operand, PartHead,
 };
-use glam::{DMat4, DQuat, DVec3};
+use glam::{DMat4, DQuat, DVec2, DVec3};
 use serde_json::json;
 
 const MOST: usize = 500;
+/// Of one outline of a drawing.
+const MOST_HOLES: usize = 2000;
 /// How far what is cut for a screw reaches beyond both ends, so that no skin stays there.
 const OVER: f64 = 1e-6;
 const SHAPES: &str =
-    "box, cylinder, hex, sphere, torus, tube, extrude, lathe, text, hole, thread, or the ID of a mesh";
+    "box, cylinder, hex, sphere, torus, tube, extrude, lathe, text, drawing, hole, thread, or the ID of a mesh";
 
 /// One step being done.
 struct Step<'a> {
@@ -25,6 +30,7 @@ struct Step<'a> {
     id: &'a str,
     s: &'a p::PartStep,
     cut: bool,
+    assets: &'a dyn AssetLoader,
 }
 
 /// From where, which way and how long.
@@ -229,6 +235,115 @@ impl Step<'_> {
         Ok((hexagon(width, along.length), along.place()))
     }
 
+    /// What the lines of a DXF enclose.
+    fn drawing(&self, ch: &mut Changes) -> Result<Mesh, ErrorInfo> {
+        let s = self.s;
+        let path = self.need("file", &s.file, "drawing")?;
+        let high = self.size("height", s.height, "drawing")?;
+        let unit = match &s.unit {
+            None => None,
+            Some(u) => Some(dxf::unit(u).ok_or_else(|| {
+                let text = format!("unknown unit `{u}`; there are mm, cm, dm, m, in and ft");
+                self.wrong("unit", text)
+            })?),
+        };
+        let bytes = (self.assets.load(&path)).map_err(|e| {
+            let path = Some(format!("/ops/{}/file", self.cx.index));
+            let op_index = Some(self.cx.index);
+            ErrorInfo {
+                path,
+                op_index,
+                ..e
+            }
+            .with_id(self.id)
+        })?;
+        let want = dxf::Want {
+            layers: s.layers.as_deref(),
+            unit,
+            segments: self.segments()?,
+        };
+        let text = |e: String| format!("cannot use the drawing '{path}': {e}");
+        let found = dxf::read(&bytes, want).map_err(|e| {
+            let field = if e.starts_with(dxf::NO_LAYER) {
+                "layers"
+            } else {
+                "file"
+            };
+            self.wrong(field, text(e))
+        })?;
+        let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
+        for p in found.lines.iter().flatten() {
+            (lo, hi) = (lo.min(*p), hi.max(*p));
+        }
+        let size = hi - lo;
+        let fine = size.max_element() * 1e-6;
+        let mut lines: Vec<Vec<DVec2>> = (found.lines.into_iter().map(tidy))
+            .filter(|l| l.len() > 2 && area2(l).abs() > fine * fine)
+            .collect();
+        let refs: Vec<&[DVec2]> = lines.iter().map(|l| &l[..]).collect();
+        let crossed = crossing(&refs).map(|(l, i)| lines[l][i]);
+        let parts = match crossed {
+            None => regions(std::mem::take(&mut lines)),
+            Some(p) => {
+                ch.warnings.push(format!(
+                    "{}: outlines in '{path}' touch or cross near [{:.5}, {:.5}]; where two lie over each other is taken as open",
+                    self.id, p.x, p.y
+                ));
+                Area::new(lines, true).regions(fine * 10.0, |p| p).0
+            }
+        };
+        if parts.is_empty() {
+            return Err(self.wrong("file", text("its outlines enclose nothing".into())));
+        }
+        let most = parts.iter().map(|r| r.holes.len()).max().unwrap_or(0);
+        if most > MOST_HOLES {
+            let e = format!("one part has {most} holes, at most {MOST_HOLES} can be made");
+            return Err(self.wrong("file", text(e)));
+        }
+        let holes: usize = parts.iter().map(|r| r.holes.len()).sum();
+        ch.notes.push(format!(
+            "{}: '{path}' from [{:.5}, {:.5}] to [{:.5}, {:.5}] m, {} outlines, {holes} holes",
+            self.id,
+            lo.x,
+            lo.y,
+            hi.x,
+            hi.y,
+            parts.len()
+        ));
+        let told = |w: String| format!("{}: '{path}': {w}", self.id);
+        ch.notes.extend(found.notes.into_iter().map(told));
+        ch.warnings.extend(found.warnings.into_iter().map(told));
+        if s.at.is_none() && ((lo + hi) / 2.0).length() > size.length() * 3.0 {
+            let m = -(lo + hi) / 2.0;
+            ch.warnings.push(format!(
+                "{}: '{path}' lies far from its own zero; move it by [{:.5}, {:.5}] with `at`",
+                self.id, m.x, m.y
+            ));
+        }
+        let mut mesh = extrude(&parts, high, None)
+            .map_err(|_| self.wrong("file", text("its outlines cannot be made solid".into())))?;
+        // Laid down so that it reads right from where the axis points.
+        let (turn, ends) = match s.axis.unwrap_or(Axis::Z) {
+            Axis::Z => return Ok(mesh),
+            Axis::Y => (
+                DQuat::from_rotation_x(-90f64.to_radians()),
+                ["top", "bottom"],
+            ),
+            Axis::X => (
+                DQuat::from_rotation_y(90f64.to_radians()),
+                ["right", "left"],
+            ),
+        };
+        for f in &mut mesh.faces {
+            f.tag = match f.tag.take().as_deref() {
+                Some("front") => Some(ends[0].into()),
+                Some("back") => Some(ends[1].into()),
+                t => t.map(Into::into),
+            };
+        }
+        Ok(mesh.transformed(&DMat4::from_quat(turn)))
+    }
+
     /// Made by the op of the mesh itself.
     fn made(&self, op: serde_json::Value) -> Result<Mesh, ErrorInfo> {
         let mut op = op;
@@ -242,7 +357,7 @@ impl Step<'_> {
     }
 
     /// The shape, and where it goes. None: it is a mesh of the scene.
-    fn shape(&self, what: &str) -> Result<(Option<Mesh>, Operand), ErrorInfo> {
+    fn shape(&self, what: &str, ch: &mut Changes) -> Result<(Option<Mesh>, Operand), ErrorInfo> {
         let s = self.s;
         let middle = at(self.middle()?, DQuat::IDENTITY);
         let (mesh, mut place) = match what {
@@ -318,6 +433,7 @@ impl Step<'_> {
                     "smooth": s.smooth.unwrap_or(false), "segments": self.segments()?});
                 (self.made(op)?, middle)
             }
+            "drawing" => (self.drawing(ch)?, middle),
             "text" => {
                 let text = self.need("text", &s.text, what)?;
                 let size = self.size("width", s.width, what)?;
@@ -461,6 +577,7 @@ pub fn part_create(
     cx: &Ctx,
     o: &p::PartCreate,
     ch: &mut Changes,
+    assets: &dyn AssetLoader,
 ) -> Result<(), ErrorInfo> {
     let anew = o.replace == Some(true) && scene.nodes.contains_key(&o.id);
     let (mesh_id, mat) = (format!("{}_mesh", o.id), format!("{}_mat", o.id));
@@ -492,7 +609,7 @@ pub fn part_create(
     };
     for (k, s) in o.steps.iter().enumerate() {
         let field = format!("steps/{k}");
-        do_step(scene, &mut b, cx, (k, &o.id), s).map_err(|e| {
+        do_step((scene, assets), &mut b, cx, (k, &o.id), s).map_err(|e| {
             let done = format!("/ops/{}/{field}", cx.index);
             match &e.path {
                 Some(p) if p.starts_with(&done) => e,
@@ -506,6 +623,7 @@ pub fn part_create(
     }
     b.settle(cx, o.steps.len() - 1, &o.id)?;
     ch.warnings.append(&mut b.ch.warnings);
+    ch.notes.append(&mut b.ch.notes);
     let Some(part) = b.part.and_then(|p| b.scene.meshes.remove(&p.mesh)) else {
         return Err(invalid(cx, "steps", &o.id, "nothing was added"));
     };
@@ -567,7 +685,7 @@ pub fn part_create(
 }
 
 fn do_step(
-    scene: &Scene,
+    (scene, assets): (&Scene, &dyn AssetLoader),
     b: &mut Bench,
     cx: &Ctx,
     (k, id): (usize, &str),
@@ -611,8 +729,9 @@ fn do_step(
         id,
         s,
         cut: op == BooleanOp::Difference,
+        assets,
     };
-    let (mesh, mut place) = step.shape(what)?;
+    let (mesh, mut place) = step.shape(what, &mut b.ch)?;
     place.mesh = match mesh {
         Some(m) => b.put(m),
         None => {
