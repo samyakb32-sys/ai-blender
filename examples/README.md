@@ -108,6 +108,7 @@ is printed per request.
 | `dance.jsonl` | One motion recording (`assets/dance.bvh`) danced by a woman, a tall man and a boy; a part of it that is not there is rejected. GIF |
 | `film.jsonl` | The walk as a film of six shots: title, dissolve, slow-motion jump with motion blur, close-up of the feet on the stairs, subtitle and end card, with music from notes, birds, a whoosh and a step sound at every footfall. One `film` output; a dissolve in the first shot is rejected. MP4, WAV and a sheet of the shots; takes about a minute without a graphics card |
 | `bracket.jsonl` | A machined bracket as STEP with true round faces, a measured drawing and DXF; then a check for a 3D printer, which finds an overhang and turns the part; an unknown printer is rejected |
+| `cad_file.jsonl` | A STEP file from a CAD program: a bearing block with a shaft, a bush, a knob and four bolts; its parts taken apart, then cut open and half of it saved as STEP; an empty file is rejected |
 | `parts.jsonl` | Solid parts in one command each: a mug, a box with rounded corners and holes for brass inserts, an M12 bolt and its nut with real threads; as STEP and a measured drawing; the mug made anew without its handle; an unknown screw is rejected |
 | `draft.jsonl` | Quick looks without a graphics driver: a room with a person while it is built, a short moving draft; a draft of the depth is rejected |
 | `printing.jsonl` | A waving person as files for 3D printers and plain shapes: STL as one closed body 120 mm high, 3MF with colours, OBJ and PLY; a size of 0 is rejected |

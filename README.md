@@ -3515,6 +3515,28 @@ are not there, and no printed bolt was tried. Threads end up in STEP as many sma
   true shape; ezdxf finds no fault in the DXF. Not opened in Fusion or SolidWorks. Distances between holes,
   tolerances and threads are not drawn; a slanted hole is not named in any view. STEP files cannot be read yet.
 
+### STEP files from CAD programs
+
+![A bearing block from a STEP file, whole, taken apart, and cut open](docs/images/cad_file.jpg)
+*`examples/cad_file.jsonl`: `bearing.step`, written by OpenCascade, as it comes in; moved apart; and cut through the middle*
+
+```json
+{"op":"scene.import","path":"bearing.step"}
+```
+
+- Parts keep their names, places and colours, also the colour of a single face (tag `color_1`, …). A part used
+  four times is one mesh on four nodes. `mesh.import` makes one mesh of it all. The unit (mm, inch, …) is in the file.
+- Every solid comes in closed, so it can be cut, drilled, measured and sent out as STEP again with true round faces.
+- Flat, round, conical, ball and ring faces, free-form ones (B-splines, rational too), turned, pulled and offset ones
+  become triangles fine enough that volumes are right to about half a percent: round edges get a step at least every 5 to 18 degrees.
+- What could not be read is in the warnings: missing faces, solids with openings.
+
+Checked with 28 shapes made by OpenCascade (volume and size known), one assembly, and our own STEP files read back. Not tried:
+files saved by SolidWorks, Fusion, CATIA or Inventor themselves. Not read: sketches, dimensions and tolerances, hidden
+layers, STEP with ready-made triangles only, compressed `.stpz`. Curved faces are triangles here, so a
+changed part goes out with round faces found again, free-form ones as flat pieces.
+Tests: `crates/runtime/tests/step_files.rs`.
+
 ### Blender bridge
 
 [`bridge/blender/engine3d_bridge.py`](bridge/blender/engine3d_bridge.py) is a small bpy

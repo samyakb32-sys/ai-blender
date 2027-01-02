@@ -726,10 +726,15 @@ def fuzz_files(server, rng, end):
     # A second of the recording is enough to break.
     lines = (ROOT / "examples/assets/dance.bvh").read_text().replace("Frames: 241", "Frames: 30").split("\n")
     others["bvh"] = "\n".join(lines[: lines.index("MOTION") + 33]).encode()
+    out = [{"kind": "export", "format": "step", "nodes": ["part"], "inline": True}]
+    part = {"op": "part.create", "id": "part", "steps": [{"add": "box", "size": [0.04, 0.01, 0.03], "round": 0.002}, {"cut": "hole", "screw": "M5", "from": [0, 0.005, 0], "to": [0, -0.005, 0]}]}
+    r = server.apply("turned", [part], out)
+    step = base64.b64decode(r["outputs"][0]["artifacts"][0]["data_base64"]).decode()
+    steps = [step, (ROOT / "examples/assets/bearing.step").read_text()]
     n = 0
     while time.time() < end:
         n += 1
-        kind = rng.choice(["json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
+        kind = rng.choice(["step", "step", "json", "json", "json", "bin", "glb", "obj", "stl", "text", "svg", "gif", "xml", *single, *others])
         if kind == "svg":
             op = {"op": "drawing.create", "id": "d", "svg": damage_text(rng, SVG), "pen": rng.choice(["pen", "chalk"])} if rng.random() < 0.3 else {"op": "model.svg", "id": "d", "svg": damage_text(rng, SVG), "raise": rng.choice([0, 0.01]), "bevel": rng.choice([None, 0.01])}
             try:
@@ -756,6 +761,7 @@ def fuzz_files(server, rng, end):
                 finding("dead", str(e), ops)
             continue
         data = {
+            "step": lambda: damage_bytes(rng, steps[0].encode()) if rng.random() < 0.3 else damage_text(rng, steps[rng.random() < 0.3]).encode(),
             "text": lambda: damage_text(rng, text).encode(),
             **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in others.items()},
             "bvh": lambda: damage_text(rng, others["bvh"].decode()).encode(),
@@ -768,7 +774,7 @@ def fuzz_files(server, rng, end):
             **{k: (lambda v=v: damage_bytes(rng, v)) for k, v in single.items()},
         }[kind]()
         data = base64.b64encode(data).decode()
-        fmt = {"text": "usda", "xml": "3mf", "blend2": "blend"}.get(kind, kind if kind in ("obj", "stl", *single, *others) else "glb")
+        fmt = {"text": "usda", "xml": "3mf", "blend2": "blend"}.get(kind, kind if kind in ("step", "obj", "stl", *single, *others) else "glb")
         if fmt not in ("obj", "stl", *single) and rng.random() < 0.7:
             views = rng.random() < 0.5
             ops = [{"op": "scene.import", "format": fmt, "data_base64": data, "lights_and_cameras": views}]

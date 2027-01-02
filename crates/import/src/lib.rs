@@ -22,6 +22,7 @@ mod join;
 pub mod obj;
 pub mod ply;
 pub mod shade;
+pub mod step;
 pub mod stl;
 pub mod svg;
 pub mod threemf;
@@ -48,6 +49,7 @@ pub enum Format {
     Ply,
     ThreeMf,
     Blend,
+    Step,
 }
 
 impl Format {
@@ -63,6 +65,7 @@ impl Format {
             "ply" => Some(Format::Ply),
             "3mf" => Some(Format::ThreeMf),
             "blend" => Some(Format::Blend),
+            "step" | "stp" | "p21" => Some(Format::Step),
             _ => None,
         }
     }
@@ -91,6 +94,7 @@ impl Format {
             Format::Ply => "ply",
             Format::ThreeMf => "3mf",
             Format::Blend => "blend",
+            Format::Step => "step",
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn read_scene(
         Format::Gltf | Format::Glb => gltf::parse(bytes, format == Format::Glb, load)?,
         Format::Bvh => bvh::parse(bytes)?,
         Format::Blend => blend::parse(bytes, load)?,
+        Format::Step => step::parse(bytes)?,
         #[cfg(feature = "fbx")]
         Format::Fbx => fbx::parse(bytes, load)?,
         #[cfg(feature = "usd")]

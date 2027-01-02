@@ -12,3 +12,5 @@ Blender 4.0, free to use.
 
 `shell.ply` (as from a 3D scanner) and `gears.3mf` (as from a printing program): made by
 `scripts/scan_files.py`, free to use.
+
+`bearing.step`: our own design, written with OpenCascade 8, free to use.

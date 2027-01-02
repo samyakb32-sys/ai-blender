@@ -935,7 +935,7 @@ fn import_format(
             .with_hint(if f.eq_ignore_ascii_case("svg") {
                 "A drawing becomes solids with model.svg."
             } else {
-                "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz), blend or bvh."
+                "Use obj, stl, ply, 3mf, gltf, glb, fbx, usd (also usda, usdc, usdz), blend, step or bvh."
             })
         });
     }
@@ -949,7 +949,7 @@ fn import_format(
                 "cannot tell the format; set `format`",
             )
             .with_hint(
-                "obj, stl, ply, 3mf, gltf, glb, fbx, usd, blend or bvh; for an SVG use model.svg.",
+                "obj, stl, ply, 3mf, gltf, glb, fbx, usd, blend, step or bvh; for an SVG use model.svg.",
             )
         })
 }

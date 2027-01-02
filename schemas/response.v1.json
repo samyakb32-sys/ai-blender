@@ -7260,7 +7260,7 @@
               ]
             },
             "format": {
-              "description": "`obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx`, `usd` or `blend`. Default: from the path's extension.",
+              "description": "`obj`, `stl`, `ply`, `3mf`, `step`, `gltf`, `glb`, `fbx`, `usd` or `blend`. Default: from the path's extension.",
               "type": [
                 "string",
                 "null"
@@ -7560,7 +7560,7 @@
               ]
             },
             "format": {
-              "description": "`gltf`, `glb`, `fbx`, `usd` (any kind of USD), `blend`, `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded\nmovement: joints without a mesh). Default: from the path's extension, else `glb`.",
+              "description": "`gltf`, `glb`, `fbx`, `usd` (any kind of USD), `blend`, `step` (from CAD programs: parts with their names,\nplaces and colours), `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded\nmovement: joints without a mesh). Default: from the path's extension, else `glb`.",
               "type": [
                 "string",
                 "null"

@@ -520,6 +520,7 @@ dependencies = [
  "resvg",
  "ruzstd",
  "serde_json",
+ "spade",
  "ufbx",
 ]
 

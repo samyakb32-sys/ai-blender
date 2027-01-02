@@ -22,6 +22,8 @@ resvg = { version = "0.51", default-features = false, features = ["text"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp", "gif"] }
 flate2 = "1.1"
 ruzstd = "0.9.1"
+# Triangles between fixed edges; also used by the physics.
+spade = "2.15"
 ufbx = { version = "0.11.8", optional = true }
 openusd = { version = "0.9.0", optional = true }
 

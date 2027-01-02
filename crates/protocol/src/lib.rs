@@ -1018,7 +1018,7 @@ pub struct MeshImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `obj`, `stl`, `ply`, `3mf`, `gltf`, `glb`, `fbx`, `usd` or `blend`. Default: from the path's extension.
+    /// `obj`, `stl`, `ply`, `3mf`, `step`, `gltf`, `glb`, `fbx`, `usd` or `blend`. Default: from the path's extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Metres per file unit. Required for STL (it has no units, e.g. 0.001 for mm);
@@ -1040,7 +1040,8 @@ pub struct SceneImport {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD), `blend`, `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded
+    /// `gltf`, `glb`, `fbx`, `usd` (any kind of USD), `blend`, `step` (from CAD programs: parts with their names,
+    /// places and colours), `obj`, `stl`, `ply`, `3mf` or `bvh` (a recorded
     /// movement: joints without a mesh). Default: from the path's extension, else `glb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
