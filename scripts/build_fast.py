@@ -3,8 +3,9 @@
     python scripts/build_fast.py
 
 Builds it once with counters, lets that do a mix of usual jobs, and builds it again with what they counted. The result
-is `target/fast/engine3d`: the same program, which draws path-traced pictures 10 to 20 % faster. It takes about three
-times as long as `cargo build --release`. The programs to download are made this way.
+is `target/fast/engine3d`: the same program, a quarter smaller (the profile `download` in Cargo.toml), which draws
+path-traced pictures 10 to 20 % faster. It takes many times as long as `cargo build --release`. The programs to
+download are made this way.
 
 Jobs that do not work on this machine (no graphics driver, for one) are left out. Needs the rustup component
 llvm-tools, which it adds if it can.
@@ -44,7 +45,7 @@ def profdata(host):
 
 def build(host, flags):
     # With a target named, the flags are for the program only and not for build scripts.
-    command = ["cargo", "build", "--release", "--locked"]
+    command = ["cargo", "build", "--profile", "download", "--locked"]
     command += ["-p", "engine3d-cli", "--target", host]
     # In this form a folder's name may have spaces in it.
     flags = "\x1f".join([*os.environ.get("RUSTFLAGS", "").split(), flags])
@@ -54,7 +55,7 @@ def build(host, flags):
         "CARGO_TARGET_DIR": str(WORK / "build"),
     }
     subprocess.run(command, cwd=ROOT, env=env, check=True)
-    return WORK / "build" / host / "release" / EXE
+    return WORK / "build" / host / "download" / EXE
 
 
 def jobs():

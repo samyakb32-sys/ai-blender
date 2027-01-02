@@ -95,3 +95,93 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The programs to download: a quarter smaller than `release` and as fast, but slow to build.
+[profile.download]
+inherits = "release"
+lto = "fat"
+strip = true
+
+# Most libraries run for a moment in a request: small is better than fast there.
+[profile.download.package."*"]
+opt-level = "s"
+[profile.download.package.engine3d-protocol]
+opt-level = "s"
+
+# These do the heavy work.
+[profile.download.package.glam]
+opt-level = 3
+[profile.download.package.rapier3d-f64]
+opt-level = 3
+[profile.download.package.parry3d-f64]
+opt-level = 3
+[profile.download.package.nalgebra]
+opt-level = 3
+[profile.download.package.simba]
+opt-level = 3
+[profile.download.package.png]
+opt-level = 3
+[profile.download.package.miniz_oxide]
+opt-level = 3
+[profile.download.package.fdeflate]
+opt-level = 3
+[profile.download.package.flate2]
+opt-level = 3
+[profile.download.package.zune-jpeg]
+opt-level = 3
+[profile.download.package.zune-core]
+opt-level = 3
+[profile.download.package.image]
+opt-level = 3
+[profile.download.package.rav1e]
+opt-level = 3
+[profile.download.package.v_frame]
+opt-level = 3
+[profile.download.package.i_overlay]
+opt-level = 3
+[profile.download.package.i_float]
+opt-level = 3
+[profile.download.package.i_shape]
+opt-level = 3
+[profile.download.package.i_tree]
+opt-level = 3
+[profile.download.package.hashbrown]
+opt-level = 3
+[profile.download.package.memchr]
+opt-level = 3
+[profile.download.package.blake3]
+opt-level = 3
+[profile.download.package.serde_json]
+opt-level = 3
+[profile.download.package.serde]
+opt-level = 3
+[profile.download.package.zmij]
+opt-level = 3
+[profile.download.package.itoa]
+opt-level = 3
+[profile.download.package.boolmesh]
+opt-level = 3
+[profile.download.package.manifold3d]
+opt-level = 3
+[profile.download.package.manifold3d-sys]
+opt-level = 3
+[profile.download.package.exr]
+opt-level = 3
+[profile.download.package.half]
+opt-level = 3
+[profile.download.package.gif]
+opt-level = 3
+[profile.download.package.color_quant]
+opt-level = 3
+[profile.download.package.weezl]
+opt-level = 3
+[profile.download.package.rayon]
+opt-level = 3
+[profile.download.package.rayon-core]
+opt-level = 3
+[profile.download.package.ropus]
+opt-level = 3
+[profile.download.package.spade]
+opt-level = 3
+[profile.download.package.glamx]
+opt-level = 3
