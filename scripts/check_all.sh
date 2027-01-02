@@ -86,6 +86,7 @@ run example_travel example examples/travel.jsonl INVALID_OP
 run example_models example examples/models.jsonl INVALID_VALUE
 run example_terrace example examples/terrace.jsonl DUPLICATE_ID
 run example_cafe_front example examples/cafe_front.jsonl INVALID_VALUE
+run example_bracket example examples/bracket.jsonl INVALID_VALUE
 run example_printing example examples/printing.jsonl INVALID_VALUE
 run example_logos example examples/logos.jsonl EMPTY_RESULT examples/assets
 run example_drawings example examples/drawings.jsonl INVALID_VALUE

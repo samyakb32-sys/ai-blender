@@ -3400,6 +3400,7 @@ kinematics, the halves of each piston look at each other, and drivers turn the d
 | `3mf` | Shape, one object for each node, the plain colours of the materials | the same |
 | `obj` | Shape, corner normals, UVs, `.mtl` and pictures (colour, normals, glow) beside it | metres, Y up, in its place |
 | `ply` | Shape with colours of points | the same |
+| `step` | True flat, round, conical and ring faces for engineers' programs, see [below](#parts-for-the-workshop-step-measured-drawings-dxf) | millimetres, Z up, in its place |
 
 - `scene.import` reads all of them too. An OBJ comes in as one node for each `o`, with the materials of its `.mtl`
   (colours, roughness, metal, glass, glow, holes) and the pictures beside it, also those in a `textures` folder; grey
@@ -3418,7 +3419,53 @@ kinematics, the halves of each piston look at each other, and drivers turn the d
   open meshes are named in a warning.
 - Tested: Blender 4.0.2 reads STL, OBJ and PLY at the right size, finds not one faulty edge in the joined
   figure, and measures the same volume. 3MF was only checked for its structure: no slicer runs here.
-  Nothing looks for overhangs or for walls too thin for your nozzle; the slicer does.
+
+**Will it print?** Say which printer, and the answer's `shape.print` tells what will go wrong, where and what helps:
+
+```json
+{"kind":"export","format":"3mf","path":"part.3mf","printer":{"name":"bambu_a1","turn":true}}
+```
+
+| Code | Found when |
+|---|---|
+| `TOO_BIG` | it does not fit into the printer, lying as it does (turned a quarter is fine) |
+| `THIN_WALL` | walls are thinner than two lines of the nozzle (resin 0.5 mm, powder 0.7 mm; `wall_mm` sets it) |
+| `OVERHANG` | faces look down more than 45° from upright (resin 60°) and are no bridge of 10 mm or less |
+| `STARTS_IN_AIR` | a part begins with nothing under it |
+| `SMALL_FOOT` | little of it stands on the plate for its height |
+| `TRAPPED` | resin or powder cannot get out of a closed hollow |
+
+- `turn: true` lays it on the side with the least overhang where that helps; `turned` says what is up then.
+- 16 printers are known by name; others by `{"process":"plastic"|"resin"|"powder","room_mm":[w,d,h],"nozzle_mm":0.4}`.
+- Walls are measured at some 20,000 places straight through, so a tiny thin spot can be missed. Strength, warping and
+  how well supports come off are not looked at, and nothing was printed for real to test this. `solid_g` is the weight
+  if it is filled.
+
+### Parts for the workshop: STEP, measured drawings, DXF
+
+![A bracket, and the measured drawing made of it](docs/images/bracket.jpg)
+*`examples/bracket.jsonl`: the part rendered, and its `drawing` as it comes out*
+
+```json
+{"kind":"export","format":"step","path":"bracket.step"}
+{"kind":"export","format":"drawing","path":"bracket.svg"}
+{"kind":"export","format":"dxf","path":"plate.dxf","drawing":{"views":["top"],"sizes":false}}
+```
+
+- **`step`** is what FreeCAD, Fusion, SolidWorks and machine shops read. A hole is a true cylinder there, not 64
+  flat strips: flats, cylinders, cones, balls and rings are recognised in the mesh, edges between them are put where the
+  true surfaces meet, and colours of materials go along. Freely shaped things (people, sculpts) stay made of triangles; over
+  5000 faces comes a warning, over 150,000 an error.
+- Round things need 12 sides or more; those with fewer stay flat-sided. So a nut is six-sided and a 32-sided column round.
+- **`drawing`** is a sheet as SVG: front, top, right and an aslant view in third angle, hidden lines dashed,
+  outer sizes, and every hole by kind: `4× Ø6.6 through, sink Ø13.6 × 90°`. The scale is the largest usual one that
+  fits the `paper` (`a4` to `a1`, default `a3`).
+- **`dxf`** holds the same lines in life size in millimetres, with true circles and arcs, on layers `VISIBLE`, `HIDDEN`,
+  `CENTER`, `SIZES` and `FRAME`. With `sizes: false` it has nothing but the lines of the part, from 0,0 on: ready for a laser.
+- The answer's `shape.holes` lists diameter, depth, sink and the places of the holes, `shape.surfaces` the kinds of faces.
+- Tested: OpenCascade (what FreeCAD is built on) reads 18 test parts as valid solids, the plain ones with exactly the volume of the
+  true shape; ezdxf finds no fault in the DXF. Not opened in Fusion or SolidWorks. Distances between holes,
+  tolerances and threads are not drawn; a slanted hole is not named in any view. STEP files cannot be read yet.
 
 ### Blender bridge
 

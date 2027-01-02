@@ -293,9 +293,9 @@ class Dead(Exception):
 
 
 class Server:
-    def __init__(self, exe):
+    def __init__(self, exe, patience=None):
         self.exe, self.err = exe, tempfile.TemporaryFile()
-        self.limit = 60 if "/debug/" in str(exe) else 15  # a city takes 16 s unoptimised
+        self.limit = patience or (60 if "/debug/" in str(exe) else 15)  # a city takes 16 s unoptimised
         self.start()
 
     def start(self):
@@ -686,6 +686,12 @@ def fuzz_files(server, rng, end):
                 finding("export", json.dumps(o["error"]), SOURCE)
         if fmt in ("3mf", "ply"):
             single[fmt] = base64.b64decode(r["outputs"][0]["artifacts"][0]["data_base64"])
+    for fmt in ("step", "drawing", "dxf", "stl"):
+        out = {"kind": "export", "format": fmt, "frame": 10, "inline": True}
+        r = server.apply("source", [], [{**out, "printer": {"turn": True}} if fmt == "stl" else out])
+        for o in r["outputs"]:
+            if not o["ok"]:
+                finding("export", json.dumps(o["error"]), SOURCE)
     # What is inside the package, damaged as text.
     inside = {n: zipfile.ZipFile(io.BytesIO(single["3mf"])).read(n) for n in ("_rels/.rels", "3D/3dmodel.model")}
 
@@ -888,8 +894,9 @@ def main():
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--exe", default=str(ROOT / "target/debug/engine3d"))
+    ap.add_argument("--patience", type=float, help="seconds a reply may take, on a busy machine")
     a = ap.parse_args()
-    server = Server(a.exe)
+    server = Server(a.exe, a.patience)
     edits = fuzz_ops(server, random.Random(a.seed), time.time() + a.seconds * 0.6)
     files = fuzz_files(server, random.Random(a.seed), time.time() + a.seconds * 0.25)
     films = fuzz_films(server, random.Random(a.seed), time.time() + a.seconds * 0.15)

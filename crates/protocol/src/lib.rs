@@ -9198,6 +9198,16 @@ pub enum ExportFormat {
     Obj,
     /// Shape and point colours of one moment, in metres, Y up.
     Ply,
+    /// For engineers' programs (CAD) and machine shops: solids in millimetres, Z up, each where it
+    /// stands, with its name and colour. Round parts are true cylinders, cones, balls and rings.
+    #[serde(alias = "stp")]
+    Step,
+    /// A measured drawing for a workshop, as an SVG: views from the front, above, the right and
+    /// aslant with hidden lines dashed, all sizes in millimetres, holes and roundings named.
+    #[serde(alias = "blueprint")]
+    Drawing,
+    /// The same as DXF in life size, with true circles: for laser cutters, routers and CAD.
+    Dxf,
     /// How a mesh's textures lie on it, as a drawing to paint over, or to print, cut out and
     /// fold: a 1000 x 1000 picture with one named group for each part, dashed where it folds.
     Svg,
@@ -9205,6 +9215,91 @@ pub enum ExportFormat {
     /// without a network, turns it, comes closer, plays the movement and picks a camera.
     #[serde(alias = "web", alias = "webpage")]
     Html,
+}
+
+/// A 3D printer by its name, or what it is like.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Printer {
+    /// `bambu_a1_mini`, `bambu_a1`, `bambu_p1s`, `bambu_x1c`, `prusa_mini`, `prusa_mk4s`,
+    /// `prusa_core_one`, `prusa_xl`, `ender_3`, `creality_k1`, `creality_k2_plus`, `voron_350`,
+    /// `elegoo_mars_5_ultra`, `elegoo_saturn_4_ultra`, `formlabs_form_4` or `formlabs_fuse_1`.
+    Name(String),
+    Of(PrinterOptions),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrinterOptions {
+    /// One of the known ones; what else is said here goes before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Default `plastic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<PrintProcess>,
+    /// Width, depth and height it can print. Default 220 x 220 x 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_mm: Option<[f64; 3]>,
+    /// Plastic: default 0.4. Walls need two lines of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nozzle_mm: Option<f64>,
+    /// The thinnest wall that is good enough. Default: twice the nozzle; resin 0.5, powder 0.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_mm: Option<f64>,
+    /// Lay it on the plate so that the least hangs over, where that helps.
+    #[serde(default)]
+    pub turn: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintProcess {
+    /// Melted thread, layer on layer (FDM).
+    Plastic,
+    /// Liquid hardened by light (SLA, MSLA).
+    Resin,
+    /// Powder melted by a laser (SLS): needs no supports.
+    Powder,
+}
+
+/// What a measured drawing shows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingOptions {
+    /// Default: all four. One alone, `["top"]`, for a flat part to be cut by a laser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<Vec<DrawingView>>,
+    /// Dashed lines for what is behind. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// Sizes, and names of holes and roundings. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<bool>,
+    /// Default a3, lying. The scale is the largest usual one that fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<Paper>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawingView {
+    /// From +Z.
+    Front,
+    /// From above.
+    Top,
+    /// From +X.
+    Right,
+    /// Aslant from the front, right and above, without hidden lines.
+    Iso,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Paper {
+    A4,
+    A3,
+    A2,
+    A1,
 }
 
 /// How a web page looks and starts.
@@ -9270,7 +9365,7 @@ pub struct ExportRequest {
     /// Include the bytes as base64 in the response.
     #[serde(default)]
     pub inline: bool,
-    /// stl, 3mf, obj, ply: the moment to write. Default: the pose without keys.
+    /// stl, 3mf, step, drawing, dxf, obj, ply: the moment to write. Default: the pose without keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<f64>,
     /// Only these nodes and what is below them, without lights and cameras.
@@ -9279,11 +9374,11 @@ pub struct ExportRequest {
     /// svg: the mesh to draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<String>,
-    /// stl, 3mf, obj, ply: the longest side in millimetres; svg: how wide the drawing is.
+    /// stl, 3mf, step, drawing, dxf, obj, ply: the longest side in millimetres; svg: how wide the drawing is.
     /// Default: life size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mm: Option<f64>,
-    /// stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps
+    /// stl, 3mf, step, drawing, dxf, obj, ply: join everything into one closed body that can be printed: overlaps
     /// go, sheets (cloth, hair, leaves) become thin walls, hollows are filled. Parts that are
     /// closed already keep their exact shape and size.
     #[serde(default)]
@@ -9296,6 +9391,14 @@ pub struct ExportRequest {
     /// `path` as `<stem>.sidecar.json`.
     #[serde(default)]
     pub sidecar: bool,
+    /// stl, 3mf: look whether this printer can make it. The answer's `shape.print` has what will
+    /// go wrong: too big, thin walls, overhangs, parts that begin in the air, a small foot,
+    /// closed hollows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer: Option<Printer>,
+    /// drawing, dxf: which views, and on what paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<DrawingOptions>,
     /// html: how the page looks and starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<WebPage>,
@@ -9593,7 +9696,7 @@ pub struct OutputResult {
     pub render: Option<RenderStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film: Option<FilmReport>,
-    /// For stl, 3mf, obj and ply files: what is in them.
+    /// For stl, 3mf, step, drawing, dxf, obj and ply files: what is in them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<ShapeReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9612,6 +9715,91 @@ pub struct ShapeReport {
     /// How much a closed body holds; several bodies are added up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_cm3: Option<f64>,
+    /// step, drawing, dxf: how many faces of each kind there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<SurfaceCount>,
+    /// step, drawing, dxf: round holes, those alike together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Hole>,
+    /// drawing, dxf: how large it is on paper, as `1:2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<String>,
+    /// With `printer`: what will go wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<PrintReport>,
+}
+
+/// How a print will go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrintReport {
+    /// Nothing was found.
+    pub ok: bool,
+    pub printer: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<PrintIssue>,
+    /// Part of the surface that looks down too steeply, short bridges included.
+    pub overhang_percent: f64,
+    /// The thinnest wall found at some 20,000 places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinnest_mm: Option<f64>,
+    /// How much of it lies on the plate.
+    pub on_plate_mm2: f64,
+    /// What it weighs if it is filled: PLA, usual resin or nylon.
+    pub solid_g: f64,
+    /// With `turn`: the direction of the scene that is up in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrintIssue {
+    pub code: PrintIssueCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Where it is worst, in the scene, in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PrintIssueCode {
+    TooBig,
+    ThinWall,
+    Overhang,
+    StartsInAir,
+    SmallFoot,
+    Trapped,
+}
+
+/// Round holes of one kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Hole {
+    pub diameter_mm: f64,
+    /// Left out where they go through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_mm: Option<f64>,
+    /// Width of the cone at the top, for sunk screws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink_mm: Option<f64>,
+    /// The way out of them.
+    pub out: [f64; 3],
+    /// The middle of each opening in the scene, in metres.
+    pub at: Vec<[f64; 3]>,
+}
+
+/// Faces of solids.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SurfaceCount {
+    pub flat: usize,
+    pub cylinders: usize,
+    pub cones: usize,
+    pub balls: usize,
+    /// Parts of a ring (torus), as rounded edges of round things are.
+    pub rings: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

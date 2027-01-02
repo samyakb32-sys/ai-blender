@@ -983,6 +983,16 @@ impl Runtime {
             let m = "game goes with glb, fbx, blend, usda and usdz";
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/game"));
         }
+        let prints = matches!(req.format, p::ExportFormat::Stl | p::ExportFormat::ThreeMf);
+        if req.printer.is_some() && !prints {
+            let m = "printer goes with stl and 3mf";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/printer"));
+        }
+        let draws = matches!(req.format, p::ExportFormat::Drawing | p::ExportFormat::Dxf);
+        if req.drawing.is_some() && !draws {
+            let m = "drawing goes with the formats drawing (an SVG) and dxf";
+            return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/drawing"));
+        }
         if req.page.is_some() && req.format != p::ExportFormat::Html {
             let m = "page goes with html";
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path("/page"));
@@ -992,6 +1002,9 @@ impl Runtime {
             p::ExportFormat::ThreeMf => Some((Kind::ThreeMf, "model/3mf")),
             p::ExportFormat::Obj => Some((Kind::Obj, "model/obj")),
             p::ExportFormat::Ply => Some((Kind::Ply, "application/octet-stream")),
+            p::ExportFormat::Step => Some((Kind::Step, "model/step")),
+            p::ExportFormat::Drawing => Some((Kind::Drawing, "image/svg+xml")),
+            p::ExportFormat::Dxf => Some((Kind::Dxf, "image/vnd.dxf")),
             _ => None,
         };
         if let Some((kind, mime)) = still {
@@ -1012,7 +1025,7 @@ impl Runtime {
                 "mesh" => {
                     "mesh goes with svg; for other formats name nodes, or leave it out".into()
                 }
-                _ => format!("{name} goes with stl, 3mf, obj and ply"),
+                _ => format!("{name} goes with stl, 3mf, step, drawing, dxf, obj and ply"),
             };
             return Err(ErrorInfo::new(ErrorCode::InvalidValue, m).with_path(format!("/{name}")));
         }
@@ -1191,6 +1204,8 @@ impl Runtime {
             size_mm: req.size_mm,
             solid: req.solid,
             detail: req.detail,
+            drawing: req.drawing.clone().unwrap_or_default(),
+            printer: req.printer.clone(),
         };
         let (out, shape) =
             engine3d_formats::still::export(scene, kind, &options, stem(req.path.as_deref()))?;
@@ -2377,7 +2392,7 @@ fn parse_request(mut value: Value) -> Result<Request, ErrorInfo> {
                         "Outputs: {\"kind\":\"inspect\",\"nodes\"?,\"frame\"?}, \
                          {\"kind\":\"render\",\"camera\":\"cam\",\"frames\"?,\"size\"?}, \
                          {\"kind\":\"film\",\"shots\":[{\"camera\":\"cam\",\"from\":0,\"to\":90}],\"sound\"?,\"path\"?}, \
-                         {\"kind\":\"export\",\"format\":\"glb|html|fbx|blend|usdz|usda|stl|3mf|obj|ply|svg\",\"path\"?}, {\"kind\":\"check\"}."
+                         {\"kind\":\"export\",\"format\":\"glb|html|fbx|blend|usdz|usda|stl|3mf|step|drawing|dxf|obj|ply|svg\",\"path\"?}, {\"kind\":\"check\"}."
                             .into()
                     });
                     return Err(err);

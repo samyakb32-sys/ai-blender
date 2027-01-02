@@ -107,6 +107,7 @@ is printed per request.
 | `cafe.jsonl` | A woman sits at a table with her hands on it, sips coffee twice and puts the cup back; a man walks in on the phone; a sip before the cup is lifted is rejected. PNG, GIF |
 | `dance.jsonl` | One motion recording (`assets/dance.bvh`) danced by a woman, a tall man and a boy; a part of it that is not there is rejected. GIF |
 | `film.jsonl` | The walk as a film of six shots: title, dissolve, slow-motion jump with motion blur, close-up of the feet on the stairs, subtitle and end card, with music from notes, birds, a whoosh and a step sound at every footfall. One `film` output; a dissolve in the first shot is rejected. MP4, WAV and a sheet of the shots; takes about a minute without a graphics card |
+| `bracket.jsonl` | A machined bracket as STEP with true round faces, a measured drawing and DXF; then a check for a 3D printer, which finds an overhang and turns the part; an unknown printer is rejected |
 | `printing.jsonl` | A waving person as files for 3D printers and plain shapes: STL as one closed body 120 mm high, 3MF with colours, OBJ and PLY; a size of 0 is rejected |
 | `cutout.jsonl` | A sitting dog and a glass bowl as PNGs with alpha: once with its shadow on nothing, once as a cartoon sticker; a galloping dog as a see-through animated PNG and GIF; a see-through video is rejected |
 | `lantern.jsonl` | A tin lantern with stars cut out by an SVG throws them on the wall and floor at night; an animated PNG and a GIF in one output are rejected |

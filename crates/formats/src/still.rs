@@ -3,8 +3,8 @@
 
 use crate::Files;
 use engine3d_geometry::csg::{self, BoolOp};
-use engine3d_geometry::{modify, Face, Mesh};
-use engine3d_protocol::{ErrorCode, ErrorInfo, ShapeReport};
+use engine3d_geometry::{brep, modify, Face, Mesh};
+use engine3d_protocol::{DrawingOptions, ErrorCode, ErrorInfo, Printer, ShapeReport, SurfaceCount};
 use engine3d_scene::model::Material;
 use engine3d_scene::{Pose, Scene};
 use glam::DVec3;
@@ -17,6 +17,11 @@ pub enum Kind {
     ThreeMf,
     Obj,
     Ply,
+    Step,
+    /// A measured drawing, as SVG.
+    Drawing,
+    /// The same as DXF.
+    Dxf,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -26,6 +31,8 @@ pub struct Options {
     pub size_mm: Option<f64>,
     pub solid: bool,
     pub detail: Option<u32>,
+    pub drawing: DrawingOptions,
+    pub printer: Option<Printer>,
 }
 
 struct Part {
@@ -211,8 +218,9 @@ pub fn export(
         p.triangles.iter().map(of).sum()
     };
     let long = (hi - lo) * mm;
-    let report = ShapeReport {
-        size_mm: match printer {
+    let exact = matches!(kind, Kind::Step | Kind::Drawing | Kind::Dxf);
+    let mut report = ShapeReport {
+        size_mm: match printer || exact {
             true => [long.x, long.z, long.y],
             false => long.to_array(),
         }
@@ -224,6 +232,10 @@ pub fn export(
             let v = v * mm.powi(3) / 1000.0;
             (v * 1000.0).round() / 1000.0
         }),
+        surfaces: None,
+        holes: Vec::new(),
+        scale: None,
+        print: None,
     };
 
     // Printers: Z up, on the plate, in its middle. Others keep the place, in metres.
@@ -233,14 +245,52 @@ pub fn export(
         *p = if printer {
             let q = (q - DVec3::new(mid.x, lo.y, mid.z)) * mm;
             [q.x, -q.z, q.y]
+        } else if exact {
+            let q = q * mm;
+            [q.x, -q.z, q.y]
         } else {
             (q * (mm / 1000.0)).to_array()
         };
+    }
+    if let (Some(printer), true) = (&o.printer, printer) {
+        let bodies: Vec<crate::print::Body> = (parts.iter())
+            .map(|p| crate::print::Body {
+                name: &p.name,
+                points: &p.mesh.positions,
+                triangles: &p.triangles,
+            })
+            .collect();
+        let back = |p: DVec3| {
+            let q = DVec3::new(p.x, p.z, -p.y) / mm + DVec3::new(mid.x, lo.y, mid.z);
+            q.to_array().map(|v| (v * 1e5).round() / 1e5 + 0.0)
+        };
+        let (turn, told) = crate::print::check(&bodies, printer, back)?;
+        if let Some(turn) = turn {
+            let to = |p: &[f64; 3]| turn * DVec3::from_array(*p);
+            let all = parts.iter().flat_map(|p| &p.mesh.positions);
+            let off = crate::print::middle(all.map(to));
+            for p in parts.iter_mut().flat_map(|p| &mut p.mesh.positions) {
+                *p = (to(p) - off).to_array();
+            }
+        }
+        report.print = Some(told);
     }
     let mut files = match kind {
         Kind::Stl => stl(&parts),
         Kind::ThreeMf => three_mf(scene, &parts),
         Kind::Obj => obj(scene, &parts, stem),
+        Kind::Step => bodies(scene, &parts, &mut report, &mut warnings, mm)
+            .map(|b| files(crate::step::write(&b, stem))),
+        Kind::Drawing | Kind::Dxf => {
+            let b = bodies(scene, &parts, &mut report, &mut warnings, mm)?;
+            let sheet = crate::drawing::sheet(&b, &o.drawing, stem);
+            report.scale = Some(sheet.scale_text.clone());
+            let text = match kind {
+                Kind::Dxf => sheet.dxf(),
+                _ => sheet.svg(),
+            };
+            Ok(files(text.into_bytes()))
+        }
         Kind::Ply => {
             let apart: Vec<Part> = parts.into_iter().flat_map(Part::apart).collect();
             ply(scene, &apart)
@@ -422,6 +472,74 @@ fn stl(parts: &[Part]) -> Result<Files, ErrorInfo> {
     Ok(files(out))
 }
 
+/// Solids with true surfaces. Meshes of more flat pieces than this are no engineer's parts.
+const MOST_FACES: usize = 150_000;
+
+fn bodies(
+    scene: &Scene,
+    parts: &[Part],
+    report: &mut ShapeReport,
+    warnings: &mut Vec<String>,
+    mm: f64,
+) -> Result<Vec<crate::step::Body>, ErrorInfo> {
+    let mut found = SurfaceCount::default();
+    let mut bodies = Vec::new();
+    for p in parts {
+        let look = p.look_of_faces();
+        let label = |f: usize| look.get(f).map_or(0, |l| *l as u32);
+        let Some(b) = brep::of(&p.mesh, label) else {
+            let m = format!("'{}' has edges where more than two faces meet", p.name);
+            return Err(bad("nodes", m).with_hint(
+                "solid: true makes one closed body of everything; or leave that node out",
+            ));
+        };
+        for f in &b.faces {
+            use brep::Surface as S;
+            *match f.surface {
+                S::Plane { .. } => &mut found.flat,
+                S::Cylinder { .. } => &mut found.cylinders,
+                S::Cone { .. } => &mut found.cones,
+                S::Sphere { .. } => &mut found.balls,
+                S::Torus { .. } => &mut found.rings,
+            } += 1;
+        }
+        let shade = |k| {
+            let c = colors(scene, p, k).first().copied().unwrap_or([204; 3]);
+            c.map(|v| f64::from(v) / 255.0)
+        };
+        bodies.push(crate::step::Body {
+            name: p.name.clone(),
+            colors: (0..p.looks.len()).map(shade).collect(),
+            brep: b,
+        });
+    }
+    let open: Vec<&str> = (bodies.iter())
+        .filter(|b| b.brep.shells.iter().any(|s| !s.closed))
+        .map(|b| b.name.as_str())
+        .take(8)
+        .collect();
+    if !open.is_empty() {
+        warnings.push(format!(
+            "not closed, so only sheets there, not solids: {}; solid: true makes one closed body",
+            open.join(", ")
+        ));
+    }
+    let all = found.flat + found.cylinders + found.cones + found.balls + found.rings;
+    if all > MOST_FACES {
+        let m = format!("{all} faces are too many for this format (at most {MOST_FACES})");
+        return Err(bad("nodes", m)
+            .with_hint("it is for parts with flat and round faces; use stl, 3mf or obj here"));
+    }
+    if all > 5000 {
+        warnings.push(format!(
+            "{all} faces: other programs take long over them; this format is best for parts with flat and round faces"
+        ));
+    }
+    report.surfaces = Some(found);
+    report.holes = crate::drawing::holes(&bodies, mm);
+    Ok(bodies)
+}
+
 fn material<'a>(scene: &'a Scene, p: &Part, look: usize) -> Option<&'a Material> {
     let id = p.looks[look].0.as_ref()?;
     scene.materials.get(id).map(|m| &**m)
@@ -451,7 +569,7 @@ fn colors(scene: &Scene, p: &Part, look: usize) -> Vec<[u8; 3]> {
     (0..p.mesh.positions.len()).map(of).collect()
 }
 
-fn xml(s: &str) -> String {
+pub(crate) fn xml(s: &str) -> String {
     let clean = s.chars().filter(|c| !c.is_control());
     let mut out = String::new();
     for c in clean {

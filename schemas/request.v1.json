@@ -1306,6 +1306,72 @@
       },
       "type": "object"
     },
+    "DrawingOptions": {
+      "additionalProperties": false,
+      "description": "What a measured drawing shows.",
+      "properties": {
+        "hidden": {
+          "description": "Dashed lines for what is behind. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "paper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Paper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default a3, lying. The scale is the largest usual one that fits."
+        },
+        "sizes": {
+          "description": "Sizes, and names of holes and roundings. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "views": {
+          "description": "Default: all four. One alone, `[\"top\"]`, for a flat part to be cut by a laser.",
+          "items": {
+            "$ref": "#/$defs/DrawingView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DrawingView": {
+      "oneOf": [
+        {
+          "const": "front",
+          "description": "From +Z.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "From above.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "From +X.",
+          "type": "string"
+        },
+        {
+          "const": "iso",
+          "description": "Aslant from the front, right and above, without hidden lines.",
+          "type": "string"
+        }
+      ]
+    },
     "Drawn": {
       "anyOf": [
         {
@@ -1521,6 +1587,21 @@
         {
           "const": "ply",
           "description": "Shape and point colours of one moment, in metres, Y up.",
+          "type": "string"
+        },
+        {
+          "const": "step",
+          "description": "For engineers' programs (CAD) and machine shops: solids in millimetres, Z up, each where it\nstands, with its name and colour. Round parts are true cylinders, cones, balls and rings.",
+          "type": "string"
+        },
+        {
+          "const": "drawing",
+          "description": "A measured drawing for a workshop, as an SVG: views from the front, above, the right and\naslant with hidden lines dashed, all sizes in millimetres, holes and roundings named.",
+          "type": "string"
+        },
+        {
+          "const": "dxf",
+          "description": "The same as DXF in life size, with true circles: for laser cutters, routers and CAD.",
           "type": "string"
         },
         {
@@ -16916,11 +16997,22 @@
                 "null"
               ]
             },
+            "drawing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DrawingOptions"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "drawing, dxf: which views, and on what paper."
+            },
             "format": {
               "$ref": "#/$defs/ExportFormat"
             },
             "frame": {
-              "description": "stl, 3mf, obj, ply: the moment to write. Default: the pose without keys.",
+              "description": "stl, 3mf, step, drawing, dxf, obj, ply: the moment to write. Default: the pose without keys.",
               "format": "double",
               "type": [
                 "number",
@@ -16982,13 +17074,24 @@
                 "null"
               ]
             },
+            "printer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Printer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "stl, 3mf: look whether this printer can make it. The answer's `shape.print` has what will\ngo wrong: too big, thin walls, overhangs, parts that begin in the air, a small foot,\nclosed hollows."
+            },
             "sidecar": {
               "default": false,
               "description": "GLB only: also produce the bridge sidecar (JSON) as a second artifact, written next to\n`path` as `<stem>.sidecar.json`.",
               "type": "boolean"
             },
             "size_mm": {
-              "description": "stl, 3mf, obj, ply: the longest side in millimetres; svg: how wide the drawing is.\nDefault: life size.",
+              "description": "stl, 3mf, step, drawing, dxf, obj, ply: the longest side in millimetres; svg: how wide the drawing is.\nDefault: life size.",
               "format": "double",
               "type": [
                 "number",
@@ -16997,7 +17100,7 @@
             },
             "solid": {
               "default": false,
-              "description": "stl, 3mf, obj, ply: join everything into one closed body that can be printed: overlaps\ngo, sheets (cloth, hair, leaves) become thin walls, hollows are filled. Parts that are\nclosed already keep their exact shape and size.",
+              "description": "stl, 3mf, step, drawing, dxf, obj, ply: join everything into one closed body that can be printed: overlaps\ngo, sheets (cloth, hair, leaves) become thin walls, hollows are filled. Parts that are\nclosed already keep their exact shape and size.",
               "type": "boolean"
             }
           },
@@ -17489,6 +17592,15 @@
         }
       },
       "type": "object"
+    },
+    "Paper": {
+      "enum": [
+        "a4",
+        "a3",
+        "a2",
+        "a1"
+      ],
+      "type": "string"
     },
     "PartRadius": {
       "anyOf": [
@@ -18206,6 +18318,95 @@
         }
       ],
       "description": "A point, or several to go through."
+    },
+    "PrintProcess": {
+      "oneOf": [
+        {
+          "const": "plastic",
+          "description": "Melted thread, layer on layer (FDM).",
+          "type": "string"
+        },
+        {
+          "const": "resin",
+          "description": "Liquid hardened by light (SLA, MSLA).",
+          "type": "string"
+        },
+        {
+          "const": "powder",
+          "description": "Powder melted by a laser (SLS): needs no supports.",
+          "type": "string"
+        }
+      ]
+    },
+    "Printer": {
+      "anyOf": [
+        {
+          "description": "`bambu_a1_mini`, `bambu_a1`, `bambu_p1s`, `bambu_x1c`, `prusa_mini`, `prusa_mk4s`,\n`prusa_core_one`, `prusa_xl`, `ender_3`, `creality_k1`, `creality_k2_plus`, `voron_350`,\n`elegoo_mars_5_ultra`, `elegoo_saturn_4_ultra`, `formlabs_form_4` or `formlabs_fuse_1`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/PrinterOptions"
+        }
+      ],
+      "description": "A 3D printer by its name, or what it is like."
+    },
+    "PrinterOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "One of the known ones; what else is said here goes before it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nozzle_mm": {
+          "description": "Plastic: default 0.4. Walls need two lines of it.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrintProcess"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `plastic`."
+        },
+        "room_mm": {
+          "description": "Width, depth and height it can print. Default 220 x 220 x 250.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "turn": {
+          "default": false,
+          "description": "Lay it on the plate so that the least hangs over, where that helps.",
+          "type": "boolean"
+        },
+        "wall_mm": {
+          "description": "The thinnest wall that is good enough. Default: twice the nozzle; resin 0.5, powder 0.7.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Pupil": {
       "oneOf": [

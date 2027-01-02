@@ -2680,6 +2680,60 @@
       ],
       "type": "string"
     },
+    "Hole": {
+      "description": "Round holes of one kind.",
+      "properties": {
+        "at": {
+          "description": "The middle of each opening in the scene, in metres.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "depth_mm": {
+          "description": "Left out where they go through.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "diameter_mm": {
+          "format": "double",
+          "type": "number"
+        },
+        "out": {
+          "description": "The way out of them.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "sink_mm": {
+          "description": "Width of the cone at the top, for sunk screws.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "diameter_mm",
+        "out",
+        "at"
+      ],
+      "type": "object"
+    },
     "HouseDoor": {
       "additionalProperties": false,
       "description": "Between two rooms, or a room and `outside`, or at a point of a wall.",
@@ -16393,7 +16447,7 @@
               "type": "null"
             }
           ],
-          "description": "For stl, 3mf, obj and ply files: what is in them."
+          "description": "For stl, 3mf, step, drawing, dxf, obj and ply files: what is in them."
         },
         "warnings": {
           "items": {
@@ -17387,6 +17441,119 @@
       ],
       "description": "A point, or several to go through."
     },
+    "PrintIssue": {
+      "properties": {
+        "at": {
+          "description": "Where it is worst, in the scene, in metres.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/PrintIssueCode"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "PrintIssueCode": {
+      "enum": [
+        "TOO_BIG",
+        "THIN_WALL",
+        "OVERHANG",
+        "STARTS_IN_AIR",
+        "SMALL_FOOT",
+        "TRAPPED"
+      ],
+      "type": "string"
+    },
+    "PrintReport": {
+      "description": "How a print will go.",
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/PrintIssue"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "description": "Nothing was found.",
+          "type": "boolean"
+        },
+        "on_plate_mm2": {
+          "description": "How much of it lies on the plate.",
+          "format": "double",
+          "type": "number"
+        },
+        "overhang_percent": {
+          "description": "Part of the surface that looks down too steeply, short bridges included.",
+          "format": "double",
+          "type": "number"
+        },
+        "printer": {
+          "type": "string"
+        },
+        "solid_g": {
+          "description": "What it weighs if it is filled: PLA, usual resin or nylon.",
+          "format": "double",
+          "type": "number"
+        },
+        "thinnest_mm": {
+          "description": "The thinnest wall found at some 20,000 places.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "turned": {
+          "description": "With `turn`: the direction of the scene that is up in the file.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "printer",
+        "overhang_percent",
+        "on_plate_mm2",
+        "solid_g"
+      ],
+      "type": "object"
+    },
     "Pupil": {
       "oneOf": [
         {
@@ -18149,6 +18316,31 @@
           "description": "Every mesh is closed, as slicers want it.",
           "type": "boolean"
         },
+        "holes": {
+          "description": "step, drawing, dxf: round holes, those alike together.",
+          "items": {
+            "$ref": "#/$defs/Hole"
+          },
+          "type": "array"
+        },
+        "print": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrintReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `printer`: what will go wrong."
+        },
+        "scale": {
+          "description": "drawing, dxf: how large it is on paper, as `1:2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "size_mm": {
           "description": "Width, height and depth as the scene stands, in millimetres.",
           "items": {
@@ -18158,6 +18350,17 @@
           "maxItems": 3,
           "minItems": 3,
           "type": "array"
+        },
+        "surfaces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SurfaceCount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "step, drawing, dxf: how many faces of each kind there are."
         },
         "triangles": {
           "format": "uint",
@@ -18556,6 +18759,45 @@
         }
       ],
       "description": "A point `[x,y,z]`, or the name of a node: where that is when the steps begin."
+    },
+    "SurfaceCount": {
+      "description": "Faces of solids.",
+      "properties": {
+        "balls": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cones": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cylinders": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "flat": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rings": {
+          "description": "Parts of a ring (torus), as rounded edges of round things are.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "flat",
+        "cylinders",
+        "cones",
+        "balls",
+        "rings"
+      ],
+      "type": "object"
     },
     "TerrainKind": {
       "description": "What a landscape is like.",
