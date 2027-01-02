@@ -11,6 +11,7 @@ mod drive;
 mod file;
 mod form;
 mod hair;
+mod ink;
 mod lead;
 mod material;
 mod mesh;
@@ -99,6 +100,8 @@ struct Reader<'a, 'l> {
     channels: Vec<GChannel>,
     notes: BTreeSet<String>,
     copies: usize,
+    /// Colours of drawings that are materials already.
+    inks: Vec<(ink::Paint, usize)>,
     /// Width of the picture by its height.
     aspect: f64,
 }
@@ -165,6 +168,7 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
         channels: Vec::new(),
         notes: BTreeSet::new(),
         copies: 0,
+        inks: Vec::new(),
         aspect: if w > 0.0 && h > 0.0 {
             w / h
         } else {
@@ -290,6 +294,12 @@ fn turned() -> DMat4 {
     DMat4::from_cols_array(&[
         1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
     ])
+}
+
+/// Whether a thing is a drawing (grease pencil).
+fn inked(o: &At) -> bool {
+    o.go("data")
+        .is_some_and(|d| matches!(d.kind(), "bGPdata" | "GreasePencil"))
 }
 
 pub(crate) fn turn(p: [f64; 3]) -> [f64; 3] {
@@ -614,11 +624,9 @@ impl<'a> Reader<'a, '_> {
             LAMP => self.doc.nodes[node].light = self.light(o),
             CAMERA => self.doc.nodes[node].camera = self.camera(o),
             BLOBS => self.blobs(o, node, set),
+            _ if inked(o) => self.ink(o, node),
             EMPTY | ARMATURE | LATTICE => {}
-            _ => self.note(
-                &name,
-                "is of a kind that is not read (grease pencil, volume or sound)",
-            ),
+            _ => self.note(&name, "is of a kind that is not read (volume or sound)"),
         }
         if o.n("type") == MESH {
             self.particles(o, node, set, deep);
@@ -1035,6 +1043,7 @@ impl<'a> Reader<'a, '_> {
         let n = self.node(format!("{}_{}", o.name(), i + 1), Some(below), at);
         match thing.n("type") {
             MESH | CURVE | SURFACE | TEXT | STRANDS | POINTS => self.shape(thing, n, none),
+            _ if inked(thing) => self.ink(thing, n),
             LAMP => self.doc.nodes[n].light = self.light(thing),
             EMPTY if deep < DEEP => self.collection(thing, n, deep),
             _ => {}
@@ -1169,7 +1178,13 @@ impl<'a> Reader<'a, '_> {
     fn slots(&self, o: &At<'a>) -> Vec<Option<At<'a>>> {
         let n = o.n("totcol").clamp(0, 1024) as usize;
         let own = o.row("mat", n);
-        let data = o.go("data").map(|d| d.row("mat", n)).unwrap_or_default();
+        let data = o
+            .go("data")
+            .map(|d| {
+                let list = ["mat", "material_array"].into_iter().find(|l| d.has(l));
+                d.row(list.unwrap_or("mat"), n)
+            })
+            .unwrap_or_default();
         let bits = o.bytes("matbits").unwrap_or(&[]);
         let pick = |i: usize| match bits.get(i) {
             Some(1) => own.get(i).copied().flatten(),
@@ -1390,47 +1405,175 @@ impl<'a> Reader<'a, '_> {
             }
             f += step;
         }
-        let many = times.len();
-        for (k, (from, places)) in times.iter().enumerate() {
-            let blobs = family
+        let mut shapes = Vec::new();
+        for (from, places) in times {
+            let one = |(t, m): (&At<'a>, DMat4)| Some(blob::blobs(&t.go("data")?, m));
+            let blobs: Vec<blob::Blob> = family
                 .iter()
                 .zip(places)
-                .filter_map(|(t, m)| Some(blob::blobs(&t.go("data")?, *m)));
-            let blobs: Vec<blob::Blob> = blobs.flatten().collect();
-            let Some(mesh) = blob::skin(&blobs, limit, size).filter(|m| !m.faces.is_empty()) else {
-                continue;
-            };
-            let slots = self.slots(o).iter().map(|s| s.map(|s| s.place())).collect();
-            let body = Body {
-                mesh,
-                slots,
-                ..Body::default()
-            };
-            let Some(made) = self.finish(o, body) else {
-                continue;
-            };
-            if many == 1 {
-                self.doc.nodes[node].mesh = Some(made.mesh);
-                return;
-            }
-            // One shape after another, each there for its moment.
-            let n = self.node(
-                format!("{}_{}", o.name(), k + 1),
-                Some(node),
-                DMat4::IDENTITY,
-            );
-            self.doc.nodes[n].mesh = Some(made.mesh);
-            let to = times.get(k + 1).map(|t| t.0);
+                .filter_map(one)
+                .flatten()
+                .collect();
+            let mesh = blob::skin(&blobs, limit, size).filter(|m| !m.faces.is_empty());
+            let made = mesh.and_then(|mesh| {
+                let slots = self.slots(o).into_iter().map(|s| s.map(|s| s.place()));
+                let body = Body {
+                    mesh,
+                    slots: slots.collect(),
+                    ..Body::default()
+                };
+                Some(self.finish(o, body)?.mesh)
+            });
+            shapes.push((from, made));
+        }
+        self.sequence(o, node, &shapes);
+    }
+
+    /// Shapes of a thing that come one after the other, each there until the next.
+    fn sequence(&mut self, o: &At<'a>, node: usize, shapes: &[(f64, Option<usize>)]) {
+        if let [(_, one)] = shapes {
+            self.doc.nodes[node].mesh = *one;
+            return;
+        }
+        let first = self.stage.first;
+        for (k, (from, mesh)) in shapes.iter().enumerate() {
+            let Some(mesh) = mesh else { continue };
+            let name = format!("{}_{}", o.name(), k + 1);
+            let n = self.node(name, Some(node), DMat4::IDENTITY);
+            self.doc.nodes[n].mesh = Some(*mesh);
             let mut keys = vec![(*from, 1.0)];
-            if k > 0 {
+            if *from > first {
                 keys.insert(0, (first, GONE));
+                self.doc.nodes[n].scale = [GONE; 3];
             }
-            keys.extend(to.map(|t| (t, GONE)));
+            keys.extend(shapes.get(k + 1).map(|t| (t.0, GONE)));
             let (frames, sizes): (Vec<f64>, Vec<Vec<f64>>) =
                 keys.into_iter().map(|(f, s)| (f, vec![s; 3])).unzip();
-            self.doc.nodes[n].scale = [if k > 0 { GONE } else { 1.0 }; 3];
             self.channel(n, GPath::Scale, &frames, true, sizes, 1e-9);
         }
+    }
+
+    /// A drawing of strokes (grease pencil).
+    fn ink(&mut self, o: &At<'a>, node: usize) {
+        let Some(data) = o.go("data") else { return };
+        let mut warn = Vec::new();
+        for m in ["greasepencil_modifiers", "modifiers"]
+            .iter()
+            .flat_map(|l| o.list(l))
+        {
+            let kind = m
+                .kind()
+                .trim_end_matches("ModifierData")
+                .trim_start_matches("GreasePencil");
+            let kind = kind.trim_end_matches("Gpencil").to_string();
+            warn.push(format!("its modifier {kind} was left out"));
+        }
+        let (first, last) = (self.stage.first, self.stage.last);
+        let lit = o.n("dtx") & 1024 != 0;
+        let mut layers = ink::layers(&data, &self.slots(o), lit, &mut warn);
+        let back = self.stage.world(o, first).inverse();
+        for l in &mut layers {
+            if let Some(p) = l.parent {
+                l.place = back * self.stage.world(&p, first) * l.place;
+            }
+        }
+        // Where it is looked at from, to put the later strokes before the earlier ones.
+        let camera = self.stage.scene.get().and_then(|s| s.go("camera"));
+        let eye = camera.map(|c| self.stage.world(&c, first).w_axis.truncate());
+        let eye = match eye {
+            Some(e) => back.transform_point3(e),
+            None => DVec3::NEG_Y * 1e4,
+        };
+        let mut times: Vec<f64> = layers
+            .iter()
+            .flat_map(|l| l.frames.iter().map(|f| f.0))
+            .collect();
+        times.retain(|t| *t > first && *t <= last);
+        times.push(first);
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        let mut shapes = Vec::new();
+        for t in times {
+            let mut all = Vec::new();
+            for (k, l) in layers.iter().enumerate() {
+                let i = l.frames.partition_point(|f| f.0 <= t);
+                let Some((_, strokes)) = i.checked_sub(1).map(|i| &l.frames[i]) else {
+                    continue;
+                };
+                all.extend(strokes.iter().map(|s| ink::moved(s, &l.place, k)));
+            }
+            let (mut mesh, paints) = ink::drawn(&all, eye);
+            for p in &mut mesh.positions {
+                *p = turn(*p).map(|v| v * self.unit);
+            }
+            shapes.push((t, self.inked(o, mesh, &paints)));
+        }
+        if shapes.iter().all(|s| s.1.is_none()) {
+            warn.push("there is nothing to see of it".into());
+        }
+        self.sequence(o, node, &shapes);
+        for w in warn {
+            self.note(&o.name(), &format!(": {w}"));
+        }
+    }
+
+    /// A drawn mesh with its colours as materials.
+    fn inked(&mut self, o: &At<'a>, mut mesh: Mesh, paints: &[ink::Paint]) -> Option<usize> {
+        if mesh.faces.is_empty() {
+            return None;
+        }
+        let mut of = Vec::new();
+        for p in paints {
+            let known = self.inks.iter().find(|i| i.0 == *p).map(|i| i.1);
+            of.push(known.unwrap_or_else(|| {
+                let [r, g, b, a] = p.color.map(|v| v.clamp(0.0, 1.0));
+                let (base, glow) = match p.lit {
+                    true => ([r, g, b, a], [0.0; 3]),
+                    false => ([0.0, 0.0, 0.0, a], [r, g, b]),
+                };
+                self.doc.materials.push(GMaterial {
+                    name: Some(p.name.clone()),
+                    base_color: base,
+                    roughness: 1.0,
+                    emissive: glow,
+                    ior: 1.0,
+                    double_sided: true,
+                    metallic: 0.0,
+                    alpha_cutoff: None,
+                    alpha_blend: false,
+                    attenuation: None,
+                    transmission: 0.0,
+                    finish: Finish::default(),
+                    textures: Vec::new(),
+                    place: UvPlace::default(),
+                });
+                self.inks.push((p.clone(), self.doc.materials.len() - 1));
+                self.doc.materials.len() - 1
+            }));
+        }
+        for f in &mut mesh.faces {
+            let i: usize = f.tag.as_deref().and_then(|t| t.parse().ok()).unwrap_or(0);
+            f.tag = Some(of[i].to_string());
+        }
+        let mut by_tag: Vec<(String, usize)> = of.iter().map(|m| (m.to_string(), *m)).collect();
+        by_tag.dedup();
+        let material = Some(by_tag[0].1);
+        by_tag.remove(0);
+        let prim = GPrim {
+            mesh,
+            material,
+            by_tag,
+            skin_weights: None,
+            shapes: Vec::new(),
+            normals: Vec::new(),
+            moves: Vec::new(),
+        };
+        self.doc.meshes.push(GMesh {
+            name: Some(format!("{}_ink", o.name())),
+            shapes: Vec::new(),
+            primitives: vec![prim],
+        });
+        Some(self.doc.meshes.len() - 1)
     }
 
     /// Notes where points are if any of the materials goes by it.

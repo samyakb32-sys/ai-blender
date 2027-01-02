@@ -134,6 +134,7 @@ run example_garden example examples/garden.jsonl INVALID_OP examples/assets
 run example_relics example examples/relics.jsonl INVALID_OP examples/assets
 run example_digger example examples/digger.jsonl INVALID_OP examples/assets
 run example_meadow_toy example examples/meadow_toy.jsonl INVALID_OP examples/assets
+run example_sketch_shelf example examples/sketch_shelf.jsonl INVALID_OP examples/assets
 run example_weave example examples/weave.jsonl INVALID_OP examples/assets
 run example_blend_file example examples/blend_file.jsonl INVALID_VALUE examples/assets
 run example_to_blender example examples/to_blender.jsonl INVALID_VALUE

@@ -78,7 +78,7 @@ pub fn read_tag(t: Option<&str>) -> (usize, bool) {
 
 /// The numbers of a layer and how many each element has. Newer files keep them in one list for
 /// the mesh, older ones in one for its points, one for its edges and so on.
-fn layer(m: &At, on: On, name: Option<&str>, kinds: &[&str]) -> Option<(Vec<f64>, usize)> {
+pub fn layer(m: &At, on: On, name: Option<&str>, kinds: &[&str]) -> Option<(Vec<f64>, usize)> {
     let (place, list, count) = match on {
         On::Point if m.has("curve_size") => (0, "point_data", m.n("point_size")),
         On::Point if m.has("totpoint") => (0, "pdata", m.n("totpoint")),

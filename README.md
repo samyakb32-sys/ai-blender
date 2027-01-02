@@ -3346,10 +3346,19 @@ kinematics, the halves of each piston look at each other, and drivers turn the d
 ![A woolly toy lamb on a tuft of grass with pebbles and a fountain of sparks, in Blender and here](docs/images/meadow_toy.jpg)
 *`examples/meadow_toy.jsonl`: `meadow_toy.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below): 50,000 curly hairs, grass, pebbles laid by hair, and sparks*
 
+- Metaballs melt together as in Blender, also while they move (up to 90 shapes one after the other). NURBS surfaces keep their weights and
+  knots. Drawings (grease pencil of Blender 4.0 and 5.3) keep their layers, pressure, filled areas, colours and see-through, and change from
+  drawing to drawing: flat ones are ribbons one over the other, lines in space are round. 13 metaballs, 11 surfaces and 6 drawings are compared
+  with both versions. Other than in Blender a drawing throws a shadow here; its modifiers (line art, build, noise), colour gradients and pictures
+  on strokes, and lines as wide on every screen are not read, with a warning.
+
+![A blue vase, green slime and a drawn cat on a shelf, in Blender and here](docs/images/sketch_shelf.jpg)
+*`examples/sketch_shelf.jsonl`: `sketch_shelf.blend` rendered by Blender 4.0.2 with Cycles (above) and here with `quality: "high"` (below): the vase is a NURBS surface, the slime metaballs, the cat grease pencil*
+
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
   and tone mapping. In a picture they belong to the render here, not to the scene.
-- Not read, with a warning: NURBS
-  surfaces, metaballs, grease pencil, linked files, physics.
+- Not read, with a warning: linked
+  files, volumes, physics.
 - Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
   frames are where Blender's own evaluation has them. Letters have another font, in the same place
   and size. Under parents stretched unevenly things can stand slightly differently; a warning says so.

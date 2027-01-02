@@ -400,12 +400,18 @@ fn damaged_files_do_no_harm() {
     let packed = std::fs::read(data("hair4.blend")).unwrap();
     let mut unpacked = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
     std::io::Read::read_to_end(&mut unpacked, &mut hair).unwrap();
+    // And one with drawings.
+    let mut ink = Vec::new();
+    let packed = std::fs::read(data("ink5.blend")).unwrap();
+    let mut unpacked = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
+    std::io::Read::read_to_end(&mut unpacked, &mut ink).unwrap();
     let mut n = 7u64;
-    for k in 0..230 {
+    for k in 0..250 {
         let mut bad = match k {
             0..150 => plain.clone(),
             150..210 => form.clone(),
-            _ => hair.clone(),
+            210..230 => hair.clone(),
+            _ => ink.clone(),
         };
         for _ in 0..12 {
             n = n
@@ -775,5 +781,100 @@ fn metaballs_and_curved_surfaces_are_as_in_blender() {
             }
         }
         assert!(wrong.is_empty(), "{file}\n{}", wrong.join("\n"));
+    }
+}
+
+/// Distance to a line between two points of a stroke, less its half width there.
+fn beyond(p: DVec3, a: [f64; 4], b: [f64; 4]) -> f64 {
+    let (from, to) = (DVec3::new(a[0], a[1], a[2]), DVec3::new(b[0], b[1], b[2]));
+    let d = to - from;
+    let t = match d.length_squared() > 0.0 {
+        true => ((p - from).dot(d) / d.length_squared()).clamp(0.0, 1.0),
+        false => 0.0,
+    };
+    p.distance(from + d * t) - (a[3] + (b[3] - a[3]) * t)
+}
+
+#[test]
+fn drawings_are_where_blender_has_them() {
+    for file in ["ink4", "ink5"] {
+        let doc = open(&format!("{file}.blend"));
+        let told = std::fs::read_to_string(data(&format!("{file}.json"))).unwrap();
+        let told: BTreeMap<String, Vec<(f64, Vec<Value>)>> = serde_json::from_str(&told).unwrap();
+        assert_eq!(told.len(), 6);
+        for (name, shapes) in &told {
+            for (k, (_, strokes)) in shapes.iter().enumerate() {
+                let shown = match shapes.len() {
+                    1 => name.clone(),
+                    _ => format!("{name}_{}", k + 1),
+                };
+                let node = doc
+                    .nodes
+                    .iter()
+                    .position(|n| n.name.as_deref() == Some(&shown));
+                let node = node.unwrap_or_else(|| panic!("{file}: no {shown}"));
+                // The ones that come later are small until then.
+                let whole = doc
+                    .nodes
+                    .iter()
+                    .position(|n| n.name.as_deref() == Some(name));
+                let (mut world, mut up) = (DMat4::IDENTITY, whole);
+                while let Some(i) = up {
+                    let n = &doc.nodes[i];
+                    world = DMat4::from_scale_rotation_translation(
+                        DVec3::from_array(n.scale),
+                        DQuat::from_array(n.rotation),
+                        DVec3::from_array(n.translation),
+                    ) * world;
+                    up = doc.nodes.iter().position(|p| p.children.contains(&i));
+                }
+                let mesh = &doc.meshes[doc.nodes[node].mesh.unwrap()].primitives[0].mesh;
+                let points: Vec<DVec3> = mesh
+                    .positions
+                    .iter()
+                    .map(|p| world.transform_point3(DVec3::from_array(*p)))
+                    .map(|p| DVec3::new(p.x, -p.z, p.y))
+                    .collect();
+                let lines: Vec<(Vec<[f64; 4]>, bool)> = strokes
+                    .iter()
+                    .map(|s| {
+                        let p = serde_json::from_value(s["p"].clone()).unwrap();
+                        (p, s["line"].as_bool().unwrap())
+                    })
+                    .collect();
+                for p in &points {
+                    let off = lines
+                        .iter()
+                        .flat_map(|(l, _)| {
+                            let n = l.len();
+                            (0..n).map(move |i| beyond(*p, l[i], l[(i + 1) % n]))
+                        })
+                        .fold(f64::MAX, f64::min);
+                    assert!(off < 0.006, "{file} {shown}: {p} is {off} off its strokes");
+                }
+                for (l, drawn) in &lines {
+                    for q in l {
+                        let c = DVec3::new(q[0], q[1], q[2]);
+                        let near = points
+                            .iter()
+                            .map(|p| p.distance(c))
+                            .fold(f64::MAX, f64::min);
+                        let most = if *drawn { q[3] * 1.05 } else { 0.0 } + 0.006;
+                        assert!(near < most, "{file} {shown}: nothing at {c} ({near})");
+                    }
+                }
+            }
+        }
+        let colour = |name: &str| {
+            let n = doc.nodes.iter().find(|n| n.name.as_deref() == Some(name));
+            let m = &doc.meshes[n.unwrap().mesh.unwrap()].primitives[0];
+            doc.materials[m.material.unwrap()].base_color
+        };
+        // Painted green over black, at half strength.
+        assert_eq!(colour("tinted"), [0.0, 1.0, 0.0, 0.5]);
+        assert!((colour("disc")[1] - 0.7).abs() < 1e-3);
+        // One after the other: each is there for its frames only.
+        let steps = doc.animations.iter().flat_map(|a| &a.channels).count();
+        assert_eq!(steps, 4);
     }
 }

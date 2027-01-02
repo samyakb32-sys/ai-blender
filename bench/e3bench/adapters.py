@@ -282,7 +282,7 @@ class Candidate:
 
 
 # ---------------------------------------------------------------------------
-# Sculta (external, GPL-3.0; driven only as a separate process)
+# Sculta (external, MIT since 0.6.0, GPL-3.0 before; driven only as a separate process)
 # ---------------------------------------------------------------------------
 
 

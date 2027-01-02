@@ -594,8 +594,13 @@ impl<'a> At<'a> {
         let mut next = self.sub(name).and_then(|l| l.go("first"));
         while let Some(a) = next.filter(|a| seen.insert(a.pos) && out.len() < LONGEST) {
             out.push(a);
-            // Things that begin with another structure have it there: modifiers.
-            next = a.go("next").or_else(|| a.sub("modifier")?.go("next"));
+            // Things that begin with another structure have it there: modifiers, layers.
+            let inner = || {
+                ["modifier", "base"]
+                    .iter()
+                    .find_map(|n| a.sub(n)?.go("next"))
+            };
+            next = a.go("next").or_else(inner);
         }
         out
     }

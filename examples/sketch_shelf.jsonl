@@ -1,0 +1,2 @@
+{"version":1,"scene":"sketch_shelf","ops":[{"op":"scene.import","path":"sketch_shelf.blend","lights_and_cameras":true},{"op":"render.settings","hdri":{"color":[0.35,0.38,0.42]},"exposure_ev100":9.15,"tonemap":"agx","camera":"Camera","size":[960,720]}],"outputs":[{"kind":"render","path":"sketch_shelf","frames":[24],"quality":"high"}]}
+{"version":1,"scene":"sketch_shelf","ops":[{"op":"node.update","id":"cat","pen":2}]}
