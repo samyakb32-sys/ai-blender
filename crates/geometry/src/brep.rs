@@ -457,6 +457,23 @@ fn band(net: &Net, flats: &[Flat], free: &[bool], a: usize, b: usize, c: usize) 
             }
         }
     }
+    // A wide side with a narrow strip beyond each of its edges touches a circle as well, far too
+    // big: what is round has strips of one width, all but those that a cut made narrower.
+    let whole = |k: &&usize| {
+        let (out, over) = (side(**k), axis.cross(side(**k)));
+        let (lo, hi) = (flats[**k].points.iter())
+            .map(|i| split(net.at(*i), at, axis))
+            .filter(|(_, _, r)| *r > slack)
+            .map(|(_, d, _)| {
+                let d = d * far.signum();
+                d.dot(over).atan2(d.dot(out))
+            })
+            .fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        hi - lo > turn * 0.98
+    };
+    if seen.iter().filter(whole).count() < 3 {
+        return None;
+    }
     let flats = seen.into_iter().collect();
     Some(Band { flats, ..band })
 }
@@ -1279,6 +1296,32 @@ mod tests {
     fn eight_sides_stay_flat() {
         // Nobody means a stop sign to be round.
         assert_eq!(kinds(&one(&Mesh::cylinder(1.0, 2.0, 8))), [10, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn flat_sides_between_rounded_corners_stay_flat() {
+        for (steps, round) in [(2, 0), (3, 4), (6, 4)] {
+            let mut ring = Vec::new();
+            for (k, (x, z)) in [(4.0, 2.0), (-4.0, 2.0), (-4.0, -2.0), (4.0, -2.0)]
+                .into_iter()
+                .enumerate()
+            {
+                for i in 0..=steps {
+                    let a = (k as f64 + i as f64 / steps as f64) * std::f64::consts::FRAC_PI_2;
+                    ring.push(DVec2::new(x + 0.5 * a.cos(), z + 0.5 * a.sin()));
+                }
+            }
+            let region = crate::extrude::Region {
+                outer: ring,
+                holes: Vec::new(),
+            };
+            let m = crate::extrude::extrude(&[region], 1.0, None).unwrap();
+            let b = one(&m);
+            assert_eq!(kinds(&b)[1], round, "{steps} steps: {:?}", kinds(&b));
+            for v in &b.vertices {
+                assert!(v.x.abs() < 4.5 + 1e-6, "{v}");
+            }
+        }
     }
 
     #[test]
