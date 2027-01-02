@@ -5,7 +5,7 @@ use super::mesh::tag;
 use super::nodes::geo::{Attr, Lines, On, AHEAD, MATERIAL, RADIUS, TILT, V};
 use engine3d_geometry::extrude::{self, Region, Rounding};
 use engine3d_geometry::{text, Face, Mesh};
-use glam::{DMat3, DVec2, DVec3};
+use glam::{DMat3, DVec2, DVec3, DVec4};
 use std::f64::consts::PI;
 
 /// Most points along one line.
@@ -76,7 +76,7 @@ fn nurbs(p: &[(DVec3, f64, DVec2)], order: usize, flag: i64, steps: usize) -> Ve
         .collect()
 }
 
-fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
+fn lines(c: &At) -> Vec<Line> {
     let mut out = Vec::new();
     let fine = |n: &At| {
         let (render, own) = (c.n("resolu_ren"), n.n("resolu"));
@@ -86,9 +86,6 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
         let closed = n.n("flagu") & 1 != 0;
         let (count, rows) = (n.n("pntsu").max(0) as usize, n.n("pntsv"));
         if rows > 1 {
-            warn.push(
-                "a curved surface (NURBS) was left out; make it a mesh in Blender first".into(),
-            );
             continue;
         }
         let steps = fine(&n);
@@ -159,10 +156,10 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
 }
 
 /// What runs along a curve, seen from its end: points to its side and up.
-fn profile(c: &At, warn: &mut Vec<String>) -> Option<(Vec<DVec2>, bool)> {
+fn profile(c: &At) -> Option<(Vec<DVec2>, bool)> {
     let (up, round) = (c.f("ext1"), c.f("ext2"));
     if let Some(o) = c.go("bevobj") {
-        let shape = o.go("data").map(|d| lines(&d, warn)).unwrap_or_default();
+        let shape = o.go("data").map(|d| lines(&d)).unwrap_or_default();
         let scale = o.v::<3>("size");
         let l = shape.into_iter().next()?;
         let p = l
@@ -376,14 +373,14 @@ fn solid(regions: &[Region], c: &At, material: i64, mesh: &mut Mesh) -> Result<(
 /// The first line of a curve, for things that go along it: its points, which ways are
 /// sideways, up and ahead there, and whether it closes.
 pub fn path(c: &At) -> Option<(Vec<DVec3>, Vec<DMat3>, bool)> {
-    let l = lines(c, &mut Vec::new()).into_iter().next()?;
+    let l = lines(c).into_iter().next()?;
     let ways = frames(&l, true, upward(c.n("flag") & 1 == 0));
     (l.points.len() > 1).then_some((l.points, ways, l.closed))
 }
 
 /// How thick it is at each point of `path`.
 pub fn thick(c: &At) -> Vec<f64> {
-    let l = lines(c, &mut Vec::new()).into_iter().next();
+    let l = lines(c).into_iter().next();
     l.map_or_else(Vec::new, |l| l.thick)
 }
 
@@ -415,7 +412,7 @@ pub fn bare(c: &At) -> Lines {
     let mut out = Lines::default();
     let (mut thick, mut material, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
     let mut tilt = Vec::new();
-    for l in lines(c, &mut Vec::new()) {
+    for l in lines(c) {
         out.n.push(l.points.len());
         out.closed.push(l.closed);
         ahead.extend(l.points.iter().map(|_| V::ZERO));
@@ -460,8 +457,111 @@ pub fn around(c: &At, of: &Lines) -> Result<Mesh, String> {
 }
 
 pub fn curve(c: &At, warn: &mut Vec<String>) -> Result<Mesh, String> {
-    let lines = lines(c, warn);
-    made(c, lines, warn)
+    let lines = lines(c);
+    let mut mesh = made(c, lines, warn)?;
+    for n in c.list("nurb") {
+        sheet(&n, &mut mesh);
+    }
+    Ok(mesh)
+}
+
+/// How much each control point of a row counts at even steps along it.
+fn shares(n: &At, count: usize, along: &str) -> (Vec<Vec<f64>>, bool) {
+    let name = |a: &str| format!("{a}{along}");
+    let flag = n.n(&name("flag"));
+    let (closed, k) = (flag & 1 != 0, n.n(&name("order")).clamp(2, 6) as usize);
+    let k = k.min(count);
+    let all = if closed { count + k - 1 } else { count };
+    let kept = n.numbers(&name("knots"), "float");
+    let knot = |i: usize| match kept.len() >= all + k {
+        true => kept[i],
+        false if flag & 2 != 0 && !closed => i.clamp(k - 1, all) as f64,
+        false => i as f64,
+    };
+    let (from, to) = (knot(k - 1), knot(all));
+    let steps = (count * n.n(&name("resol")).clamp(1, 200) as usize).min(2000);
+    let even = if closed { steps } else { steps - 1 };
+    let rows = (0..steps).map(|s| {
+        let t = from + (to - from) * s as f64 / even.max(1) as f64;
+        let span = (k - 1..all)
+            .rev()
+            .find(|i| knot(*i) <= t && knot(*i) < knot(*i + 1))
+            .unwrap_or(k - 1);
+        // The parts of the point before last grow out of those with one step less.
+        let mut b = vec![0.0; k];
+        b[k - 1] = 1.0;
+        for r in 1..k {
+            for j in k - 1 - r..k {
+                let i = span + 1 + j - k;
+                let part = |v: f64, a: f64, z: f64| if z > a { v / (z - a) } else { 0.0 };
+                let own = b[j] * part(t - knot(i), knot(i), knot(i + r));
+                let next = match b.get(j + 1) {
+                    Some(v) => v * part(knot(i + r + 1) - t, knot(i + 1), knot(i + r + 1)),
+                    None => 0.0,
+                };
+                b[j] = own + next;
+            }
+        }
+        let mut row = vec![0.0; count];
+        for (j, v) in b.iter().enumerate() {
+            row[(span + 1 + j - k) % count] += v;
+        }
+        row
+    });
+    (rows.collect(), closed)
+}
+
+/// A curved surface between control points that lie in rows.
+fn sheet(n: &At, mesh: &mut Mesh) {
+    let (nu, nv) = (n.n("pntsu").max(0) as usize, n.n("pntsv").max(0) as usize);
+    if nu < 2 || nv < 2 || nu.saturating_mul(nv) > MOST {
+        return;
+    }
+    let p = n.many("bp", "BPoint", nu * nv);
+    if p.len() < nu * nv {
+        return;
+    }
+    let p: Vec<[f64; 4]> = p.iter().map(|p| p.v::<4>("vec")).collect();
+    let ((u, round), (v, over)) = (shares(n, nu, "u"), shares(n, nv, "v"));
+    let (a, b) = (u.len(), v.len());
+    if a * b > 4_000_000 {
+        return;
+    }
+    let first = mesh.positions.len() as u32;
+    // Along one way first, then the other.
+    let rows: Vec<Vec<DVec4>> = p
+        .chunks(nu)
+        .map(|r| {
+            let at = |s: &Vec<f64>| {
+                s.iter()
+                    .zip(r)
+                    .map(|(s, [x, y, z, w])| DVec4::new(x * w, y * w, z * w, *w) * *s)
+                    .sum()
+            };
+            u.iter().map(at).collect()
+        })
+        .collect();
+    for s in &v {
+        for i in 0..a {
+            let q: DVec4 = s.iter().zip(&rows).map(|(s, r)| r[i] * *s).sum();
+            let w = if q.w.abs() > 1e-12 { q.w } else { 1.0 };
+            mesh.positions.push((q.truncate() / w).to_array());
+        }
+    }
+    let t = Some(tag(n.n("mat_nr"), n.n("flag") & 1 != 0));
+    let (wide, high) = (if round { a } else { a - 1 }, if over { b } else { b - 1 });
+    for j in 0..high {
+        for i in 0..wide {
+            let at = |i: usize, j: usize| first + (j % b * a + i % a) as u32;
+            let uv = |i: usize, j: usize| [i as f32 / wide as f32, 1.0 - j as f32 / high as f32];
+            let round = [(i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j)];
+            mesh.faces.push(Face {
+                indices: round.map(|(i, j)| at(i, j)).to_vec(),
+                uvs: round.map(|(i, j)| uv(i, j)).to_vec(),
+                tag: t.clone(),
+            });
+        }
+    }
 }
 
 fn made(c: &At, lines: Vec<Line>, warn: &mut Vec<String>) -> Result<Mesh, String> {
@@ -473,7 +573,7 @@ fn made(c: &At, lines: Vec<Line>, warn: &mut Vec<String>) -> Result<Mesh, String
     for l in lines {
         if filled && l.closed && l.points.len() > 2 {
             left.push(l);
-        } else if let Some((p, ring)) = profile(c, warn) {
+        } else if let Some((p, ring)) = profile(c) {
             along(&l, &p, ring, flat, flag & (1 << 14) != 0, &mut mesh);
         }
     }

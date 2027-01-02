@@ -286,7 +286,12 @@ pub fn sculpt(
         if work > budget as f64 {
             return Err(SculptError::TooBig(work as u64));
         }
-        let grid = Grid::new(parts, lo, cell, [n.x as usize, n.y as usize, n.z as usize]);
+        let grid = Grid::new(
+            &|p| field(parts, p),
+            lo,
+            cell,
+            [n.x as usize, n.y as usize, n.z as usize],
+        );
         if grid.reaches_border() {
             pad = (pad * 2.0).max(cell * 2.0);
             continue;
@@ -341,6 +346,22 @@ pub fn surface(
     (points, quads)
 }
 
+/// The surface where a field passes zero within a box, below zero inside, with its points on it
+/// and spread evenly over squares of about that size.
+pub fn level(
+    lo: DVec3,
+    hi: DVec3,
+    cell: f64,
+    f: &(impl Fn(DVec3) -> f64 + Sync),
+) -> (Vec<DVec3>, Vec<[u32; 4]>) {
+    let lo = lo - cell * 1.5;
+    let n = ((hi - lo) / cell).ceil() + 2.0;
+    let grid = Grid::new(f, lo, cell, [n.x as usize, n.y as usize, n.z as usize]);
+    let (mut points, quads) = grid.net();
+    grid.settle(f, &mut points, &quads);
+    (points, quads)
+}
+
 struct Grid {
     lo: DVec3,
     cell: f64,
@@ -372,7 +393,7 @@ fn edge_id(corner: usize, dir: usize) -> usize {
 }
 
 impl Grid {
-    fn new(parts: &[Part], lo: DVec3, cell: f64, n: [usize; 3]) -> Grid {
+    fn new(f: &(impl Fn(DVec3) -> f64 + Sync), lo: DVec3, cell: f64, n: [usize; 3]) -> Grid {
         let mut values = vec![0.0; n[0] * n[1] * n[2]];
         let slab = n[0] * n[1];
         let threads = std::thread::available_parallelism().map_or(1, |t| t.get().min(8));
@@ -383,7 +404,7 @@ impl Grid {
                     for (i, v) in chunk.iter_mut().enumerate() {
                         let (x, y, z) = (i % n[0], i / n[0] % n[1], i / slab + t * per);
                         let p = DVec3::new(x as f64, y as f64, z as f64);
-                        *v = field(parts, lo + p * cell);
+                        *v = f(lo + p * cell);
                     }
                 });
             }
@@ -408,7 +429,7 @@ impl Grid {
     /// One vertex per sheet of surface in a cell, one quad per grid edge that crosses it.
     fn skin(&self, parts: &[Part]) -> Mesh {
         let (mut points, quads) = self.net();
-        self.settle(parts, &mut points, &quads);
+        self.settle(&|p| field(parts, p), &mut points, &quads);
         finish(points, quads)
     }
 
@@ -483,14 +504,14 @@ impl Grid {
     }
 
     /// Move the vertices onto the true surface, evenly spread.
-    fn settle(&self, parts: &[Part], points: &mut [DVec3], quads: &[[u32; 4]]) {
+    fn settle(&self, f: &(impl Fn(DVec3) -> f64 + Sync), points: &mut [DVec3], quads: &[[u32; 4]]) {
         let e = self.cell * 1e-3;
         let onto = |mut p: DVec3| {
             let start = p;
             for _ in 0..3 {
-                let d = |a: DVec3| field(parts, p + a) - field(parts, p - a);
+                let d = |a: DVec3| f(p + a) - f(p - a);
                 let g = DVec3::new(d(DVec3::X * e), d(DVec3::Y * e), d(DVec3::Z * e)) / (2.0 * e);
-                let s = g * (field(parts, p) / g.length_squared().max(0.05));
+                let s = g * (f(p) / g.length_squared().max(0.05));
                 p -= s;
             }
             start + (p - start).clamp_length_max(self.cell)

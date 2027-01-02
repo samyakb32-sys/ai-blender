@@ -714,3 +714,66 @@ fn combed_hair_lies_as_in_blender() {
     }
     assert!(off.is_empty(), "{off:#?}");
 }
+
+/// What `blobs.py` notes of a shape: area, volume, and how far it goes each way.
+fn measured(doc: &Document, name: &str) -> Option<[f64; 8]> {
+    let named = |n: &&engine3d_import::document::GNode| n.name.as_deref() == Some(name);
+    let mesh = &doc.meshes[doc.nodes.iter().find(named)?.mesh?];
+    let (mut area, mut volume) = (0.0, 0.0);
+    let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+    for p in &mesh.primitives {
+        // As Blender's axes lie.
+        let turn = |p: &[f64; 3]| DVec3::new(p[0], -p[2], p[1]);
+        let at: Vec<DVec3> = p.mesh.positions.iter().map(turn).collect();
+        for q in &at {
+            (low, high) = (low.min(*q), high.max(*q));
+        }
+        for f in &p.mesh.faces {
+            let c = |k: usize| at[f.indices[k] as usize];
+            for k in 1..f.indices.len() - 1 {
+                let n = (c(k) - c(0)).cross(c(k + 1) - c(0));
+                area += n.length() / 2.0;
+                volume += c(0).dot(n) / 6.0;
+            }
+        }
+    }
+    let [a, b, c] = low.to_array();
+    let [d, e, f] = high.to_array();
+    Some([area, volume, a, b, c, d, e, f])
+}
+
+#[test]
+fn metaballs_and_curved_surfaces_are_as_in_blender() {
+    for file in ["blobs4", "blobs5"] {
+        let doc = open(&format!("{file}.blend"));
+        let told = std::fs::read_to_string(data(&format!("{file}.json"))).unwrap();
+        let told: BTreeMap<String, Value> = serde_json::from_str(&told).unwrap();
+        let mut wrong = Vec::new();
+        for (name, v) in &told {
+            let Some(ours) = measured(&doc, name) else {
+                wrong.push(format!("{name}: is missing"));
+                continue;
+            };
+            let three = |k: &str| [0, 1, 2].map(|i| v[k][i].as_f64().unwrap());
+            let mut want = vec![v["area"].as_f64().unwrap(), v["volume"].as_f64().unwrap()];
+            want.extend(three("low").into_iter().chain(three("high")));
+            let most = |k: usize| {
+                if k < 2 {
+                    0.016 * want[k].abs() + 0.002
+                } else {
+                    0.016
+                }
+            };
+            if (0..8).any(|k| (ours[k] - want[k]).abs() > most(k)) {
+                let r = |v: &[f64]| {
+                    v.iter()
+                        .map(|v| format!("{v:.3}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                wrong.push(format!("{name}:\n  ours {}\n  want {}", r(&ours), r(&want)));
+            }
+        }
+        assert!(wrong.is_empty(), "{file}\n{}", wrong.join("\n"));
+    }
+}

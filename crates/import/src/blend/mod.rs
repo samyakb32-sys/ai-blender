@@ -4,6 +4,7 @@
 //! read by the names of their fields. What it does not hold is what comes of modifiers,
 //! constraints and curves: those are worked out here with this engine's tools.
 
+mod blob;
 mod chaos;
 mod curve;
 mod drive;
@@ -609,17 +610,10 @@ impl<'a> Reader<'a, '_> {
             MESH if !o.list("particlesystem").is_empty()
                 && o.has("duplicator_visibility_flag")
                 && o.n("duplicator_visibility_flag") & 2 == 0 => {}
-            MESH | CURVE | TEXT | STRANDS | POINTS => self.shape(o, node, set),
+            MESH | CURVE | SURFACE | TEXT | STRANDS | POINTS => self.shape(o, node, set),
             LAMP => self.doc.nodes[node].light = self.light(o),
             CAMERA => self.doc.nodes[node].camera = self.camera(o),
-            SURFACE => self.note(
-                &name,
-                "is a curved surface (NURBS), which is not read; make it a mesh first",
-            ),
-            BLOBS => self.note(
-                &name,
-                "is made of metaballs, which are not read; make it a mesh first",
-            ),
+            BLOBS => self.blobs(o, node, set),
             EMPTY | ARMATURE | LATTICE => {}
             _ => self.note(
                 &name,
@@ -1040,7 +1034,7 @@ impl<'a> Reader<'a, '_> {
         let at = self.local(*m, Axes::Ours, Self::axes(thing));
         let n = self.node(format!("{}_{}", o.name(), i + 1), Some(below), at);
         match thing.n("type") {
-            MESH | CURVE | TEXT | STRANDS | POINTS => self.shape(thing, n, none),
+            MESH | CURVE | SURFACE | TEXT | STRANDS | POINTS => self.shape(thing, n, none),
             LAMP => self.doc.nodes[n].light = self.light(thing),
             EMPTY if deep < DEEP => self.collection(thing, n, deep),
             _ => {}
@@ -1354,6 +1348,89 @@ impl<'a> Reader<'a, '_> {
         self.doc.nodes[node].mesh = Some(made.mesh);
         self.shapes(&data, node, &made);
         self.bend(o, node, &made, set);
+    }
+
+    /// The surface round all metaballs of one family, which hangs on the first of them.
+    fn blobs(&mut self, o: &At<'a>, node: usize, set: &Set) {
+        // They belong together if their names are the same but for the number.
+        let split = |n: String| match n.rsplit_once('.') {
+            Some((a, b)) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {
+                (a.to_string(), b.parse::<u64>().unwrap_or(u64::MAX))
+            }
+            _ => (n, 0),
+        };
+        let (own, number) = split(o.name());
+        let all = self.file.all(b"OB");
+        let here = |t: &&At<'a>| t.n("type") == BLOBS && set.nodes.contains_key(&t.id());
+        let family = all.iter().filter(here);
+        let family: Vec<At<'a>> = family
+            .filter(|t| split(t.name()).0 == own)
+            .copied()
+            .collect();
+        if family.iter().any(|t| split(t.name()).1 < number) {
+            return;
+        }
+        let Some(data) = o.go("data") else { return };
+        let (limit, size) = (data.f("thresh"), data.f("rendersize").clamp(0.005, 10.0));
+        let (first, last) = (self.stage.first, self.stage.last);
+        let at = |me: &Self, f: f64| -> Vec<DMat4> {
+            let back = me.stage.world(o, f).inverse();
+            let one = |t: &At<'a>| back * me.stage.world(t, f);
+            family.iter().map(one).collect()
+        };
+        let near = |a: &[DMat4], b: &[DMat4]| a.iter().zip(b).all(|(a, b)| a.abs_diff_eq(*b, 1e-5));
+        let step = ((last - first) / MOST_SHAPES).ceil().max(1.0);
+        let mut times = vec![(first, at(self, first))];
+        let others = family.iter().any(|t| self.stage.times(t, true).is_some());
+        let mut f = first + step;
+        while others && f <= last {
+            let now = at(self, f);
+            if times.last().is_some_and(|t| !near(&t.1, &now)) {
+                times.push((f, now));
+            }
+            f += step;
+        }
+        let many = times.len();
+        for (k, (from, places)) in times.iter().enumerate() {
+            let blobs = family
+                .iter()
+                .zip(places)
+                .filter_map(|(t, m)| Some(blob::blobs(&t.go("data")?, *m)));
+            let blobs: Vec<blob::Blob> = blobs.flatten().collect();
+            let Some(mesh) = blob::skin(&blobs, limit, size).filter(|m| !m.faces.is_empty()) else {
+                continue;
+            };
+            let slots = self.slots(o).iter().map(|s| s.map(|s| s.place())).collect();
+            let body = Body {
+                mesh,
+                slots,
+                ..Body::default()
+            };
+            let Some(made) = self.finish(o, body) else {
+                continue;
+            };
+            if many == 1 {
+                self.doc.nodes[node].mesh = Some(made.mesh);
+                return;
+            }
+            // One shape after another, each there for its moment.
+            let n = self.node(
+                format!("{}_{}", o.name(), k + 1),
+                Some(node),
+                DMat4::IDENTITY,
+            );
+            self.doc.nodes[n].mesh = Some(made.mesh);
+            let to = times.get(k + 1).map(|t| t.0);
+            let mut keys = vec![(*from, 1.0)];
+            if k > 0 {
+                keys.insert(0, (first, GONE));
+            }
+            keys.extend(to.map(|t| (t, GONE)));
+            let (frames, sizes): (Vec<f64>, Vec<Vec<f64>>) =
+                keys.into_iter().map(|(f, s)| (f, vec![s; 3])).unzip();
+            self.doc.nodes[n].scale = [if k > 0 { GONE } else { 1.0 }; 3];
+            self.channel(n, GPath::Scale, &frames, true, sizes, 1e-9);
+        }
     }
 
     /// Notes where points are if any of the materials goes by it.
@@ -2289,6 +2366,12 @@ impl<'a> Near<'_, 'a, '_> {
 
 /// A frame and where all points are then.
 type Moment = (f64, Vec<[f64; 3]>);
+
+/// Most shapes that follow one another where metaballs move.
+const MOST_SHAPES: f64 = 90.0;
+
+/// How large something is that is not there.
+const GONE: f64 = 1e-5;
 
 /// Most points, over all moments, of a thing that modifiers move.
 const MOST_MOVED: usize = 12_000_000;
