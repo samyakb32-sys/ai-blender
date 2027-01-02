@@ -1,7 +1,8 @@
 //! Meshes as they are in the file, with what else each point and face carries.
 
-use super::file::At;
-use engine3d_geometry::{Face, Mesh};
+use super::file::{At, Place};
+use super::nodes::geo::Geo;
+use engine3d_geometry::{Face, Mesh, AUTO_SMOOTH_DEG};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,6 +47,12 @@ pub struct Body {
     pub within: bool,
     /// That box: its lowest corner and its size.
     pub around: [[f64; 3]; 2],
+    /// What the numbers of its materials stand for.
+    pub slots: Vec<Option<Place>>,
+    /// Lines, loose points and copies that go with the mesh, from or for geometry nodes.
+    pub more: Geo,
+    /// Of a curve: whether its lines are still to be given the thickness that the curve has.
+    pub curve: Option<bool>,
 }
 
 pub fn tag(material: i64, smooth: bool) -> String {
@@ -468,6 +475,47 @@ impl Body {
                 }
             }
         }
-        self.mesh.smooth_deg = crate::shade::best(&smooth, &sharp);
+        let deg = crate::shade::best(&smooth, &sharp);
+        // One angle for all may not do where flat things and round things are one mesh.
+        let up_to = deg.map_or(AUTO_SMOOTH_DEG, f64::from).ceil() as usize;
+        let wrong = smooth[up_to.min(181)..].iter().sum::<f64>()
+            + sharp[..up_to.min(181)].iter().sum::<f64>();
+        let all = smooth.iter().chain(&sharp).sum::<f64>();
+        let bends = self.shapes.len() + self.weights.len() + self.moves.len() > 0;
+        if wrong <= all * 0.01 || bends || !self.sharp.is_empty() {
+            self.mesh.smooth_deg = deg;
+            return;
+        }
+        self.apart(|f| !read_tag(f.tag.as_deref()).1);
+        self.mesh.smooth_deg = Some(180.0);
+    }
+
+    /// Gives each of some faces points of its own, so that nothing is shaded across its edges.
+    fn apart(&mut self, which: impl Fn(&Face) -> bool) {
+        let m = &mut self.mesh;
+        let colored = m.colors.len() == m.positions.len();
+        let (mut from, mut faces) = (Vec::new(), std::mem::take(&mut m.faces));
+        let mut round = vec![false; m.positions.len()];
+        for f in faces.iter().filter(|f| !which(f)) {
+            f.indices.iter().for_each(|i| round[*i as usize] = true);
+        }
+        let mut taken = round;
+        for f in faces.iter_mut().filter(|f| which(f)) {
+            for i in &mut f.indices {
+                // The first to come keeps the point that is there.
+                if !std::mem::replace(&mut taken[*i as usize], true) {
+                    continue;
+                }
+                from.push(*i);
+                *i = (m.positions.len() + from.len() - 1) as u32;
+            }
+        }
+        m.faces = faces;
+        let new: Vec<_> = from.iter().map(|i| m.positions[*i as usize]).collect();
+        m.positions.extend(new);
+        if colored {
+            let new: Vec<_> = from.iter().map(|i| m.colors[*i as usize]).collect();
+            m.colors.extend(new);
+        }
     }
 }

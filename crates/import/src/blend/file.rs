@@ -59,6 +59,14 @@ pub struct At<'a> {
     owner: usize,
 }
 
+/// A structure in the file without the file, to remember which one it was.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Place {
+    what: usize,
+    pos: usize,
+    owner: usize,
+}
+
 fn unpack(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let done = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -375,6 +383,15 @@ impl File {
         }
     }
 
+    pub fn at(&self, p: Place) -> At<'_> {
+        At {
+            file: self,
+            what: p.what,
+            pos: p.pos,
+            owner: p.owner,
+        }
+    }
+
     fn find(&self, owner: usize, old: u64) -> Option<usize> {
         if old == 0 {
             return None;
@@ -406,6 +423,19 @@ impl<'a> At<'a> {
     /// Two of the same place are the same thing.
     pub fn id(&self) -> usize {
         self.pos
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            what: self.what,
+            pos: self.pos,
+            owner: self.owner,
+        }
+    }
+
+    /// Of the Blender that made the file: 402 for 4.2.
+    pub fn version(&self) -> u32 {
+        self.file.version
     }
 
     /// Element `i` of a field of numbers; 0 if this version has no such field.

@@ -3302,6 +3302,18 @@ all inside.
 ![Bricks, boards, marble, glaze, rust and a planet made of nodes alone, in Blender and here](docs/images/weave.jpg)
 *`examples/weave.jsonl`: `weave.blend`, which holds no picture at all, rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below)*
 
+- Geometry Nodes are worked out here as well, some 180 of the 223 kinds of node of Blender 4.0 and 210 of the 364 of 5.3: points spread over faces and copies on them (of objects,
+  collections or what the nodes made), boxes, balls, grids and curves, curves into tubes, extruding, dividing, booleans,
+  moving, turning, attributes and fields with their maths, noise and ramps, groups, repeat zones and "for each" zones, inputs set on the
+  modifier, and the scene time, so that what it turns goes on turning. Copies stay copies: a forest is one tree and its places.
+  172 small node trees are compared with Blender 4.0.2 and 184 with 5.3.1: areas, volumes and points are the same but for five
+  that go by an order the file doesn't keep, or cut a line at other points. Points spread by chance are as dense as in Blender, but stand
+  elsewhere. Not read: simulation zones (they stay at their start), pictures within the nodes, text, matrices, lists, volumes, hair.
+  What is not known is named in `warnings`.
+
+![A hill with trees, stones, a fence, winding stairs and a windmill, all made by nodes, in Blender and here](docs/images/garden.jpg)
+*`examples/garden.jsonl`: `garden.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below). The trees stand elsewhere, as they are spread by chance*
+
 - Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
   Follow Path constraints, at the speed of the file. Only what the objects play now is read.
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure

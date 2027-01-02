@@ -7,7 +7,7 @@ use super::file::At;
 use super::material::{input, outside, plain, Around, Tree, DEEP};
 use crate::image;
 use glam::{DMat4, DVec2, DVec3, EulerRot};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// A place on a surface, in the measures of the file.
@@ -28,6 +28,7 @@ enum Step {
     Is(DVec3),
     Spot(Look),
     Calc(Vec<usize>, Calc),
+    Given(usize),
 }
 
 /// Steps one after the other; each knows what those before it came to.
@@ -38,11 +39,21 @@ pub struct Program {
 
 impl Program {
     pub fn run(&self, at: &Spot, room: &mut Vec<DVec3>) {
+        self.steps(at, &[], room);
+    }
+
+    /// For nodes that are given what they work with.
+    pub fn given(&self, given: &[DVec3], room: &mut Vec<DVec3>) {
+        self.steps(&Spot::default(), given, room);
+    }
+
+    fn steps(&self, at: &Spot, given: &[DVec3], room: &mut Vec<DVec3>) {
         room.clear();
         for s in &self.steps {
             let v = match s {
                 Step::Is(v) => *v,
                 Step::Spot(f) => f(at),
+                Step::Given(i) => given.get(*i).copied().unwrap_or_default(),
                 Step::Calc(of, f) => {
                     let mut all = [DVec3::ZERO; 12];
                     for (a, i) in all.iter_mut().zip(of) {
@@ -176,6 +187,59 @@ pub trait Around3 {
     fn seen(&self, of: &At) -> DMat4;
 }
 
+/// What a node is given by others that are worked out elsewhere.
+#[derive(Clone, Copy)]
+pub enum Given {
+    Is(DVec3),
+    /// One of a list that is another for each place.
+    Column(usize),
+}
+
+/// Nothing is around.
+struct Nothing;
+
+impl Around3 for Nothing {
+    fn pixels(&mut self, _: &str, _: &At) -> Option<Arc<Pixels>> {
+        None
+    }
+
+    fn seen(&self, _: &At) -> DMat4 {
+        DMat4::IDENTITY
+    }
+}
+
+/// One node by itself: its program, the step that is its answer, and notes.
+pub fn alone<'a>(
+    t: &Tree<'a>,
+    node: &At<'a>,
+    out: &At<'a>,
+    given: HashMap<usize, Given>,
+) -> (Program, usize, BTreeSet<String>) {
+    let mut nothing = Nothing;
+    let mut w = Weaver::new(&mut nothing, DMat4::IDENTITY, node.version());
+    w.known = given;
+    let step = w.make(t, &Vec::new(), node, out, 0);
+    (w.program, step, w.notes)
+}
+
+/// A colour told as red, green and blue (0), as hue, saturation and value (1) or as hue,
+/// saturation and lightness (2).
+pub fn color_from(how: i64, v: DVec3) -> DVec3 {
+    match how {
+        1 => from_hsv(v),
+        2 => from_hsl(v),
+        _ => v,
+    }
+}
+
+pub fn color_to(how: i64, v: DVec3) -> DVec3 {
+    match how {
+        1 => to_hsv(v),
+        2 => to_hsl(v),
+        _ => v,
+    }
+}
+
 pub struct Weaver<'a, 'w> {
     pub program: Program,
     pub notes: BTreeSet<String>,
@@ -187,6 +251,8 @@ pub struct Weaver<'a, 'w> {
     /// Width or height of the largest picture used.
     pub largest: usize,
     done: HashMap<(usize, Vec<usize>), usize>,
+    /// What arrives at these sockets, whatever they are linked to.
+    known: HashMap<usize, Given>,
     marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -612,6 +678,7 @@ impl<'a, 'w> Weaver<'a, 'w> {
             version,
             largest: 0,
             done: HashMap::new(),
+            known: HashMap::new(),
             marker: std::marker::PhantomData,
         }
     }
@@ -651,6 +718,11 @@ impl<'a, 'w> Weaver<'a, 'w> {
 
     /// What arrives at a socket, turned into what the socket is for.
     fn wire(&mut self, t: &Tree<'a>, around: &Around<'a>, sock: &At<'a>, deep: usize) -> usize {
+        match self.known.get(&sock.id()) {
+            Some(Given::Is(v)) => return self.push(Step::Is(*v)),
+            Some(Given::Column(i)) => return self.push(Step::Given(*i)),
+            None => {}
+        }
         let Some((node, out)) = t.links.get(&sock.id()).filter(|_| deep < DEEP) else {
             let [x, y, z, _] = plain(sock);
             return self.push(Step::Is(DVec3::new(x, y, z)));
@@ -723,7 +795,11 @@ impl<'a, 'w> Weaver<'a, 'w> {
                 self.given(t, around, node, &[$name], $otherwise, deep)
             };
         }
-        let linked = |n: &str| input(node, &[n]).filter(|s| t.links.contains_key(&s.id()));
+        let known: HashSet<usize> = self.known.keys().copied().collect();
+        let linked = |n: &str| {
+            let there = |s: &At| t.links.contains_key(&s.id()) || known.contains(&s.id());
+            input(node, &[n]).filter(there)
+        };
         let store = node.go("storage");
         let set = |n: &str| store.as_ref().map_or(0, |s| s.n(n));
         let splat = DVec3::splat;

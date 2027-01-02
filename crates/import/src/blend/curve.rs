@@ -2,6 +2,7 @@
 
 use super::file::At;
 use super::mesh::tag;
+use super::nodes::geo::{Attr, Lines, On, AHEAD, MATERIAL, RADIUS, TILT, V};
 use engine3d_geometry::extrude::{self, Region, Rounding};
 use engine3d_geometry::{text, Face, Mesh};
 use glam::{DMat3, DVec2, DVec3};
@@ -10,10 +11,13 @@ use std::f64::consts::PI;
 /// Most points along one line.
 const MOST: usize = 20_000;
 
+#[derive(Default)]
 struct Line {
     points: Vec<DVec3>,
     /// Times the thickness, at each point.
     thick: Vec<f64>,
+    /// How far it is turned about itself, at each point (none: nowhere).
+    tilt: Vec<f64>,
     closed: bool,
     material: i64,
     /// Which way it starts and ends, if its handles say so.
@@ -26,7 +30,8 @@ fn bezier([a, b, c, d]: [DVec3; 4], t: f64) -> DVec3 {
 }
 
 /// Points of a curve with weights between its control points.
-fn nurbs(p: &[(DVec3, f64, f64)], order: usize, flag: i64, steps: usize) -> Vec<(DVec3, f64)> {
+/// (Of each, where it is, its weight, and its thickness and tilt.)
+fn nurbs(p: &[(DVec3, f64, DVec2)], order: usize, flag: i64, steps: usize) -> Vec<(DVec3, DVec2)> {
     let closed = flag & 1 != 0;
     let mut p = p.to_vec();
     if closed {
@@ -47,7 +52,7 @@ fn nurbs(p: &[(DVec3, f64, f64)], order: usize, flag: i64, steps: usize) -> Vec<
         .map(|s| {
             let t = (from + (to - from) * s as f64 / count as f64).min(to - 1e-9);
             let span = (k - 1..n).rev().find(|i| knot(*i) <= t).unwrap_or(k - 1);
-            let mut d: Vec<(DVec3, f64, f64)> = (0..k)
+            let mut d: Vec<(DVec3, f64, DVec2)> = (0..k)
                 .map(|j| p[j + span + 1 - k])
                 .map(|(q, w, r)| (q * w, w, r * w))
                 .collect();
@@ -88,7 +93,8 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
         }
         let steps = fine(&n);
         let mut ends = None;
-        let made: Vec<(DVec3, f64)> = if n.n("type") & 7 == 1 {
+        let more = |p: &At| DVec2::new(p.f("radius"), p.f("alfa"));
+        let made: Vec<(DVec3, DVec2)> = if n.n("type") & 7 == 1 {
             let b = n.many("bezt", "BezTriple", count);
             let at =
                 |b: &At, k: usize| DVec3::from_array([0, 1, 2].map(|a| b.nth("vec", k * 3 + a)));
@@ -111,20 +117,20 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
                 let off = |p: DVec3| (p - four[0]).cross(line).length();
                 let straight = off(four[1]).max(off(four[2])) < 1e-6;
                 let steps = if straight { 1 } else { steps };
-                let (r, s) = (a.f("radius"), z.f("radius"));
+                let (r, s) = (more(a), more(z));
                 let on = |k: usize| k as f64 / steps as f64;
                 made.extend((0..steps).map(|k| (bezier(four, on(k)), r + (s - r) * on(k))));
             }
             if let Some(z) = b.last().filter(|_| !closed) {
-                made.push((at(z, 1), z.f("radius")));
+                made.push((at(z, 1), more(z)));
             }
             made
         } else {
             let p = n.many("bp", "BPoint", count);
             let four = |p: &At| p.v::<4>("vec");
-            let p: Vec<(DVec3, f64, f64)> = p
+            let p: Vec<(DVec3, f64, DVec2)> = p
                 .iter()
-                .map(|p| (DVec3::from_slice(&four(p)[..3]), four(p)[3], p.f("radius")))
+                .map(|p| (DVec3::from_slice(&four(p)[..3]), four(p)[3], more(p)))
                 .collect();
             let order = n.n("orderu").clamp(2, 6) as usize;
             if n.n("type") & 7 == 4 && p.len() >= order {
@@ -133,7 +139,7 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
                 p.iter().map(|p| (p.0, p.2)).collect()
             }
         };
-        let mut made: Vec<(DVec3, f64)> = made.into_iter().take(MOST).collect();
+        let mut made: Vec<(DVec3, DVec2)> = made.into_iter().take(MOST).collect();
         made.dedup_by(|a, b| a.0.distance(b.0) < 1e-9);
         if closed && made.len() > 1 && made[0].0.distance(made[made.len() - 1].0) < 1e-9 {
             made.pop();
@@ -141,7 +147,8 @@ fn lines(c: &At, warn: &mut Vec<String>) -> Vec<Line> {
         if made.len() > 1 {
             out.push(Line {
                 points: made.iter().map(|p| p.0).collect(),
-                thick: made.iter().map(|p| p.1).collect(),
+                thick: made.iter().map(|p| p.1.x).collect(),
+                tilt: made.iter().map(|p| p.1.y).collect(),
                 closed,
                 material: n.n("mat_nr"),
                 ends,
@@ -165,8 +172,9 @@ fn profile(c: &At, warn: &mut Vec<String>) -> Option<(Vec<DVec2>, bool)> {
         return Some((p.collect(), l.closed));
     }
     if round > 0.0 {
-        let half = 2 + 2 * c.n("bevresol").clamp(0, 32) as usize / 2;
-        let half = half.max(2);
+        // Of a band each edge has as many steps as the setting says, of a round one fewer.
+        let fine = c.n("bevresol").clamp(0, 32) as usize;
+        let half = if up != 0.0 { 2 * fine + 2 } else { fine + 2 };
         let mut p = Vec::new();
         for (side, up) in [(0.0, up), (PI, -up)] {
             let n = half + usize::from(up != 0.0);
@@ -180,8 +188,18 @@ fn profile(c: &At, warn: &mut Vec<String>) -> Option<(Vec<DVec2>, bool)> {
     (up > 0.0).then(|| (vec![DVec2::new(0.0, -up), DVec2::new(0.0, up)], false))
 }
 
-/// Sideways, up and ahead at each point of a line, without twisting on the way.
-fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
+/// What is up where a curve begins to go some way.
+fn upward(flat: bool) -> impl Fn(DVec3) -> DVec3 {
+    move |d| match flat || d.z.abs() < 0.95 {
+        true => DVec3::Z,
+        false => DVec3::Y,
+    }
+}
+
+/// Sideways, up and ahead at each point of a line, without twisting on the way but for its tilt.
+/// One that closes is begun at its last point, if `late`. `start` tells what is up where it
+/// begins to go some way.
+fn frames(l: &Line, late: bool, start: impl Fn(DVec3) -> DVec3) -> Vec<DMat3> {
     let n = l.points.len();
     let way = |i: usize| {
         let told = match (l.ends, i) {
@@ -210,15 +228,12 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
         let d = (b - a).normalize_or_zero() + (c - b).normalize_or_zero();
         d.normalize_or((c - a).normalize_or(DVec3::X))
     };
-    // One that closes is begun at its last point.
-    let begin = if l.closed { n - 1 } else { 0 };
+    let late = late && l.closed;
+    let begin = if late { n - 1 } else { 0 };
     let first = way(begin);
-    let up = if flat || first.z.abs() < 0.95 {
-        DVec3::Z
-    } else {
-        DVec3::Y
-    };
-    let mut up = up.reject_from_normalized(first).normalize_or(DVec3::Y);
+    let mut up = start(first)
+        .reject_from_normalized(first)
+        .normalize_or(DVec3::Y);
     let mut before = first;
     let mut frames = Vec::new();
     for i in 0..n {
@@ -234,10 +249,16 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
         let f = frames[0];
         let over = back.dot(f.x_axis).atan2(back.dot(f.y_axis));
         for (i, f) in frames.iter_mut().enumerate() {
-            let turn = glam::DQuat::from_axis_angle(f.z_axis, over * (i + 1) as f64 / n as f64);
+            let turn = glam::DQuat::from_axis_angle(
+                f.z_axis,
+                over * (i + usize::from(late)) as f64 / n as f64,
+            );
             *f = DMat3::from_quat(turn) * *f;
         }
-        frames.rotate_left(1);
+        frames.rotate_left(usize::from(late));
+    }
+    for (f, tilt) in frames.iter_mut().zip(&l.tilt).filter(|(_, t)| **t != 0.0) {
+        *f = DMat3::from_axis_angle(f.z_axis, *tilt) * *f;
     }
     frames
 }
@@ -246,7 +267,7 @@ fn frames(l: &Line, flat: bool) -> Vec<DMat3> {
 fn along(l: &Line, profile: &[DVec2], ring: bool, flat: bool, caps: bool, mesh: &mut Mesh) {
     let n = l.points.len();
     let (start, m) = (mesh.positions.len() as u32, profile.len() as u32);
-    let frames = frames(l, flat);
+    let frames = frames(l, true, upward(flat));
     let mut far = vec![0.0; n + 1];
     for i in 0..n {
         far[i + 1] = far[i] + l.points[i].distance(l.points[(i + 1) % n]);
@@ -356,7 +377,7 @@ fn solid(regions: &[Region], c: &At, material: i64, mesh: &mut Mesh) -> Result<(
 /// sideways, up and ahead there, and whether it closes.
 pub fn path(c: &At) -> Option<(Vec<DVec3>, Vec<DMat3>, bool)> {
     let l = lines(c, &mut Vec::new()).into_iter().next()?;
-    let ways = frames(&l, c.n("flag") & 1 == 0);
+    let ways = frames(&l, true, upward(c.n("flag") & 1 == 0));
     (l.points.len() > 1).then_some((l.points, ways, l.closed))
 }
 
@@ -366,9 +387,85 @@ pub fn thick(c: &At) -> Vec<f64> {
     l.map_or_else(Vec::new, |l| l.thick)
 }
 
+/// Sideways, up and ahead along points, as geometry nodes have it: sideways is level at the start.
+pub fn ways(
+    points: &[DVec3],
+    tilt: Vec<f64>,
+    closed: bool,
+    ends: Option<[DVec3; 2]>,
+) -> Vec<DMat3> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let l = Line {
+        points: points.to_vec(),
+        tilt,
+        closed,
+        ends,
+        ..Line::default()
+    };
+    frames(&l, false, |d| match d.x.abs() + d.y.abs() < 1e-4 {
+        true => d.cross(DVec3::X),
+        false => d.cross(DVec3::new(d.y, -d.x, 0.0)),
+    })
+}
+
+/// The points of a curve as lines for geometry nodes.
+pub fn bare(c: &At) -> Lines {
+    let mut out = Lines::default();
+    let (mut thick, mut material, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
+    let mut tilt = Vec::new();
+    for l in lines(c, &mut Vec::new()) {
+        out.n.push(l.points.len());
+        out.closed.push(l.closed);
+        ahead.extend(l.points.iter().map(|_| V::ZERO));
+        if let Some([a, b]) = l.ends.filter(|_| l.points.len() > 1) {
+            let last = ahead.len() - 1;
+            ahead[out.p.len()] = a.extend(0.0);
+            ahead[last] = b.extend(0.0);
+        }
+        out.p.extend(l.points);
+        thick.extend(l.thick.iter().map(|t| V::splat(*t)));
+        tilt.extend(l.tilt.iter().map(|t| V::splat(*t)));
+        material.push(V::splat(l.material as f64));
+    }
+    let put = |on, v| Attr { on, v, yes: false };
+    if !out.n.is_empty() {
+        out.attrs.insert(RADIUS.into(), put(On::Point, thick));
+        if tilt.iter().any(|t| *t != V::ZERO) {
+            out.attrs.insert(TILT.into(), put(On::Point, tilt));
+        }
+        out.attrs.insert(AHEAD.into(), put(On::Point, ahead));
+        out.attrs.insert(MATERIAL.into(), put(On::Curve, material));
+    }
+    out
+}
+
+/// Lines that come of geometry nodes, with the thickness that a curve has.
+pub fn around(c: &At, of: &Lines) -> Result<Mesh, String> {
+    let (thick, material) = (of.attrs.get(RADIUS), of.attrs.get(MATERIAL));
+    let tilt = of.attrs.get(TILT);
+    let num = |a: Option<&Attr>, i: usize, or: f64| a.and_then(|a| a.v.get(i)).map_or(or, |v| v.x);
+    let all = of.spans().into_iter().enumerate();
+    let all = all.filter(|(_, (a, b))| b - a > 1);
+    let all = all.map(|(i, (a, b))| Line {
+        points: of.p[a..b].to_vec(),
+        thick: (a..b).map(|k| num(thick, k, 1.0)).collect(),
+        tilt: (a..b).map(|k| num(tilt, k, 0.0)).collect(),
+        closed: of.closed[i],
+        material: num(material, i, 0.0) as i64,
+        ends: of.ends((a, b)),
+    });
+    made(c, all.collect(), &mut Vec::new())
+}
+
 pub fn curve(c: &At, warn: &mut Vec<String>) -> Result<Mesh, String> {
-    let flag = c.n("flag");
     let lines = lines(c, warn);
+    made(c, lines, warn)
+}
+
+fn made(c: &At, lines: Vec<Line>, warn: &mut Vec<String>) -> Result<Mesh, String> {
+    let flag = c.n("flag");
     let flat = flag & 1 == 0;
     let filled = flat && flag & 6 != 0;
     let mut mesh = Mesh::default();
@@ -480,7 +577,7 @@ mod tests {
     #[test]
     fn a_circle_of_weights_is_round() {
         // A quarter: three points, the middle one weighing half the root of two.
-        let p = |x, y, w| (DVec3::new(x, y, 0.0), w, 1.0);
+        let p = |x, y, w| (DVec3::new(x, y, 0.0), w, DVec2::X);
         let q = [
             p(1.0, 0.0, 1.0),
             p(1.0, 1.0, 0.5f64.sqrt()),

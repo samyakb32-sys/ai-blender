@@ -12,6 +12,7 @@ mod material;
 mod mesh;
 mod modify;
 mod motion;
+mod nodes;
 mod paint;
 mod pattern;
 mod pose;
@@ -27,6 +28,7 @@ use motion::Curves;
 use paint::Ground;
 use pose::{Rig, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 const EMPTY: i64 = 0;
 const MESH: i64 = 1;
@@ -59,6 +61,9 @@ enum Axes {
     Theirs,
 }
 
+/// Meshes, and where they are.
+type Places = Vec<(usize, DMat4)>;
+
 struct Reader<'a, 'l> {
     file: &'a File,
     stage: Stage<'a>,
@@ -70,6 +75,8 @@ struct Reader<'a, 'l> {
     unit: f64,
     /// Finished meshes by what they are made of.
     meshes: HashMap<(usize, Vec<usize>), Option<Made>>,
+    /// The meshes that go with them as copies, and where they are.
+    with: HashMap<(usize, Vec<usize>), Rc<Places>>,
     bodies: HashMap<usize, Option<Body>>,
     working: Vec<usize>,
     lights: HashMap<usize, usize>,
@@ -125,6 +132,7 @@ pub fn parse(bytes: &[u8], load: Loader) -> Result<Document, String> {
         materials: Materials::new(load),
         unit,
         meshes: HashMap::new(),
+        with: HashMap::new(),
         bodies: HashMap::new(),
         working: Vec::new(),
         lights: HashMap::new(),
@@ -648,7 +656,12 @@ impl<'a> Reader<'a, '_> {
                     .map(|m| self.materials.take(&mut doc, m))
                     .collect();
                 self.doc = doc;
-                let colors = used.iter().any(|m| self.materials.colored.contains(m));
+                // Nodes may bring a material that asks for them.
+                let colors = o
+                    .list("modifiers")
+                    .iter()
+                    .any(|m| m.is("NodesModifierData"))
+                    || used.iter().any(|m| self.materials.colored.contains(m));
                 let mut body = mesh::read(&data, colors)?;
                 let names = data.list("vertex_group_names");
                 let names = if names.is_empty() {
@@ -663,9 +676,20 @@ impl<'a> Reader<'a, '_> {
                 mesh,
                 ..Body::default()
             }),
-            _ => curve::curve(&data, &mut warn).map(|mesh| Body {
-                mesh,
-                ..Body::default()
+            _ => curve::curve(&data, &mut warn).map(|mesh| {
+                let mut body = Body {
+                    mesh,
+                    ..Body::default()
+                };
+                // Only nodes need the line itself.
+                if o.list("modifiers")
+                    .iter()
+                    .any(|m| m.is("NodesModifierData"))
+                {
+                    body.more.lines = curve::bare(&data);
+                    body.curve = Some(false);
+                }
+                body
             }),
         };
         for w in warn {
@@ -680,6 +704,7 @@ impl<'a> Reader<'a, '_> {
             if used.iter().any(|m| self.materials.lost.contains_key(m)) {
                 body.remember();
             }
+            body.slots = slots.iter().map(|s| s.map(|s| s.place())).collect();
             body
         })
     }
@@ -740,9 +765,30 @@ impl<'a> Reader<'a, '_> {
         }
         let key = (data.id(), key);
         if !self.meshes.contains_key(&key) {
-            let made = self.whole(o).and_then(|b| self.finish(o, b, &slots));
+            let mut body = self.whole(o);
+            let with = match &mut body {
+                Some(b) => self.copied(o, b),
+                None => Vec::new(),
+            };
+            let bare = |b: &Body| b.mesh.faces.is_empty() && !with.is_empty();
+            let made = body.filter(|b| !bare(b)).and_then(|b| self.finish(o, b));
             self.bodies.remove(&o.id());
             self.meshes.insert(key.clone(), made);
+            self.with.insert(key.clone(), Rc::new(with));
+        }
+        let with = self.with[&key].clone();
+        for (i, (mesh, m)) in with.iter().enumerate() {
+            self.copies += 1;
+            if self.copies > MOST_COPIES {
+                self.note(
+                    &o.name(),
+                    &format!("has too many copies; {} were left out", with.len() - i),
+                );
+                break;
+            }
+            let at = self.local(*m, Axes::Ours, Axes::Ours);
+            let n = self.node(format!("{}_{}", o.name(), i + 1), Some(node), at);
+            self.doc.nodes[n].mesh = Some(*mesh);
         }
         let Some(made) = self.meshes[&key].clone() else {
             return;
@@ -752,17 +798,84 @@ impl<'a> Reader<'a, '_> {
         self.bend(o, node, &made, set);
     }
 
+    /// Notes where points are if any of the materials goes by it.
+    fn remembers(&mut self, body: &mut Body) {
+        if body.around != [[0.0; 3]; 2] {
+            return;
+        }
+        let mut doc = std::mem::take(&mut self.doc);
+        let (mut lost, mut colored) = (false, false);
+        for m in body.slots.iter().flatten() {
+            let m = self.materials.take(&mut doc, &self.file.at(*m));
+            lost |= self.materials.lost.contains_key(&m);
+            colored |= self.materials.colored.contains(&m);
+        }
+        self.doc = doc;
+        if lost {
+            if !colored {
+                body.mesh.colors.clear();
+            }
+            body.remember();
+        }
+    }
+
+    /// The meshes of the copies that go with a body, each once, and where they all are.
+    fn copied(&mut self, o: &At<'a>, body: &mut Body) -> Vec<(usize, DMat4)> {
+        let more = std::mem::take(&mut body.more);
+        let mut all = Vec::new();
+        more.leaves(DMat4::IDENTITY, 0, &mut |g, m| {
+            if !g.net.faces.is_empty() && all.len() <= MOST_COPIES {
+                all.push((g.clone(), m));
+            }
+        });
+        let mut known: HashMap<*const nodes::geo::Geo, Option<usize>> = HashMap::new();
+        let mut out = Vec::new();
+        for (g, m) in &all {
+            let lean = skewed(m);
+            let old = known.get(&Rc::as_ptr(g)).copied().filter(|_| !lean);
+            let mesh = old.unwrap_or_else(|| {
+                let mut net = g.net.clone();
+                if lean {
+                    // No node can stand like that, so the mesh itself does.
+                    net.turned(m);
+                    if m.determinant() < 0.0 {
+                        net = nodes::solids::flipped(&net, &|_| true);
+                    }
+                }
+                let mut b = Body {
+                    mesh: net.mesh(),
+                    slots: g.materials.clone(),
+                    smooth_by: body.smooth_by,
+                    ..Body::default()
+                };
+                if !net.attrs.contains_key(nodes::geo::COLOR) {
+                    b.mesh.colors.clear();
+                }
+                let made = self.finish(o, b).map(|m| m.mesh);
+                if !lean {
+                    known.insert(Rc::as_ptr(g), made);
+                }
+                made
+            });
+            if let Some(mesh) = mesh {
+                out.push((mesh, if lean { DMat4::IDENTITY } else { *m }));
+            }
+        }
+        out
+    }
+
     /// A finished mesh of the document.
-    fn finish(&mut self, o: &At<'a>, mut body: Body, slots: &[Option<At<'a>>]) -> Option<Made> {
+    fn finish(&mut self, o: &At<'a>, mut body: Body) -> Option<Made> {
         if body.mesh.faces.is_empty() {
             self.note(&o.name(), "has no faces, so there is nothing to see of it");
             return None;
         }
+        self.remembers(&mut body);
         body.shaded();
         let mut doc = std::mem::take(&mut self.doc);
+        let slots = body.slots.iter();
         let of: Vec<Option<usize>> = slots
-            .iter()
-            .map(|s| s.as_ref().map(|m| self.materials.take(&mut doc, m)))
+            .map(|s| s.map(|m| self.materials.take(&mut doc, &self.file.at(m))))
             .collect();
         self.doc = doc;
         let mut mesh = body.mesh;
@@ -773,6 +886,18 @@ impl<'a> Reader<'a, '_> {
             *areas.entry(m).or_default() += area(&mesh, i);
             mesh.faces[i].tag = m.map(|m| m.to_string());
         }
+        // Points whose material has nothing to do with the colours, or has them painted on.
+        let mut plain = Vec::new();
+        if !body.within && !mesh.colors.is_empty() {
+            let m = &self.materials;
+            let keeps = |m2: usize| m.colored.contains(&m2) && !m.lost.contains_key(&m2);
+            for f in &mesh.faces {
+                let own = f.tag.as_ref().and_then(|t| t.parse().ok());
+                if !own.is_some_and(keeps) {
+                    plain.extend(f.indices.iter().copied());
+                }
+            }
+        }
         if areas
             .keys()
             .flatten()
@@ -781,6 +906,12 @@ impl<'a> Reader<'a, '_> {
             self.paint(o, &mut mesh, &mut areas, (body.within, body.around));
         }
         if body.within {
+            mesh.colors.clear();
+        }
+        for p in plain {
+            mesh.colors[p as usize] = [1.0; 3];
+        }
+        if mesh.colors.iter().all(|c| *c == [1.0; 3]) {
             mesh.colors.clear();
         }
         // What there is most of is the material of the whole.
@@ -1490,6 +1621,10 @@ impl modify::Others for Near<'_, '_, '_> {
         self.frame
     }
 
+    fn fps(&self) -> f64 {
+        self.reader.stage.fps
+    }
+
     fn value(&self, m: &At, name: &str, i: usize) -> Option<f64> {
         let path = own_path(m, name);
         self.reader.stage.curves(&self.of).at(&path, i, self.frame)
@@ -1524,6 +1659,9 @@ impl<'a> Near<'_, 'a, '_> {
                 "modifiers that change with time and shapes (shape keys) do not go together here; it is as at the first frame"
                     .into(),
             );
+        }
+        if !body.more.copies.of.is_empty() {
+            return Some("its nodes change with time, but so many copies stand still here".into());
         }
         let (first, last) = (self.reader.stage.first, self.reader.stage.last);
         let n = body.mesh.positions.len();

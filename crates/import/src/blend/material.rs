@@ -39,6 +39,8 @@ struct Picture<'a> {
 pub struct Tree<'a> {
     pub links: HashMap<usize, (At<'a>, At<'a>)>,
     pub nodes: Vec<At<'a>>,
+    /// All that lead to a socket which takes several, in their order.
+    pub many: HashMap<usize, Vec<(At<'a>, At<'a>)>>,
 }
 
 pub type Around<'a> = Vec<(Tree<'a>, At<'a>)>;
@@ -48,14 +50,23 @@ impl<'a> Tree<'a> {
         let link = |l: At<'a>| Some((l.go("tosock")?.id(), (l.go("fromnode")?, l.go("fromsock")?)));
         // Cut through.
         let on = |l: &At| !l.has("flag") || l.n("flag") & 16 == 0;
+        let all: Vec<At> = t.list("links").into_iter().filter(on).collect();
+        let mut several: HashMap<usize, Vec<(i64, _)>> = HashMap::new();
+        for l in &all {
+            if let Some((to, from)) = link(*l) {
+                let order = l.n("multi_input_socket_index");
+                several.entry(to).or_default().push((order, from));
+            }
+        }
+        several.retain(|_, v| v.len() > 1);
+        let many = several.into_iter().map(|(to, mut v)| {
+            v.sort_by_key(|l| -l.0);
+            (to, v.into_iter().map(|l| l.1).collect())
+        });
         Tree {
-            links: t
-                .list("links")
-                .into_iter()
-                .filter(on)
-                .filter_map(link)
-                .collect(),
+            links: all.iter().filter_map(|l| link(*l)).collect(),
             nodes: t.list("nodes"),
+            many: many.collect(),
         }
     }
 

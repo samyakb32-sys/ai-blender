@@ -2,8 +2,12 @@
 //! the tools of this engine.
 
 use super::file::At;
-use super::form;
 use super::mesh::{edge, read_tag, tag, Body, Edge};
+use super::nodes::{
+    self,
+    geo::{Cloud, Geo, Lines, Part},
+};
+use super::{curve, form};
 use engine3d_geometry::modify;
 use engine3d_geometry::{bevel, csg, cut, select, subdivide, Face, Mesh};
 use glam::{DMat4, DQuat, DVec3};
@@ -24,6 +28,8 @@ pub trait Others {
     fn world(&self) -> DMat4;
     /// The moment it is made for.
     fn frame(&self) -> f64;
+    /// Frames of a second.
+    fn fps(&self) -> f64;
     /// A number of a modifier by the name Blender's scripts have for it, if something moves it.
     fn value(&self, m: &At, name: &str, i: usize) -> Option<f64>;
     /// Whether anything moves a number of this modifier.
@@ -44,17 +50,135 @@ pub fn apply(object: &At, body: &mut Body, others: &mut dyn Others) -> Vec<Strin
             continue;
         }
         let name = head.s("name");
-        if let Err(why) = one(&m, body, others) {
+        if let Err(why) = one(object, &m, body, others) {
             left.push(format!("modifier '{name}': {why}"));
         }
-        if body.mesh.faces.is_empty() && body.wires.is_empty() {
+        if body.mesh.faces.is_empty() && body.wires.is_empty() && body.more.is_empty() {
             break;
         }
+    }
+    if let Err(why) = ended(object, body) {
+        left.push(why);
     }
     left
 }
 
-fn one(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String> {
+/// Copies with so few points become one mesh with the rest.
+const FEW: usize = 20_000;
+
+/// Gives lines and points that are left over a thickness, and makes few copies part of the mesh.
+fn ended(object: &At, body: &mut Body) -> Result<(), String> {
+    let mut why = Ok(());
+    if body.curve == Some(true) {
+        let data = object.go("data").ok_or("its curve is missing")?;
+        let tube = curve::around(&data, &body.more.lines)?;
+        let start = body.mesh.positions.len() as u32;
+        body.mesh.colors.clear();
+        body.within = false;
+        body.mesh.positions.extend(tube.positions);
+        body.mesh.faces.extend(tube.faces.into_iter().map(|mut f| {
+            f.indices.iter_mut().for_each(|i| *i += start);
+            f
+        }));
+    } else if body.curve.is_none() && !body.more.lines.p.is_empty() && body.mesh.faces.is_empty() {
+        why = Err("its nodes make lines without a thickness, which cannot be seen".into());
+    }
+    body.more.lines = Lines::default();
+    if body.more.is_empty() {
+        return why;
+    }
+    let small = |g: &Geo| {
+        let mut n = 0;
+        g.leaves(DMat4::IDENTITY, 0, &mut |g, _| n += g.main(Part::Net));
+        n <= FEW
+    };
+    let mut g = Geo::of_body(body);
+    if !g.copies.of.is_empty() && small(&g) {
+        g = g.real_seen(nodes::MOST).unwrap_or(g);
+        g.lines = Lines::default();
+    }
+    if !g.cloud.p.is_empty() {
+        let balls = g.balls();
+        g.copies.add(&balls);
+        g.cloud = Cloud::default();
+        if small(&g) {
+            g = g.real_seen(nodes::MOST).unwrap_or(g);
+        }
+    }
+    take(body, g).and(why)
+}
+
+/// The body as nodes left it.
+fn take(body: &mut Body, g: Geo) -> Result<(), String> {
+    let same = g.net.p.len() == body.mesh.positions.len();
+    let lost = !same && !body.shapes.is_empty();
+    if lost {
+        body.shapes.clear();
+        body.shape_names.clear();
+    }
+    let made = g.net.mesh();
+    let colored = g.net.attrs.contains_key(nodes::geo::COLOR);
+    if colored {
+        body.within = false;
+    }
+    let as_was = same
+        && made.faces.len() == body.mesh.faces.len()
+        && made
+            .faces
+            .iter()
+            .zip(&body.mesh.faces)
+            .all(|f| f.0.indices == f.1.indices);
+    if !as_was {
+        body.creases.clear();
+        body.bevels.clear();
+        body.sharp.clear();
+        if !body.groups.is_empty() {
+            let n = g.net.p.len();
+            body.weights = vec![Vec::new(); n];
+            for (i, name) in body.groups.iter().enumerate() {
+                let Some(a) = g.net.attrs.get(name).filter(|a| a.v.len() == n) else {
+                    continue;
+                };
+                for (w, v) in body.weights.iter_mut().zip(&a.v) {
+                    if v.x > 0.0 {
+                        w.push((i as u32, v.x));
+                    }
+                }
+            }
+        }
+        if body.weights.iter().all(Vec::is_empty) {
+            body.weights.clear();
+        }
+        // What was noted of places says nothing about points that are new.
+        if body.within {
+            body.within = false;
+            body.around = Default::default();
+        }
+    }
+    body.mesh = made;
+    if !body.within && !colored {
+        body.mesh.colors.clear();
+    }
+    body.wires = g.net.wires;
+    body.slots = g.materials;
+    body.more = Geo {
+        lines: g.lines,
+        cloud: g.cloud,
+        copies: g.copies,
+        ..Geo::default()
+    };
+    match lost {
+        true => Err("the shapes (shape keys) cannot go through it and were left out".into()),
+        false => Ok(()),
+    }
+}
+
+fn one<'a>(
+    object: &At<'a>,
+    m: &At<'a>,
+    body: &mut Body,
+    others: &mut dyn Others,
+) -> Result<(), String> {
     match m.kind() {
         "SubsurfModifierData" => subsurf(m, body),
         "MirrorModifierData" => mirror(m, body, others),
@@ -97,7 +221,7 @@ fn one(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String> {
             let made = form::mask(m, body)?;
             made_new(body, made)
         }
-        "NodesModifierData" => nodes(m, body),
+        "NodesModifierData" => by_nodes(object, m, body, others),
         // These say how it is shaded or moves, and are read elsewhere or change no shape.
         "ArmatureModifierData" | "EdgeSplitModifierData" | "WeightedNormalModifierData"
         | "CollisionModifierData" | "SurfaceModifierData" | "UVProjectModifierData"
@@ -146,7 +270,7 @@ fn made_new(body: &mut Body, made: Mesh) -> Result<(), String> {
 }
 
 /// For each point the nearest of others.
-fn nearest(old: &[[f64; 3]], new: &[[f64; 3]]) -> Vec<usize> {
+pub fn nearest(old: &[[f64; 3]], new: &[[f64; 3]]) -> Vec<usize> {
     let (mut lo, mut hi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
     for p in old {
         (lo, hi) = (lo.min(DVec3::from_array(*p)), hi.max(DVec3::from_array(*p)));
@@ -890,7 +1014,12 @@ fn boolean(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), Strin
 }
 
 /// Groups of nodes. The one that comes with Blender for smooth shading up to an angle is known.
-fn nodes(m: &At, body: &mut Body) -> Result<(), String> {
+fn by_nodes<'a>(
+    object: &At<'a>,
+    m: &At<'a>,
+    body: &mut Body,
+    others: &mut dyn Others,
+) -> Result<(), String> {
     let name = m.go("node_group").map(|g| g.name()).unwrap_or_default();
     if name.contains("Smooth by Angle") || name.contains("Auto Smooth") {
         let set = m.sub("settings").and_then(|s| s.go("properties"));
@@ -909,5 +1038,16 @@ fn nodes(m: &At, body: &mut Body) -> Result<(), String> {
         body.smooth_by = Some(angle.to_degrees().clamp(0.0, 180.0));
         return Ok(());
     }
-    Err(format!("the geometry nodes '{name}' are not known here and were left out; apply it in Blender first, or make it with mesh.formula"))
+    if body.curve == Some(false) {
+        // The nodes get the line and not what the curve makes of it.
+        body.mesh = Mesh::default();
+        body.curve = Some(true);
+    }
+    let (made, notes) = nodes::run(object, m, Geo::of_body(body), others)
+        .map_err(|e| format!("the geometry nodes '{name}' were left out: {e}"))?;
+    take(body, made)?;
+    match notes.is_empty() {
+        true => Ok(()),
+        false => Err(notes.into_iter().collect::<Vec<_>>().join("; ")),
+    }
 }

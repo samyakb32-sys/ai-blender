@@ -17,7 +17,7 @@ fn stir(mut a: u32, mut b: u32, mut c: u32) -> u32 {
     c
 }
 
-fn hash(k: &[u32]) -> u32 {
+pub fn hash(k: &[u32]) -> u32 {
     let start = 0xdead_beef_u32
         .wrapping_add((k.len() as u32) << 2)
         .wrapping_add(13);
@@ -49,6 +49,11 @@ pub fn random(k: &[f64]) -> f64 {
         *b = (*v as f32).to_bits();
     }
     f64::from(hash(&bits[..k.len()])) / f64::from(MOST)
+}
+
+/// The same from up to four whole numbers.
+pub fn random_whole(k: &[u32]) -> f64 {
+    f64::from(hash(k)) / f64::from(MOST)
 }
 
 /// Several numbers from several (Jarzynski and Olano 2020).

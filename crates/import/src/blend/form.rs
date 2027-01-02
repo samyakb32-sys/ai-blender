@@ -3,6 +3,7 @@
 use super::file::At;
 use super::mesh::Body;
 use super::modify::Others;
+use super::nodes;
 use engine3d_geometry::bvh::{Bvh, Tri};
 use engine3d_geometry::{modify, Mesh};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -656,6 +657,12 @@ pub fn alive(object: &At, others: &dyn Others) -> bool {
             | "HookModifierData" => "object",
             "ShrinkwrapModifierData" => "target",
             "DisplaceModifierData" => "",
+            "NodesModifierData" => {
+                return on
+                    && (nodes::goes_on(m)
+                        || others.changes(m)
+                        || nodes::things(m).iter().any(|o| others.moves(o)))
+            }
             _ => return false,
         };
         on && (others.changes(m) || !by.is_empty() && m.go(by).is_some_and(|o| others.moves(&o)))
