@@ -136,6 +136,54 @@ impl Pixels {
         c
     }
 
+    /// As it is stored. `beyond`: 1 its rim, 3 again, others nothing.
+    pub fn bare(&self, uv: DVec2, beyond: i64, sharp: bool) -> [f64; 4] {
+        if !matches!(beyond, 1 | 3) && (uv.min_element() < 0.0 || uv.max_element() > 1.0) {
+            return [0.0; 4];
+        }
+        let side = |k: i64, n: usize| -> Option<usize> {
+            let n = n as i64;
+            let k = match beyond {
+                1 => k.clamp(0, n - 1),
+                3 => k.rem_euclid(n),
+                _ => k,
+            };
+            (k >= 0 && k < n).then_some(k as usize)
+        };
+        let get = |x: i64, y: i64| match (side(x, self.wide), side(y, self.high)) {
+            (Some(x), Some(y)) => self.all[(self.high - 1 - y) * self.wide + x].map(f64::from),
+            _ => [0.0; 4],
+        };
+        let q = uv * DVec2::new(self.wide as f64, self.high as f64);
+        if sharp {
+            return get(q.x.floor() as i64, q.y.floor() as i64);
+        }
+        let q = q - 0.5;
+        let (low, mut f) = (q.floor(), q - q.floor());
+        let (x, y) = (low.x as i64, low.y as i64);
+        // Up to its last row and column Blender keeps to the one before.
+        if beyond == 1 {
+            f.x *= f64::from(x + 2 != self.wide as i64);
+            f.y *= f64::from(y + 2 != self.high as i64);
+        }
+        let share = [
+            (1.0 - f.x) * (1.0 - f.y),
+            f.x * (1.0 - f.y),
+            (1.0 - f.x) * f.y,
+            f.x * f.y,
+        ];
+        let of = [get(x, y), get(x + 1, y), get(x, y + 1), get(x + 1, y + 1)];
+        // What is not solid adds no colour.
+        let solid: f64 = (0..4).map(|k| share[k] * of[k][3]).sum();
+        let mut sum = [0.0, 0.0, 0.0, solid];
+        if solid > 0.0 {
+            for (k, s) in sum.iter_mut().enumerate().take(3) {
+                *s = (0..4).map(|i| share[i] * of[i][3] * of[i][k]).sum::<f64>() / solid;
+            }
+        }
+        sum
+    }
+
     fn stored(&self, uv: DVec2, beyond: i64, sharp: bool) -> [f64; 4] {
         if beyond == 2 && (uv.min_element() < 0.0 || uv.max_element() > 1.0) {
             return [0.0; 4];

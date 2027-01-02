@@ -148,6 +148,7 @@ pub struct Materials<'a, 'l> {
     painted: usize,
     done: BTreeSet<usize>,
     pixels: HashMap<usize, Option<Arc<Pixels>>>,
+    bare: HashMap<usize, Option<Arc<Pixels>>>,
 }
 
 struct Reader<'a> {
@@ -761,7 +762,7 @@ pub fn heat(kelvin: f64) -> [f64; 3] {
     [red, green, blue].map(|c| image::from_srgb(c.clamp(0.0, 1.0)))
 }
 
-fn ramp(band: &At, x: f64) -> [f64; 4] {
+pub fn ramp(band: &At, x: f64) -> [f64; 4] {
     let n = band.n("tot").clamp(1, 32) as usize;
     let Some(first) = band.sub("data") else {
         return [0.5; 4];
@@ -823,7 +824,19 @@ impl<'a, 'l> Materials<'a, 'l> {
             painted: 0,
             done: BTreeSet::new(),
             pixels: HashMap::new(),
+            bare: HashMap::new(),
         }
+    }
+
+    /// The colours of a picture, as they are stored.
+    pub fn stored(&mut self, doc: &mut Document, i: &At) -> Option<Arc<Pixels>> {
+        if let Some(p) = self.bare.get(&i.id()) {
+            return p.clone();
+        }
+        let png = self.bytes(doc, i);
+        let made = png.and_then(|b| Pixels::new(&b, true, 2)).map(Arc::new);
+        self.bare.insert(i.id(), made.clone());
+        made
     }
 
     /// The number of a material in the document.

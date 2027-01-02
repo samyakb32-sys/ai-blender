@@ -354,6 +354,46 @@ pub fn placed(
     Ok((out, -mid))
 }
 
+/// A font for letters that are set one by one. Everything is measured in the height of the font
+/// from its lowest to its highest point.
+pub struct Letters<'a> {
+    face: Face<'a>,
+    high: f64,
+}
+
+impl<'a> Letters<'a> {
+    pub fn new(font: &'a [u8]) -> Result<Self, TextError> {
+        let face = Face::parse(font, 0).map_err(|e| TextError::BadFont(e.to_string()))?;
+        let all = face.global_bounding_box();
+        let high = f64::from(i32::from(all.y_max) - i32::from(all.y_min));
+        if high <= 0.0 {
+            return Err(TextError::BadFont("its letters have no height".into()));
+        }
+        Ok(Self { face, high })
+    }
+
+    /// How far its letters reach over the line they stand on, and below it.
+    pub fn reach(&self) -> (f64, f64) {
+        let of = |v: i16| f64::from(v) / self.high;
+        (of(self.face.ascender()), of(-self.face.descender()))
+    }
+
+    /// The outlines of a letter and how far the next one is, if the font has it.
+    pub fn letter(&self, c: char, steps: u32) -> Option<(Vec<Vec<DVec2>>, f64)> {
+        let id = self.face.glyph_index(c)?;
+        let mut o = Outline {
+            lines: Vec::new(),
+            steps,
+        };
+        self.face.outline_glyph(id, &mut o);
+        let lines = o.lines.into_iter();
+        let lines = lines.map(|l| tidy(l.into_iter().map(|p| p / self.high).collect()));
+        let next = self.face.glyph_hor_advance(id).unwrap_or(0);
+        let lines = lines.filter(|l| l.len() > 2).collect();
+        Some((lines, f64::from(next) / self.high))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

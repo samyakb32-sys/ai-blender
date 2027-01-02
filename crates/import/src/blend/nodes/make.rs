@@ -98,7 +98,7 @@ impl<'a> Maker<'a, '_> {
         }
     }
 
-    fn chosen_of(&mut self, n: &Node<'a>, c: &Ctx) -> Vec<bool> {
+    pub(super) fn chosen_of(&mut self, n: &Node<'a>, c: &Ctx) -> Vec<bool> {
         let v = match input(&n.at, "Selection") {
             Some(_) => self.get(n, "Selection", c),
             None => Rc::new(vec![V::ONE]),
@@ -472,7 +472,9 @@ impl<'a> Maker<'a, '_> {
             "Transform" => {
                 let mut g = (*self.get_shape(n, first)).clone();
                 if input(&n.at, "Mode").is_some() && self.choice(n, "Mode", "mode") == 1 {
-                    self.note("moving by a matrix is not known here");
+                    let none = self.ctx(&Rc::default(), Part::Cloud, On::Point);
+                    let m = self.matrices(n, "Transform", &none);
+                    g.turned(&m.first().copied().unwrap_or_default());
                     return Some(vec![("", g)]);
                 }
                 let none = Ctx {
@@ -1664,6 +1666,11 @@ impl<'a> Maker<'a, '_> {
                     out.copies.of[i].1 = if yes(at(&own, i)) { was * m } else { m * was };
                 }
                 out
+            }
+            "StringToCurves" => return Some(self.written(n)),
+            "SetInstanceTransform" => {
+                let g = self.get_shape(n, first);
+                self.put_by_matrix(n, &g)
             }
             "InstancesToPoints" => {
                 let g = self.get_shape(n, first);

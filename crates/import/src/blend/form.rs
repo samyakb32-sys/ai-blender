@@ -4,6 +4,7 @@ use super::file::At;
 use super::mesh::Body;
 use super::modify::Others;
 use super::nodes;
+use super::old::Old;
 use engine3d_geometry::bvh::{Bvh, Tri};
 use engine3d_geometry::{modify, Mesh};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -206,35 +207,67 @@ pub fn cast(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> 
 }
 
 /// Out along the normal or an axis, as far as it is told. Pictures are not read.
-pub fn displace(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> {
-    if m.go("texture").is_some() {
-        return Err(
-            "the texture it follows is not read and it was left out; mesh.displace does this here, or apply it in Blender first"
-                .into(),
-        );
-    }
+pub fn displace(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String> {
+    let tex = followed(m, body, others);
     let part = share(m, "defgrp_name", m.n("flag") & 1 != 0, body);
-    let far =
-        num(m, others, "strength", "strength") * (1.0 - num(m, others, "midlevel", "mid_level"));
+    let (far, mid) = (
+        num(m, others, "strength", "strength"),
+        num(m, others, "midlevel", "mid_level"),
+    );
     let axis = m.n("direction");
     let n = normals_of(&body.mesh);
-    let way = |i: usize| match axis {
-        0..=2 => {
-            let a = DVec3::AXES[axis as usize];
-            // The world's axis, if it says so.
-            match m.n("space") {
-                1 => others.world().inverse().transform_vector3(a),
-                _ => a,
-            }
+    // The world's axes, if it says so.
+    let turned = match m.n("space") {
+        1 => others.world().inverse(),
+        _ => DMat4::IDENTITY,
+    };
+    let way = |i: usize| {
+        let v = tex.as_ref().map_or((1.0, DVec3::ONE), |t| t.0[i]);
+        match axis {
+            0..=2 => turned.transform_vector3(DVec3::AXES[axis as usize]) * (v.0 - mid),
+            3 | 5 => n[i] * (v.0 - mid),
+            _ => turned.transform_vector3(v.1 - mid),
         }
-        3 | 5 => n[i],
-        _ => DVec3::ZERO,
     };
     for i in 0..body.mesh.positions.len() {
         let w = far * part.as_ref().map_or(1.0, |w| w[i]);
         body.mesh.positions[i] = (at(body.mesh.positions[i]) + way(i) * w).to_array();
     }
-    Ok(())
+    said(tex.and_then(|t| t.1))
+}
+
+/// What a modifier's texture gives at each point, if it follows one.
+fn followed(m: &At, body: &Body, others: &mut dyn Others) -> Option<(Vec<(f64, DVec3)>, Said)> {
+    let t = m.go("texture")?;
+    let t = Old::new(t, |i| others.pixels(i));
+    let p = body.mesh.positions.iter().map(|p| at(*p));
+    let to = match m.n("texmapping") {
+        1 => others.world(),
+        2 => m
+            .go("map_object")
+            .map_or(DMat4::IDENTITY, |o| others.seen(&o).inverse()),
+        3 => {
+            let mut uv = vec![None; body.mesh.positions.len()];
+            for f in &body.mesh.faces {
+                for (i, c) in f.indices.iter().zip(&f.uvs) {
+                    let [u, v] = c.map(f64::from);
+                    let to = DVec3::new(u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0);
+                    uv[*i as usize].get_or_insert(to);
+                }
+            }
+            let v = uv.into_iter().map(|p| t.at(p.unwrap_or_default()));
+            return Some((v.collect(), t.note()));
+        }
+        _ => DMat4::IDENTITY,
+    };
+    let v = p.map(|p| t.at(to.transform_point3(p))).collect();
+    Some((v, t.note()))
+}
+
+type Said = Option<&'static str>;
+
+fn said(note: Said) -> Result<(), String> {
+    note.map_or(Ok(()), |n| Err(n.into()))
 }
 
 /// What four points in a row count for a spot `t` of the way from the second to the third.
@@ -577,10 +610,8 @@ pub fn mask(m: &At, body: &mut Body) -> Result<Mesh, String> {
 }
 
 /// Ripples that run out from a place as time goes on.
-pub fn wave(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> {
-    if m.go("texture").is_some() {
-        return Err("the texture it follows is not read and it was left out".into());
-    }
+pub fn wave(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String> {
+    let tex = followed(m, body, others);
     let flag = m.n("flag");
     let on = |bit: i64| flag & (1 << bit) != 0;
     let of = |own: &str, name: &str| num(m, others, own, name);
@@ -629,6 +660,7 @@ pub fn wave(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> 
         }
         let mut up = high * ((-(a * narrow).powi(2)).exp() - least);
         up *= part.as_ref().map_or(1.0, |w| w[i]);
+        up *= tex.as_ref().map_or(1.0, |t| t.0[i].0);
         if reach > 0.0 {
             up *= (1.0 - dx.hypot(dy) / reach).max(0.0);
         }
@@ -641,7 +673,7 @@ pub fn wave(m: &At, body: &mut Body, others: &dyn Others) -> Result<(), String> 
             false => p[2] += up,
         }
     }
-    Ok(())
+    said(tex.and_then(|t| t.1))
 }
 
 /// Whether what a thing's modifiers do to its points may be another at another time.

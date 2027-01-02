@@ -7,11 +7,15 @@ use super::nodes::{
     self,
     geo::{Cloud, Geo, Lines, Part},
 };
+use super::pattern::Pixels;
+use super::skin::{self, Thick};
 use super::{curve, form};
+use engine3d_geometry::grid::{self, Look};
 use engine3d_geometry::modify;
 use engine3d_geometry::{bevel, csg, cut, select, subdivide, Face, Mesh};
-use glam::{DMat4, DQuat, DVec3};
+use glam::{DMat4, DQuat, DVec2, DVec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Most faces that rounding off may lead to; it takes fewer rounds before it goes over.
 const MOST_FACES: usize = 600_000;
@@ -24,6 +28,8 @@ pub trait Others {
     fn body(&mut self, of: &At) -> Option<Body>;
     /// From the space of `of` to that of the thing that is changed.
     fn seen(&self, of: &At) -> DMat4;
+    /// The colours of a picture as they are stored.
+    fn pixels(&mut self, image: &At) -> Option<Arc<Pixels>>;
     /// From the space of the thing that is changed to the world.
     fn world(&self) -> DMat4;
     /// The moment it is made for.
@@ -209,6 +215,8 @@ fn one<'a>(
             made_new(body, made)
         }
         "ScrewModifierData" => screw(m, body, others),
+        "RemeshModifierData" => remesh(m, body),
+        "SkinModifierData" => skin(m, body),
         "SimpleDeformModifierData" => form::simple(m, body, others),
         "CastModifierData" => form::cast(m, body, others),
         "DisplaceModifierData" => form::displace(m, body, others),
@@ -243,10 +251,67 @@ fn one<'a>(
     }
 }
 
+fn remesh(m: &At, body: &mut Body) -> Result<(), String> {
+    let flag = m.n("flag");
+    let small = (flag & 1 != 0).then(|| m.f("threshold"));
+    let squares = |look| {
+        let depth = m.n("depth").clamp(1, 12) as u32;
+        grid::squares(&body.mesh, look, depth, m.f("scale"), small)
+    };
+    let voxel = m.n("mode") == 3;
+    let made = match m.n("mode") {
+        0 => squares(Look::Blocks),
+        1 => squares(Look::Smooth),
+        2 => squares(Look::Sharp),
+        _ => grid::voxels(&body.mesh, m.f("voxel_size")),
+    };
+    let mut made = made.map_err(|why| format!("no new squares were made: {why}"))?;
+    let tag = tag(0, flag & 2 != 0);
+    made.faces
+        .iter_mut()
+        .for_each(|f| f.tag = Some(tag.clone()));
+    made_new(body, made)?;
+    match voxel && m.f("adaptivity") > 0.0 {
+        true => Err("where it is flat there are as many squares as elsewhere".into()),
+        false => Ok(()),
+    }
+}
+
+fn skin(m: &At, body: &mut Body) -> Result<(), String> {
+    let mut edges: BTreeSet<Edge> = body.wires.iter().copied().collect();
+    edges.extend(select::all_edges(&body.mesh));
+    let edges: Vec<Edge> = edges.into_iter().collect();
+    let at = |p: &[f64; 3]| DVec3::from_array(*p);
+    let p: Vec<DVec3> = body.mesh.positions.iter().map(at).collect();
+    let plain = Thick {
+        size: DVec2::splat(0.25),
+        root: false,
+    };
+    body.thick.resize(p.len(), plain);
+    let soft = m.f("branch_smoothing").clamp(0.0, 1.0);
+    let (points, faces) = skin::tubes(&p, &edges, &body.thick, soft);
+    let tag = tag(0, m.n("flag") & 1 != 0);
+    let face = |indices| Face {
+        indices,
+        uvs: Vec::new(),
+        tag: Some(tag.clone()),
+    };
+    let made = Mesh {
+        positions: points.iter().map(|p| p.to_array()).collect(),
+        faces: faces.into_iter().map(face).collect(),
+        ..Mesh::default()
+    };
+    made_new(body, made)
+}
+
 /// Takes a mesh with other points: weights go over from the nearest old point, shapes are lost.
 fn made_new(body: &mut Body, made: Mesh) -> Result<(), String> {
     let same = made.positions.len() == body.mesh.positions.len()
         && made.faces.len() == body.mesh.faces.len();
+    if !same && !body.thick.is_empty() {
+        let from = nearest(&body.mesh.positions, &made.positions);
+        body.thick = from.iter().map(|i| body.thick[*i]).collect();
+    }
     if !same && !body.weights.is_empty() {
         let from = nearest(&body.mesh.positions, &made.positions);
         body.weights = from.iter().map(|i| body.weights[*i].clone()).collect();
@@ -680,6 +745,13 @@ fn mirror(m: &At, body: &mut Body, others: &mut dyn Others) -> Result<(), String
                 .collect::<Vec<_>>()
         };
         let (creases, sharp) = (both(&body.creases), both(&body.sharp));
+        let lines = body.wires.iter().map(|(a, b)| edge(map(*a), map(*b)));
+        let lines: BTreeSet<Edge> = lines.chain(body.wires.iter().copied()).collect();
+        body.wires = lines.into_iter().collect();
+        if !body.thick.is_empty() {
+            let more: Vec<_> = new.iter().map(|i| body.thick[*i]).collect();
+            body.thick.extend(more);
+        }
         body.creases.extend(creases);
         body.sharp.extend(sharp);
         let more: Vec<_> = body

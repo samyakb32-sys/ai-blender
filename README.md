@@ -3282,11 +3282,14 @@ all inside.
   shapes; rigs with weights; parents, copies of collections; lights, cameras and packed pictures or
   those beside the file.
 - Modifiers are worked out here: Mirror, Array, Solidify, Bevel, Subdivision, Boolean, Screw,
-  Wireframe, Decimate (collapse), Smooth, Triangulate, Weld, Mask, Armature, and those that move points: Simple Deform (bend, twist,
-  taper, stretch), Lattice, Curve, Hook, Shrinkwrap, Cast, Displace (without a texture) and Wave, with their limits, vertex groups and
+  Wireframe, Decimate (collapse), Smooth, Triangulate, Weld, Mask, Remesh, Skin, Armature, and those that move points: Simple Deform (bend, twist,
+  taper, stretch), Lattice, Curve, Hook, Shrinkwrap, Cast, Displace and Wave, also steered by textures, with their limits, vertex groups and
   falloffs. These also go on in time: a wave that runs, a bend with keys, a hook or a cage that is carried about
   (`examples/bent.jsonl`). One that is not known is left out and named in `warnings`.
-  Not read: textures that steer Displace or Wave, hooks on bones, cages with shape keys of their own; Shrinkwrap's
+  The textures of these are the old kinds: pictures, clouds, marble, wood, Voronoi, Musgrave, blends and so on. Patterns made of
+  noise are as large and as strong as in Blender, but have their hills elsewhere. Remesh closes open shapes first and keeps all
+  squares (no adaptivity); where many branches of a Skin meet, its faces can be cut otherwise (`examples/relics.jsonl`).
+  Not read: hooks on bones, cages with shape keys of their own; Shrinkwrap's
   "Target Normal Project" goes to the nearest spot instead; movement in time does not go together with shape keys.
 
 ![The same file in Blender and here: a waving flag, a vase in a cage, a train on a curve, a star laid onto a ball, a leaning plant](docs/images/bent.jpg)
@@ -3302,23 +3305,26 @@ all inside.
 ![Bricks, boards, marble, glaze, rust and a planet made of nodes alone, in Blender and here](docs/images/weave.jpg)
 *`examples/weave.jsonl`: `weave.blend`, which holds no picture at all, rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below)*
 
-- Geometry Nodes are worked out here as well, some 180 of the 223 kinds of node of Blender 4.0 and 210 of the 364 of 5.3: points spread over faces and copies on them (of objects,
+- Geometry Nodes are worked out here as well, some 190 of the 223 kinds of node of Blender 4.0 and 240 of the 364 of 5.3: points spread over faces and copies on them (of objects,
   collections or what the nodes made), boxes, balls, grids and curves, curves into tubes, extruding, dividing, booleans,
-  moving, turning, attributes and fields with their maths, noise and ramps, groups, repeat zones and "for each" zones, inputs set on the
+  text and its letters, moving, turning, matrices, attributes and fields with their maths, noise and ramps, groups, repeat zones and "for each" zones, inputs set on the
   modifier, and the scene time, so that what it turns goes on turning. Copies stay copies: a forest is one tree and its places.
-  172 small node trees are compared with Blender 4.0.2 and 184 with 5.3.1: areas, volumes and points are the same but for five
+  199 small node trees are compared with Blender 4.0.2 and 252 with 5.3.1: areas, volumes and points are the same but for five
   that go by an order the file doesn't keep, or cut a line at other points. Points spread by chance are as dense as in Blender, but stand
-  elsewhere. Not read: simulation zones (they stay at their start), pictures within the nodes, text, matrices, lists, volumes, hair.
+  elsewhere. Not read: simulation zones (they stay at their start), pictures within the nodes, lists, volumes, hair; text in a box doesn't shrink to its height.
   What is not known is named in `warnings`.
 
 ![A hill with trees, stones, a fence, winding stairs and a windmill, all made by nodes, in Blender and here](docs/images/garden.jpg)
 *`examples/garden.jsonl`: `garden.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below). The trees stand elsewhere, as they are spread by chance*
 
+![A bare tree, an ape of blocks, a dented stone and a golden sign on sand, in Blender and here](docs/images/relics.jpg)
+*`examples/relics.jsonl`: `relics.blend` rendered by Blender 5.3.1 with Cycles (above) and here with `quality: "high"` (below): a tree of the Skin modifier, an ape of Remesh's blocks, a ground and a stone displaced by textures, and words written by nodes. The stone's dents lie elsewhere, and the letters have another font*
+
 - Movement: keys of objects, bones, shapes, colours, lights and cameras with their easing, Copy, Track To and
   Follow Path constraints, at the speed of the file. Only what the objects play now is read.
 - `notes` has the settings for a picture as Blender would show it: light from all around, exposure
   and tone mapping. In a picture they belong to the render here, not to the scene.
-- Not read, with a warning: geometry nodes, hair and particles, NURBS
+- Not read, with a warning: hair and particles, NURBS
   surfaces, metaballs, grease pencil, drivers, inverse kinematics (bake it in Blender first; a still pose is right), linked files, physics.
 - Tested with files that Blender 4.0.2 and 5.3.1 wrote (other versions are read, but not tested): corners, areas, bones and cameras at several
   frames are where Blender's own evaluation has them. Letters have another font, in the same place

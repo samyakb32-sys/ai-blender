@@ -9,12 +9,15 @@ pub mod geo;
 mod lines;
 mod make;
 pub mod solids;
+mod turns;
+mod words;
 
 use super::file::{At, Place};
 use super::material::Tree;
 use super::modify::Others;
 use geo::{of3, Attr, Geo, On, Part, V};
 use glam::{DQuat, DVec3, EulerRot};
+pub use solids::hull;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -597,35 +600,6 @@ impl<'a> Maker<'a, '_> {
 
     fn get_thing(&mut self, n: &Node<'a>, name: &str) -> Option<At<'a>> {
         self.thing(&input(&n.at, name)?, &n.sc)
-    }
-
-    fn text(&mut self, n: &Node<'a>, name: &str) -> String {
-        let Some(sock) = input(&n.at, name) else {
-            return String::new();
-        };
-        match self.source(&sock, &n.sc) {
-            Source::Plain(s) => s
-                .go("default_value")
-                .map_or_else(String::new, |v| v.s("value")),
-            Source::Param(name, _) => match self.param(&name) {
-                Some(p) => p
-                    .sub("data")
-                    .map_or_else(String::new, |d| d.text("pointer")),
-                None => self
-                    .declared(&name)
-                    .map_or_else(String::new, |d| d.s("value")),
-            },
-            Source::Made(n, _) => match &*n.at.s("idname") {
-                "FunctionNodeInputString" => {
-                    let s = n.at.go("storage");
-                    s.map_or_else(String::new, |s| s.text("string"))
-                }
-                _ => {
-                    self.unknown(&n);
-                    String::new()
-                }
-            },
-        }
     }
 
     fn menu(&mut self, sock: &At<'a>, sc: &Rc<Scope<'a>>) -> i64 {

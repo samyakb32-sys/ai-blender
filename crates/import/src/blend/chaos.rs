@@ -156,9 +156,13 @@ pub struct Layers {
 }
 
 pub fn layers(p: &[f64; 4], n: usize, l: &Layers) -> f64 {
+    layers_by(l, |k| wavy(&p.map(|v| v * k), n))
+}
+
+/// The same of any noise, which is told how much finer it should be.
+pub fn layers_by(l: &Layers, at: impl Fn(f64) -> f64) -> f64 {
     let whole = l.detail.floor();
     let rest = l.detail - whole;
-    let at = |k: f64| wavy(&p.map(|v| v * k), n);
     let (mut fine, mut loud) = (1.0, 1.0);
     let rounds = whole as usize;
     match l.kind {

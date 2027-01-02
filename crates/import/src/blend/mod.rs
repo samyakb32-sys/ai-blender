@@ -13,9 +13,11 @@ mod mesh;
 mod modify;
 mod motion;
 mod nodes;
+mod old;
 mod paint;
 mod pattern;
 mod pose;
+mod skin;
 
 use crate::document::*;
 use crate::gltf::Loader;
@@ -26,9 +28,11 @@ use material::Materials;
 use mesh::Body;
 use motion::Curves;
 use paint::Ground;
+use pattern::Pixels;
 use pose::{Rig, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const EMPTY: i64 = 0;
 const MESH: i64 = 1;
@@ -1610,6 +1614,12 @@ impl modify::Others for Near<'_, '_, '_> {
         let s = &self.reader.stage;
         let of = self.reader.file.again(of);
         s.world(&self.of, self.frame).inverse() * s.world(&of, self.frame)
+    }
+
+    fn pixels(&mut self, image: &At) -> Option<Arc<Pixels>> {
+        let image = self.reader.file.again(image);
+        let r = &mut self.reader;
+        r.materials.stored(&mut r.doc, &image)
     }
 
     fn world(&self) -> DMat4 {

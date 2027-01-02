@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 struct Seen {
     faces: usize,
     area: f64,
+    volume: f64,
     points: Vec<DVec3>,
 }
 
@@ -66,6 +67,7 @@ fn seen(doc: &Document, t: f64) -> BTreeMap<String, (DMat4, Option<Seen>)> {
             let mut s = Seen {
                 faces: 0,
                 area: 0.0,
+                volume: 0.0,
                 points: Vec::new(),
             };
             for p in &doc.meshes[m].primitives {
@@ -109,6 +111,7 @@ fn seen(doc: &Document, t: f64) -> BTreeMap<String, (DMat4, Option<Seen>)> {
                     let c = |k: usize| at[f.indices[k] as usize] - at[f.indices[0] as usize];
                     let sum: DVec3 = (1..f.indices.len() - 1).map(|k| c(k).cross(c(k + 1))).sum();
                     s.area += sum.length() / 2.0;
+                    s.volume += at[f.indices[0] as usize].dot(sum) / 6.0;
                 }
                 s.points.extend(at);
             }
@@ -154,6 +157,21 @@ fn compare(path: &str) -> (Document, Vec<String>) {
                 say("is missing".into());
                 continue;
             };
+            // Noise of our own: as high as Blender's and as uneven.
+            if let (Some(high), Some(rough), Some(s)) =
+                (t["high"].as_f64(), t["rough"].as_f64(), mesh)
+            {
+                let n = s.points.len() as f64;
+                let mean = s.points.iter().map(|p| p.y).sum::<f64>() / n;
+                let wide = s.points.iter().map(|p| (p.y - mean).powi(2)).sum::<f64>();
+                let wide = (wide / n).sqrt();
+                if (mean - high).abs() > 0.15 * rough || (wide / rough - 1.0).abs() > 0.1 {
+                    say(format!(
+                        "is {mean:.3} high and {wide:.3} uneven, not {high:.3} and {rough:.3}"
+                    ));
+                }
+                continue;
+            }
             let m4: Vec<f64> = (0..16)
                 .map(|i| t["m"][i / 4][i % 4].as_f64().unwrap())
                 .collect();
@@ -200,9 +218,24 @@ fn compare(path: &str) -> (Document, Vec<String>) {
                     let near = s.points.iter().map(|q| q.distance(p));
                     near.fold(f64::MAX, f64::min)
                 };
-                let worst = all.map(far).fold(0.0, f64::max);
-                if worst > 2e-3 {
+                let all: Vec<DVec3> = all.collect();
+                let worst = all.into_iter().map(far).fold(0.0, f64::max);
+                // Where parts overlap or an opening was closed, and where a rounded fork is cut into
+                // other faces, a point may be elsewhere within its square.
+                let (near, much) = match &name[..] {
+                    "re_bothVOXEL" | "re_apeVOXEL" | "re_apeSMOOTH" => (0.11, 0.04),
+                    "skin_tree" => (0.04, 0.02),
+                    "re_ballSHARP" => (0.005, 0.02),
+                    _ => (2e-3, 0.02),
+                };
+                if worst > near {
                     say(format!("has a point {worst:.4} away from Blender's"));
+                }
+                // As much inside, whichever way its faces are cut.
+                if let Some(v) = t["volume"].as_f64() {
+                    if (s.volume - v).abs() > v * much {
+                        say(format!("has {:.4} inside not {v:.4}", s.volume));
+                    }
                 }
             }
             let area = t["area"].as_f64().unwrap();
@@ -302,9 +335,19 @@ fn modifiers_that_move_points_are_right() {
         let (doc, off) = compare(&data(&format!("{name}.blend")));
         assert!(off.is_empty(), "{name}: {off:#?}");
         // Curves and cages are only for others.
-        let other = |w: &&String| !w.starts_with("'way");
+        let other = |w: &&String| !w.starts_with("'way") && !w.starts_with("'noisy");
         let left: Vec<_> = doc.warnings.iter().filter(other).collect();
         assert!(left.is_empty(), "{name}: {left:?}");
+    }
+}
+
+/// Skins round lines, and new skins of even squares round shapes.
+#[test]
+fn new_skins_are_right() {
+    for name in ["skin4", "skin5"] {
+        let (doc, off) = compare(&data(&format!("{name}.blend")));
+        assert!(off.is_empty(), "{name}: {off:#?}");
+        assert!(doc.warnings.is_empty(), "{name}: {:?}", doc.warnings);
     }
 }
 

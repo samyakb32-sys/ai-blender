@@ -444,6 +444,96 @@ def own_band(t): t.end(t.g)
 @start(bent(extrude=.2, bevel_depth=0))
 @case
 def own_strip(t): t.end(t.g)
+import os
+FONT = bpy.data.fonts.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../geometry/fonts/DejaVuSans-Bold.ttf')); FONT.pack()
+def words(name, s, **k):
+    def f(t):
+        # The letters as they are, on a plate.
+        more = {a: b for a, b in k.items() if V[0] >= 5 or a not in ('Align X', 'Align Y', 'Pivot Point')}
+        how = {} if V[0] >= 5 else {{'Align X':'align_x', 'Align Y':'align_y', 'Pivot Point':'pivot_mode'}[a]: b.upper().replace(' ', '_') for a, b in k.items() if a in ('Align X', 'Align Y', 'Pivot Point')}
+        n = t.n('StringToCurves', how, String=s(t) if callable(s) else s, **more)
+        if V[0] >= 5: n.inputs['Font'].default_value = FONT
+        else: n.font = FONT
+        t.end(t.n('FillCurve', Curve=n))
+    f.__name__ = 'words_' + name; case(f)
+words('plain', 'Hi, gO 8%')
+words('rows', 'To\nlong', Size=.5)
+words('wide', 'a b\nc', **{'Character Spacing':1.5, 'Word Spacing':2., 'Line Spacing':1.5})
+words('wider', 'ab', **{'Character Spacing':3.})
+words('boxed', 'one two three four', **{'Text Box Width':2.})
+for a in ('Left', 'Center', 'Right', 'Justify', 'Flush'):
+    words('x_' + a, 'one two three\nfour', **{'Align X':a, 'Text Box Width':2.5})
+for a in ('Top', 'Middle', 'Bottom', 'Bottom Baseline'): words('y_' + a.replace(' ', '_'), 'one\ntwo', **{'Align Y':a})
+words('middle', 'one\ntwo', **{'Align X':'Center'})
+if V[0] < 5: NUM = lambda t, v, **k: t.n('ValueToString', Value=v, **k)
+else: NUM = lambda t, v, **k: t.n('ValueToString', Value=v, **k)
+def joined(t, *s):
+    n = t.n('StringJoin', Delimiter='-')
+    for q in s: t.t.links.new(q.outputs[0] if hasattr(q, 'outputs') else q, n.inputs['Strings'])
+    return n
+def said(t, s):
+    n = t.n('InputString'); n.string = s; return n
+words('number', lambda t: joined(t, said(t, 'a'), NUM(t, 3.14159, Decimals=2), NUM(t, 7.6)))
+words('cut', lambda t: t.n('SliceString', String=t.n('ReplaceString', String='one two one', Find='one', Replace='x'), Position=1, Length=5))
+@case
+def words_long(t): up(t, t.n('StringLength', String='seven77').outputs[0])
+@case
+def words_same(t):
+    n = t.n('Compare', {'data_type':'STRING', 'operation':'EQUAL'}); so = [s for s in n.inputs if s.type == 'STRING']; so[0].default_value = so[1].default_value = 'ab'
+    up(t, t.n('Switch', {'input_type':'FLOAT'}, Switch=n, true=.7, false=.2))
+@case
+def words_line(t):
+    n = t.n('StringToCurves', String='ab\ncd')
+    if V[0] >= 5: n.inputs['Font'].default_value = FONT
+    else: n.font = FONT
+    t.end(t.n('FillCurve', Curve=t.n('TranslateInstances', Instances=n, Translation=t.n('CombineXYZ', Z=n.outputs['Line']))))
+def pivoted(name):
+    def f(t):
+        k = {} if V[0] >= 5 else {'pivot_mode': name.upper().replace(' ', '_')}
+        n = t.n('StringToCurves', k, String='gT', **({'Pivot Point':name} if V[0] >= 5 else {}))
+        if V[0] >= 5: n.inputs['Font'].default_value = FONT
+        else: n.font = FONT
+        t.end(t.n('FillCurve', Curve=t.n('ScaleInstances', Instances=n, Scale=(.5,.5,.5), Center=n.outputs['Pivot Point'])))
+    f.__name__ = 'pivot_' + name.replace(' ', '_'); case(f)
+for a in ('Midpoint', 'Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'): pivoted(a)
+if V[0] >= 5:
+    words('form', lambda t: t.n('FormatString', Format='a{}b'))
+    def form(s, *v):
+        def f(t):
+            n = t.n('FormatString', Format=s)
+            for k, x in enumerate(v): n.format_items.new({float:'FLOAT', int:'INT', str:'STRING'}[type(x)], 'v%d' % k); n.inputs[k+1].default_value = x
+            return n
+        return f
+    for k, a in enumerate((('{} {}', 7, 'ab'), ('{}', 2.5), ('{}', 3.), ('{:.2f}', 2.), ('{:04}', 42), ('{v1}{v0}', 1, 2), ('{1}{0}', 1, 2), ('{{{}}}', 1), ('{:6.1f}|', 2.), ('{:>4}|{:<4}|', 'a', 'b'), ('{}{}', 1), ('{:x}', 255), ('{} {', 1), ('{}', .1), ('{}', 123456.789))): words('form%d' % k, form(*a))
+    words('upper', lambda t: t.n('SetStringCase', {}, String='Ab', Case='Uppercase'))
+    words('lower', lambda t: t.n('SetStringCase', {}, String='Ab', Case='Lowercase'))
+    words('turned', lambda t: t.n('ReverseString', String='Abc'))
+    words('trimmed', lambda t: t.n('TrimString', String='  ab '))
+    words('whole', lambda t: t.n('ValueToString', {'data_type':'INT'}, Value=29, Base=16, Padding=4))
+    for k, (kind, which, i) in enumerate((('FindInString', 0, dict(String='abcabc', Search='c')), ('FindInString', 1, dict(String='abcabc', Search='c')), ('FindInString', 0, dict(String='abcabc', Search='c', Mode='From End')), ('FindInString', 0, dict(String='abc', Search='x')),
+        ('MatchString', 0, dict(String='abc', Operation='Contains', Key='b')), ('MatchString', 0, dict(String='abc', Operation='Ends With', Key='b')), ('MatchString', 0, dict(String='abc', Operation='Starts With', Key='a')), ('StringToValue', 0, dict(String=' 12.5x')), ('StringToValue', 1, dict(String=' 12.5x')))):
+        def f(t, kind=kind, which=which, i=i): up(t, t.n(kind, **i).outputs[which])
+        f.__name__ = 'told_%d' % k; case(f)
+    M4 = lambda t: t.n('CombineTransform', Translation=(.5,0,1), Rotation=(.3,.4,.5), Scale=(1,2,.5))
+    def moved(name, g):
+        def f(t): t.end(t.n('SetPosition', Geometry=t.g, Position=g(t)))
+        f.__name__ = 'matrix_' + name; case(f)
+    P = lambda t: t.n('InputPosition')
+    moved('point', lambda t: t.n('TransformPoint', Vector=P(t), Transform=M4(t)))
+    moved('way', lambda t: t.n('TransformDirection', Direction=P(t), Transform=M4(t)))
+    moved('back', lambda t: t.n('TransformPoint', Vector=P(t), Transform=t.n('InvertMatrix', Matrix=M4(t))))
+    moved('two', lambda t: t.n('TransformPoint', Vector=P(t), Transform=t.n('MatrixMultiply', i0=M4(t), i1=t.n('CombineTransform', Translation=(1,2,3), Rotation=(1,0,0)))))
+    moved('over', lambda t: t.n('TransformPoint', Vector=P(t), Transform=t.n('TransposeMatrix', Matrix=M4(t))))
+    moved('far', lambda t: t.n('ProjectPoint', Vector=P(t), Transform=t.n('CombineMatrix', **{'Column 1 Row 4':.2, 'Column 2 Row 1':.5})))
+    moved('apart', lambda t: t.n('SeparateTransform', Transform=M4(t)).outputs['Scale'])
+    moved('turned', lambda t: t.n('TransformPoint', Vector=P(t), Transform=t.n('SeparateTransform', Transform=M4(t)).outputs['Rotation']))
+    moved('big', lambda t: t.n('CombineXYZ', X=t.n('SeparateXYZ', i0=P(t)).outputs[0], Y=t.n('SeparateXYZ', i0=P(t)).outputs[1], Z=t.n('MatrixDeterminant', Matrix=M4(t))))
+    @case
+    def matrix_copies(t):
+        g = t.n('InstanceOnPoints', Points=t.g, Instance=t.n('MeshCube', Size=(.1,.1,.1)))
+        t.end(t.n('SetInstanceTransform', Instances=g, Transform=t.n('MatrixMultiply', i0=M4(t), i1=t.n('InstanceTransform'))))
+    @case
+    def matrix_whole(t): t.end(t.n('Transform', Geometry=t.g, Mode='Matrix', Transform=M4(t)))
 @case
 def materials(t):
     a = t.n('SetMaterial', Geometry=t.g, Material=mat('red', (1,0,0)))

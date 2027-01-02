@@ -2,8 +2,9 @@
 
 use super::file::{At, Place};
 use super::nodes::geo::Geo;
+use super::skin::Thick;
 use engine3d_geometry::{Face, Mesh, AUTO_SMOOTH_DEG};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Edge = (u32, u32);
@@ -41,6 +42,8 @@ pub struct Body {
     pub bevels: BTreeMap<Edge, f64>,
     /// Edges of no face: an outline that is still to be turned into something.
     pub wires: Vec<Edge>,
+    /// How thick each point is for a skin round the lines. Empty: none has been given one.
+    pub thick: Vec<Thick>,
     /// Set by a modifier: everything shaded smooth up to so many degrees.
     pub smooth_by: Option<f64>,
     /// The colours are where the points were, 0 to 1 within the box around them all.
@@ -261,6 +264,7 @@ pub fn read(m: &At, colors: bool) -> Result<Body, String> {
     }
     read_edges(m, &mut body);
     read_weights(m, &mut body);
+    read_thick(m, &mut body);
     read_shapes(m, &mut body);
     Ok(body)
 }
@@ -362,6 +366,18 @@ fn pairs(m: &At, n: usize) -> Vec<Edge> {
     let v = l.map(|l| l.numbers("data", "int")).unwrap_or_default();
     let two = |e: &[f64]| edge(e[0] as u32, e[1] as u32);
     v.chunks_exact(2).take(n).map(two).collect()
+}
+
+fn read_thick(m: &At, body: &mut Body) {
+    let nv = body.mesh.positions.len();
+    let all = old(m, "vdata", 36, "", "MVertSkin", nv);
+    let of = |t: &At| Thick {
+        size: DVec2::from_slice(&t.v::<3>("radius")[..2]),
+        root: t.n("flag") & 1 != 0,
+    };
+    if all.len() == nv {
+        body.thick = all.iter().map(of).collect();
+    }
 }
 
 fn read_weights(m: &At, body: &mut Body) {

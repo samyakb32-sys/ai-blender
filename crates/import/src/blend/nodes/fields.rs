@@ -279,6 +279,12 @@ impl<'a> Maker<'a, '_> {
         if let Some(v) = self.told_by(n, &kind, &name, c) {
             return v;
         }
+        if let Some(v) = self.by_words(n, &kind, &name) {
+            return v;
+        }
+        if let Some(v) = self.by_matrix(n, &kind, &name, c) {
+            return v;
+        }
         if let Some(v) = self.reckoned(n, &kind, &name, out, c) {
             return v;
         }

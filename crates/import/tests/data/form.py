@@ -102,6 +102,41 @@ md('hook_goes','HOOK',setup=lambda o,m: walks(o,m,hang)); md('lat_goes','LATTICE
 o,m=md('goes','LATTICE',setup=cage); o.keyframe_insert('location',frame=1); o.location.y+=.7; o.keyframe_insert('location',frame=12); o.modifiers.new('s','SUBSURF').render_levels=1; o.modifiers['s'].levels=1
 # only what belongs to a group
 md('mask','MASK',vertex_group='half',threshold=.6); md('maski','MASK',vertex_group='half',threshold=.6,invert_vertex_group=True)
+# out along textures: those without noise come out the same
+def tex(k,**a):
+    t=bpy.data.textures.new('t',k)
+    for x,y in a.items(): setattr(t,x,y)
+    return t
+def image(float_,alpha):
+    im=bpy.data.images.new('i',5,4,alpha=True,float_buffer=float_); P=[]
+    for y in range(4):
+        for x in range(5): P+=[.2*x,.25*y,.1+.03*x*y,1-alpha*.15*x]
+    im.pixels=P; im.pack(); return im
+NEW=bpy.app.version[0]>4 # older ones treat the rim of a picture a little differently
+PIC=image(False,0); THIN=image(False,1)
+def pic(im=PIC,**a): t=tex('IMAGE',**a); t.image=im; return t
+def ramped():
+    t=tex('BLEND',use_color_ramp=True,contrast=1.3); r=t.color_ramp; r.elements[0].color=(.2,.4,.9,.3); r.elements[1].color=(1,.5,0,1); r.elements.new(.4).color=(0,.1,.3,1); return t
+def out_(n,t,**k): k={**dict(strength=.4,mid_level=.3),**k}; md('tex_'+n,'DISPLACE',texture=t,**k)
+for p in ('LINEAR','QUADRATIC','EASING','DIAGONAL','SPHERICAL','QUADRATIC_SPHERE','RADIAL'): out_(p,tex('BLEND',progression=p,use_flip_axis='VERTICAL' if p in('QUADRATIC','RADIAL') else 'HORIZONTAL'))
+for d in (0,1,3,6,10): out_('magic%d'%d,tex('MAGIC',noise_depth=d,turbulence=3+d*.5),direction='RGB_TO_XYZ')
+for w,k in (('SIN','BANDS'),('SAW','RINGS'),('TRI','BANDS'),('TRI','RINGS')): out_('wood'+w+k,tex('WOOD',wood_type=k,noise_basis_2=w),direction='X')
+for w,k in (('SIN','SOFT'),('SIN','SHARP'),('TRI','SHARPER')): out_('marble'+w+k,tex('MARBLE',marble_type=k,noise_basis_2=w,turbulence=0),vertex_group='half')
+out_('pic',pic()); out_('pic_uv',pic(),texture_coords='UV'); out_('pic_sharp',pic(use_interpolation=False),texture_coords='UV'); out_('pic_rgb',pic(contrast=1.5,intensity=.8,factor_red=.5,saturation=.5),direction='RGB_TO_XYZ')
+out_('pic_thin',pic(THIN)); out_('pic_thin2',pic(THIN,use_alpha=False)); out_('pic_turn',pic(use_flip_axis=True,repeat_x=2,repeat_y=3))
+if NEW: out_('pic_mir',pic(repeat_x=3,repeat_y=2,use_mirror_x=True,use_mirror_y=True))
+for e in ('EXTEND','CLIP') if NEW else (): out_('pic_'+e,pic(extension=e,crop_min_x=.1,crop_max_y=.8),texture_coords='OBJECT',setup=lambda o,m: setattr(m,'texture_coords_object',new('pic_'+o.name,None,near(o,(.3,.2,.1)),(.2,.3,.4),(.5,.5,.5))))
+out_('ramp',ramped()); out_('ramp_rgb',ramped(),direction='RGB_TO_XYZ'); out_('held',tex('BLEND',contrast=3,use_clamp=True)); out_('loud',tex('BLEND',contrast=3,intensity=.7))
+o,m=md('tex_world','DISPLACE',texture=tex('BLEND'),direction='RGB_TO_XYZ',space='GLOBAL',texture_coords='GLOBAL',strength=.02); o.rotation_euler=(.4,.5,.6)
+md('tex_wave','WAVE',texture=tex('BLEND'),**W); md('tex_waveo','WAVE',texture=pic(),texture_coords='UV',use_normal=True,**W)
+BIG=None
+# and those with noise are as high and as wide
+for n,t in [('clouds',tex('CLOUDS',noise_scale=.3)),('clouds0',tex('CLOUDS',noise_scale=.3,noise_depth=0,noise_basis='IMPROVED_PERLIN')),('hard',tex('CLOUDS',noise_scale=.3,noise_type='HARD_NOISE',noise_depth=4)),('wood',tex('WOOD',wood_type='RINGNOISE',noise_scale=.3)),('marble',tex('MARBLE',noise_scale=.3)),('stucci',tex('STUCCI',noise_scale=.3)),('noise',tex('NOISE')),('dist',tex('DISTORTED_NOISE',noise_scale=.3)),
+  *[('v_'+m,tex('VORONOI',noise_scale=.3,distance_metric=m)) for m in ('DISTANCE','DISTANCE_SQUARED','MANHATTAN','CHEBYCHEV','MINKOVSKY_HALF','MINKOVSKY_FOUR','MINKOVSKY')],('v_all',tex('VORONOI',noise_scale=.3,weight_1=-.5,weight_2=1,weight_3=.4,weight_4=.2,noise_intensity=1.5)),
+  *[('b_'+b,tex('CLOUDS',noise_scale=.3,noise_basis=b,noise_depth=0)) for b in ('ORIGINAL_PERLIN','VORONOI_F1','VORONOI_F2','VORONOI_F3','VORONOI_F4','VORONOI_F2_F1','VORONOI_CRACKLE','CELL_NOISE')],
+  *[('m_'+m,tex('MUSGRAVE',noise_scale=.3,musgrave_type=m,octaves=3.5,dimension_max=.8,gain=1.5,offset=.8)) for m in ('MULTIFRACTAL','RIDGED_MULTIFRACTAL','HYBRID_MULTIFRACTAL','FBM','HETERO_TERRAIN')]]:
+    o,m=md('noisy_'+n,'DISPLACE',f='primitive_grid_add',k2=dict(x_subdivisions=1 if BIG else 79,y_subdivisions=1 if BIG else 79,size=36),texture=t,direction='Z',mid_level=0)
+    BIG=BIG or o.data; o.data=BIG
 c=bpy.data.cameras.new('cam'); co=link(bpy.data.objects.new('cam',c)); co.location=(14,-30,14); co.rotation_euler=(1.2,0,0); sc.camera=co
 bpy.ops.wm.save_as_mainfile(filepath=out,compress=True)
 # what Blender itself makes of it
@@ -119,6 +154,8 @@ def truth(frame):
                 w=[i.matrix_world@v.co for v in me.vertices]
                 x['min']=[min(p[k] for p in w) for k in range(3)]; x['max']=[max(p[k] for p in w) for k in range(3)]
                 x['verts']=len(w); x['faces']=len(me.polygons); me.calc_loop_triangles(); T=[[w[k] for k in t.vertices] for t in me.loop_triangles]; x['area']=sum((b-a).cross(c-a).length/2 for a,b,c in T)
+                if n.startswith('noisy'):
+                    z=[p[2] for p in w]; a=sum(z)/len(z); r[n]={'high':a,'rough':(sum((v-a)**2 for v in z)/len(z))**.5}; ob.to_mesh_clear(); continue
                 x['pts']=[c for p in w for c in p]; x['mean']=[sum(p[k] for p in w)/len(w) for k in range(3)]
             ob.to_mesh_clear()
         r[n]=x
