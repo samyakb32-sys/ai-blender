@@ -3557,12 +3557,14 @@ Tests: `crates/runtime/tests/step_files.rs`.
 - A `drawing` is a step like any other: add it, cut with it, round its edges, drill it, save it as STEP. An outline inside another
   is a hole, one inside the hole solid again. The drawing's zero stays on `at`, so its layers fit each other.
 - Lines and arcs that only meet at their ends are joined, gaps up to a thousandth of the drawing closed (said in the warnings),
-  lines drawn twice taken once. Lines, arcs, circles, polylines with bulges, ellipses, splines and blocks in blocks are read.
-- Without `layers`, hidden layers and dashed or centre lines are left out; texts, sizes and hatches always. The notes count them.
+  lines drawn twice taken once. Lines, arcs, circles, polylines with bulges, ellipses, splines and blocks in blocks are read,
+  from text and binary files.
+- Without `layers`, hidden layers and dashed or centre lines are left out; texts and sizes always. The notes count them.
+- Filled areas (hatches, solids) are left out where outlines are drawn; where there are none, their borders are taken, and a note says so.
 - The unit comes from the file (`unit` overrules it); if it names none, millimetres are taken and a note says so.
 
-Checked with 19 drawings of known area, written by ezdxf (releases 12 to 2018) or by our own DXF export: area within 0.05 % with `segments` 360 (the usual 48 corners make a circle 0.3 % smaller). Not tried:
-files saved by AutoCAD or other programs themselves. Not read: binary DXF and DWG, filled areas without an outline, things that stand
+Checked with 29 drawings of known area, written by ezdxf (releases 12 to 2018, text and binary) or by our own DXF export: area within 0.05 % with `segments` 360 (the usual 48 corners make a circle 0.3 % smaller). Not tried:
+files saved by AutoCAD or other programs themselves. Not read: DWG, and things that stand
 on edge. Where three lines meet in a point, which belong together is a guess (warned).
 Tests: `crates/runtime/tests/dxf_files.rs` and `crates/import/src/dxf.rs`.
 

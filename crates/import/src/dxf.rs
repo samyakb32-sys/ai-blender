@@ -120,6 +120,103 @@ struct File<'a> {
     things: Vec<Thing<'a>>,
 }
 
+const BINARY: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+
+/// A binary DXF as the text it stands for.
+fn unpacked(bytes: &[u8]) -> Result<String, String> {
+    fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+        let (own, more) = (rest.split_at_checked(n)).ok_or("the binary DXF breaks off")?;
+        *rest = more;
+        Ok(own)
+    }
+    fn array<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], String> {
+        let mut out = [0; N];
+        out.copy_from_slice(take(rest, N)?);
+        Ok(out)
+    }
+    let mut rest = bytes;
+    // It starts with code 0, in one byte up to release 12 and in two since.
+    let wide = rest.get(1) == Some(&0);
+    let mut out = String::with_capacity(bytes.len() * 2);
+    while !rest.is_empty() {
+        let code = if wide {
+            i16::from_le_bytes(array(&mut rest)?)
+        } else {
+            match take(&mut rest, 1)?[0] {
+                255 => i16::from_le_bytes(array(&mut rest)?),
+                c => i16::from(c),
+            }
+        };
+        let value = match code {
+            10..=59 | 110..=149 | 210..=239 | 460..=469 | 1010..=1059 => {
+                f64::from_le_bytes(array(&mut rest)?).to_string()
+            }
+            60..=79 | 170..=179 | 270..=289 | 370..=389 | 400..=409 | 1060..=1070 => {
+                i16::from_le_bytes(array(&mut rest)?).to_string()
+            }
+            90..=99 | 420..=429 | 440..=459 | 1071 => {
+                i32::from_le_bytes(array(&mut rest)?).to_string()
+            }
+            160..=169 => i64::from_le_bytes(array(&mut rest)?).to_string(),
+            290..=299 => take(&mut rest, 1)?[0].to_string(),
+            310..=319 | 1004 => {
+                let n = take(&mut rest, 1)?[0];
+                take(&mut rest, usize::from(n))?;
+                continue;
+            }
+            0..=9
+            | 100..=109
+            | 300..=309
+            | 320..=369
+            | 390..=399
+            | 410..=419
+            | 430..=439
+            | 470..=481
+            | 999..=1009 => {
+                let n = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+                let own = take(&mut rest, n)?;
+                rest = rest.get(1..).unwrap_or_default();
+                letters(own).replace(['\r', '\n'], " ")
+            }
+            _ => {
+                return Err(format!(
+                    "the binary DXF holds a value of unknown kind ({code})"
+                ))
+            }
+        };
+        out.push_str(&format!("{code}\n{value}\n"));
+    }
+    Ok(out)
+}
+
+/// Text as UTF-8, or as older programs in the west wrote it.
+fn letters(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(t) => t.to_owned(),
+        Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+    }
+}
+
+/// Letters written as `\U+00C4`.
+fn spelled(text: String) -> String {
+    let mut parts = text.split("\\U+");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for p in parts {
+        let c = p.get(..4).and_then(|h| u32::from_str_radix(h, 16).ok());
+        match c.and_then(char::from_u32).filter(|c| !c.is_control()) {
+            Some(c) => {
+                out.push(c);
+                out.push_str(&p[4..]);
+            }
+            None => {
+                out.push_str("\\U+");
+                out.push_str(p);
+            }
+        }
+    }
+    out
+}
+
 fn read_file(text: &str) -> Result<File<'_>, String> {
     let mut all: Vec<Thing> = Vec::new();
     let mut lines = text.lines();
@@ -412,6 +509,8 @@ struct Walk<'a> {
     file: &'a File<'a>,
     want: Want<'a>,
     shapes: Vec<(Shape, DAffine2)>,
+    /// The borders of filled areas, each of some pieces.
+    fills: Vec<(Vec<Shape>, DAffine2)>,
     /// What is not taken, and how many.
     left: BTreeMap<&'static str, usize>,
     /// Layers with something on them.
@@ -514,12 +613,31 @@ impl Walk<'_> {
                         continue;
                     }
                 },
+                "HATCH" | "SOLID" | "TRACE" => {
+                    // Counted in any case: most only fill what has an outline.
+                    self.leave("filled areas");
+                    if let Some(s) = t.side().filter(|_| self.shown(t, layer)) {
+                        let borders = match t.name {
+                            "HATCH" => hatched(t),
+                            _ => {
+                                let of = [10, 11, 13, 12].map(|c| (t.point(c), 0.0));
+                                vec![vec![Shape::Poly(of.to_vec(), true)]]
+                            }
+                        };
+                        let count: usize = self.fills.iter().map(|f| f.0.len()).sum();
+                        if count + borders.len() > MOST_PIECES {
+                            return Err(format!("it holds more than {MOST_PIECES} lines"));
+                        }
+                        (self.fills).extend(borders.into_iter().map(|b| (b, at * s)));
+                    }
+                    continue;
+                }
                 name => {
                     self.leave(match name {
                         "TEXT" | "MTEXT" | "ATTDEF" => "texts",
                         "DIMENSION" | "ARC_DIMENSION" | "LEADER" | "MULTILEADER" | "MLEADER"
                         | "TOLERANCE" => "sizes and notes",
-                        "HATCH" | "SOLID" | "TRACE" | "WIPEOUT" => "filled areas",
+                        "WIPEOUT" => "filled areas",
                         "POINT" | "VIEWPORT" | "XLINE" | "RAY" => continue,
                         "3DSOLID" | "BODY" | "REGION" | "SURFACE" | "3DFACE" | "MESH"
                         | "POLYLINE" => "3D bodies and faces",
@@ -590,15 +708,107 @@ fn light(t: &Thing) -> Vec<(DVec2, f64)> {
     out
 }
 
+/// The borders of a hatch, each of one or more pieces.
+fn hatched(t: &Thing) -> Vec<Vec<Shape>> {
+    let mut out: Vec<Vec<Shape>> = Vec::new();
+    let from = t.of.iter().position(|v| v.0 == 91).unwrap_or(t.of.len());
+    let mut of = t.of[from..].iter().copied().peekable();
+    while let Some((code, value)) = of.next() {
+        match code {
+            75 => break,
+            92 => {}
+            _ => continue,
+        }
+        let kind = value.parse::<i64>().unwrap_or(0);
+        let mut shapes = Vec::new();
+        if kind & 2 != 0 {
+            let mut own = Thing::default();
+            while let Some(v) = of.next_if(|v| !matches!(v.0, 75 | 92 | 97)) {
+                own.of.push(v);
+            }
+            shapes.push(Shape::Poly(light(&own), true));
+        } else {
+            // Each piece begins with its kind.
+            while let Some(v) = of.next_if(|v| matches!(v.0, 72 | 93)) {
+                if v.0 == 93 {
+                    continue;
+                }
+                let mut own = Thing {
+                    name: v.1,
+                    of: Vec::new(),
+                };
+                let curve = v.1 == "4";
+                while let Some(v) = of.next_if(|v| {
+                    let ends = matches!(v.0, 72 | 75 | 92) || (v.0 == 97 && !curve);
+                    // After a curve 97 may count points it goes through, or what it came from.
+                    !ends && v.0 != 330
+                }) {
+                    own.of.push(v);
+                }
+                shapes.extend(edge(&own));
+            }
+        }
+        // Borders of texts are no areas.
+        if kind & 8 == 0 && !shapes.is_empty() {
+            out.push(shapes);
+        }
+    }
+    out
+}
+
+/// A piece of a hatch's border; the name is its kind.
+fn edge(t: &Thing) -> Option<Shape> {
+    let round = |x: DVec2, ratio: f64| {
+        let back = t.num(73, 1.0) == 0.0;
+        // Angles as seen from the middle, not along the curve.
+        let along = |deg: f64| {
+            let a = deg.to_radians();
+            let p = (a.sin() / ratio).atan2(a.cos());
+            p + ((a - p) / TAU).round() * TAU
+        };
+        let (a, z) = (along(t.num(50, 0.0)), along(t.num(51, 360.0)));
+        let mut turn = (z - a).rem_euclid(TAU);
+        if turn < 1e-9 || TAU - turn < 1e-9 {
+            turn = TAU;
+        }
+        let from = if back { -a - turn } else { a };
+        let whole = x.length() > 0.0 && ratio > 0.0;
+        whole.then(|| Shape::Round(t.point(10), x, x.perp() * ratio, from, turn))
+    };
+    match t.name {
+        "1" => Some(Shape::Poly(
+            vec![(t.point(10), 0.0), (t.point(11), 0.0)],
+            false,
+        )),
+        "2" => round(DVec2::X * t.num(40, 0.0), 1.0),
+        "3" => round(t.point(11), t.num(40, 1.0)),
+        "4" => {
+            // As a curve of its own says it.
+            let of = t.of.iter().filter_map(|(c, v)| match c {
+                94 => Some((71, *v)),
+                42 => Some((41, *v)),
+                10 | 20 | 11 | 21 | 40 => Some((*c, *v)),
+                _ => None,
+            });
+            let own = Thing {
+                name: "SPLINE",
+                of: of.collect(),
+            };
+            Spline::of(&own).map(Shape::Spline)
+        }
+        _ => None,
+    }
+}
+
 /// The closed outlines of a drawing.
 pub fn read(bytes: &[u8], want: Want) -> Result<Outlines, String> {
-    if bytes.starts_with(b"AutoCAD Binary DXF") {
-        return Err("it is a binary DXF; save it as text (ASCII) DXF".into());
-    }
     if bytes.starts_with(b"AC10") {
         return Err("it is a DWG file; save it as DXF".into());
     }
-    let text = String::from_utf8_lossy(bytes);
+    let text = spelled(match bytes.strip_prefix(BINARY) {
+        Some(rest) => unpacked(rest)?,
+        None => letters(bytes),
+    });
     let file = read_file(text.trim_start_matches('\u{feff}'))?;
     let mut notes = Vec::new();
     let known = match file.unit {
@@ -622,6 +832,7 @@ pub fn read(bytes: &[u8], want: Want) -> Result<Outlines, String> {
         file: &file,
         want,
         shapes: Vec::new(),
+        fills: Vec::new(),
         left: BTreeMap::new(),
         seen: BTreeSet::new(),
         visits: 0,
@@ -647,18 +858,21 @@ pub fn read(bytes: &[u8], want: Want) -> Result<Outlines, String> {
         off: f64::INFINITY,
     };
     let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
-    for p in walk.shapes.iter().flat_map(|(s, at)| s.line(at, rough)) {
+    let fills = (walk.fills.iter()).flat_map(|(f, at)| f.iter().map(move |s| (s, at)));
+    let drawn = walk.shapes.iter().map(|(s, at)| (s, at));
+    for p in drawn.chain(fills).flat_map(|(s, at)| s.line(at, rough)) {
         (lo, hi) = (lo.min(p), hi.max(p));
     }
     let size = (hi - lo).length();
-    let left = |notes: &mut Vec<String>| {
+    let left = |walk: &Walk, notes: &mut Vec<String>| {
         if !walk.left.is_empty() {
             let of: Vec<String> = walk.left.iter().map(|(k, n)| format!("{n} {k}")).collect();
             notes.push(format!("left out: {}", of.join(", ")));
         }
     };
-    if walk.shapes.is_empty() || !size.is_finite() || size <= 0.0 {
-        left(&mut notes);
+    let none = walk.shapes.is_empty() && walk.fills.is_empty();
+    if none || !size.is_finite() || size <= 0.0 {
+        left(&walk, &mut notes);
         let why = notes.last().map(|n| format!(" ({n})")).unwrap_or_default();
         return Err(format!("it holds no lines to make an outline of{why}"));
     }
@@ -666,21 +880,39 @@ pub fn read(bytes: &[u8], want: Want) -> Result<Outlines, String> {
         turn,
         off: size * 2e-4,
     };
-    let mut pieces: Vec<Vec<DVec2>> = Vec::new();
     let mut total = 0;
-    for (s, at) in &walk.shapes {
+    let mut straight = |s: &Shape, at: &DAffine2| {
         let mut l = s.line(at, fine);
         l.dedup();
         total += l.len();
         if total > MOST_POINTS {
             return Err(format!("it has more than {MOST_POINTS} points"));
         }
-        if l.len() > 1 && l.iter().all(|p| p.is_finite()) {
-            pieces.push(l);
+        let good = l.len() > 1 && l.iter().all(|p| p.is_finite());
+        Ok(good.then_some(l))
+    };
+    let mut pieces: Vec<Vec<DVec2>> = Vec::new();
+    for (s, at) in &walk.shapes {
+        pieces.extend(straight(s, at)?);
+    }
+    let near = size * 1e-7;
+    let (mut lines, mut told) = joined(once(pieces, near), size);
+    if lines.is_empty() && !walk.fills.is_empty() {
+        // Nothing but filled areas: their borders are what is meant.
+        for (shapes, at) in &walk.fills {
+            let mut own = Vec::new();
+            for s in shapes {
+                own.extend(straight(s, at)?);
+            }
+            lines.extend(joined(own, size).0);
+        }
+        lines = once(lines, near);
+        if !lines.is_empty() {
+            walk.left.remove("filled areas");
+            notes.push("no outline is drawn; taken from the borders of filled areas".to_owned());
         }
     }
-    let (lines, mut told) = joined(once(pieces, size * 1e-7), size);
-    left(&mut notes);
+    left(&walk, &mut notes);
     if lines.is_empty() {
         told.extend(notes);
         let why = told.join("; ");
@@ -962,10 +1194,52 @@ mod tests {
     }
 
     #[test]
+    fn filled_areas_count_where_nothing_is_outlined() {
+        // A square with a round island; its border goes round backwards.
+        let fill = "0 HATCH 10 0 20 0 30 0 70 1 71 0 91 2
+            92 7 72 0 73 1 93 4 10 0 20 0 10 4 20 0 10 4 20 4 10 0 20 4 97 0
+            92 16 93 1 72 2 10 2 20 2 40 1 50 0 51 360 73 0 97 0 75 1 76 1 98 0";
+        close(&sizes(&file("", fill), ALL), &[PI, 16.0]);
+        // Once there is an outline it only shows what is solid.
+        close(&sizes(&file("", &format!("{fill} {SQUARE}")), ALL), &[16.0]);
+        let solid = "0 SOLID 10 0 20 0 11 2 21 0 12 0 22 3 13 2 23 3";
+        close(&sizes(&file("", solid), ALL), &[6.0]);
+    }
+
+    #[test]
+    fn binary_files_and_old_letters() {
+        let num = |c: i16, v: f64| [&c.to_le_bytes()[..], &v.to_le_bytes()].concat();
+        let say = |c: i16, v: &[u8]| [&c.to_le_bytes()[..], v, b"\0"].concat();
+        let mut all = BINARY.to_vec();
+        for part in [
+            say(0, b"SECTION"),
+            say(2, b"ENTITIES"),
+            say(0, b"CIRCLE"),
+            say(8, b"Au\xdfen"),
+            num(40, 2.0),
+            say(0, b"ENDSEC"),
+            say(0, b"EOF"),
+        ] {
+            all.extend(part);
+        }
+        let only = ["Au\u{df}en".to_owned()];
+        let want = Want {
+            layers: Some(&only),
+            ..ALL
+        };
+        assert_eq!(read(&all, want).unwrap().lines.len(), 1);
+        for n in BINARY.len()..all.len() {
+            let _ = read(&all[..n], want);
+        }
+        let text = file("", "0 CIRCLE 8 Au\\U+00DFen 40 2");
+        assert_eq!(read(text.as_bytes(), want).unwrap().lines.len(), 1);
+    }
+
+    #[test]
     fn what_cannot_be_used_says_why() {
         let e = |b: &[u8]| read(b, ALL).unwrap_err();
         assert!(e(b"").contains("not a DXF"));
-        assert!(e(b"AutoCAD Binary DXF\r\n").contains("binary"));
+        assert!(e(&[BINARY, b"\0\0SECTION\0\x0a\0abc"].concat()).contains("breaks off"));
         assert!(e(b"AC1027xx").contains("DWG"));
         assert!(e(file("", "").as_bytes()).contains("no lines"));
         let open = e(file("", "0 LINE 10 0 20 0 11 4 21 0").as_bytes());
